@@ -1,0 +1,188 @@
+{
+  "scene": "scenes/main.scene.json",
+  "tests": {
+    "ball_stays_between_top_and_bottom": {
+      "steps": [
+        {
+          "command": "run.until",
+          "expect": {
+            "matched": false
+          },
+          "params": {
+            "ticks": 1200,
+            "where": [
+              {
+                "component": "Transform2D",
+                "field": "position.y",
+                "op": "<",
+                "value": 5.9
+              }
+            ],
+            "with": [
+              "Ball"
+            ]
+          }
+        },
+        {
+          "command": "run.until",
+          "expect": {
+            "matched": false
+          },
+          "params": {
+            "ticks": 1200,
+            "where": [
+              {
+                "component": "Transform2D",
+                "field": "position.y",
+                "op": ">",
+                "value": 354.1
+              }
+            ],
+            "with": [
+              "Ball"
+            ]
+          }
+        }
+      ]
+    },
+    "computer_returns_the_serve": {
+      "steps": [
+        {
+          "command": "run.until",
+          "expect": {
+            "entities": [
+              "ball"
+            ],
+            "matched": true
+          },
+          "params": {
+            "ticks": 300,
+            "where": [
+              {
+                "component": "Ball",
+                "field": "velocity.x",
+                "op": "<",
+                "value": 0
+              }
+            ],
+            "with": [
+              "Ball"
+            ]
+          }
+        },
+        {
+          "command": "world.query",
+          "expect": {
+            "entities": [
+              "ball"
+            ]
+          },
+          "params": {
+            "where": [
+              {
+                "component": "Transform2D",
+                "field": "position.x",
+                "op": ">",
+                "value": 590
+              }
+            ],
+            "with": [
+              "Ball"
+            ]
+          }
+        }
+      ]
+    },
+    "computer_wins_against_an_idle_player": {
+      "steps": [
+        {
+          "command": "run.until",
+          "expect": {
+            "entities": [
+              "score"
+            ],
+            "matched": true
+          },
+          "params": {
+            "ticks": 30000,
+            "where": [
+              {
+                "component": "Rally",
+                "field": "winner",
+                "op": "==",
+                "value": "right"
+              }
+            ],
+            "with": [
+              "Rally"
+            ]
+          }
+        },
+        {
+          "command": "world.query",
+          "expect": {
+            "entities": [
+              "score"
+            ]
+          },
+          "params": {
+            "where": [
+              {
+                "component": "Label",
+                "field": "text",
+                "op": "==",
+                "value": "Right wins"
+              }
+            ],
+            "with": [
+              "Rally"
+            ]
+          }
+        }
+      ]
+    },
+    "holding_up_moves_the_left_paddle": {
+      "steps": [
+        {
+          "command": "input.inject",
+          "params": {
+            "events": [
+              {
+                "action": "left_up",
+                "pressed": true,
+                "type": "action"
+              }
+            ]
+          }
+        },
+        {
+          "command": "step",
+          "params": {
+            "ticks": 30
+          }
+        },
+        {
+          "command": "world.query",
+          "expect": {
+            "entities": [
+              "left_paddle"
+            ]
+          },
+          "params": {
+            "where": [
+              {
+                "component": "Transform2D",
+                "field": "position.y",
+                "op": "<",
+                "value": 31
+              }
+            ],
+            "with": [
+              "Paddle"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

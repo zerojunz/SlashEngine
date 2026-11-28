@@ -72,6 +72,7 @@ success, 1 runtime failure, 2 usage error. On a machine with no display, set
 | `tools/` | `slash-cli`, `slash-mcp`, `slash-game`, exporter, importer, shader compiler, bench |
 | `tests/` | Unit and smoke tests, `tests/data/` fixtures; must pass headless |
 | `examples/` | One working example per feature ([examples/README.md](examples/README.md)) |
+| `samples/` | Whole sample games with their own code and tests ([samples/README.md](samples/README.md)) |
 | `docs/` | [Index](docs/README.md), concepts, design, roadmap, `reference/` pages |
 | `cmake/`, `.github/` | Presets, pinned dependencies (`cmake/dependencies.json`), CI and scripts |
 

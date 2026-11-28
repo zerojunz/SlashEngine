@@ -2,7 +2,7 @@
 
 Full build, test, lint and CI-parity commands for engine work, per platform.
 
-Status: current · Updated: 2026-11-22
+Status: current · Updated: 2026-11-27
 
 ```bash
 cmake --preset dev               # configure (first run fetches the dependencies)
@@ -109,6 +109,18 @@ and read the diff before committing:
 ```bash
 SLASH_UPDATE_EXAMPLES=1 ctest --preset dev -R example
 git diff examples/
+```
+
+## Sample games
+
+`samples/` holds whole games, listed in [samples/README.md](../../samples/README.md): each is a
+project with its own C++ code (`src/`), scenes and `.test.json` tests, made only with what an
+agent has. `ctest` checks each as `sample_<folder>` in a copy under `build/dev/samples/`, the way
+an agent checks a game: `$cli project validate`, `$cli build`, `$cli test` and a headless run of
+its main scene. Their code builds into `game.so`, so they run on macOS and Linux only.
+
+```bash
+ctest --preset dev -R sample_
 ```
 
 ## Lint
