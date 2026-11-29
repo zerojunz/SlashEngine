@@ -338,7 +338,7 @@ void add_sky(const world::World& world, entt::entity entity, Environment& out) {
         c.anisotropy = clouds->anisotropy;
         c.scale = clouds->scale;
         c.detail = clouds->detail;
-        c.wind = {clouds->wind.x, clouds->wind.y};
+        c.wind = {static_cast<float>(clouds->wind.x), static_cast<float>(clouds->wind.y)};
         c.distance = clouds->distance;
         c.steps = static_cast<std::uint32_t>(std::clamp(clouds->steps, 4, 128));
         c.shadow_steps = static_cast<std::uint32_t>(std::clamp(clouds->shadow_steps, 1, 16));
