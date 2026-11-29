@@ -1,0 +1,9 @@
+{"jsonrpc":"2.0","id":1,"method":"scene.open","params":{"path":"main.scene.json"}}
+{"jsonrpc":"2.0","id":2,"method":"frame.capture","params":{"points":[[196,70],[204,70],[212,70],[130,45]]}}
+{"jsonrpc":"2.0","id":3,"method":"component.set","params":{"id":"cyan_sign","components":{"Transform3D":{"position":[2.3,1.8,-1.75]}}}}
+{"jsonrpc":"2.0","id":4,"method":"frame.capture","params":{"points":[[196,70],[204,70],[212,70],[130,45]],"path":"shots/moving.png"}}
+{"jsonrpc":"2.0","id":5,"method":"frame.capture","params":{"points":[[196,70],[204,70],[212,70],[130,45]]}}
+{"jsonrpc":"2.0","id":6,"method":"component.set","params":{"id":"camera","components":{"Transform3D":{"rotation":[-0.08,-0.06,0.0]}}}}
+{"jsonrpc":"2.0","id":7,"method":"frame.capture","params":{"points":[[196,70],[204,70],[212,70],[130,45]],"path":"shots/turning.png"}}
+{"jsonrpc":"2.0","id":8,"method":"component.set","params":{"id":"camera","components":{"CameraLens":{"motion_blur":0.0},"Transform3D":{"rotation":[-0.08,0.0,0.0]}}}}
+{"jsonrpc":"2.0","id":9,"method":"frame.capture","params":{"points":[[196,70],[204,70],[212,70],[130,45]]}}

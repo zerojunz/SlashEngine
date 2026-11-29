@@ -497,6 +497,11 @@ struct PostProcess {
     float vignette = 0.0F;
     float film_grain = 0.0F;
     std::uint32_t film_grain_seed = 0; // below 2^24
+    // Clustered renderer: motion blur, after depth of field. Each pixel is averaged along how far
+    // it moved since the frame before (its motion vector, or the camera's move for the sky) times
+    // motion_blur, at most motion_blur_max of the frame's width; 0 for none.
+    float motion_blur = 0.0F;
+    float motion_blur_max = 0.05F;
 
     bool operator==(const PostProcess&) const = default;
 };

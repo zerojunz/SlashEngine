@@ -256,6 +256,13 @@ struct PathState {
 // last one's prepare pass (made from its prepass, or from its camera alone when it drew no
 // meshes with frame generation), its camera, the frame the last generated frame was made from and
 // what the passes keep.
+// A target's camera in the frame before, for motion blur: where the sky was, and where meshes were
+// when nothing else (TAA, FSR 2, frame generation) keeps it.
+struct MotionBlurState {
+    Mat4 view_projection{};
+    bool primed = false;
+};
+
 struct FrameGenerationState {
     std::uint64_t frames = 0;
     detail::FramePrepared prepared;
@@ -444,6 +451,8 @@ public:
         std::erase_if(restir_states_, [&](const auto& entry) { return entry.first == texture; });
         std::erase_if(path_states_, [&](const auto& entry) { return entry.first == texture; });
         std::erase_if(frame_generation_states_,
+                      [&](const auto& entry) { return entry.first == texture; });
+        std::erase_if(motion_blur_states_,
                       [&](const auto& entry) { return entry.first == texture; });
         std::erase_if(denoiser_states_, [&](const auto& entry) { return entry.first == texture; });
     }
@@ -838,6 +847,7 @@ public:
             }
             std::vector<float> depth;
             std::vector<float> velocity;
+            blur_motion_.clear();
             Fsr2State* fsr2_state = nullptr;
             Fsr2Camera fsr2_camera;
             if (fsr2) {
@@ -896,6 +906,10 @@ public:
                 world =
                     depth_of_field(scene, world, depth,
                                    fsr2 ? detail::PostSize{size[0], size[1]} : detail::PostSize{});
+            }
+            if (detail::uses_motion_blur(scene)) {
+                world = motion_blur(scene, world, depth,
+                                    fsr2 ? detail::PostSize{size[0], size[1]} : detail::PostSize{});
             }
             forward_post(scene.post, world, target);
         } else if (frame_.scene && detail::post_processes(frame_.scene->post)) {
@@ -1784,6 +1798,24 @@ private:
         return std::move(texture(detail::DofTexture::Out));
     }
 
+    // Motion blur's pass on the CPU, after depth of field, from the prepass's motion vectors and
+    // the camera's move since the target's frame before; the result is the world the rest draw
+    // from.
+    detail::HdrImage motion_blur(const Scene3D& scene, const detail::HdrImage& world,
+                                 std::span<const float> depth, detail::PostSize depth_size) {
+        MotionBlurState& state = motion_blur_state(frame_.target);
+        const Mat4 view_projection = multiply(scene.projection, scene.camera);
+        const Mat4 previous = state.primed ? state.view_projection : view_projection;
+        state = {.view_projection = view_projection, .primed = true};
+        detail::HdrImage out;
+        detail::run_motion_blur_pass(
+            detail::motion_blur_uniforms(scene.post, world.width, world.height,
+                                         detail::reprojection(view_projection, previous),
+                                         depth_size, blur_motion_.empty()),
+            world, depth, blur_motion_, out);
+        return out;
+    }
+
     // forward_post.hlsl's passes on the CPU: with auto exposure the luminance passes, then glow's
     // levels, each from the one before, then the tonemap pass from world over target.
     void forward_post(const PostProcess& post, const detail::HdrImage& world, Image& target) {
@@ -2066,6 +2098,11 @@ private:
             target.hdr != nullptr && detail::uses_frame_generation(scene)
                 ? &frame_generation_state(frame_.target)
                 : nullptr;
+        // Motion blur's, where nothing else keeps the camera before.
+        const bool blurred = target.hdr != nullptr && detail::uses_motion_blur(scene);
+        const MotionBlurState* blur = blurred && !taa && fsr2 == nullptr && generation == nullptr
+                                          ? &motion_blur_state(frame_.target)
+                                          : nullptr;
         Mat4 previous = view_projection;
         if (taa_history != nullptr && taa_history->primed) {
             previous = taa_history->view_projection;
@@ -2073,11 +2110,13 @@ private:
             previous = fsr2->previous;
         } else if (generation != nullptr && generation->primed) {
             previous = generation->view_projection;
+        } else if (blur != nullptr && blur->primed) {
+            previous = blur->view_projection;
         }
-        if (generation != nullptr && !taa && fsr2 == nullptr) {
+        if ((generation != nullptr || blur != nullptr) && !taa && fsr2 == nullptr) {
             camera = detail::taa_camera_uniforms(scene, {0.0F, 0.0F}, previous);
         }
-        const bool motion = taa || fsr2 != nullptr || generation != nullptr;
+        const bool motion = taa || fsr2 != nullptr || generation != nullptr || blur != nullptr;
         const auto lights =
             std::make_unique<detail::MeshSceneUniforms>(detail::mesh_scene_uniforms(scene));
         if (clustered) {
@@ -2461,6 +2500,9 @@ private:
             }
         }
         draw_color(depth, true);
+        if (blurred) {
+            blur_motion_ = velocity;
+        }
         if (generation != nullptr) {
             const Image& shown = find(frame_.target)->image;
             generation->prepared = detail::prepare_frame_generation(
@@ -2593,6 +2635,15 @@ private:
             }
         }
         return denoiser_states_.emplace_back(target, DenoiserState{}).second;
+    }
+
+    MotionBlurState& motion_blur_state(TextureId target) {
+        for (auto& [id, state] : motion_blur_states_) {
+            if (id == target) {
+                return state;
+            }
+        }
+        return motion_blur_states_.emplace_back(target, MotionBlurState{}).second;
     }
 
     FrameGenerationState& frame_generation_state(TextureId target) {
@@ -3679,6 +3730,9 @@ private:
     std::vector<std::pair<TextureId, detail::RestirState>> restir_states_;
     std::vector<std::pair<TextureId, PathState>> path_states_;
     std::vector<std::pair<TextureId, FrameGenerationState>> frame_generation_states_;
+    std::vector<std::pair<TextureId, MotionBlurState>> motion_blur_states_;
+    // The motion vectors the frame's prepass drew for motion blur (empty when it drew none).
+    std::vector<float> blur_motion_;
     std::vector<std::pair<TextureId, DenoiserState>> denoiser_states_;
     std::uint64_t writes_ = 0; // texture writes so far, for Texture::written
     jobs::Pool* pool_ = nullptr;

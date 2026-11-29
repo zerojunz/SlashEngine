@@ -56,6 +56,7 @@ static const uint kDofBox = 7u;
 static const uint kDofHexagon = 8u;
 static const uint kDofCircle = 9u;
 static const uint kDofComposite = 10u;
+static const uint kMotionBlur = 11u;
 
 static const uint kDofFar = 1u;
 static const uint kDofNear = 2u;
@@ -110,6 +111,10 @@ cbuffer ForwardPost : register(b0, space3) {
     uint4 dof_options; // the samples a side, then the kDof flags
     float4 lens;       // chromatic aberration, vignette, film grain and its seed
     float4 flare;      // lens flares' strength (0 for none), ghosts, their spacing and the halo's
+    // Motion blur: how much of the motion it blurs, the longest blur in pixels, the samples, and 1
+    // where the frame has no motion vectors
+    float4 motion;
+    float4 reprojection[4]; // clip space now to the frame before's, by columns
 };
 
 // The measured brightness over auto exposure's scale, which the colors are divided by.
@@ -698,10 +703,102 @@ float4 tonemap_pass(float4 position) {
     return color;
 }
 
+// --- Motion blur ---
+
+// How far a pixel moved since the frame before, toward where it was, in texture coordinates: the
+// prepass's motion vector (in dof_world's slot) where a mesh drew, else the camera's move for a
+// point at infinity, as the sky.
+float2 blur_motion(int2 pixel) {
+    if (motion.w == 0.0) {
+        int2 at = dof_depth_pixel(pixel);
+        if (depth_buffer.Load(int3(at, 0)).r > 0.0) {
+            return dof_world.Load(int3(at, 0)).xy;
+        }
+    }
+    float2 uv = ((float2)pixel + 0.5) * target.zw;
+    float x = uv.x * 2.0 - 1.0;
+    float y = 1.0 - uv.y * 2.0;
+    float4 previous = (reprojection[0] * x + reprojection[1] * y) + reprojection[3];
+    if (previous.w <= 0.0) {
+        return float2(0.0, 0.0); // behind the camera before: a turn too far to blur
+    }
+    float px = previous.x / previous.w;
+    float py = previous.y / previous.w;
+    return float2((0.5 + px * 0.5) - uv.x, (0.5 - py * 0.5) - uv.y);
+}
+
+// A pixel's blur in pixels: its motion times motion.x, at most motion.y long.
+float2 blur_vector(int2 pixel) {
+    float2 moved = blur_motion(pixel) * motion.x * target.xy;
+    float length_squared = moved.x * moved.x + moved.y * moved.y;
+    if (length_squared > motion.y * motion.y) {
+        moved *= motion.y / sqrt(length_squared);
+    }
+    return moved;
+}
+
+// The depth buffer at a pixel: larger is nearer, 0 where nothing drew.
+float blur_depth(int2 pixel) {
+    return depth_buffer.Load(int3(dof_depth_pixel(pixel), 0)).r;
+}
+
+static const uint kBlurRings = 4u;
+static const float2 kBlurDirections[8] = {
+    float2(1.0, 0.0),          float2(0.70710678, 0.70710678),   float2(0.0, 1.0),
+    float2(-0.70710678, 0.70710678), float2(-1.0, 0.0),        float2(-0.70710678, -0.70710678),
+    float2(0.0, -1.0),         float2(0.70710678, -0.70710678)};
+
+// The world averaged at motion.z points along a blur, centered on the pixel; its own alpha. The
+// blur is the longest of the pixel's own and those of the pixels around it, in 8 directions and
+// kBlurRings rings out to half of motion.y, that are no farther than it and whose blur reaches
+// it, so a moving mesh smears over what is behind it as well as over itself.
+float4 motion_blur_pass(int2 pixel) {
+    float4 here = source.Load(int3(pixel, 0));
+    int2 most = (int2)target.xy - 1;
+    // The pixel's own blur (k = 0), then those around it: ring (k - 1) / 8 + 1, direction
+    // (k - 1) % 8. One loop, so blur_vector is written out once.
+    float2 moved = float2(0.0, 0.0);
+    float longest = -1.0;
+    float depth = motion.w == 0.0 ? blur_depth(pixel) : 0.0;
+    uint count = motion.w == 0.0 ? 1u + kBlurRings * 8u : 1u;
+    [loop] for (uint k = 0u; k < count; ++k) {
+        int2 at = pixel;
+        if (k > 0u) {
+            uint ring = (k - 1u) / 8u + 1u;
+            float reach = motion.y * 0.5 * (float)ring / (float)kBlurRings;
+            float2 place = floor(((float2)pixel + 0.5) + kBlurDirections[(k - 1u) % 8u] * reach);
+            at = clamp((int2)place, int2(0, 0), most);
+            if (blur_depth(at) < depth) {
+                continue; // behind the pixel
+            }
+        }
+        float2 other = blur_vector(at);
+        float other_squared = other.x * other.x + other.y * other.y;
+        float2 apart = (float2)(at - pixel);
+        float apart_squared = apart.x * apart.x + apart.y * apart.y;
+        if ((k == 0u || other_squared * 0.25 >= apart_squared) && other_squared > longest) {
+            moved = other;
+            longest = other_squared;
+        }
+    }
+    float3 sum = float3(0.0, 0.0, 0.0);
+    uint samples = (uint)motion.z;
+    [loop] for (uint i = 0u; i < samples; ++i) {
+        float t = ((float)i + 0.5) / motion.z - 0.5;
+        float2 place = floor(((float2)pixel + 0.5) + moved * t);
+        int2 at = clamp((int2)place, int2(0, 0), most);
+        sum += source.Load(int3(at, 0)).rgb;
+    }
+    return float4(sum / motion.z, here.a);
+}
+
 float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     uint pass_kind = options.x;
     if (pass_kind == kGlowFirst || pass_kind == kGlowNext) {
         return glow_pass((int2)position.xy, pass_kind == kGlowFirst);
+    }
+    if (pass_kind == kMotionBlur) {
+        return motion_blur_pass((int2)position.xy);
     }
     if (pass_kind >= kDofSize) {
         return dof_pass((int2)position.xy, pass_kind);

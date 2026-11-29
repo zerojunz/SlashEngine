@@ -1,6 +1,7 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #pragma once
 
+#include "forward_post.hpp"
 #include "fsr2.hpp"
 #include "mesh_shading.hpp"
 #include "post_shading.hpp"
@@ -36,9 +37,10 @@ namespace slash::render::detail {
            !scene.path_trace;
 }
 // Whether a scene's frame draws its meshes' motion vectors in the prepass: with TAA or FSR 2,
-// whose cameras are jittered, or frame generation.
+// whose cameras are jittered, frame generation or motion blur.
 [[nodiscard]] inline bool uses_motion_vectors(const Scene3D& scene) {
-    return uses_taa(scene) || uses_fsr2(scene) || uses_frame_generation(scene);
+    return uses_taa(scene) || uses_fsr2(scene) || uses_frame_generation(scene) ||
+           uses_motion_blur(scene);
 }
 
 // The jitter's points.

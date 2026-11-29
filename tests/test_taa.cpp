@@ -1,3 +1,4 @@
+#include "../engine/render/src/forward_post.hpp"
 #include "../engine/render/src/mesh_shading.hpp"
 #include "../engine/render/src/taa.hpp"
 #include "devices.hpp"
@@ -16,6 +17,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <memory>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -92,6 +94,8 @@ struct Square {
     bool update = false;      // moved by update_mesh instead of its transform
     float turn = 0.0F;        // how far the camera moves right each frame
     std::uint32_t empty = 0;  // a frame drawn without the square, counted from 1
+    float blur = 0.0F;        // PostProcess::motion_blur
+    float blur_max = 0.25F;   // PostProcess::motion_blur_max
 };
 
 // A white unshaded square turned 30 degrees, on a dark red background, seen in an orthogonal
@@ -117,6 +121,8 @@ Image draw_square(RenderDevice& device, const Square& square_settings) {
         render::Scene3D scene;
         scene.method = square_settings.method;
         scene.use_taa = square_settings.taa;
+        scene.post.motion_blur = square_settings.blur;
+        scene.post.motion_blur_max = square_settings.blur_max;
         const float eye = square_settings.turn * static_cast<float>(frame);
         scene.camera = render::look_at({eye, 0.0F, 2.5F}, {eye, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
         scene.projection = render::orthogonal(3.0F, 1.0F, 0.1F, 20.0F);
@@ -369,6 +375,139 @@ TEST_CASE("GPUs draw TAA as the software device does") {
         const Image expected = draw_square(*software, squares[i]);
         const Image drawn = draw_square(*gpu, squares[i]);
         // Floats round differently on each GPU, which moves an edge's coverage now and then.
+        CHECK(differing(drawn, expected, 3) <= drawn.pixels.size() / 50);
+        CHECK(difference(drawn, expected) <= 24);
+    }
+}
+
+namespace {
+
+// A 32 x 1 world, black but for one white pixel at x = 16, with a depth buffer of depth and a
+// motion vector of motion (texture coordinates) at every pixel.
+detail::HdrImage stripe() {
+    detail::HdrImage world{.width = 32, .height = 1, .pixels = std::vector<float>(32 * 4, 0.0F)};
+    for (std::size_t c = 0; c < 4; ++c) {
+        world.pixels.at((16 * 4) + c) = 1.0F;
+    }
+    return world;
+}
+
+detail::HdrImage blur_stripe(const render::PostProcess& post, float depth,
+                             std::array<float, 2> motion, std::array<detail::Float4, 4> moved,
+                             bool without_motion = false) {
+    const std::vector<float> depths(32, depth);
+    std::vector<float> motions;
+    for (int i = 0; i < 32; ++i) {
+        motions.push_back(motion[0]);
+        motions.push_back(motion[1]);
+    }
+    detail::HdrImage out;
+    detail::run_motion_blur_pass(
+        detail::motion_blur_uniforms(post, 32, 1, moved, {}, without_motion), stripe(), depths,
+        without_motion ? std::span<const float>{} : std::span<const float>(motions), out);
+    return out;
+}
+
+float at(const detail::HdrImage& image, std::size_t x) {
+    return image.pixels.at(x * 4);
+}
+
+// Clip space moved right by dx: the reprojection of a camera that turned left.
+std::array<detail::Float4, 4> moved_by(float dx) {
+    return {detail::Float4{1.0F, 0.0F, 0.0F, 0.0F}, detail::Float4{0.0F, 1.0F, 0.0F, 0.0F},
+            detail::Float4{0.0F, 0.0F, 1.0F, 0.0F}, detail::Float4{dx, 0.0F, 0.0F, 1.0F}};
+}
+
+} // namespace
+
+TEST_CASE("motion blur averages each pixel along its motion, or the camera's for the sky") {
+    const render::PostProcess post{.motion_blur = 1.0F, .motion_blur_max = 1.0F};
+    // A motion of an eighth of the frame, 4 pixels: 8 points 0.5 pixels apart, centered on each
+    // pixel, so the white pixel spreads over 16 +- 2 and the row keeps its light.
+    const detail::HdrImage meshes = blur_stripe(post, 0.5F, {0.125F, 0.0F}, moved_by(0.0F));
+    CHECK(at(meshes, 13) == 0.0F);
+    CHECK(at(meshes, 14) == doctest::Approx(0.125F));
+    CHECK(at(meshes, 16) == doctest::Approx(0.25F));
+    CHECK(at(meshes, 17) == doctest::Approx(0.25F));
+    CHECK(at(meshes, 18) == doctest::Approx(0.125F));
+    CHECK(at(meshes, 19) == 0.0F);
+    float sum = 0.0F;
+    for (std::size_t x = 0; x < 32; ++x) {
+        sum += at(meshes, x);
+    }
+    CHECK(sum == doctest::Approx(1.0F));
+    // Where nothing drew (depth 0, the sky), or with no motion vectors at all, the camera's
+    // move gives the motion: clip space moved by a quarter is texture space moved by an eighth.
+    const detail::HdrImage sky = blur_stripe(post, 0.0F, {0.0F, 0.0F}, moved_by(0.25F));
+    const detail::HdrImage none = blur_stripe(post, 0.5F, {0.0F, 0.0F}, moved_by(0.25F), true);
+    for (std::size_t x = 0; x < 32; ++x) {
+        CHECK(at(sky, x) == doctest::Approx(at(meshes, x)));
+        CHECK(at(none, x) == doctest::Approx(at(meshes, x)));
+    }
+    // motion_blur halves it, and motion_blur_max caps it at a pixel's width (1/32 of the frame).
+    const detail::HdrImage half = blur_stripe({.motion_blur = 0.5F, .motion_blur_max = 1.0F}, 0.5F,
+                                              {0.125F, 0.0F}, moved_by(0.0F));
+    CHECK(at(half, 16) == doctest::Approx(0.5F));
+    CHECK(at(half, 14) == 0.0F);
+    const detail::HdrImage capped = blur_stripe({.motion_blur = 1.0F, .motion_blur_max = 1.0F / 32},
+                                                0.5F, {0.125F, 0.0F}, moved_by(0.0F));
+    CHECK(at(capped, 16) == doctest::Approx(1.0F));
+    // Still, the pixel stays as it was.
+    const detail::HdrImage still = blur_stripe(post, 0.5F, {0.0F, 0.0F}, moved_by(0.0F));
+    CHECK(at(still, 16) == 1.0F);
+    CHECK(at(still, 15) == 0.0F);
+}
+
+TEST_CASE("the clustered renderer's motion blur smears moving meshes and a moving camera") {
+    for (auto& device : forward_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        const Image sharp = draw_square(*device, {.taa = false, .frames = 3, .step = 0.3F});
+        const Image blurred =
+            draw_square(*device, {.taa = false, .frames = 3, .step = 0.3F, .blur = 1.0F});
+        // The square moves 3.2 pixels a frame: its left and right edges smear across them.
+        CAPTURE(blended(sharp));
+        CAPTURE(blended(blurred));
+        CHECK(blended(blurred) > blended(sharp) + 40);
+        CHECK(red(blurred, 16, 16) > 250);
+        // It smears over the background beside it too: sharp, pixels 9 and 22 are background.
+        CHECK(red(sharp, 9, 16) < 40);
+        CHECK(red(sharp, 22, 16) < 40);
+        CHECK(red(blurred, 9, 16) > 60);
+        CHECK(red(blurred, 22, 16) > 60);
+        // Still, or without where it was, nothing smears.
+        const Image still = draw_square(*device, {.taa = false, .frames = 3, .blur = 1.0F});
+        CHECK(difference(still, draw_square(*device, {.taa = false, .frames = 3})) <= 1);
+        const Image lost = draw_square(
+            *device, {.taa = false, .frames = 3, .step = 0.3F, .previous = false, .blur = 1.0F});
+        CHECK(difference(lost, sharp) <= 1);
+        // The camera's move smears it as much.
+        const Image panned =
+            draw_square(*device, {.taa = false, .frames = 3, .turn = 0.3F, .blur = 1.0F});
+        CHECK(blended(panned) > blended(sharp) + 40);
+        // A short motion_blur_max keeps it nearly sharp.
+        const Image short_blur = draw_square(
+            *device, {.taa = false, .frames = 3, .step = 0.3F, .blur = 1.0F, .blur_max = 0.01F});
+        CHECK(blended(short_blur) < blended(blurred));
+    }
+}
+
+TEST_CASE("GPUs draw motion blur as the software device does") {
+    auto gpu = slash::test::gpu_device();
+    if (gpu == nullptr) {
+        MESSAGE("no GPU backend; skipped");
+        return;
+    }
+    const auto software = render::create_software_device();
+    const std::vector<Square> squares{
+        {.taa = false, .frames = 3, .step = 0.3F, .blur = 1.0F},
+        {.taa = false, .frames = 3, .turn = 0.3F, .blur = 0.5F},
+        {.taa = false, .frames = 4, .step = 0.3F, .empty = 3, .blur = 1.0F},
+        {.frames = 6, .step = 0.2F, .blur = 1.0F},
+    };
+    for (std::size_t i = 0; i < squares.size(); ++i) {
+        CAPTURE(i);
+        const Image expected = draw_square(*software, squares[i]);
+        const Image drawn = draw_square(*gpu, squares[i]);
         CHECK(differing(drawn, expected, 3) <= drawn.pixels.size() / 50);
         CHECK(difference(drawn, expected) <= 24);
     }

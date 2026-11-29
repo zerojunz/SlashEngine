@@ -1486,8 +1486,9 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
         - [x] Dedicated server exports: a preset's `dedicated_server` and `--server`; servers tick in
           real time with no window, GPU or sound, and ship without textures
         - [ ] Sample games, checked by `sample_<folder>` tests: `samples/paddle-rally` first
-        - [ ] Motion blur and lens effects (film grain, chromatic aberration, lens flares)
-            - [x] Lens effects: `CameraLens`'s chromatic aberration, lens flares from glow, vignette and film grain
+        - [x] Motion blur and lens effects (film grain, chromatic aberration, lens flares):
+          `CameraLens`'s chromatic aberration, lens flares from glow, vignette, film grain and motion
+          blur by the prepass's motion vectors
         - [ ] Sky atmosphere and volumetric clouds, as Unreal's
         - [ ] AI perception: sight and hearing senses for NPCs, as Unreal's AI Perception
         - [ ] Client-side prediction and lag compensation for multiplayer

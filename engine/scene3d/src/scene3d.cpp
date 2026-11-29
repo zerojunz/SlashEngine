@@ -756,6 +756,8 @@ Environment environment(const world::World& world, render::Color clear, entt::en
     out.post.lens_flare_halo = attributes.lens_flare_halo;
     out.post.vignette = attributes.vignette;
     out.post.film_grain = attributes.film_grain;
+    out.post.motion_blur = attributes.motion_blur;
+    out.post.motion_blur_max = attributes.motion_blur_max;
     if (attributes.lens_flare > 0.0F && !out.post.glow) {
         out.problems.push_back({out.attributes, "/components/CameraLens/lens_flare",
                                 "needs the Environment3D's glow_enabled; drawing without it"});
@@ -4775,10 +4777,10 @@ std::optional<Frame3D> Renderer::prepare(
                 env.exposure * (units ? draw.material.emission_intensity : 1.0F);
         }
     }
-    // TAA, FSR 2 and frame generation move each mesh's pixels by how far it moved since the last
-    // frame: each entity's draws, in order, keep where they were drawn.
+    // TAA, FSR 2, frame generation and motion blur move each mesh's pixels by how far it moved
+    // since the last frame: each entity's draws, in order, keep where they were drawn.
     std::map<std::pair<entt::entity, std::size_t>, std::array<float, 16>> drawn;
-    const bool moving = use_taa || fsr2 || frame_generation_;
+    const bool moving = use_taa || fsr2 || frame_generation_ || frame.scene.post.motion_blur > 0.0F;
     if (moving && method == render::RenderMethod::ForwardPlus) {
         std::map<entt::entity, std::size_t> counts;
         for (Draw& draw : draws_) {
