@@ -4,7 +4,7 @@ This is the plan for SlashEngine from today to launch and beyond. It has no date
 order is the plan, and each item carries a status instead. It is drawn from the approved
 [design](design.md), whose milestone list and feature parity table it tracks.
 
-Status: current · Updated: 2026-11-26
+Status: current · Updated: 2026-11-27
 
 ## Status words
 
@@ -435,7 +435,7 @@ Foundations first: the run loop, scenes and resources, then rendering on top.
         back and sprites saved as assets kept on their atlases. Encrypted bundles are refused,
         never decrypted
 
-Exit: an agent builds `samples/pong` end to end and exports it to all six platforms.
+Exit: an agent builds a sample game (`samples/paddle-rally`) end to end and exports it to all six platforms.
 
 ### Milestone 6: Hot reload, AI and profiling (Done)
 
@@ -1485,7 +1485,7 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
           the bones and weights the points, and `skeleton.get` lists a `Skeleton2D`'s bones
         - [x] Dedicated server exports: a preset's `dedicated_server` and `--server`; servers tick in
           real time with no window, GPU or sound, and ship without textures
-        - [ ] Sample games, `samples/pong` first
+        - [ ] Sample games, checked by `sample_<folder>` tests: `samples/paddle-rally` first
         - [ ] Motion blur and lens effects (film grain, chromatic aberration, lens flares)
         - [ ] Sky atmosphere and volumetric clouds, as Unreal's
         - [ ] AI perception: sight and hearing senses for NPCs, as Unreal's AI Perception

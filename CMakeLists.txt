@@ -97,7 +97,7 @@ if(SLASH_BUILD_TOOLS)
     set(SLASH_INSTALL_ENGINE_DIR ${CMAKE_INSTALL_DATADIR}/slashengine)
     install(FILES CMakeLists.txt LICENSE THIRD_PARTY.md README.md AGENTS.md
         DESTINATION ${SLASH_INSTALL_ENGINE_DIR})
-    install(DIRECTORY cmake engine export examples docs DESTINATION ${SLASH_INSTALL_ENGINE_DIR}
+    install(DIRECTORY cmake engine export examples samples docs DESTINATION ${SLASH_INSTALL_ENGINE_DIR}
         PATTERN ".DS_Store" EXCLUDE PATTERN ".slash" EXCLUDE PATTERN "build" EXCLUDE)
     install(CODE "set(SLASH_SDK_DATA [==[${CMAKE_BINARY_DIR}/gameplay-sdk-data.cmake]==])
         set(SLASH_SDK_DESTINATION [==[${SLASH_INSTALL_ENGINE_DIR}]==])")
@@ -109,5 +109,6 @@ if(SLASH_BUILD_TESTS)
     add_subdirectory(tests)
     if(SLASH_BUILD_EXAMPLES AND SLASH_BUILD_TOOLS)
         add_subdirectory(examples)
+        add_subdirectory(samples)
     endif()
 endif()

@@ -1,0 +1,41 @@
+{
+  "format": 1,
+  "gameplay": {
+    "sources": [
+      "src"
+    ]
+  },
+  "id": "org.slashengine.paddlerally",
+  "input": {
+    "left_down": {
+      "events": [
+        {"physical_key": "S", "type": "key"},
+        {"axis": "left_y", "axis_value": 1, "type": "joypad_motion"}
+      ]
+    },
+    "left_up": {
+      "events": [
+        {"physical_key": "W", "type": "key"},
+        {"axis": "left_y", "axis_value": -1, "type": "joypad_motion"}
+      ]
+    },
+    "right_down": {
+      "events": [
+        {"physical_key": "Down", "type": "key"}
+      ]
+    },
+    "right_up": {
+      "events": [
+        {"physical_key": "Up", "type": "key"}
+      ]
+    }
+  },
+  "main_scene": "scenes/main.scene.json",
+  "name": "Paddle Rally",
+  "tick_hz": 60,
+  "version": "0.1.0",
+  "window": {
+    "height": 360,
+    "width": 640
+  }
+}

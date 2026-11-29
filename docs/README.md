@@ -4,7 +4,7 @@ SlashEngine is a lightweight, free and open-source C++20 game engine whose prima
 agent. These docs are written for both people and agents: plain Markdown, one topic per file,
 real commands and real output, and no screenshots.
 
-Status: current · Updated: 2026-11-20
+Status: current · Updated: 2026-11-27
 
 ## Where to start
 
@@ -16,6 +16,7 @@ Status: current · Updated: 2026-11-20
 | Look up a command, its params and what it returns | [reference/commands.md](reference/commands.md) |
 | Read every component's fields and every command's params, as this engine describes them | `slash-cli docs` ([reference/cli.md](reference/cli.md#docs)) |
 | Copy code or command calls that are known to work | [../examples/](../examples/README.md) |
+| See a whole game made the way an agent makes one | [../samples/](../samples/README.md) |
 | Look up a `slash-cli`, `slash-mcp` or `slash-game` flag | [reference/cli.md](reference/cli.md) |
 | Write or check a `.scene.json` file | [reference/scene-format.md](reference/scene-format.md) |
 | Find the new name of a component an older scene, doc or model answer uses | [reference/renamed-names.md](reference/renamed-names.md) |
