@@ -1,0 +1,50 @@
+{
+  "entities": {
+    "captions": {
+      "components": {
+        "Label": {
+          "horizontal_alignment": "center"
+        },
+        "SubtitleDisplay": {
+          "captions": true,
+          "max_lines": 3,
+          "speaker_names": false
+        },
+        "Widget": {
+          "anchor_left": 0.1,
+          "anchor_right": 0.9,
+          "offset_bottom": 80.0,
+          "offset_top": 8.0
+        }
+      }
+    },
+    "radio": {
+      "components": {
+        "SoundPlayer": {
+          "autoplay": true,
+          "stream": "radio.wav"
+        },
+        "Subtitles": {
+          "file": "radio.subtitles.json"
+        }
+      }
+    },
+    "subtitles": {
+      "components": {
+        "Label": {
+          "horizontal_alignment": "center"
+        },
+        "SubtitleDisplay": {},
+        "Widget": {
+          "anchor_bottom": 1.0,
+          "anchor_left": 0.1,
+          "anchor_right": 0.9,
+          "anchor_top": 1.0,
+          "offset_bottom": -8.0,
+          "offset_top": -60.0
+        }
+      }
+    }
+  },
+  "format": 1
+}

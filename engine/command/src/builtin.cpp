@@ -38,6 +38,7 @@
 #include "slash/command/services.hpp"
 #include "slash/command/session.hpp"
 #include "slash/command/style.hpp"
+#include "slash/command/subtitles.hpp"
 #include "slash/command/terrain.hpp"
 #include "slash/command/test.hpp"
 #include "slash/command/vehicle.hpp"
@@ -8966,6 +8967,7 @@ void register_builtin_commands(Registry& registry) {
     register_model_cleanup_commands(registry);
     register_services_commands(registry);
     register_save_commands(registry);
+    register_subtitle_commands(registry);
     register_l10n_commands(registry);
     register_net_commands(registry);
     register_xr_commands(registry);

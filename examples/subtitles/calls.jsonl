@@ -1,0 +1,10 @@
+{"jsonrpc":"2.0","id":1,"method":"scene.open","params":{"path":"main.scene.json"}}
+{"jsonrpc":"2.0","id":2,"method":"step","params":{"ticks":36}}
+{"jsonrpc":"2.0","id":3,"method":"subtitles.get","params":{}}
+{"jsonrpc":"2.0","id":4,"method":"world.query","params":{"with":["SubtitleDisplay"],"include":["Label"],"omit_defaults":true}}
+{"jsonrpc":"2.0","id":5,"method":"step","params":{"ticks":69}}
+{"jsonrpc":"2.0","id":6,"method":"world.query","params":{"with":["SubtitleDisplay"],"include":["Label"],"omit_defaults":true}}
+{"jsonrpc":"2.0","id":7,"method":"component.set","params":{"id":"subtitles","components":{"SubtitleDisplay":{"speaker_names":false}}}}
+{"jsonrpc":"2.0","id":8,"method":"step","params":{"ticks":1}}
+{"jsonrpc":"2.0","id":9,"method":"world.query","params":{"with":["SubtitleDisplay"],"include":["Label"],"omit_defaults":true}}
+{"jsonrpc":"2.0","id":10,"method":"subtitles.check","params":{}}

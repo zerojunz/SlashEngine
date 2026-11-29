@@ -1302,15 +1302,15 @@ TEST_CASE("engine.describe lists systems in the order they run") {
     // world in, counts the wind's seconds and plays animations, runs ragdolls, drives vehicles,
     // steps 2D and 3D physics, checks synchronizers' visibility, steps navigation, runs NPCs, moves
     // the camera and parallax, runs particles, hands over models' replies and plays sound with
-    // built-in systems that run late. The particle systems are threaded: the CPU ones and
-    // GpuEmitter2D's run at the same time, and GpuEmitter3D's, which loads vector fields' textures
-    // as GpuEmitter2D's loads its own, runs after them.
+    // built-in systems that run late, subtitles last. The particle systems are threaded: the CPU
+    // ones and GpuEmitter2D's run at the same time, and GpuEmitter3D's, which loads vector fields'
+    // textures as GpuEmitter2D's loads its own, runs after them.
     CHECK(
         *engine.ok("engine.describe").find("systems") ==
         parse(
             R"(["input", "multiplayer", "http", "gui", "xr", "services", "world_streaming", "wind", "controls", "movement", "character_2d", "animation_player",
                     "animation_tree", "ragdoll", "skeleton_modifiers", "path_follow", "ragdoll_2d", "vehicles_2d", "vehicles_3d", "physics2d", "physics3d", "ragdoll_2d_pose", "multiplayer_visibility", "flesh_2d", "flesh_3d", "fluids", "water", "navigation", "fauna", "npc", "quests", "foliage", "animated_sprite_2d",
-                    "camera_2d", "parallax_2d", "vfx", "cpu_particles_2d", "cpu_particles_3d", "particle_simulation_2d", "particle_simulation_3d", "gpu_particles_2d", "gpu_particles_3d", "video", "ai", "audio"])"));
+                    "camera_2d", "parallax_2d", "vfx", "cpu_particles_2d", "cpu_particles_3d", "particle_simulation_2d", "particle_simulation_3d", "gpu_particles_2d", "gpu_particles_3d", "video", "ai", "audio", "subtitles"])"));
     CHECK(*engine.ok("engine.describe", R"({"full": true})").find("systems") == parse(R"([
         {"name": "input", "doc": "Applies the input events queued since the last tick.",
          "priority": -1000},
@@ -1448,7 +1448,10 @@ TEST_CASE("engine.describe lists systems in the order they run") {
          "priority": 1150},
         {"name": "audio",
          "doc": "Plays each SoundPlayer, SoundPlayer2D and SoundPlayer3D and each Video's sound, and mixes the tick's sound through the bus layout.",
-         "priority": 1200}
+         "priority": 1200},
+        {"name": "subtitles",
+         "doc": "Shows the subtitle lines of each playing sound or video with Subtitles on every SubtitleDisplay's Label.",
+         "priority": 1210}
     ])"));
 }
 

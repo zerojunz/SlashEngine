@@ -120,6 +120,7 @@ add_executable(slash_tests
     test_l10n.cpp
     test_latency.cpp
     test_save_data.cpp
+    test_subtitles.cpp
     test_gamepad.cpp
     test_http.cpp
     test_skeleton2d.cpp

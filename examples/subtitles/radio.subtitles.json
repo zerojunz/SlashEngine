@@ -1,0 +1,23 @@
+{
+  "cues": [
+    {
+      "end": 1.6,
+      "speaker": "Pilot",
+      "start": 0.0,
+      "text": "Tower, we have lost an engine."
+    },
+    {
+      "caption": true,
+      "end": 1.8,
+      "start": 0.4,
+      "text": "Alarm beeping"
+    },
+    {
+      "end": 3.0,
+      "speaker": "Tower",
+      "start": 1.7,
+      "text": "Copy. Runway two is clear."
+    }
+  ],
+  "format": 1
+}

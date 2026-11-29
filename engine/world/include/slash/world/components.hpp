@@ -4415,6 +4415,27 @@ struct Listener3D {
 };
 SLASH_COMPONENT(Listener3D, current, doppler_tracking)
 
+// Subtitles for what a SoundPlayer, SoundPlayer2D, SoundPlayer3D or Video on the same entity
+// plays: a .subtitles.json, .srt or .vtt file whose lines show on each SubtitleDisplay while the
+// sound is at their times.
+struct Subtitles {
+    std::string file; // project path; "" for none
+
+    friend bool operator==(const Subtitles&, const Subtitles&) = default;
+};
+SLASH_COMPONENT(Subtitles, file)
+
+// Shows the subtitle lines playing in the entity's Label, oldest first, translated into the
+// world's language.
+struct SubtitleDisplay {
+    bool captions = false;     // also show captions, the lines that describe sounds
+    bool speaker_names = true; // put the speaker's name before a line: "Mara: Get down!"
+    int max_lines = 2;         // the newest lines shown at once
+
+    friend bool operator==(const SubtitleDisplay&, const SubtitleDisplay&) = default;
+};
+SLASH_COMPONENT(SubtitleDisplay, captions, speaker_names, max_lines)
+
 // Registers the components above, with their docs.
 void register_builtin_components(ComponentRegistry& registry);
 

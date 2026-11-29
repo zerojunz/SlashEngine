@@ -6,6 +6,7 @@
 #include "slash/audio/audio.hpp"
 
 #include "slash/audio/effects.hpp"
+#include "slash/audio/subtitles.hpp"
 #include "slash/core/log.hpp"
 #include "slash/core/math.hpp"
 #include "slash/core/text.hpp"
@@ -1724,6 +1725,7 @@ world::AudioTrackSound track_sound();
 
 void install(world::World& world, asset::Assets& assets, const Settings& settings) {
     add_asset_types(assets);
+    install_subtitles(world, assets);
     if (State* existing = state_of(world); existing != nullptr) {
         existing->assets = &assets;
         set_settings(world, settings);

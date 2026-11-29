@@ -1491,7 +1491,8 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
         - [ ] AI perception: sight and hearing senses for NPCs, as Unreal's AI Perception
         - [ ] Client-side prediction and lag compensation for multiplayer
         - [ ] Shader pipeline warm-up, as Unreal's PSO caches
-        - [ ] Subtitles and captions
+        - [x] Subtitles and captions: `Subtitles` and `SubtitleDisplay`, from `.subtitles.json`,
+          `.srt` and `.vtt` files; `subtitles.check` and `subtitles.get`
         - [ ] Spline meshes, as Unreal's `SplineMeshComponent`
         - [ ] Virtual shadow maps
         - [ ] Motion matching

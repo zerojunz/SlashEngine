@@ -13,7 +13,7 @@ Moved from AGENTS.md, Conventions.
   `world` (EnTT world, components, scenes and prefabs, 2D and 3D trees, and what both dimensions share: wind, physics materials and fields, damage profiles, ragdoll profiles, hair, character, face, flesh, creature and vehicle recipes, visual effects, particle simulation, fluids and water), `input` (input events, action maps,
   the input state and reading SDL's events), `l10n` (translation files, locales, plural rules,
   lookups and pseudo-localization), `audio` (sound files and streams, the mixer, buses
-  and effects, players, videos' sound and SDL's audio output), `video` (AV1 video files in IVF, WebM and Matroska, decoding with dav1d,
+  and effects, players, videos' sound, subtitles and SDL's audio output), `video` (AV1 video files in IVF, WebM and Matroska, decoding with dav1d,
   the engine's palette AV1 encoder, lossy encoding with libaom for the tools and the system that
   plays `Video`s), `services` (ads, analytics, in-app
   purchases, achievements and leaderboards, their backends and the test backend), `canvas` (sprites, `.frames.json`

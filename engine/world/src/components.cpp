@@ -3746,6 +3746,19 @@ void register_audio_components(ComponentRegistry& registry) {
                  "the first one.")
         .describe("current", {.doc = "Makes it the listener."})
         .describe("doppler_tracking", doppler);
+    registry.add<Subtitles>()
+        .set_doc("Subtitles for what a SoundPlayer, SoundPlayer2D, SoundPlayer3D or Video on the "
+                 "same entity plays: each line shows on every SubtitleDisplay while the sound is "
+                 "between its start and end.")
+        .describe("file", {.doc = "Project path of a .subtitles.json, .srt or .vtt file; \"\" "
+                                  "for none."});
+    registry.add<SubtitleDisplay>()
+        .set_doc("Shows the subtitle lines playing in the entity's Label, oldest first, each "
+                 "translated into the world's language; captions show in brackets.")
+        .describe("captions", {.doc = "Also show captions, the lines that describe sounds, for "
+                                      "players who can't hear them."})
+        .describe("speaker_names", {.doc = "Put the speaker's name before a line."})
+        .describe("max_lines", {.doc = "The newest lines shown at once.", .min = 1, .max = 8});
 }
 
 // The solid shapes. Every one ends with the common solid fields, added by shape().
