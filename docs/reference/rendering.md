@@ -290,6 +290,17 @@ tonemapping, the vignette and grain after the sRGB conversion. `scene3d` sets
 `film_grain_seed` from game time at 60 a second; `grain_hash` is integer only, so the noise is
 the same on every device. `examples/lens-effects` films a street at night.
 
+Motion blur: `CameraLens`'s `motion_blur` and `motion_blur_max` set `PostProcess::motion_blur*`
+(`uses_motion_blur`). Its frames draw motion vectors in the prepass (`uses_motion_vectors`): into
+TAA's, FSR 2's or frame generation's texture where one of them draws them, else into a texture of
+motion blur's own (`MotionBlurFrames` on each device, which also keeps the last frame's camera),
+and `scene3d::Renderer` gives draws where they were. After depth of field, `forward_post.hlsl`'s
+`MotionBlur` pass (`motion_blur_uniforms`, `run_motion_blur_pass`) reads the world, the depth
+buffer and the motion vectors (in the depth of field world's slot), works the sky's motion out
+from the camera's move (`reprojection`), takes the longest blur from a search of 4 rings of 8
+around each pixel, and averages 8 points along it. `examples/motion-blur` moves a sign and turns
+the camera.
+
 SSAO in the clustered renderer is Intel's ASSAO: `Environment3D`'s `ssao_*` fields set
 `Scene3D::ssao` (`render::Ssao3D`), and project.json's `rendering.ssao` its quality, size, blur and
 fade (`render::SsaoSettings`). The clustered renderer's devices draw the opaque meshes' depth and

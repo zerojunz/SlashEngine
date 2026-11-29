@@ -846,6 +846,28 @@ ForwardPostUniforms dof_uniforms(const PostProcess& post, const DofStep& step,
     return out;
 }
 
+bool uses_motion_blur(const Scene3D& scene) {
+    return scene.post.motion_blur > 0.0F && scene.method == RenderMethod::ForwardPlus &&
+           !scene.capture && !scene.path_trace;
+}
+
+ForwardPostUniforms motion_blur_uniforms(const PostProcess& post, std::uint32_t width,
+                                         std::uint32_t height,
+                                         const std::array<Float4, 4>& reprojection, PostSize depth,
+                                         bool without_motion) {
+    ForwardPostUniforms out;
+    const auto w = static_cast<float>(width);
+    const auto h = static_cast<float>(height);
+    out.target = {w, h, 1.0F / w, 1.0F / h};
+    out.options = {static_cast<std::uint32_t>(ForwardPass::MotionBlur), 0, 0, 0};
+    out.dof_jitter = {0.0F, 0.0F, static_cast<float>(depth.width),
+                      static_cast<float>(depth.height)};
+    out.motion = {post.motion_blur, std::max(post.motion_blur_max, 0.0F) * w,
+                  static_cast<float>(kMotionBlurSamples), without_motion ? 1.0F : 0.0F};
+    out.reprojection = reprojection;
+    return out;
+}
+
 void run_dof_size_pass(const ForwardPostUniforms& uniforms, const HdrImage& world,
                        std::span<const float> depth, HdrImage& target) {
     resize_target(uniforms, target);
@@ -936,6 +958,133 @@ void run_dof_composite_pass(const ForwardPostUniforms& uniforms, const HdrImage&
                 color.at(i) = lerp(color.at(i), blurred.at(i), amount);
             }
             store_half(target, x, y, color);
+        }
+    }
+}
+
+void run_motion_blur_pass(const ForwardPostUniforms& uniforms, const HdrImage& world,
+                          std::span<const float> depth, std::span<const float> motion,
+                          HdrImage& target) {
+    resize_target(uniforms, target);
+    const bool has_motion = uniforms.motion[3] == 0.0F && !motion.empty();
+    const bool depth_sized = uniforms.dof_jitter[2] != 0.0F;
+    const std::uint32_t depth_width =
+        depth_sized ? static_cast<std::uint32_t>(uniforms.dof_jitter[2]) : target.width;
+    // dof_depth_pixel's texel of the depth buffer and motion vectors.
+    const auto depth_at = [&](std::uint32_t x, std::uint32_t y) -> std::size_t {
+        if (!depth_sized) {
+            return (std::size_t{y} * target.width) + x;
+        }
+        const auto height = static_cast<std::uint32_t>(uniforms.dof_jitter[3]);
+        const auto place = [](std::uint32_t p, float size, float rcp, std::uint32_t most) {
+            return std::min(static_cast<std::uint32_t>((static_cast<float>(p) + 0.5F) * size * rcp),
+                            most - 1);
+        };
+        return (std::size_t{place(y, uniforms.dof_jitter[3], uniforms.target[3], height)} *
+                depth_width) +
+               place(x, uniforms.dof_jitter[2], uniforms.target[2], depth_width);
+    };
+    const auto& r = uniforms.reprojection;
+    // blur_motion: the prepass's motion vector where a mesh drew, else the camera's move.
+    const auto moved_at = [&](std::uint32_t x, std::uint32_t y) -> std::array<float, 2> {
+        if (has_motion) {
+            const std::size_t at = depth_at(x, y);
+            if (depth[at] > 0.0F) {
+                return {motion[at * 2], motion[(at * 2) + 1]};
+            }
+        }
+        const float u = (static_cast<float>(x) + 0.5F) * uniforms.target[2];
+        const float v = (static_cast<float>(y) + 0.5F) * uniforms.target[3];
+        const float cx = (u * 2.0F) - 1.0F;
+        const float cy = 1.0F - (v * 2.0F);
+        Float4 previous{};
+        for (std::size_t i = 0; i < 4; ++i) {
+            previous.at(i) = ((r[0].at(i) * cx) + (r[1].at(i) * cy)) + r[3].at(i);
+        }
+        if (previous[3] <= 0.0F) {
+            return {0.0F, 0.0F};
+        }
+        const float px = previous[0] / previous[3];
+        const float py = previous[1] / previous[3];
+        return {(0.5F + (px * 0.5F)) - u, (0.5F - (py * 0.5F)) - v};
+    };
+    // blur_vector: in pixels, times motion_blur and at most motion_blur_max long.
+    const auto blur_at = [&](std::uint32_t x, std::uint32_t y) -> std::array<float, 2> {
+        const std::array<float, 2> moved = moved_at(x, y);
+        float mx = moved[0] * uniforms.motion[0] * uniforms.target[0];
+        float my = moved[1] * uniforms.motion[0] * uniforms.target[1];
+        const float length_squared = (mx * mx) + (my * my);
+        if (length_squared > uniforms.motion[1] * uniforms.motion[1]) {
+            const float scale = uniforms.motion[1] / std::sqrt(length_squared);
+            mx *= scale;
+            my *= scale;
+        }
+        return {mx, my};
+    };
+    constexpr std::uint32_t kRings = 4;
+    constexpr float kDiagonal = 0.70710678F;
+    constexpr std::array<std::array<float, 2>, 8> kDirections{{{1.0F, 0.0F},
+                                                               {kDiagonal, kDiagonal},
+                                                               {0.0F, 1.0F},
+                                                               {-kDiagonal, kDiagonal},
+                                                               {-1.0F, 0.0F},
+                                                               {-kDiagonal, -kDiagonal},
+                                                               {0.0F, -1.0F},
+                                                               {kDiagonal, -kDiagonal}}};
+    const auto most_x = static_cast<int>(target.width) - 1;
+    const auto most_y = static_cast<int>(target.height) - 1;
+    const auto clamped = [&](float place_x, float place_y) {
+        return std::array<std::uint32_t, 2>{
+            static_cast<std::uint32_t>(std::clamp(static_cast<int>(place_x), 0, most_x)),
+            static_cast<std::uint32_t>(std::clamp(static_cast<int>(place_y), 0, most_y))};
+    };
+    const auto samples = static_cast<std::uint32_t>(uniforms.motion[2]);
+    for (std::uint32_t y = 0; y < target.height; ++y) {
+        for (std::uint32_t x = 0; x < target.width; ++x) {
+            const Float4 here = load_hdr(world, x, y);
+            std::array<float, 2> moved = blur_at(x, y);
+            float longest = (moved[0] * moved[0]) + (moved[1] * moved[1]);
+            if (uniforms.motion[3] == 0.0F) {
+                const float own_depth = has_motion ? depth[depth_at(x, y)] : 0.0F;
+                for (std::uint32_t ring = 1; ring <= kRings; ++ring) {
+                    const float reach = uniforms.motion[1] * 0.5F * static_cast<float>(ring) /
+                                        static_cast<float>(kRings);
+                    for (const std::array<float, 2>& direction : kDirections) {
+                        const auto [ax, ay] = clamped(
+                            std::floor((static_cast<float>(x) + 0.5F) + (direction[0] * reach)),
+                            std::floor((static_cast<float>(y) + 0.5F) + (direction[1] * reach)));
+                        const float other_depth = has_motion ? depth[depth_at(ax, ay)] : 0.0F;
+                        if (other_depth < own_depth) {
+                            continue; // behind the pixel
+                        }
+                        const std::array<float, 2> other = blur_at(ax, ay);
+                        const float other_squared = (other[0] * other[0]) + (other[1] * other[1]);
+                        const auto apart_x =
+                            static_cast<float>(static_cast<int>(ax) - static_cast<int>(x));
+                        const auto apart_y =
+                            static_cast<float>(static_cast<int>(ay) - static_cast<int>(y));
+                        const float apart_squared = (apart_x * apart_x) + (apart_y * apart_y);
+                        if (other_squared * 0.25F >= apart_squared && other_squared > longest) {
+                            moved = other;
+                            longest = other_squared;
+                        }
+                    }
+                }
+            }
+            std::array<float, 3> sum{};
+            for (std::uint32_t i = 0; i < samples; ++i) {
+                const float t = ((static_cast<float>(i) + 0.5F) / uniforms.motion[2]) - 0.5F;
+                const auto [sx, sy] =
+                    clamped(std::floor((static_cast<float>(x) + 0.5F) + (moved[0] * t)),
+                            std::floor((static_cast<float>(y) + 0.5F) + (moved[1] * t)));
+                const Float4 texel = load_hdr(world, sx, sy);
+                for (std::size_t c = 0; c < 3; ++c) {
+                    sum.at(c) += texel.at(c);
+                }
+            }
+            store_half(target, x, y,
+                       {sum[0] / uniforms.motion[2], sum[1] / uniforms.motion[2],
+                        sum[2] / uniforms.motion[2], here[3]});
         }
     }
 }

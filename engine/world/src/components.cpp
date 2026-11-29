@@ -5085,7 +5085,17 @@ void register_3d_components(ComponentRegistry& registry) {
                   {.doc = "How much film grain: noise of up to half of it on each pixel, a new "
                           "pattern each frame; 0 for none.",
                    .min = 0,
-                   .max = 1});
+                   .max = 1})
+        .describe("motion_blur",
+                  {.doc = "How much of what moved since the frame before is blurred along its "
+                          "move, camera moves included: 1 the whole move, 0.5 half, as a shutter "
+                          "open half the frame; 0 for none.",
+                   .min = 0,
+                   .max = 1})
+        .describe("motion_blur_max",
+                  {.doc = "The longest motion blur, as a share of the frame's width.",
+                   .min = 0,
+                   .max = 0.25});
 }
 
 void register_builtin_components(ComponentRegistry& registry) {

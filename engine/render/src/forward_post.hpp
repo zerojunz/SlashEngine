@@ -37,7 +37,8 @@ enum class ForwardPass : std::uint8_t {
     DofBox,
     DofHexagon,
     DofCircle,
-    DofComposite
+    DofComposite,
+    MotionBlur
 };
 
 // The textures each pass binds: its source, glow's seven levels, the color correction, the
@@ -101,8 +102,13 @@ struct ForwardPostUniforms {
     Float4 lens{};
     // Lens flares: how strong (0 for none), the ghosts, how far apart and the halo's distance
     Float4 flare{};
+    // Motion blur: how much of the motion it blurs, the longest blur in pixels, the samples, and 1
+    // where the frame has no motion vectors (every pixel moves as the sky)
+    Float4 motion{};
+    // Motion blur: clip space now to the frame before's, by columns, for the sky's motion
+    std::array<Float4, 4> reprojection{};
 };
-static_assert(sizeof(ForwardPostUniforms) == 288);
+static_assert(sizeof(ForwardPostUniforms) == 368);
 
 // A texture of half floats, RGBA, its rows top to bottom, each value already rounded to half
 // precision, as the GPU devices keep the world and glow's levels.
@@ -179,6 +185,23 @@ struct DofStep {
                                                const std::array<float, 16>& projection,
                                                PostSize depth = {});
 
+// Whether a scene's frame draws motion blur: motion_blur over 0, in the clustered renderer, not a
+// probe's capture or path traced. Its prepass draws motion vectors (uses_motion_vectors).
+[[nodiscard]] bool uses_motion_blur(const Scene3D& scene);
+// How many points along each pixel's motion the blur averages.
+inline constexpr std::uint32_t kMotionBlurSamples = 8;
+// The motion blur pass's uniforms, for a frame of width x height whose camera moved by
+// reprojection (fsr2.hpp's, from clip space now to the frame before's, each without a jitter),
+// with motion vectors and a depth buffer of depth's size where it is not the frame's (FSR 2's
+// render size; 0 x 0 for the frame's).
+// without_motion marks a frame whose prepass drew none (no meshes), where every pixel moves as
+// the sky does.
+[[nodiscard]] ForwardPostUniforms motion_blur_uniforms(const PostProcess& post, std::uint32_t width,
+                                                       std::uint32_t height,
+                                                       const std::array<Float4, 4>& reprojection,
+                                                       PostSize depth = {},
+                                                       bool without_motion = false);
+
 // A texture of one float a texel, its rows top to bottom, as auto exposure's luminance textures.
 struct LuminanceImage {
     std::uint32_t width = 0;
@@ -213,5 +236,11 @@ void run_dof_blur_pass(const ForwardPostUniforms& uniforms, const HdrImage& sour
                        const HdrImage& world, HdrImage& target);
 void run_dof_composite_pass(const ForwardPostUniforms& uniforms, const HdrImage& world,
                             std::span<const float> depth, const HdrImage& bokeh, HdrImage& target);
+// The motion blur pass, drawing over all of target from world, depth and motion (the prepass's
+// two half floats a pixel, rows top to bottom, at depth's size; empty without motion vectors),
+// rounding to half floats.
+void run_motion_blur_pass(const ForwardPostUniforms& uniforms, const HdrImage& world,
+                          std::span<const float> depth, std::span<const float> motion,
+                          HdrImage& target);
 
 } // namespace slash::render::detail

@@ -2132,6 +2132,8 @@ else the one on the first `Environment3D`'s, as `Environment3D.camera_attributes
 | `lens_flare_halo` | `0.45` | How far from the frame's middle the halo ring is, as a share of the frame; 1 for no halo |
 | `vignette` | `0` | How dark the corners get, from 0 to 1 |
 | `film_grain` | `0` | How much noise film grain adds; it changes each tick of game time |
+| `motion_blur` | `0` | How much of what moved since the frame before is blurred along its move, camera moves included: 1 the whole move, 0.5 half, as a shutter open half the frame; 0 for none |
+| `motion_blur_max` | `0.05` | The longest blur, as a share of the frame's width |
 
 Auto exposure measures each frame: each pixel's brightest channel is averaged in blocks of 8 by
 8, then the blocks' averages, down to one value, and the frame is exposed by
@@ -2158,6 +2160,13 @@ brightest level through the frame's middle: `lens_flare_ghosts` copies spaced by
 flare on a lens whose environment has no glow is reported and isn't drawn. The vignette and film
 grain come last, on the final colors; the grain's pattern follows the tick, so a replay draws
 the same grain.
+
+Motion blur runs after depth of field, before auto exposure and glow, in every renderer but
+`compatibility`. Each mesh's pixels move by how far the mesh and the camera moved since the
+frame before; where nothing drew, as the sky, by the camera's move alone. Each pixel takes the
+longest blur of its own and of the pixels around it that are no farther away and whose blur
+reaches it, and averages 8 points along it, so a moving mesh smears over what is behind it as
+well as over itself. A frame with no frame before, as a target's first, doesn't blur.
 
 ### Skies
 

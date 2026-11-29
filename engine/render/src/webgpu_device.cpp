@@ -695,6 +695,9 @@ public:
         while (!generation_frames_.empty()) {
             forget_generation_frames(generation_frames_.back().first);
         }
+        while (!motion_blur_frames_.empty()) {
+            forget_motion_blur_frames(motion_blur_frames_.back().first);
+        }
         if (generation_pipeline_ != nullptr) {
             wgpuComputePipelineRelease(generation_pipeline_);
         }
@@ -1027,6 +1030,7 @@ public:
         forget_fsr2_frames(texture);
         forget_fog_frames(texture);
         forget_generation_frames(texture);
+        forget_motion_blur_frames(texture);
         forget_sdfgi_frames(texture);
     }
 
@@ -2059,6 +2063,14 @@ public:
                 prepare_generation(frame.target, {scene_width_, scene_height_}, {width, height},
                                    !uses_taa(*frame.scene) && !uses_fsr2(*frame.scene));
             }
+            if (uses_motion_blur(*frame.scene)) {
+                // Its own motion vectors, where TAA, FSR 2 and frame generation draw none.
+                const bool generated =
+                    uses_frame_generation(*frame.scene) && frame.target != TextureId::None;
+                prepare_motion_blur(frame.target, {scene_width_, scene_height_},
+                                    !uses_taa(*frame.scene) && !uses_fsr2(*frame.scene) &&
+                                        !generated);
+            }
         } else if (frame.scene && post_processes(frame.scene->post)) {
             prepare_post(width, height);
         }
@@ -2313,8 +2325,10 @@ public:
             frame_.scene ? frame_.scene->capture : std::nullopt;
         const bool post = !forward && frame_.scene && post_processes(frame_.scene->post);
         const bool sky = frame_.scene && sky_draws(*frame_.scene);
-        // Depth of field and FSR 2 need the depth buffer cleared, even with nothing drawn over it.
-        const bool dof = forward && uses_dof(frame_.scene->post);
+        // Depth of field, motion blur and FSR 2 need the depth buffer cleared, even with nothing
+        // drawn over it.
+        const bool dof =
+            forward && (uses_dof(frame_.scene->post) || uses_motion_blur(*frame_.scene));
         if (dof || fsr2 != nullptr) {
             make_depth_target(scene_width_, scene_height_);
         }
@@ -2515,6 +2529,8 @@ public:
             velocity = fsr2_textures_.velocity.view;
         } else if (generation != nullptr) {
             velocity = generation->velocity.view;
+        } else if (const MotionBlurFrames* blur = motion_blur_frames_drawn(); blur != nullptr) {
+            velocity = blur->velocity.view;
         }
         if (ssao || ssr || velocity != nullptr || sdfgi_work_.has_value() || effect_normals) {
             // FSR 2 works the sky's motion vectors out from the depth.
@@ -2939,6 +2955,16 @@ private:
         bool prepared = false;
         FrameGenerationCamera camera;
         std::array<Float4, 4> still_reprojection{};
+        Mat4 view_projection{};
+        bool primed = false;
+    };
+
+    // A target's frames for motion blur: the camera of the last (without a jitter), for the sky's
+    // move, and the motion vectors its prepass draws when nothing else (TAA, FSR 2, frame
+    // generation) draws them.
+    struct MotionBlurFrames {
+        GpuTexture velocity;
+        std::array<std::uint32_t, 2> velocity_size{};
         Mat4 view_projection{};
         bool primed = false;
     };
@@ -5163,6 +5189,9 @@ private:
             camera = taa_camera_uniforms(scene, {0.0F, 0.0F},
                                          generation->primed ? generation->view_projection
                                                             : view_projection);
+        } else if (const MotionBlurFrames* blur = motion_blur_frames_drawn(); blur != nullptr) {
+            camera = taa_camera_uniforms(scene, {0.0F, 0.0F},
+                                         blur->primed ? blur->view_projection : view_projection);
         }
         // SDFGI's gather puts pixels back in the world through the camera the prepass draws with.
         const Mat4 drawn_view_projection = camera.view_projection;
@@ -5368,9 +5397,11 @@ private:
         WGPURenderPassDepthStencilAttachment depth = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
         depth.view = depth_.view;
         depth.depthLoadOp = WGPULoadOp_Clear;
-        // Kept for depth of field and FSR 2, which read it after, and subsurface scattering.
+        // Kept for depth of field, motion blur and FSR 2, which read it after, and subsurface
+        // scattering.
         depth.depthStoreOp = frame_.scene->method == RenderMethod::ForwardPlus &&
-                                     (uses_dof(frame_.scene->post) || uses_fsr2(*frame_.scene))
+                                     (uses_dof(frame_.scene->post) || uses_fsr2(*frame_.scene) ||
+                                      uses_motion_blur(*frame_.scene))
                                  ? WGPUStoreOp_Store
                                  : WGPUStoreOp_Discard;
         // Effects read it too.
@@ -6706,6 +6737,75 @@ private:
             }
         }
         release_pass_texture(frames.velocity);
+    }
+
+    // target's frames for motion blur, or null when it has none.
+    MotionBlurFrames* find_motion_blur_frames(TextureId target) {
+        for (auto& [id, frames] : motion_blur_frames_) {
+            if (id == target) {
+                return &frames;
+            }
+        }
+        return nullptr;
+    }
+
+    // target's frames at the start of a frame with motion blur, with motion vectors of their own
+    // at render's size unless TAA, FSR 2 or frame generation draws them (own_motion).
+    void prepare_motion_blur(TextureId target, const std::array<std::uint32_t, 2>& render,
+                             bool own_motion) {
+        MotionBlurFrames* frames = find_motion_blur_frames(target);
+        if (frames == nullptr) {
+            frames = &motion_blur_frames_.emplace_back(target, MotionBlurFrames{}).second;
+        }
+        if (own_motion && (frames->velocity.view == nullptr || frames->velocity_size != render)) {
+            release_pass_texture(frames->velocity);
+            frames->velocity = pass_texture(render[0], render[1], kVelocityFormat);
+            frames->velocity_size = render;
+        } else if (!own_motion) {
+            release_pass_texture(frames->velocity);
+        }
+    }
+
+    // The frame's target's frames for motion blur when this frame's prepass draws motion vectors
+    // into them (a frame with meshes and nothing else drawing them), else null.
+    MotionBlurFrames* motion_blur_frames_drawn() {
+        if (!frame_.scene || mesh_draws_.empty() || !uses_motion_blur(*frame_.scene) ||
+            uses_taa(*frame_.scene) || uses_fsr2(*frame_.scene) ||
+            generation_frames_drawn() != nullptr) {
+            return nullptr;
+        }
+        MotionBlurFrames* frames = find_motion_blur_frames(frame_.target);
+        return frames != nullptr && frames->velocity.view != nullptr ? frames : nullptr;
+    }
+
+    // The motion vectors this frame's prepass draws, as end_frame picks them: TAA's history's next
+    // texture, FSR 2's own, frame generation's or motion blur's; null when it draws none.
+    WGPUTextureView prepass_motion() {
+        if (!frame_.scene || mesh_draws_.empty()) {
+            return nullptr;
+        }
+        if (uses_taa(*frame_.scene)) {
+            const TaaHistory* taa = find_taa_history(frame_.target);
+            return taa != nullptr ? taa->velocity.at(1 - taa->last).view : nullptr;
+        }
+        if (uses_fsr2(*frame_.scene)) {
+            return fsr2_textures_.velocity.view;
+        }
+        if (const GenerationFrames* generation = generation_frames_drawn(); generation != nullptr) {
+            return generation->velocity.view;
+        }
+        const MotionBlurFrames* blur = motion_blur_frames_drawn();
+        return blur != nullptr ? blur->velocity.view : nullptr;
+    }
+
+    void forget_motion_blur_frames(TextureId target) {
+        const auto it = std::ranges::find_if(
+            motion_blur_frames_, [&](const auto& entry) { return entry.first == target; });
+        if (it == motion_blur_frames_.end()) {
+            return;
+        }
+        release_pass_texture(it->second.velocity);
+        motion_blur_frames_.erase(it);
     }
 
     void forget_generation_frames(TextureId target) {
@@ -8263,6 +8363,41 @@ private:
             }
             scene_world = resource(DofTexture::Out);
         }
+        if (MotionBlurFrames* blur =
+                uses_motion_blur(scene) ? find_motion_blur_frames(frame_.target) : nullptr;
+            blur != nullptr) {
+            // The camera's move since the target's frame before, for the sky, and the prepass's
+            // motion vectors, at the render size with FSR 2 as the depth buffer.
+            const Mat4 view_projection = multiply(scene.projection, scene.camera);
+            const Mat4 previous = blur->primed ? blur->view_projection : view_projection;
+            blur->view_projection = view_projection;
+            blur->primed = true;
+            const PostSize depth_size =
+                uses_fsr2(scene) ? PostSize{.width = scene_width_, .height = scene_height_}
+                                 : PostSize{};
+            WGPUTextureView motion = prepass_motion();
+            const ForwardPostUniforms uniforms = motion_blur_uniforms(
+                post, frame_width_, frame_height_, reprojection(view_projection, previous),
+                depth_size, motion == nullptr);
+            const GraphResource depth = imported("depth", depth_.view);
+            std::vector<GraphResource> reads{scene_world, depth};
+            if (motion != nullptr) {
+                reads.push_back(imported("motion", motion));
+            }
+            const GraphResource source = scene_world;
+            const GraphResource target =
+                transient("motion_blur", {.width = frame_width_, .height = frame_height_});
+            graph.add_pass({.name = "motion_blur",
+                            .kind = GraphPassKind::Render,
+                            .reads = std::move(reads),
+                            .writes = {target}},
+                           [&, uniforms, source, target, motion](const detail::GraphContext&) {
+                               add(view_of(target), kHdrFormat, uniforms, view_of(source), false,
+                                   white_.view, nullptr, depth_.view,
+                                   motion != nullptr ? motion : white_.view);
+                           });
+            scene_world = target;
+        }
         GraphResource brightness = kNoResource;
         // The last pass moves from the last frame's brightness, then the brightness texture and the
         // last level swap.
@@ -9127,6 +9262,8 @@ private:
     // Frame generation: each target's frames, the passes' pipeline and the draw pass's pipelines
     // by format.
     std::vector<std::pair<TextureId, GenerationFrames>> generation_frames_;
+    // Motion blur: each target's frames.
+    std::vector<std::pair<TextureId, MotionBlurFrames>> motion_blur_frames_;
     WGPUComputePipeline generation_pipeline_ = nullptr;
     std::vector<std::pair<WGPUTextureFormat, WGPURenderPipeline>> generation_draw_pipelines_;
     // SDFGI's buffers by target, its passes' pipelines, the frame's items and its planned work.
