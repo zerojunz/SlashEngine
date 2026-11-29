@@ -481,6 +481,22 @@ struct PostProcess {
     float dof_amount = 0.1F;
     DepthOfFieldSettings depth_of_field{};
     float dof_jitter_seed = 0.0F; // with use_jitter: from 0 up to 1000
+    // Clustered renderer: lens effects, in the tonemap pass. Chromatic aberration splits red and
+    // blue apart toward the frame's edges, chromatic_aberration times the frame's size at the
+    // corners (red outward, blue inward); lens flares mirror glow's levels through the frame's
+    // middle as lens_flare_ghosts ghosts, lens_flare_dispersal apart, and a halo
+    // lens_flare_halo of the frame from the middle, faded at the edges, added at lens_flare
+    // (only with glow). After tonemapping, vignette darkens the corners to 1 - vignette, and
+    // film grain adds noise of up to film_grain / 2 to each pixel, a new pattern for each
+    // film_grain_seed.
+    float chromatic_aberration = 0.0F;
+    float lens_flare = 0.0F;
+    int lens_flare_ghosts = 4;
+    float lens_flare_dispersal = 0.3F;
+    float lens_flare_halo = 0.45F;
+    float vignette = 0.0F;
+    float film_grain = 0.0F;
+    std::uint32_t film_grain_seed = 0; // below 2^24
 
     bool operator==(const PostProcess&) const = default;
 };

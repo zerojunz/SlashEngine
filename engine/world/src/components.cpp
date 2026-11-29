@@ -5059,7 +5059,33 @@ void register_3d_components(ComponentRegistry& registry) {
                   {.doc = "Meters over which near blur grows to full; below 0, the physical way.",
                    .min = -1})
         .describe("dof_blur_amount",
-                  {.doc = "How far the blur reaches: 1 is 64 pixels.", .min = 0, .max = 1});
+                  {.doc = "How far the blur reaches: 1 is 64 pixels.", .min = 0, .max = 1})
+        .describe("chromatic_aberration",
+                  {.doc = "How far red and blue split apart at the frame's corners, red outward "
+                          "and blue inward, as a share of the frame's size; 0 for none.",
+                   .min = 0,
+                   .max = 0.1})
+        .describe("lens_flare", {.doc = "How strong lens flares are: the environment's glow "
+                                        "mirrored through the frame's middle; 0 for none. "
+                                        "Needs the Environment3D's glow.",
+                                 .min = 0})
+        .describe("lens_flare_ghosts", {.doc = "Ghosts a lens flare makes.", .min = 0, .max = 8})
+        .describe("lens_flare_dispersal",
+                  {.doc = "How far apart the ghosts are, as a share of the way to the middle.",
+                   .min = 0,
+                   .max = 1})
+        .describe("lens_flare_halo",
+                  {.doc = "The halo's distance from the middle, as a share of the frame; 0 puts "
+                          "it on the ghosts' line through the middle.",
+                   .min = 0,
+                   .max = 1})
+        .describe("vignette",
+                  {.doc = "How dark the frame's corners get: 1 is black.", .min = 0, .max = 1})
+        .describe("film_grain",
+                  {.doc = "How much film grain: noise of up to half of it on each pixel, a new "
+                          "pattern each frame; 0 for none.",
+                   .min = 0,
+                   .max = 1});
 }
 
 void register_builtin_components(ComponentRegistry& registry) {

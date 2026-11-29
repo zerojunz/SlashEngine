@@ -748,6 +748,18 @@ Environment environment(const world::World& world, render::Color clear, entt::en
     out.post.dof_near_distance = attributes.dof_blur_near_distance;
     out.post.dof_near_transition = attributes.dof_blur_near_transition;
     out.post.dof_amount = attributes.dof_blur_amount;
+    // Lens effects.
+    out.post.chromatic_aberration = attributes.chromatic_aberration;
+    out.post.lens_flare = attributes.lens_flare;
+    out.post.lens_flare_ghosts = attributes.lens_flare_ghosts;
+    out.post.lens_flare_dispersal = attributes.lens_flare_dispersal;
+    out.post.lens_flare_halo = attributes.lens_flare_halo;
+    out.post.vignette = attributes.vignette;
+    out.post.film_grain = attributes.film_grain;
+    if (attributes.lens_flare > 0.0F && !out.post.glow) {
+        out.problems.push_back({out.attributes, "/components/CameraLens/lens_flare",
+                                "needs the Environment3D's glow_enabled; drawing without it"});
+    }
     if (!attributes.auto_exposure_enabled) {
         return out;
     }
@@ -4520,6 +4532,11 @@ std::optional<Frame3D> Renderer::prepare(
     frame.scene.volumetric_fog = env.volumetric_fog;
     frame.scene.sdfgi = env.sdfgi;
     frame.scene.volumetric_fog.settings = volumetric_fog;
+    if (frame.scene.post.film_grain > 0.0F) {
+        // A new grain each tick of game time, which keeps frames repeatable.
+        frame.scene.post.film_grain_seed = static_cast<std::uint32_t>(
+            static_cast<std::int64_t>(std::floor(time * 60.0)) & 0xFFFFFF);
+    }
     if (depth_of_field.use_jitter) {
         // The jitter is seeded from the game time, which keeps frames repeatable.
         frame.scene.post.dof_jitter_seed = static_cast<float>(time - std::floor(time)) * 1000.0F;

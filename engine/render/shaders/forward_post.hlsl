@@ -108,6 +108,8 @@ cbuffer ForwardPost : register(b0, space3) {
     // size (FSR 2's render size), or 0
     float4 dof_jitter;
     uint4 dof_options; // the samples a side, then the kDof flags
+    float4 lens;       // chromatic aberration, vignette, film grain and its seed
+    float4 flare;      // lens flares' strength (0 for none), ghosts, their spacing and the halo's
 };
 
 // The measured brightness over auto exposure's scale, which the colors are divided by.
@@ -579,9 +581,38 @@ float3 lut_3d(float3 color) {
     return lerp(low, high, blend);
 }
 
+// --- Lens effects ---
+
+// A 32-bit hash, and a pixel's film grain from 0 up to 1 from it, as forward_post.cpp's.
+uint grain_hash(uint x) {
+    x ^= x >> 16u;
+    x *= 0x7feb352du;
+    x ^= x >> 15u;
+    x *= 0x846ca68bu;
+    x ^= x >> 16u;
+    return x;
+}
+
+float grain_noise(uint2 pixel, uint seed) {
+    return (float)(grain_hash(pixel.x + grain_hash(pixel.y + grain_hash(seed))) >> 8u) *
+           (1.0 / 16777216.0);
+}
+
+// How much of a lens flare's sample at uv shows: 1 in the middle, fading to 0 at the corners.
+float flare_fade(float2 uv, float power) {
+    return pow(saturate(1.0 - length(0.5 - uv) / 0.70710678), power);
+}
+
 float4 tonemap_pass(float4 position) {
     float2 uv = position.xy * target.zw;
     float4 color = source.Load(int3((int2)position.xy, 0));
+    if (lens.x > 0.0) {
+        // Chromatic aberration: red from farther out, blue from nearer the middle.
+        float2 shift = (uv - 0.5) * lens.x * target.xy;
+        int2 last = (int2)target.xy - 1;
+        color.r = source.Load(int3(clamp((int2)floor(position.xy + shift), 0, last), 0)).r;
+        color.b = source.Load(int3(clamp((int2)floor(position.xy - shift), 0, last), 0)).b;
+    }
     uint flags = options.z;
     float exposed = tonemap.x;
     if ((flags & kUseAutoExposure) != 0u) {
@@ -591,10 +622,40 @@ float4 tonemap_pass(float4 position) {
     uint mode = options.w;
     bool glowing = (flags & kUseGlow) != 0u;
     float intensity = levels_high.w;
+    // Glow at the pixel (i = -1), then lens flares: glow mirrored through the frame's middle as
+    // flare.y ghosts, flare.z of the way to the middle apart, and a halo flare.w from it, in the
+    // direction of the middle, each faded toward the edges. One loop, so the glow's gather is
+    // written out once.
     float3 bloom = 0.0;
-    if (glowing) {
-        bloom = gather_glow(uv) * intensity;
+    float3 flared = 0.0;
+    float2 flipped = 1.0 - uv;
+    float2 spacing = (0.5 - flipped) * flare.z;
+    float apart = length(spacing);
+    int ghosts = (int)flare.y;
+    int first = glowing ? -1 : 0;
+    int last = flare.x > 0.0 ? ghosts : -1;
+    [loop] for (int i = first; i <= last; ++i) {
+        float2 at = uv;
+        float weight = 1.0;
+        if (i >= 0 && i < ghosts) {
+            at = frac(flipped + spacing * (float)i);
+            weight = flare_fade(at, 10.0);
+        } else if (i >= 0 && apart > 0.0) {
+            at = frac(flipped + spacing / apart * flare.w);
+            weight = flare_fade(at, 5.0);
+        } else if (i >= 0) {
+            break;
+        }
+        if (weight > 0.0) {
+            float3 gathered = gather_glow(at);
+            if (i < 0) {
+                bloom = gathered * intensity;
+            } else {
+                flared += gathered * weight;
+            }
+        }
     }
+    color.rgb += flared * flare.x;
     if (glowing && mode != kGlowSoftlight) {
         if (mode == kGlowMix) {
             color.rgb = color.rgb * (1.0 - intensity) + bloom;
@@ -626,6 +687,13 @@ float4 tonemap_pass(float4 position) {
         }
     } else {
         color.rgb = linear_to_srgb(color.rgb);
+    }
+    if (lens.y > 0.0) {
+        float2 from_center = uv - 0.5;
+        color.rgb *= 1.0 - lens.y * 2.0 * dot(from_center, from_center);
+    }
+    if (lens.z > 0.0) {
+        color.rgb += (grain_noise((uint2)position.xy, (uint)lens.w) - 0.5) * lens.z;
     }
     return color;
 }

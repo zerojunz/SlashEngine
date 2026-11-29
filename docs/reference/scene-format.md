@@ -2125,6 +2125,13 @@ else the one on the first `Environment3D`'s, as `Environment3D.camera_attributes
 | `dof_blur_near_enabled` | `false` | `clustered`: blurs what is nearer than `dof_blur_near_distance` |
 | `dof_blur_near_distance`, `dof_blur_near_transition` | `2`, `1` | Meters from the camera where the near blur starts, and over how many fewer it grows to full. A negative transition grows it as a lens does instead, by how far short of the distance something is |
 | `dof_blur_amount` | `0.1` | How much it blurs, from 0 to 1: the widest blur is 64 pixels times this |
+| `chromatic_aberration` | `0` | Splits red and blue apart toward the frame's edges: the shift at a corner, as a share of the frame's size (0.01 is 1%); 0 for none |
+| `lens_flare` | `0` | How strong lens flares are; 0 for none. They are made from the `Environment3D`'s glow, so they need `glow_enabled` |
+| `lens_flare_ghosts` | `4` | How many ghosts a flare makes, from 0 to 8 |
+| `lens_flare_dispersal` | `0.3` | How far apart the ghosts are, along the line from a bright spot through the frame's middle |
+| `lens_flare_halo` | `0.45` | How far from the frame's middle the halo ring is, as a share of the frame; 1 for no halo |
+| `vignette` | `0` | How dark the corners get, from 0 to 1 |
+| `film_grain` | `0` | How much noise film grain adds; it changes each tick of game time |
 
 Auto exposure measures each frame: each pixel's brightest channel is averaged in blocks of 8 by
 8, then the blocks' averages, down to one value, and the frame is exposed by
@@ -2142,6 +2149,15 @@ distances, then the frame is blurred by the project's bokeh shape (`rendering.de
 focus stays sharp. The box and hexagon blur in two passes, at half size for the `very_low` and
 `low` qualities; the circle gathers a spiral of samples at half size. Frames smaller than 8 by 8
 aren't blurred, and `compatibility` has no depth of field.
+
+The lens effects run in the tonemap pass, so every renderer but `compatibility` draws them, and
+they're the same on every device. Chromatic aberration reads red from one side of each pixel and
+blue from the other, by the pixel's distance from the middle. A lens flare reflects the glow's
+brightest level through the frame's middle: `lens_flare_ghosts` copies spaced by
+`lens_flare_dispersal`, plus a halo ring, faded toward the edges and added before tonemapping. A
+flare on a lens whose environment has no glow is reported and isn't drawn. The vignette and film
+grain come last, on the final colors; the grain's pattern follows the tick, so a replay draws
+the same grain.
 
 ### Skies
 
