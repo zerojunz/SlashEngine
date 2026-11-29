@@ -346,10 +346,12 @@ endif()
 if(EMSCRIPTEN)
     set_target_properties(game PROPERTIES SUFFIX ".js")
     # The data folder becomes <binary>.data, mounted at /data. Node is allowed as well as
-    # browsers, so CI can run the exported game headless. Games draw with WebGL 2.
+    # browsers, so CI can run the exported game headless. Games draw with WebGL 2. The stack is
+    # 1 MiB, as Emscripten's default of 64 KiB is too small for starting a game's world.
     target_link_options(game PRIVATE
         "SHELL:--preload-file ${SLASH_GAME_DATA}@/data"
         "SHELL:-s ALLOW_MEMORY_GROWTH=1"
+        "SHELL:-s STACK_SIZE=1048576"
         "SHELL:-s ENVIRONMENT=web,node"
         "SHELL:-s MIN_CHROME_VERSION=85"
         "SHELL:-s MIN_FIREFOX_VERSION=79"

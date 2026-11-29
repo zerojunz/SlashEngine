@@ -360,11 +360,13 @@ float3 cloudy_sky(float3 eye, float3 background) {
         float step_length = (far - near) / (float)steps;
         float3 toward = lights[0].direction_energy.xyz;
         float3 sun = sky_light_color(0u);
+#if !defined(SKY_NO_ATMOSPHERE)
         if (options.x == kSkyAtmosphere) {
             // Sunlight through the air down to the clouds: red at sunset.
             float height = params[4].z + (bottom + top) * 0.0005;
             sun *= sun_transmittance(height, toward.y);
         }
+#endif
         float c = dot(eye, toward);
         float phase = 0.5 + 0.5 * henyey_greenstein(c, clouds[3].z) * 4.0 * kPi;
         // Light from the sky all round, grayer than the sky behind them, and the sun's from above.
@@ -423,8 +425,10 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
         color = procedural_sky(eye, texel);
     } else if (kind == kSkyPhysical) {
         color = physical_sky(eye, texel);
+#if !defined(SKY_NO_ATMOSPHERE)
     } else if (kind == kSkyAtmosphere) {
         color = atmosphere_sky(eye);
+#endif
     } else if (kind == kSkyPanorama && (options.z & kSkyTexture) != 0u) {
         // With no texture, it is black.
         color = texel.rgb * params[0].x;
@@ -435,9 +439,11 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
         // fog covers linear. An atmosphere is worked out linear.
         color = srgb_to_linear(color);
     }
+#if !defined(SKY_NO_CLOUDS)
     if (options.w != 0u) {
         color = cloudy_sky(eye, color);
     }
+#endif
 
     if (fog_color.w != 0.0) {
         float3 fogged = lerp(fog_color.rgb, color, fog.x);
