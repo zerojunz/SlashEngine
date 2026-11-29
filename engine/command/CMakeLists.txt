@@ -32,6 +32,7 @@ add_library(slash_command
     src/replay.cpp
     src/rpc.cpp
     src/save.cpp
+    src/subtitles.cpp
     src/l10n.cpp
     src/l10n_check.cpp
     src/l10n_extract.cpp

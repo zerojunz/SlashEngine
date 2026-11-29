@@ -3,7 +3,7 @@
 Every command the engine registers, with its params, the capabilities it needs and a real example.
 The same commands are available everywhere:
 
-Status: current · Updated: 2026-11-25
+Status: current · Updated: 2026-11-27
 
 | Front end | How to call `entity.create` |
 | --- | --- |
@@ -93,6 +93,7 @@ as `entity.get`, reject it as an unknown param.
 | Video | [`video.encode`](#videoencode) |
 | Localization | [`l10n.state`](#l10nstate), [`l10n.set_locale`](#l10nset_locale), [`l10n.extract`](#l10nextract), [`l10n.check`](#l10ncheck) |
 | Services | [`services.state`](#servicesstate), [`services.test`](#servicestest) |
+| Subtitles | [`subtitles.check`](#subtitlescheck), [`subtitles.get`](#subtitlesget) |
 | Save data | [`save.list`](#savelist), [`save.read`](#saveread), [`save.write`](#savewrite), [`save.delete`](#savedelete) |
 | Network | [`net.host`](#nethost), [`net.join`](#netjoin), [`net.state`](#netstate), [`net.rpc`](#netrpc), [`net.close`](#netclose), [`net.http`](#nethttp), [`net.http_fake`](#nethttp_fake) |
 | XR | [`xr.state`](#xrstate), [`xr.set`](#xrset) |
@@ -5313,6 +5314,46 @@ and `replayed` when the answer came from the replay file.
 
 ```json
 {"drafted":2,"drafts":[{"forms":["Opcje"],"message":"Options"},{"forms":["Dziękujemy za zakupy!"],"message":"Thanks for shopping!"}],"file":"translations/pl.po","locale":"pl","model":"local-model","replayed":true,"review":"fuzzy","usage":{"input_tokens":412,"output_tokens":38}}
+```
+
+## Subtitles
+
+[Subtitles](scene-format.md#subtitles) are timed lines for what a sound or video says, from
+`.subtitles.json`, `.srt` or `.vtt` files, shown on `SubtitleDisplay` labels. The examples here
+are from [examples/subtitles](../../examples/subtitles/).
+
+### subtitles.check
+
+Checks subtitles files against common subtitling guides and lists each cue's problems, in
+order. With no `paths`, it checks every `.subtitles.json`, `.srt` and `.vtt` file in the project.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `paths` | array of strings | every subtitles file | Project paths of the files to check |
+
+Needs: `read`.
+
+```json
+{}
+```
+
+```json
+{"cues":5,"files":2,"problems":[{"cue":0,"file":"briefing.vtt","problem":"reads at 55.0 characters a second; 20 at most","start":0.0},{"cue":0,"file":"briefing.vtt","problem":"has a line of 55 characters; 42 at most","start":0.0},{"cue":1,"file":"briefing.vtt","problem":"shows for 0.5 s; 0.8 at least","start":1.0},{"cue":1,"file":"briefing.vtt","problem":"reads at 26.0 characters a second; 20 at most","start":1.0}]}
+```
+
+A cue's problems are: it ends before it starts; it starts before the cue of its kind (line or
+caption) before it ends; it shows for under 0.8 seconds or over 7; it reads faster than 20
+characters a second; it has a line over 42 characters or more than 2 lines. A file that doesn't
+read has one problem with no `cue`: why, such as `no such file` or the line with a bad timing.
+
+### subtitles.get
+
+Lists the subtitle lines playing at the last tick, oldest first, captions included, whatever
+the displays show: the entity playing each (`id`), its `file` and `cue` index, and the cue.
+No params. Needs: `read`.
+
+```json
+{"lines":[{"cue":0,"end":1.6,"file":"radio.subtitles.json","id":"radio","speaker":"Pilot","start":0.0,"text":"Tower, we have lost an engine."},{"caption":true,"cue":1,"end":1.8,"file":"radio.subtitles.json","id":"radio","start":0.4,"text":"Alarm beeping"}]}
 ```
 
 ## Save data

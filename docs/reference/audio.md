@@ -2,7 +2,7 @@
 
 Sound files, the mixer, buses and effects.
 
-Status: current · Updated: 2026-11-20
+Status: current · Updated: 2026-11-27
 
 Parts of this area are ported from [Godot Engine](https://godotengine.org) (MIT); see [THIRD_PARTY.md](../../THIRD_PARTY.md).
 
@@ -50,3 +50,10 @@ so outputs match everywhere. `examples/audio` plays music and footsteps panned a
 `examples/audio-areas-and-analysis` a bat in a cave's reverb, measured by its spectrum and recorded,
 `examples/interactive-music` a score that follows a fight and `examples/surround-sound` a bee flying
 round a listener in 7.1.
+
+Subtitles and captions (`include/slash/audio/subtitles.hpp`, `src/subtitles.cpp`) read
+`.subtitles.json`, SubRip and WebVTT files into cues. The `subtitles` system, installed with
+audio, shows the lines of each playing sound or `Video` with a
+[`Subtitles`](scene-format.md#subtitles) component on every `SubtitleDisplay`'s label,
+translated with `l10n::tr`; `subtitles.check` flags lines that are hard to read and
+`subtitles.get` lists the ones playing. `examples/subtitles` subtitles a radio call.

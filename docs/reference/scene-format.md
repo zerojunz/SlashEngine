@@ -6,7 +6,7 @@ version 1. The authoritative schemas are generated from the registered component
 `{"kind": "scene"}`, or the MCP resource `slash://schema/scene`), so they always match the engine
 you are running.
 
-Status: current · Updated: 2026-11-25
+Status: current · Updated: 2026-11-27
 
 Parts of this area are ported from [Godot Engine](https://godotengine.org) (MIT); see [THIRD_PARTY.md](../../THIRD_PARTY.md).
 
@@ -9297,6 +9297,50 @@ misspelled one:
 ```json
 {"errors":[{"message":"\"B5:0.5\": starts at beat 4, after the bar's 4 beats","path":"/tracks/0/bars/0"}],"valid":false}
 ```
+
+### Subtitles
+
+A `Subtitles` component on an entity with a `SoundPlayer`, `SoundPlayer2D`, `SoundPlayer3D` or
+[`Video`](#video) gives what it plays timed lines, and each `SubtitleDisplay` shows the lines
+playing in its entity's `Label`. The `subtitles` system runs after the audio and video systems
+each tick. [examples/subtitles](../../examples/subtitles/) subtitles a radio call.
+
+| Component | Field | Type | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `Subtitles` | `file` | `std::string` | `""` | Project path of a `.subtitles.json`, `.srt` or `.vtt` file; `""` for none |
+| `SubtitleDisplay` | `captions` | `bool` | `false` | Also show captions, the lines that describe sounds, in brackets: `[Glass shatters]` |
+| | `speaker_names` | `bool` | `true` | Put the speaker's name before a line: `Mara: Get down!` |
+| | `max_lines` | `int` | `2` | The newest lines shown at once, 1 to 8 |
+
+A line shows while its sound plays (`playing` and not paused) and is at or past its `start` and
+before its `end`, in seconds into the sound; a `Video` counts by its `stream_position`. Lines
+from every source show oldest first, one to a line of the label, with the text and the speaker's
+name translated into the world's language when the project's [translations](localization.md)
+have them.
+
+A `.subtitles.json` file lists cues in order:
+
+```json
+{
+  "cues": [
+    {"end": 1.6, "speaker": "Pilot", "start": 0.0, "text": "Tower, we have lost an engine."},
+    {"caption": true, "end": 1.8, "start": 0.4, "text": "Alarm beeping"}
+  ],
+  "format": 1
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `start`, `end` | Seconds into the sound the line shows from and until |
+| `text` | The line; it breaks at `"\n"` |
+| `speaker` | Who says it, if anyone |
+| `caption` | `true` for a caption, which describes a sound rather than words said |
+
+SubRip (`.srt`) and WebVTT (`.vtt`) files work too. Their tags and SubRip's `{\an8}` placement
+codes are dropped, a WebVTT `<v Name>` voice span names the speaker, and a cue wholly in brackets
+or parentheses is a caption. [`subtitles.check`](commands.md#subtitlescheck) flags lines that
+are hard to read, and [`subtitles.get`](commands.md#subtitlesget) lists the ones playing.
 
 ## Replays
 
