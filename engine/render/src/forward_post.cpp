@@ -699,6 +699,14 @@ ForwardPostUniforms forward_post_uniforms(const PostProcess& post, ForwardPass p
     }
     out.options = {static_cast<std::uint32_t>(pass), static_cast<std::uint32_t>(post.tonemapper),
                    flags, static_cast<std::uint32_t>(post.glow_blend_mode)};
+    out.lens = {std::max(post.chromatic_aberration, 0.0F), std::clamp(post.vignette, 0.0F, 1.0F),
+                std::max(post.film_grain, 0.0F),
+                static_cast<float>(post.film_grain_seed & kGrainSeedMask)};
+    if (post.glow && post.lens_flare > 0.0F) {
+        out.flare = {post.lens_flare,
+                     static_cast<float>(std::clamp(post.lens_flare_ghosts, 0, kMaxFlareGhosts)),
+                     post.lens_flare_dispersal, post.lens_flare_halo};
+    }
     return out;
 }
 
@@ -1018,6 +1026,74 @@ void run_forward_glow_pass(const ForwardPostUniforms& uniforms, const HdrImage& 
     }
 }
 
+namespace {
+
+// A 32-bit hash, as forward_post.hlsl's grain_hash.
+std::uint32_t grain_hash(std::uint32_t x) {
+    x ^= x >> 16U;
+    x *= 0x7FEB352DU;
+    x ^= x >> 15U;
+    x *= 0x846CA68BU;
+    x ^= x >> 16U;
+    return x;
+}
+
+// A pixel's film grain from 0 up to 1, the same on every device.
+float grain_noise(std::uint32_t x, std::uint32_t y, std::uint32_t seed) {
+    return static_cast<float>(grain_hash(x + grain_hash(y + grain_hash(seed))) >> 8U) *
+           (1.0F / 16777216.0F);
+}
+
+// How much of a lens flare's sample at (u, v) shows: 1 in the middle, fading to 0 at the corners.
+float flare_fade(float u, float v, float power) {
+    const float du = 0.5F - u;
+    const float dv = 0.5F - v;
+    const float fade =
+        std::clamp(1.0F - (std::sqrt((du * du) + (dv * dv)) / 0.70710678F), 0.0F, 1.0F);
+    return std::pow(fade, power);
+}
+
+float fraction(float value) {
+    return value - std::floor(value);
+}
+
+// Lens flares at (u, v): glow mirrored through the middle as ghosts, and a halo.
+Float3 lens_flare(const ForwardPostUniforms& uniforms, std::span<const HdrImage> levels, float u,
+                  float v) {
+    Float3 out{};
+    const float flipped_u = 1.0F - u;
+    const float flipped_v = 1.0F - v;
+    const float step_u = (0.5F - flipped_u) * uniforms.flare[2];
+    const float step_v = (0.5F - flipped_v) * uniforms.flare[2];
+    const auto add = [&](float at_u, float at_v, float weight) {
+        if (weight <= 0.0F) {
+            return;
+        }
+        const Float3 glow = gather_glow(uniforms, levels, at_u, at_v);
+        for (std::size_t c = 0; c < 3; ++c) {
+            out.at(c) += glow.at(c) * weight;
+        }
+    };
+    const int ghosts = static_cast<int>(uniforms.flare[1]);
+    for (int i = 0; i < ghosts; ++i) {
+        const float at_u = fraction(flipped_u + (step_u * static_cast<float>(i)));
+        const float at_v = fraction(flipped_v + (step_v * static_cast<float>(i)));
+        add(at_u, at_v, flare_fade(at_u, at_v, 10.0F));
+    }
+    const float length = std::sqrt((step_u * step_u) + (step_v * step_v));
+    if (length > 0.0F) {
+        const float at_u = fraction(flipped_u + (step_u / length * uniforms.flare[3]));
+        const float at_v = fraction(flipped_v + (step_v / length * uniforms.flare[3]));
+        add(at_u, at_v, flare_fade(at_u, at_v, 5.0F));
+    }
+    for (float& channel : out) {
+        channel *= uniforms.flare[0];
+    }
+    return out;
+}
+
+} // namespace
+
 void run_forward_tonemap_pass(const ForwardPostUniforms& uniforms, const HdrImage& world,
                               std::span<const HdrImage> levels, const Image& lut, Image& target,
                               float luminance) {
@@ -1037,8 +1113,34 @@ void run_forward_tonemap_pass(const ForwardPostUniforms& uniforms, const HdrImag
             const float u = (static_cast<float>(x) + 0.5F) * uniforms.target[2];
             const float v = (static_cast<float>(y) + 0.5F) * uniforms.target[3];
             const std::size_t texel = ((std::size_t{y} * world.width) + x) * 4;
-            Float3 rgb{world.pixels[texel] * exposure, world.pixels[texel + 1] * exposure,
-                       world.pixels[texel + 2] * exposure};
+            Float3 rgb{world.pixels[texel], world.pixels[texel + 1], world.pixels[texel + 2]};
+            if (uniforms.lens[0] > 0.0F) {
+                // Red from farther out, blue from nearer the middle.
+                const float shift_x = (u - 0.5F) * uniforms.lens[0] * uniforms.target[0];
+                const float shift_y = (v - 0.5F) * uniforms.lens[0] * uniforms.target[1];
+                const auto load = [&](float dx, float dy, std::size_t channel) {
+                    const auto px =
+                        static_cast<std::int64_t>(std::floor(static_cast<float>(x) + 0.5F + dx));
+                    const auto py =
+                        static_cast<std::int64_t>(std::floor(static_cast<float>(y) + 0.5F + dy));
+                    const auto cx = static_cast<std::size_t>(
+                        std::clamp<std::int64_t>(px, 0, std::int64_t{world.width} - 1));
+                    const auto cy = static_cast<std::size_t>(
+                        std::clamp<std::int64_t>(py, 0, std::int64_t{world.height} - 1));
+                    return world.pixels[(((cy * world.width) + cx) * 4) + channel];
+                };
+                rgb[0] = load(shift_x, shift_y, 0);
+                rgb[2] = load(-shift_x, -shift_y, 2);
+            }
+            for (float& channel : rgb) {
+                channel *= exposure;
+            }
+            if (uniforms.flare[0] > 0.0F) {
+                const Float3 flare = lens_flare(uniforms, levels, u, v);
+                for (std::size_t c = 0; c < 3; ++c) {
+                    rgb.at(c) += flare.at(c);
+                }
+            }
             Float3 bloom{};
             if (glowing) {
                 bloom = gather_glow(uniforms, levels, u, v);
@@ -1085,6 +1187,22 @@ void run_forward_tonemap_pass(const ForwardPostUniforms& uniforms, const HdrImag
             } else {
                 for (float& channel : rgb) {
                     channel = linear_to_srgb_exact(channel);
+                }
+            }
+            if (uniforms.lens[1] > 0.0F) {
+                const float du = u - 0.5F;
+                const float dv = v - 0.5F;
+                const float darken = 1.0F - (uniforms.lens[1] * 2.0F * ((du * du) + (dv * dv)));
+                for (float& channel : rgb) {
+                    channel *= darken;
+                }
+            }
+            if (uniforms.lens[2] > 0.0F) {
+                const float noise =
+                    (grain_noise(x, y, static_cast<std::uint32_t>(uniforms.lens[3])) - 0.5F) *
+                    uniforms.lens[2];
+                for (float& channel : rgb) {
+                    channel += noise;
                 }
             }
             const std::size_t at = ((std::size_t{y} * target.width) + x) * 4;

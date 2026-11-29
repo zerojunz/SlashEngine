@@ -66,6 +66,10 @@ inline constexpr std::uint32_t kDofJitter = 128;
 inline constexpr std::uint32_t kForwardAutoExposure = 16;
 inline constexpr float kMinLuminance = 0.0001F;
 
+// Lens flares' most ghosts, and the bits of film grain's seed the uniforms keep exactly.
+inline constexpr int kMaxFlareGhosts = 8;
+inline constexpr std::uint32_t kGrainSeedMask = 0xFFFFFFU;
+
 // The passes' uniforms: b0 in space3.
 struct ForwardPostUniforms {
     Float4 target{};      // the pass's target's width and height, then one over them
@@ -93,8 +97,12 @@ struct ForwardPostUniforms {
     // size (FSR 2's render size), or 0
     Float4 dof_jitter{};
     std::array<std::uint32_t, 4> dof_options{}; // the samples a side, then the kDof flags
+    // Lens effects: chromatic aberration, vignette, film grain and its seed
+    Float4 lens{};
+    // Lens flares: how strong (0 for none), the ghosts, how far apart and the halo's distance
+    Float4 flare{};
 };
-static_assert(sizeof(ForwardPostUniforms) == 256);
+static_assert(sizeof(ForwardPostUniforms) == 288);
 
 // A texture of half floats, RGBA, its rows top to bottom, each value already rounded to half
 // precision, as the GPU devices keep the world and glow's levels.

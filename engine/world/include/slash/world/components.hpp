@@ -1221,7 +1221,10 @@ SLASH_COMPONENT(
 // each frame's brightness and exposes it so that brightness comes out at auto_exposure_scale,
 // moving toward it as an eye adapts, at auto_exposure_speed. With far or near blur, the clustered
 // renderer blurs what is past dof_blur_far_distance or nearer than dof_blur_near_distance, up to
-// dof_blur_amount times 64 pixels.
+// dof_blur_amount times 64 pixels. Its lens effects, in the clustered renderer: chromatic
+// aberration splits red and blue toward the frame's edges, lens flares mirror the environment's
+// glow through the frame's middle as ghosts and a halo, a vignette darkens the corners and film
+// grain adds a new pattern of noise each frame.
 struct CameraLens {
     float exposure_sensitivity = 100.0F; // ISO; the auto exposure sensitivities are over it
     float exposure_multiplier = 1.0F;
@@ -1244,6 +1247,13 @@ struct CameraLens {
     float dof_blur_near_distance = 2.0F;
     float dof_blur_near_transition = 1.0F;
     float dof_blur_amount = 0.1F;
+    float chromatic_aberration = 0.0F; // of the frame's size, at the corners; 0 for none
+    float lens_flare = 0.0F;           // how strong; 0 for none; needs the environment's glow
+    int lens_flare_ghosts = 4;
+    float lens_flare_dispersal = 0.3F; // how far apart the ghosts are, toward the middle
+    float lens_flare_halo = 0.45F;     // the halo's distance from the middle, of the frame
+    float vignette = 0.0F;             // how dark the corners get, 0 to 1
+    float film_grain = 0.0F;           // how much noise; 0 for none
 
     friend bool operator==(const CameraLens&, const CameraLens&) = default;
 };
@@ -1251,7 +1261,9 @@ SLASH_COMPONENT(CameraLens, exposure_sensitivity, exposure_multiplier, auto_expo
                 auto_exposure_scale, auto_exposure_speed, auto_exposure_min_sensitivity,
                 auto_exposure_max_sensitivity, auto_exposure_metering, dof_blur_far_enabled,
                 dof_blur_far_distance, dof_blur_far_transition, dof_blur_near_enabled,
-                dof_blur_near_distance, dof_blur_near_transition, dof_blur_amount)
+                dof_blur_near_distance, dof_blur_near_transition, dof_blur_amount,
+                chromatic_aberration, lens_flare, lens_flare_ghosts, lens_flare_dispersal,
+                lens_flare_halo, vignette, film_grain)
 
 // ---- Splines (path.hpp) ----
 // A spline is a curve of Bézier segments from each point to the next in the entity's space: each

@@ -8077,13 +8077,15 @@ private:
         WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
         color.format = format;
         WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
-        fragment.module = module(kForwardPostFragmentModule, shaders::kForwardPostFragmentWgsl);
+        fragment.module =
+            module(kForwardPostFragmentModule, joined(shaders::kForwardPostFragmentWgsl));
         fragment.entryPoint = text_view("fs_main");
         fragment.targetCount = 1;
         fragment.targets = &color;
         WGPURenderPipelineDescriptor info = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
         info.layout = pipeline_layouts_.at(kForwardPostLayout);
-        info.vertex.module = module(kForwardPostVertexModule, shaders::kForwardPostVertexWgsl);
+        info.vertex.module =
+            module(kForwardPostVertexModule, joined(shaders::kForwardPostVertexWgsl));
         info.vertex.entryPoint = text_view("vs_main");
         info.primitive.topology = WGPUPrimitiveTopology_TriangleList;
         info.primitive.cullMode = WGPUCullMode_None;

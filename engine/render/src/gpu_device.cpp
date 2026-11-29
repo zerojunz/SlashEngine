@@ -5662,11 +5662,15 @@ private:
     Result<void> prepare_forward(SDL_GPUTextureFormat format, std::uint32_t width,
                                  std::uint32_t height, bool auto_exposure) {
         if (forward_shaders_[0] == nullptr) {
+            // In pieces, since the code is longer than one string literal may be.
+            const std::string vertex_msl = joined(shaders::kForwardPostVertexMsl);
+            const std::string fragment_msl = joined(shaders::kForwardPostFragmentMsl);
+            const std::string hlsl = joined(shaders::kForwardPostHlsl);
             const ShaderCode code{.vertex_spirv = shaders::kForwardPostVertexSpirv,
                                   .fragment_spirv = shaders::kForwardPostFragmentSpirv,
-                                  .vertex_msl = shaders::kForwardPostVertexMsl,
-                                  .fragment_msl = shaders::kForwardPostFragmentMsl,
-                                  .hlsl = shaders::kForwardPostHlsl};
+                                  .vertex_msl = vertex_msl,
+                                  .fragment_msl = fragment_msl,
+                                  .hlsl = hlsl};
             auto vertex = make_gpu_shader(SDL_GPU_SHADERSTAGE_VERTEX, code, 0, 0);
             if (!vertex) {
                 return vertex.error();

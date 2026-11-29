@@ -212,7 +212,7 @@ set(slash_shaders sprite:Sprite material:Material mesh:Mesh:3d
     mesh_plain:MeshPlain:3d_plain shadow_plain:ShadowPlain:depth_plain
     mesh_instanced:MeshInstanced:instanced
     mesh_motion_instanced:MeshMotionInstanced:instanced
-    post:Post:post sky:Sky:post forward_post:ForwardPost:post16 ssao:Ssao:ssao ssr:Ssr:ssao
+    post:Post:post sky:Sky:post forward_post:ForwardPost:ssao ssao:Ssao:ssao ssr:Ssr:ssao
     ssr_trace:SsrTrace:ssr_trace radiance:Radiance:post taa:Taa:post subsurface:Subsurface:post
     fsr2_luma:Fsr2Luma:fsr2 fsr2_dilate:Fsr2Dilate:fsr2
     fsr2_reconstruct:Fsr2Reconstruct:fsr2_compute fsr2_depth_clip:Fsr2DepthClip:fsr2_storage

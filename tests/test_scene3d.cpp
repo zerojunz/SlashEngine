@@ -901,6 +901,36 @@ TEST_CASE("camera attributes blur near and far") {
     CHECK(frame->scene.post.dof_jitter_seed == 0.0F);
 }
 
+TEST_CASE("camera attributes carry the lens effects, and film grain changes each tick") {
+    Scene scene;
+    const entt::entity camera = scene.create("camera", R"({"Transform3D": {}, "Camera3D": {},
+        "CameraLens": {"chromatic_aberration": 0.02, "lens_flare": 0.5, "lens_flare_ghosts": 6,
+            "lens_flare_dispersal": 0.4, "lens_flare_halo": 0.3, "vignette": 0.25,
+            "film_grain": 0.1}})");
+    scene3d::Environment read = scene3d::environment(scene.world, {}, camera);
+    CHECK(read.post.chromatic_aberration == 0.02F);
+    CHECK(read.post.lens_flare == 0.5F);
+    CHECK(read.post.lens_flare_ghosts == 6);
+    CHECK(read.post.lens_flare_dispersal == 0.4F);
+    CHECK(read.post.lens_flare_halo == 0.3F);
+    CHECK(read.post.vignette == 0.25F);
+    CHECK(read.post.film_grain == 0.1F);
+    // Lens flares come from glow, so without it they are a problem.
+    REQUIRE(read.problems.size() == 1);
+    CHECK(read.problems[0].path == "/components/CameraLens/lens_flare");
+    scene.create("env", R"({"Environment3D": {"glow_enabled": true}})");
+    read = scene3d::environment(scene.world, {}, camera);
+    CHECK(read.problems.empty());
+    // The grain's seed is the game time's tick at 60 a second.
+    const auto device = render::create_null_device();
+    scene3d::Renderer renderer(*device, nullptr);
+    auto frame = renderer.prepare(scene.world, 64.0F, 64.0F, 1.0, {}, {}, 2.0);
+    REQUIRE(frame.has_value());
+    CHECK(frame->scene.post.film_grain_seed == 120);
+    frame = renderer.prepare(scene.world, 64.0F, 64.0F, 1.0, {}, {}, 2.5);
+    CHECK(frame->scene.post.film_grain_seed == 150);
+}
+
 TEST_CASE("a captured frame blurs what is past dof_blur_far_distance") {
     Scene scene;
     scene.create("camera", R"({"Transform3D": {"position": [0, 0, 3]}, "Camera3D": {}})");

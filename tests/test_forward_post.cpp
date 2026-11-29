@@ -272,8 +272,87 @@ TEST_CASE("the clustered renderer blends glow in by its blend mode") {
     }
 }
 
+TEST_CASE("chromatic aberration splits red and blue toward the frame's edges") {
+    const Material3D white{.unshaded = true};
+    for (auto& device : forward_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        // The square covers pixels 8 to 23. At its left edge, red comes from a pixel farther out
+        // (black) and blue from one nearer the middle (white); green stays.
+        const Image split = draw(*device, PostProcess{.chromatic_aberration = 0.1F}, white);
+        CHECK(pixel(split, 8, kInside) == std::array<int, 4>{0, 255, 255, 255});
+        CHECK(pixel(split, 23, kInside) == std::array<int, 4>{0, 255, 255, 255});
+        CHECK(pixel(split, 7, kInside) == std::array<int, 4>{0, 0, 255, 255});
+        // The middle doesn't move.
+        CHECK(pixel(split, kInside, kInside) == std::array<int, 4>{255, 255, 255, 255});
+        const Image plain = draw(*device, {}, white);
+        CHECK(pixel(plain, 8, kInside) == std::array<int, 4>{255, 255, 255, 255});
+    }
+}
+
+TEST_CASE("a vignette darkens the corners and film grain adds noise") {
+    const render::Color gray{0.502F, 0.502F, 0.502F, 1.0F}; // the clear color is in sRGB: 128
+    const Material3D black{.albedo = {0.0F, 0.0F, 0.0F, 1.0F}, .unshaded = true};
+    for (auto& device : forward_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        const Image plain = draw(*device, {}, black, gray);
+        CHECK(std::abs(pixel(plain, 0, 0)[0] - 128) <= 1);
+        // A vignette of 0.5: the corner pixel, nearly half the diagonal out, keeps about half.
+        const Image vignette = draw(*device, PostProcess{.vignette = 0.5F}, black, gray);
+        CHECK(std::abs(pixel(vignette, 0, 0)[0] - 68) <= 2);
+        CHECK(pixel(vignette, 16, 0)[0] > pixel(vignette, 0, 0)[0]);
+        CHECK(pixel(vignette, 16, 0)[0] < 128);
+        // Grain of 0.2 moves each pixel by up to a tenth of white either way, the same on every
+        // device for a seed, and differently for another seed.
+        const auto row = [&](std::uint32_t seed) {
+            const Image grain = draw(
+                *device, PostProcess{.film_grain = 0.2F, .film_grain_seed = seed}, black, gray);
+            std::array<int, 8> out{};
+            for (std::uint32_t x = 0; x < out.size(); ++x) {
+                out.at(x) = pixel(grain, x, 0)[0];
+            }
+            return out;
+        };
+        const std::array<int, 8> first = row(7);
+        int lowest = 255;
+        int highest = 0;
+        for (const int value : first) {
+            CHECK(std::abs(value - 128) <= 26);
+            lowest = std::min(lowest, value);
+            highest = std::max(highest, value);
+        }
+        CHECK(highest - lowest > 4);
+        CHECK(row(7) == first);
+        CHECK(row(8) != first);
+    }
+}
+
+TEST_CASE("lens flares mirror glow through the frame's middle") {
+    // Only the sharpest level, so glow alone stays by the square.
+    const PostProcess glowing{.glow = true,
+                              .glow_intensity = 1.0F,
+                              .glow_levels = {1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F}};
+    for (auto& device : forward_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        const Image glow = draw(*device, glowing, kBright);
+        CHECK(pixel(glow, 3, 3)[0] == 0);
+        // The halo: a corner's pixel samples the glow on the way back toward the middle.
+        PostProcess flared = glowing;
+        flared.lens_flare = 1.0F;
+        const Image flare = draw(*device, flared, kBright);
+        CAPTURE(pixel(flare, 3, 3)[0]);
+        CHECK(pixel(flare, 3, 3)[0] > 40);
+        // No ghosts and no halo past the frame leave it as glow alone.
+        flared.lens_flare_ghosts = 0;
+        flared.lens_flare_halo = 1.0F;
+        CHECK(pixel(draw(*device, flared, kBright), 3, 3)[0] <= 1);
+        // Lens flares need glow.
+        PostProcess dark{.lens_flare = 1.0F};
+        CHECK(pixel(draw(*device, dark, kBright), 3, 3)[0] == 0);
+    }
+}
+
 TEST_CASE("GPUs post-process the clustered renderer's frames as the software device does") {
-    const std::array<PostProcess, 3> posts{
+    const std::array<PostProcess, 4> posts{
         PostProcess{.tonemapper = Tonemapper::Filmic,
                     .exposure = 1.5F,
                     .white = 4.0F,
@@ -296,7 +375,15 @@ TEST_CASE("GPUs post-process the clustered renderer's frames as the software dev
                     .glow = true,
                     .glow_mix = 0.3F,
                     .glow_blend_mode = GlowBlendMode::Mix,
-                    .glow_hdr_threshold = 0.8F}};
+                    .glow_hdr_threshold = 0.8F},
+        PostProcess{.tonemapper = Tonemapper::Filmic,
+                    .glow = true,
+                    .glow_intensity = 0.5F,
+                    .chromatic_aberration = 0.05F,
+                    .lens_flare = 0.8F,
+                    .vignette = 0.4F,
+                    .film_grain = 0.1F,
+                    .film_grain_seed = 42}};
     const render::Color clear{0.1F, 0.2F, 0.3F, 1.0F};
     auto gpu = slash::test::gpu_device();
     if (gpu == nullptr) {

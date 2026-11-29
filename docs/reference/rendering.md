@@ -283,6 +283,13 @@ depth, the box, hexagon or circle blur, and the composite into the world. `run_d
 `run_dof_blur_pass` and `run_dof_composite_pass` are the CPU twins. `examples/depth-of-field-3d`
 racks focus across a garden.
 
+Lens effects: `CameraLens`'s `chromatic_aberration`, `lens_flare*`, `vignette` and `film_grain`
+set the same `PostProcess` fields, and the tonemap pass (`ForwardPostUniforms::lens` and `flare`)
+applies them: the color shift as it loads the world, the flare from glow's first level before
+tonemapping, the vignette and grain after the sRGB conversion. `scene3d` sets
+`film_grain_seed` from game time at 60 a second; `grain_hash` is integer only, so the noise is
+the same on every device. `examples/lens-effects` films a street at night.
+
 SSAO in the clustered renderer is Intel's ASSAO: `Environment3D`'s `ssao_*` fields set
 `Scene3D::ssao` (`render::Ssao3D`), and project.json's `rendering.ssao` its quality, size, blur and
 fade (`render::SsaoSettings`). The clustered renderer's devices draw the opaque meshes' depth and
