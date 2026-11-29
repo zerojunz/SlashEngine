@@ -4,9 +4,9 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "slash/audio/audio.hpp"
-#include "slash/audio/subtitles.hpp"
 
 #include "slash/audio/effects.hpp"
+#include "slash/audio/subtitles.hpp"
 #include "slash/core/log.hpp"
 #include "slash/core/math.hpp"
 #include "slash/core/text.hpp"
