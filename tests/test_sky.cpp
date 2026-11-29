@@ -185,6 +185,96 @@ TEST_CASE("a physical sky scatters its sun's light") {
     CHECK(ground[2] < zenith[2]);
 }
 
+TEST_CASE("an atmosphere scatters its suns' light blue overhead and red at sunset") {
+    Scene3D scene;
+    scene.sky.kind = SkyKind::Atmosphere;
+    // With no sun, it is black.
+    check_color(sky_color(scene, {0.0F, 1.0F, 0.0F}), {0.0F, 0.0F, 0.0F});
+    const auto sun_at = [&](float up) {
+        const float across = std::sqrt(1.0F - (up * up));
+        scene.sky.lights = {
+            {.direction = {0.0F, -up, across}, .energy = 1.0F, .angular_distance = 1.0F}};
+        return Float3{0.0F, up, -across};
+    };
+    // The sun high: blue overhead, brighter toward the horizon, the sun's disk far brighter.
+    const Float3 high = sun_at(0.7F);
+    const Float3 zenith = sky_color(scene, {0.0F, 1.0F, 0.0F});
+    CHECK(zenith[2] > zenith[0] * 1.5F);
+    CHECK(zenith[2] > 0.2F);
+    const Float3 horizon = sky_color(scene, {1.0F, 0.02F, 0.0F});
+    CHECK(horizon[0] + horizon[1] > zenith[0] + zenith[1]);
+    const Float3 disk = sky_color(scene, high);
+    CHECK(disk[0] > 0.9F);
+    // Below the horizon is the ground, lit by the sun through the air: grayer than the sky.
+    const Float3 ground = sky_color(scene, {0.0F, -1.0F, 0.0F});
+    CHECK(ground[0] > 0.05F);
+    CHECK(ground[2] / ground[0] < zenith[2] / zenith[0]);
+    // The sun on the horizon: its light comes through so much air that the sky round it is red
+    // and the sky overhead far darker.
+    const Float3 low = sun_at(0.02F);
+    const Float3 sunset = sky_color(scene, {low[0], 0.05F, low[2]});
+    CHECK(sunset[0] > sunset[2]);
+    CHECK(sky_color(scene, {0.0F, 1.0F, 0.0F})[2] < zenith[2]);
+    // From 60 kilometers up, above most of the air, the sky overhead is nearly black.
+    sun_at(0.7F);
+    scene.sky.atmosphere.altitude = 60.0F;
+    CHECK(sky_color(scene, {0.0F, 1.0F, 0.0F})[2] < zenith[2] * 0.25F);
+    // Seen from a camera 30 kilometers up, as the camera's own height adds to it.
+    scene.sky.atmosphere.altitude = 0.0F;
+    scene.camera =
+        render::look_at({0.0F, 30000.0F, 0.0F}, {0.0F, 30000.0F, -1.0F}, {0.0F, 1.0F, 0.0F});
+    CHECK(sky_color(scene, {0.0F, 1.0F, 0.0F})[2] < zenith[2] * 0.5F);
+}
+
+TEST_CASE("clouds cover the sky above their layer, lit by the sun and moved by the wind") {
+    Scene3D scene;
+    scene.sky.kind = SkyKind::Color;
+    scene.sky.color = {0.2F, 0.4F, 0.8F};
+    scene.sky.lights = {{.direction = {0.0F, -0.8F, -0.6F}, .energy = 1.0F}};
+    const Float3 clear = sky_color(scene, {0.0F, 1.0F, 0.0F});
+    scene.sky.clouds = {.enabled = true, .coverage = 1.0F};
+    // Covering the whole sky, they hide it overhead: gray underneath, lit by the sky and the sun
+    // through them.
+    const Float3 overcast = sky_color(scene, {0.0F, 1.0F, 0.0F});
+    CHECK(overcast[0] > clear[0] + 0.2F);
+    CHECK(std::abs(overcast[0] - overcast[1]) < 0.15F);
+    // Below the horizon there are none.
+    const Float3 down = sky_color(scene, {0.0F, -0.5F, std::sqrt(0.75F)});
+    check_color(down, scene.sky.color);
+    // None at all where none cover the sky.
+    scene.sky.clouds.coverage = 0.0F;
+    CHECK(sky_color(scene, {0.0F, 1.0F, 0.0F}) == clear);
+    // Some of the sky shows between some clouds, and the wind moves them over it by game time.
+    scene.sky.clouds.coverage = 0.5F;
+    scene.method = render::RenderMethod::Compatibility;
+    int cloudy = 0;
+    int moved = 0;
+    for (int i = 0; i < 64; ++i) {
+        const float x = (static_cast<float>(i % 8) - 3.5F) * 0.2F;
+        const float z = (static_cast<float>(i / 8) - 3.5F) * 0.2F;
+        const float length = std::sqrt((x * x) + (z * z) + 1.0F);
+        const Float3 eye{x / length, 1.0F / length, z / length};
+        scene.sky.time = 0.0F;
+        const Float3 before = sky_color(scene, eye);
+        scene.sky.time = 200.0F;
+        const Float3 after = sky_color(scene, eye);
+        cloudy += before[0] > clear[0] + 0.05F ? 1 : 0;
+        moved += std::abs(before[0] - after[0]) > 0.02F ? 1 : 0;
+    }
+    CHECK(cloudy > 8);
+    CHECK(cloudy < 56);
+    CHECK(moved > 8);
+    // From above the clouds, the sky overhead is clear.
+    scene.sky.clouds.coverage = 1.0F;
+    scene.sky.time = 0.0F;
+    scene.camera =
+        render::look_at({0.0F, 5000.0F, 0.0F}, {0.0F, 5000.0F, -1.0F}, {0.0F, 1.0F, 0.0F});
+    CHECK(sky_color(scene, {0.0F, 1.0F, 0.0F}) == clear);
+    // The radiance is drawn without them, so that it is not drawn again each frame they move.
+    scene.radiance.kind = SkyKind::Color;
+    CHECK(detail::radiance_face_uniforms(scene, 2).options[3] == 0);
+}
+
 TEST_CASE("fog covers the sky by its sky affect, and a colored background with fog") {
     Scene3D scene;
     scene.sky.kind = SkyKind::Color;
@@ -301,8 +391,8 @@ TEST_CASE("GPUs draw skies and fog as the software device does") {
         }
         return out;
     }();
-    for (const SkyKind kind :
-         {SkyKind::Color, SkyKind::Procedural, SkyKind::Physical, SkyKind::Panorama}) {
+    for (const SkyKind kind : {SkyKind::Color, SkyKind::Procedural, SkyKind::Physical,
+                               SkyKind::Panorama, SkyKind::Atmosphere}) {
         CAPTURE(static_cast<int>(kind));
         const auto scene_for = [&](render::TextureId texture) {
             Scene3D scene;
@@ -346,6 +436,47 @@ TEST_CASE("GPUs draw skies and fog as the software device does") {
             CHECK(difference(image, expected) <= 3);
             device->destroy_texture(texture.value());
         }
+    }
+}
+
+TEST_CASE("GPUs draw an atmosphere's clouds as the software device does") {
+    const auto scene_for = [](render::RenderMethod method) {
+        Scene3D scene;
+        scene.method = method;
+        scene.camera =
+            render::look_at({0.0F, 200.0F, 0.0F}, {0.0F, 900.0F, -2000.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(80.0F, 1.0F, 0.05F, 50.0F);
+        scene.sky = {
+            .kind = SkyKind::Atmosphere,
+            .clouds = {.enabled = true, .coverage = 0.6F},
+            .time = 30.0F,
+            .lights = {
+                {.direction = {0.3F, -0.4F, 0.8F}, .energy = 1.0F, .angular_distance = 2.0F}}};
+        return scene;
+    };
+    auto software = render::create_software_device();
+    const Image forward =
+        draw(*software, scene_for(render::RenderMethod::ForwardPlus), nullptr, 48);
+    const Image compatible =
+        draw(*software, scene_for(render::RenderMethod::Compatibility), nullptr, 48);
+    // Clouds over some of it, not all.
+    int changes = 0;
+    for (std::uint32_t x = 1; x < 48; ++x) {
+        changes += std::abs(pixel(forward, x, 10)[0] - pixel(forward, x - 1, 10)[0]) > 2 ? 1 : 0;
+    }
+    CHECK(changes > 2);
+    for (auto& device : slash::test::hardware_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        const Image& expected = draws_as_compatibility(*device) ? compatible : forward;
+        const Image image =
+            draw(*device, scene_for(render::RenderMethod::ForwardPlus), nullptr, 48);
+        // The noise's edges may fall a little differently with GPUs' arithmetic.
+        int differing = 0;
+        for (std::size_t i = 0; i < image.pixels.size(); ++i) {
+            differing += std::abs(int{image.pixels[i]} - int{expected.pixels[i]}) > 3 ? 1 : 0;
+        }
+        CHECK(differing <= static_cast<int>(image.pixels.size() / 50));
+        CHECK(difference(image, expected) <= 24);
     }
 }
 
@@ -561,7 +692,11 @@ TEST_CASE("devices check sky and fog settings") {
         };
         Scene3D scene;
         scene.sky.kind = static_cast<SkyKind>(9);
-        CHECK(refused(scene).find("one of five") != std::string::npos);
+        CHECK(refused(scene).find("one of six") != std::string::npos);
+        scene.sky.kind = SkyKind::Atmosphere;
+        scene.sky.clouds.density = std::nanf("");
+        CHECK(refused(scene).find("finite") != std::string::npos);
+        scene.sky.clouds.density = 0.02F;
         scene.sky.kind = SkyKind::Procedural;
         scene.sky.lights.resize(5);
         CHECK(refused(scene).find("at most 4") != std::string::npos);

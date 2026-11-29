@@ -9123,11 +9123,14 @@ private:
         if (sky_shaders_[0] != nullptr) {
             return {};
         }
+        const std::string vertex_msl = joined(shaders::kSkyVertexMsl);
+        const std::string fragment_msl = joined(shaders::kSkyFragmentMsl);
+        const std::string hlsl = joined(shaders::kSkyHlsl);
         const ShaderCode code{.vertex_spirv = shaders::kSkyVertexSpirv,
                               .fragment_spirv = shaders::kSkyFragmentSpirv,
-                              .vertex_msl = shaders::kSkyVertexMsl,
-                              .fragment_msl = shaders::kSkyFragmentMsl,
-                              .hlsl = shaders::kSkyHlsl};
+                              .vertex_msl = vertex_msl,
+                              .fragment_msl = fragment_msl,
+                              .hlsl = hlsl};
         auto vertex = make_gpu_shader(SDL_GPU_SHADERSTAGE_VERTEX, code, 0, 0);
         if (!vertex) {
             return vertex.error();

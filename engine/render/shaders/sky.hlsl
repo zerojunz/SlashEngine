@@ -12,6 +12,9 @@ float4 vs_main(uint id : SV_VertexID) : SV_Position {
     return float4(corner * 2.0 - 1.0, 0.0, 1.0);
 }
 
+// An AtmosphereSky is marched through the air for each pixel, after Hillaire (2020), and clouds
+// (Clouds3D) are marched through noise over whatever the sky drew.
+
 // A SkyGradient's sky_cover, a SkyScattering's night_sky or a
 // SkyPanorama's panorama.
 Texture2D<float4> sky_texture : register(t0, space2);
@@ -21,6 +24,7 @@ static const uint kSkyColor = 1u;
 static const uint kSkyProcedural = 2u;
 static const uint kSkyPhysical = 3u;
 static const uint kSkyPanorama = 4u;
+static const uint kSkyAtmosphere = 5u;
 
 static const uint kSkyDeband = 1u;
 static const uint kSkyTexture = 2u;
@@ -48,7 +52,12 @@ cbuffer Sky : register(b0, space3) {
     // The material's, by its kind: see sky_uniforms in src/sky.cpp.
     float4 params[6];
     SkyLight lights[4];
-    uint4 options; // the kind, how many lights, kSkyDeband | kSkyTexture | kSkyLinear
+    float4 camera;    // the camera's place in the world, meters; the game time in seconds
+    // Clouds3D's: bottom, top, coverage, density; albedo, ambient; the wind's x and z, one over
+    // scale, detail; steps, shadow steps, anisotropy, distance.
+    float4 clouds[4];
+    // The kind, how many lights, kSkyDeband | kSkyTexture | kSkyLinear, and 1 for clouds.
+    uint4 options;
 };
 
 // Eberly's approximations: acos for -1 to 1, and atan2.
@@ -154,6 +163,232 @@ float3 physical_sky(float3 eye, float4 night) {
     return pow(color, (float3)(1.0 / (1.2 + (1.2 * sun_fade)))) * exposure;
 }
 
+// An atmosphere's sun is this bright at an energy of 1, and its disk this.
+static const float kAtmosphereSun = 10.0;
+static const float kAtmosphereSunDisk = 40.0;
+static const uint kAtmosphereSteps = 16u;
+static const uint kAtmosphereLightSteps = 6u;
+
+// A light's color, linear, times its energy.
+float3 sky_light_color(uint i) {
+    SkyLight light = lights[i];
+    float3 color = light.color_size.rgb;
+    if ((options.z & kSkyLinear) == 0u) {
+        color = srgb_to_linear(color);
+    }
+    return color * light.direction_energy.w;
+}
+
+// Where a ray from height h over a planet of radius r, at the cosine mu from straight up, meets the
+// sphere height top over the ground: how far along the ray it goes in and out, or -1s when it
+// misses. Kept in heights so that floats keep their precision so far from the planet's center.
+float2 shell_hits(float r, float h, float mu, float top) {
+    float b = (r + h) * mu;
+    float c = (h - top) * (2.0 * r + h + top);
+    float d = b * b - c;
+    if (d < 0.0) {
+        return float2(-1.0, -1.0);
+    }
+    float s = sqrt(d);
+    return float2(-b - s, -b + s);
+}
+
+// The air's density over the ground at a height: Rayleigh's, Mie's and ozone's.
+float3 air_densities(float height) {
+    float h = max(height, 0.0);
+    return float3(exp(-h / params[0].w), exp(-h / params[1].z),
+                  max(0.0, 1.0 - abs(height - 25.0) / 15.0));
+}
+
+float3 air_extinction(float3 densities) {
+    return params[0].rgb * densities.x + (params[1].x + params[1].y) * densities.y +
+           params[2].rgb * densities.z;
+}
+
+// How much of a sun's light reaches a point at height h, coming from toward.
+float3 sun_transmittance(float h, float mu) {
+    float r = params[4].x;
+    if (shell_hits(r, h, mu, 0.0).x > 0.0) {
+        return (float3)0.0;
+    }
+    float span = max(shell_hits(r, h, mu, params[4].y).y, 0.0);
+    float step_length = span / (float)kAtmosphereLightSteps;
+    float3 depth = (float3)0.0;
+    [loop] for (uint i = 0u; i < kAtmosphereLightSteps; ++i) {
+        float t = ((float)i + 0.5) * step_length;
+        // The height and cosine there, by the law of cosines.
+        float far = sqrt(max((r + h) * (r + h) + t * (2.0 * (r + h) * mu + t), 0.0));
+        depth += air_extinction(air_densities(far - r)) * step_length;
+    }
+    return exp(-depth);
+}
+
+float rayleigh_phase(float c) {
+    return 3.0 / (16.0 * kPi) * (1.0 + c * c);
+}
+
+float3 atmosphere_sky(float3 eye) {
+    float r = params[4].x;
+    float h = params[4].z;
+    float2 top = shell_hits(r, h, eye.y, params[4].y);
+    float3 color = (float3)0.0;
+    if (top.y > 0.0) {
+        float2 ground = shell_hits(r, h, eye.y, 0.0);
+        bool hits_ground = ground.x > 0.0;
+        float start = max(top.x, 0.0);
+        float end = hits_ground ? ground.x : top.y;
+        float step_length = (end - start) / (float)kAtmosphereSteps;
+        float g = params[1].w;
+        float isotropic = params[2].w / (4.0 * kPi);
+        uint count = options.y;
+        float3 transmittance = (float3)1.0;
+        [loop] for (uint i = 0u; i < kAtmosphereSteps; ++i) {
+            float t = start + ((float)i + 0.5) * step_length;
+            float3 p = float3(0.0, r + h, 0.0) + eye * t;
+            float distance_out = length(p);
+            float height = distance_out - r;
+            float3 up = p * (1.0 / distance_out);
+            float3 densities = air_densities(height);
+            float3 extinction = air_extinction(densities);
+            float3 scattered = (float3)0.0;
+            [loop] for (uint l = 0u; l < count; ++l) {
+                float3 toward = lights[l].direction_energy.xyz;
+                float c = dot(eye, toward);
+                float3 phased = params[0].rgb * densities.x * (rayleigh_phase(c) + isotropic) +
+                                params[1].x * densities.y * (henyey_greenstein(c, g) + isotropic);
+                scattered += sky_light_color(l) * sun_transmittance(height, dot(up, toward)) *
+                             phased;
+            }
+            // Integrated over the step, as Hillaire does, so that thick steps keep their energy.
+            float3 step_transmittance = exp(-extinction * step_length);
+            color += transmittance * scattered * (1.0 - step_transmittance) /
+                     max(extinction, (float3)1e-6);
+            transmittance *= step_transmittance;
+        }
+        for (uint l = 0u; l < count; ++l) {
+            SkyLight light = lights[l];
+            float3 toward = light.direction_energy.xyz;
+            if (hits_ground) {
+                float3 p = float3(0.0, r + h, 0.0) + eye * end;
+                float3 up = normalize(p);
+                float mu = dot(up, toward);
+                color += transmittance * sky_light_color(l) * sun_transmittance(0.01, mu) *
+                         max(mu, 0.0) * params[3].rgb / kPi;
+            } else {
+                float disk = smoothstep(light.disk.x, light.disk.y, dot(eye, toward));
+                color += transmittance * sky_light_color(l) * disk *
+                         (kAtmosphereSunDisk / kAtmosphereSun);
+            }
+        }
+    }
+    return color * kAtmosphereSun * params[3].w;
+}
+
+// Clouds' noise: a hash of a lattice point, then value noise between them.
+float cloud_lattice(int3 cell) {
+    uint3 u = (uint3)cell;
+    uint h = (u.x * 0x8da6b343u) ^ (u.y * 0xd8163841u) ^ (u.z * 0xcb1ab31fu);
+    h ^= h >> 16u;
+    h *= 0x7feb352du;
+    h ^= h >> 15u;
+    h *= 0x846ca68bu;
+    h ^= h >> 16u;
+    return (float)(h & 0xFFFFFFu) / 16777216.0;
+}
+
+float value_noise(float3 p) {
+    float3 floored = floor(p);
+    float3 f = p - floored;
+    float3 w = f * f * (3.0 - 2.0 * f);
+    int3 c = (int3)floored;
+    float x00 = lerp(cloud_lattice(c), cloud_lattice(c + int3(1, 0, 0)), w.x);
+    float x10 = lerp(cloud_lattice(c + int3(0, 1, 0)), cloud_lattice(c + int3(1, 1, 0)), w.x);
+    float x01 = lerp(cloud_lattice(c + int3(0, 0, 1)), cloud_lattice(c + int3(1, 0, 1)), w.x);
+    float x11 = lerp(cloud_lattice(c + int3(0, 1, 1)), cloud_lattice(c + int3(1, 1, 1)), w.x);
+    return lerp(lerp(x00, x10, w.y), lerp(x01, x11, w.y), w.z);
+}
+
+// The clouds' density at a place in the world, light stopped a meter.
+float cloud_density(float3 position) {
+    float fraction = (position.y - clouds[0].x) / (clouds[0].y - clouds[0].x);
+    float density = 0.0;
+    if (fraction > 0.0 && fraction < 1.0) {
+        float profile = saturate(fraction * 5.0) * saturate((1.0 - fraction) * 2.0);
+        float3 p = (position - float3(clouds[2].x, 0.0, clouds[2].y) * camera.w) * clouds[2].z;
+        float base = value_noise(p);
+        float fine = value_noise(p * 2.03) * 0.5 + value_noise(p * 4.11) * 0.25;
+        float shape = lerp(base, (base + fine) / 1.75, clouds[2].w);
+        density = saturate((shape - (1.0 - clouds[0].z)) * 4.0) * profile * clouds[0].w;
+    }
+    return density;
+}
+
+// How much of the first light's sun reaches a place in the clouds through the clouds, with the light
+// scattered more than once as Wrenninge's octaves: each a half as bright, through a quarter as much
+// cloud.
+float cloud_shadow(float3 position, float3 toward) {
+    uint steps = (uint)clouds[3].y;
+    float step_length = (clouds[0].y - clouds[0].x) /
+                        ((float)steps * max(abs(toward.y), 0.2)) * 0.5;
+    float depth = 0.0;
+    [loop] for (uint i = 0u; i < steps; ++i) {
+        depth += cloud_density(position + toward * (((float)i + 0.5) * step_length));
+    }
+    float optical = depth * step_length;
+    return (exp(-optical) + 0.5 * exp(-optical * 0.25) + 0.25 * exp(-optical * 0.0625)) / 1.75;
+}
+
+// The sky with the clouds in front of it, linear.
+float3 cloudy_sky(float3 eye, float3 background) {
+    float3 origin = camera.xyz;
+    float bottom = clouds[0].x;
+    float top = clouds[0].y;
+    float near = 0.0;
+    float far = 0.0;
+    if (abs(eye.y) > 1e-5) {
+        float a = (bottom - origin.y) / eye.y;
+        float b = (top - origin.y) / eye.y;
+        near = max(min(a, b), 0.0);
+        far = max(a, b);
+    } else if (origin.y > bottom && origin.y < top) {
+        far = clouds[3].w;
+    }
+    far = min(far, clouds[3].w);
+    float3 color = background;
+    if (far > near && options.y > 0u) {
+        uint steps = (uint)clouds[3].x;
+        float step_length = (far - near) / (float)steps;
+        float3 toward = lights[0].direction_energy.xyz;
+        float3 sun = sky_light_color(0u);
+        if (options.x == kSkyAtmosphere) {
+            // Sunlight through the air down to the clouds: red at sunset.
+            float height = params[4].z + (bottom + top) * 0.0005;
+            sun *= sun_transmittance(height, toward.y);
+        }
+        float c = dot(eye, toward);
+        float phase = 0.5 + 0.5 * henyey_greenstein(c, clouds[3].z) * 4.0 * kPi;
+        // Light from the sky all round, grayer than the sky behind them, and the sun's from above.
+        float gray = dot(background, float3(0.2126, 0.7152, 0.0722));
+        float3 ambient = (background * 0.3 + gray * 0.7 + sun * (0.1 * max(toward.y, 0.0))) *
+                         clouds[1].w;
+        float transmittance = 1.0;
+        float3 light = (float3)0.0;
+        [loop] for (uint i = 0u; i < steps; ++i) {
+            float3 p = origin + eye * (near + ((float)i + 0.5) * step_length);
+            float density = cloud_density(p);
+            if (density > 0.0) {
+                float3 lit = (ambient + sun * cloud_shadow(p, toward) * phase) * clouds[1].rgb;
+                float step_transmittance = exp(-density * step_length);
+                light += transmittance * lit * (1.0 - step_transmittance);
+                transmittance *= step_transmittance;
+            }
+        }
+        float fade = saturate(1.0 - near / clouds[3].w);
+        color = lerp(background, background * transmittance + light, fade * fade);
+    }
+    return color;
+}
+
 float3 interleaved_gradient_noise(float2 position) {
     // https://www.iryoku.com/next-generation-post-processing-in-call-of-duty-advanced-warfare
     const float3 magic = float3(0.06711056, 0.00583715, 52.9829189);
@@ -188,15 +423,20 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
         color = procedural_sky(eye, texel);
     } else if (kind == kSkyPhysical) {
         color = physical_sky(eye, texel);
+    } else if (kind == kSkyAtmosphere) {
+        color = atmosphere_sky(eye);
     } else if (kind == kSkyPanorama && (options.z & kSkyTexture) != 0u) {
         // With no texture, it is black.
         color = texel.rgb * params[0].x;
     }
     color *= pixel.z;
-    if (!linear_sky || kind == kSkyColor) {
+    if ((!linear_sky && kind != kSkyAtmosphere) || kind == kSkyColor) {
         // The Compatibility renderer makes its sky linear here; both make the background color
-        // fog covers linear.
+        // fog covers linear. An atmosphere is worked out linear.
         color = srgb_to_linear(color);
+    }
+    if (options.w != 0u) {
+        color = cloudy_sky(eye, color);
     }
 
     if (fog_color.w != 0.0) {

@@ -715,6 +715,24 @@ TEST_CASE("the Environment3D's sky and fog, and the suns its sky shows") {
     CHECK(read.sky.panorama.energy_multiplier == 0.5F);
     CHECK(read.sky_filter == render::Filter::Nearest);
     CHECK(read.sky_texture_field == "/components/SkyPanorama/panorama");
+    // An atmosphere is a sky material too, after the scattering sky and before the panorama; clouds
+    // go over whichever there is.
+    scene.world.ecs().emplace<world::SkyAtmosphere>(
+        env, world::SkyAtmosphere{.altitude = 2.0F, .mie_anisotropy = 0.7F});
+    scene.world.ecs().emplace<world::VolumetricClouds>(
+        env, world::VolumetricClouds{.coverage = 0.3F, .wind = {4.0F, -2.0F}, .steps = 500});
+    read = scene3d::environment(scene.world, clear);
+    CHECK(read.sky.kind == render::SkyKind::Atmosphere);
+    CHECK(read.sky.atmosphere.altitude == 2.0F);
+    CHECK(read.sky.atmosphere.mie_anisotropy == 0.7F);
+    REQUIRE(read.problems.size() == 1);
+    CHECK(read.problems[0].path == "/components/SkyPanorama");
+    CHECK(read.sky.clouds.enabled);
+    CHECK(read.sky.clouds.coverage == 0.3F);
+    CHECK(read.sky.clouds.wind == std::array<float, 2>{4.0F, -2.0F});
+    CHECK(read.sky.clouds.steps == 128); // at most 128
+    scene.world.ecs().remove<world::SkyAtmosphere>(env);
+    scene.world.ecs().remove<world::VolumetricClouds>(env);
 
     // Fog, as its fields say. Over a color background it is a sky of that color, which the
     // background's energy multiplies twice.

@@ -4551,14 +4551,14 @@ private:
         WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
         color.format = format;
         WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
-        fragment.module = sky ? module(kSkyFragmentModule, shaders::kSkyFragmentWgsl)
+        fragment.module = sky ? module(kSkyFragmentModule, joined(shaders::kSkyFragmentWgsl))
                               : module(kRadianceFragmentModule, shaders::kRadianceFragmentWgsl);
         fragment.entryPoint = text_view("fs_main");
         fragment.targetCount = 1;
         fragment.targets = &color;
         WGPURenderPipelineDescriptor info = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
         info.layout = pipeline_layouts_.at(sky ? kSkyLayout : kRadianceLayout);
-        info.vertex.module = sky ? module(kSkyVertexModule, shaders::kSkyVertexWgsl)
+        info.vertex.module = sky ? module(kSkyVertexModule, joined(shaders::kSkyVertexWgsl))
                                  : module(kRadianceVertexModule, shaders::kRadianceVertexWgsl);
         info.vertex.entryPoint = text_view("vs_main");
         info.primitive.topology = WGPUPrimitiveTopology_TriangleList;
@@ -8507,7 +8507,7 @@ private:
         WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
         color.format = format;
         WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
-        fragment.module = module(kSkyFragmentModule, shaders::kSkyFragmentWgsl);
+        fragment.module = module(kSkyFragmentModule, joined(shaders::kSkyFragmentWgsl));
         fragment.entryPoint = text_view("fs_main");
         fragment.targetCount = 1;
         fragment.targets = &color;
@@ -8517,7 +8517,7 @@ private:
         depth.depthCompare = WGPUCompareFunction_Always;
         WGPURenderPipelineDescriptor info = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
         info.layout = pipeline_layouts_.at(kSkyLayout);
-        info.vertex.module = module(kSkyVertexModule, shaders::kSkyVertexWgsl);
+        info.vertex.module = module(kSkyVertexModule, joined(shaders::kSkyVertexWgsl));
         info.vertex.entryPoint = text_view("vs_main");
         info.primitive.topology = WGPUPrimitiveTopology_TriangleList;
         info.primitive.cullMode = WGPUCullMode_None;

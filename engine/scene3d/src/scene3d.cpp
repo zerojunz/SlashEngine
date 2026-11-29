@@ -301,28 +301,51 @@ std::array<float, 4> rgba(const Vec4& color) {
     return {color.x, color.y, color.z, color.w};
 }
 
-// The sky material on a Environment3D's entity as a frame's sky: the first of
-// SkyGradient, SkyScattering and SkyPanorama it has, or a default
-// SkyGradient.
+// The sky material on a Environment3D's entity as a frame's sky: the first of SkyGradient,
+// SkyScattering, SkyAtmosphere and SkyPanorama it has, or a default SkyGradient; and its
+// VolumetricClouds.
 void add_sky(const world::World& world, entt::entity entity, Environment& out) {
     const auto& ecs = world.ecs();
     const auto* procedural = ecs.try_get<const world::SkyGradient>(entity);
     const auto* physical = ecs.try_get<const world::SkyScattering>(entity);
+    const auto* atmosphere = ecs.try_get<const world::SkyAtmosphere>(entity);
     const auto* panorama = ecs.try_get<const world::SkyPanorama>(entity);
-    const char* ignored = nullptr;
-    if (procedural != nullptr && physical != nullptr) {
-        ignored = "SkyScattering";
-    } else if ((procedural != nullptr || physical != nullptr) && panorama != nullptr) {
-        ignored = "SkyPanorama";
+    const std::array<std::pair<bool, const char*>, 4> materials{{
+        {procedural != nullptr, "SkyGradient"},
+        {physical != nullptr, "SkyScattering"},
+        {atmosphere != nullptr, "SkyAtmosphere"},
+        {panorama != nullptr, "SkyPanorama"},
+    }};
+    bool found = false;
+    for (const auto& [has, name] : materials) {
+        if (has && found) {
+            out.problems.push_back({entity, std::string("/components/") + name,
+                                    "is a second sky material, which draws nothing: keep one of "
+                                    "SkyGradient, SkyScattering, SkyAtmosphere and SkyPanorama"});
+        }
+        found = found || has;
     }
-    if (ignored != nullptr) {
-        out.problems.push_back({entity, std::string("/components/") + ignored,
-                                "is a second sky material, which draws nothing: keep one of "
-                                "SkyGradient, SkyScattering and "
-                                "SkyPanorama"});
+    if (const auto* clouds = ecs.try_get<const world::VolumetricClouds>(entity);
+        clouds != nullptr) {
+        render::Clouds3D& c = out.sky.clouds;
+        c.enabled = true;
+        c.bottom = clouds->bottom;
+        c.thickness = clouds->thickness;
+        c.coverage = clouds->coverage;
+        c.density = clouds->density;
+        c.albedo = rgb(clouds->albedo);
+        c.ambient = clouds->ambient;
+        c.anisotropy = clouds->anisotropy;
+        c.scale = clouds->scale;
+        c.detail = clouds->detail;
+        c.wind = {clouds->wind.x, clouds->wind.y};
+        c.distance = clouds->distance;
+        c.steps = static_cast<std::uint32_t>(std::clamp(clouds->steps, 4, 128));
+        c.shadow_steps = static_cast<std::uint32_t>(std::clamp(clouds->shadow_steps, 1, 16));
     }
     render::Sky3D& sky = out.sky;
-    if (procedural != nullptr || (physical == nullptr && panorama == nullptr)) {
+    if (procedural != nullptr ||
+        (physical == nullptr && atmosphere == nullptr && panorama == nullptr)) {
         const world::SkyGradient m = procedural != nullptr ? *procedural : world::SkyGradient{};
         sky.kind = render::SkyKind::Procedural;
         render::ProceduralSky& p = sky.procedural;
@@ -357,6 +380,26 @@ void add_sky(const world::World& world, entt::entity entity, Environment& out) {
         p.use_debanding = m.use_debanding;
         out.sky_texture = m.night_sky;
         out.sky_texture_field = "/components/SkyScattering/night_sky";
+    } else if (atmosphere != nullptr) {
+        const world::SkyAtmosphere& m = *atmosphere;
+        sky.kind = render::SkyKind::Atmosphere;
+        render::AtmosphereSky& a = sky.atmosphere;
+        a.planet_radius = m.planet_radius;
+        a.atmosphere_height = m.atmosphere_height;
+        a.altitude = m.altitude;
+        a.rayleigh_scattering = rgb(m.rayleigh_scattering);
+        a.rayleigh_scale = m.rayleigh_scale;
+        a.rayleigh_height = m.rayleigh_height;
+        a.mie_scattering = m.mie_scattering;
+        a.mie_absorption = m.mie_absorption;
+        a.mie_anisotropy = m.mie_anisotropy;
+        a.mie_height = m.mie_height;
+        a.ozone_absorption = rgb(m.ozone_absorption);
+        a.ozone_scale = m.ozone_scale;
+        a.ground_albedo = rgb(m.ground_albedo);
+        a.multi_scattering = m.multi_scattering;
+        a.sun_disk_scale = m.sun_disk_scale;
+        a.energy_multiplier = m.energy_multiplier;
     } else {
         sky.kind = render::SkyKind::Panorama;
         sky.panorama.energy_multiplier = panorama->energy_multiplier;
@@ -4561,6 +4604,13 @@ std::optional<Frame3D> Renderer::prepare(
         }
     }
     frame.scene.sky = env.sky;
+    if (env.sky.clouds.enabled) {
+        // The clouds move with the game's time, and sit in the world, not the render's space.
+        frame.scene.sky.time = static_cast<float>(time);
+    }
+    frame.scene.sky.origin = {static_cast<float>(render_origin_.x),
+                              static_cast<float>(render_origin_.y),
+                              static_cast<float>(render_origin_.z)};
     frame.scene.fog = env.fog;
     // Height fog's height is in the world, measured from the render origin as the meshes are.
     frame.scene.fog.height -= static_cast<float>(render_origin_.y);

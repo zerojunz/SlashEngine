@@ -772,13 +772,14 @@ TEST_CASE("every shader compiles with Windows' HLSL compiler") {
 #if defined(_WIN32)
     namespace shaders = slash::render::shaders;
     const std::string mesh = slash::render::detail::joined(shaders::kMeshHlsl);
+    const std::string sky = slash::render::detail::joined(shaders::kSkyHlsl);
     const std::array<std::pair<const char*, std::string_view>, 6> sources{{
         {"sprite", shaders::kSpriteHlsl},
         {"material", shaders::kMaterialHlsl},
         {"mesh", mesh},
         {"shadow", shaders::kShadowHlsl},
         {"post", shaders::kPostHlsl},
-        {"sky", shaders::kSkyHlsl},
+        {"sky", sky},
     }};
     for (const auto& [name, hlsl] : sources) {
         for (const auto& [entry, target] :

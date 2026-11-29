@@ -301,6 +301,17 @@ from the camera's move (`reprojection`), takes the longest blur from a search of
 around each pixel, and averages 8 points along it. `examples/motion-blur` moves a sign and turns
 the camera.
 
+Sky atmosphere and clouds: `SkyAtmosphere` sets `Sky3D::atmosphere` (`SkyKind::Atmosphere`,
+`render::AtmosphereSky`) and `VolumetricClouds` `Sky3D::clouds` (`render::Clouds3D`), with
+`Sky3D::time` (game time, for the wind) and `Sky3D::origin` (the render origin, so the camera's
+place is the world's). `sky.hlsl` marches the atmosphere in 16 steps, each with 6 toward each sun
+(`atmosphere_sky`, heights kept apart from the planet's radius for float precision), then the
+clouds over any sky (`cloudy_sky`: up to 128 steps through value noise from an integer hash, each
+with up to 16 toward the first sun). `SkyUniforms` carries them in `params`, `camera` and `clouds`
+(`options.w` turns the clouds on); `radiance_face_uniforms` leaves the clouds out. The sky's code
+is long enough now to come in pieces (`sky:Sky:sky`). `shade_sky` is the CPU twin.
+`examples/sky-atmosphere` has a midday, a sunset and the view from above the clouds.
+
 SSAO in the clustered renderer is Intel's ASSAO: `Environment3D`'s `ssao_*` fields set
 `Scene3D::ssao` (`render::Ssao3D`), and project.json's `rendering.ssao` its quality, size, blur and
 fade (`render::SsaoSettings`). The clustered renderer's devices draw the opaque meshes' depth and

@@ -139,6 +139,7 @@ engine. Copy from them.
 | [imported-assets](imported-assets/) | `asset.add` importing a CAD tool's OBJ crate (centimeters, z up) as a cleaned-up, reviewed `.glb` with its license and source file, then an edit of the file caught by `asset.check` and kept as a new version that another game takes |
 | [blender-scripts](blender-scripts/) | `asset.generate` building a bookshelf with a Blender script and its parameters, kept with the script so `asset.refine` makes it again wider; exact repeats reuse it, and Blender runs only with the `build` capability |
 | [sky-3d](sky-3d/) | A valley under three skies: a procedural sky with its sun, a physical sky at sunset and a panorama, with depth and height fog, each changed with `component.set` and checked by `frame.capture` |
+| [sky-atmosphere](sky-atmosphere/) | A planet's air (`SkyAtmosphere`) with clouds the wind moves (`VolumetricClouds`): midday, sunset and the view from above the clouds, checked by `frame.capture` |
 | [sky-light-3d](sky-light-3d/) | The sky lighting and shining in chrome, satin and chalk balls: ambient and reflected light sources, `ambient_light_sky_contribution`, and a sky that lights a world behind a plain background |
 | [web-rendering](web-rendering/) | How web exports draw: the OpenGL ES 3.0 device (WebGL 2 in browsers, the `opengl` driver elsewhere) drawing a scene with a material into a texture, the same pixels as the software device |
 | [frame-pacing](frame-pacing/) | V-Sync, the frame cap and frame pacing: `display.list`, `display.set` and `perf.stats` |

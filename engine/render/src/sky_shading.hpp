@@ -47,9 +47,14 @@ struct SkyUniforms {
     Float4 fog{};       // aerial perspective, sun scatter, sky affect
     std::array<Float4, 6> params{}; // the material's, by kind
     std::array<SkyLightUniforms, kMaxSkyLights> lights{};
-    std::array<std::uint32_t, 4> options{}; // the kind, how many lights, the flags above, 0
+    Float4 camera{}; // the camera's place in the world, meters; the game time in seconds
+    // Clouds3D's: bottom, top, coverage, density; albedo (linear), ambient; the wind's x and z,
+    // one over scale, detail; steps, shadow steps, anisotropy, distance.
+    std::array<Float4, 4> clouds{};
+    std::array<std::uint32_t, 4> options{}; // the kind, how many lights, the flags above, 1 for
+                                            // clouds
 };
-static_assert(sizeof(SkyUniforms) == 448);
+static_assert(sizeof(SkyUniforms) == 528);
 
 // Whether a scene draws a sky behind its meshes.
 [[nodiscard]] bool sky_draws(const Scene3D& scene);
@@ -177,8 +182,8 @@ make_radiance(const Scene3D& scene,
 template <typename Known>
 [[nodiscard]] Result<void> check_sky(const Scene3D& scene, const Known& known) {
     const Sky3D& sky = scene.sky;
-    if (static_cast<std::size_t>(sky.kind) > static_cast<std::size_t>(SkyKind::Panorama)) {
-        return make_error(ErrorCode::InvalidArgument, "a scene's sky kind is one of five");
+    if (static_cast<std::size_t>(sky.kind) > static_cast<std::size_t>(SkyKind::Atmosphere)) {
+        return make_error(ErrorCode::InvalidArgument, "a scene's sky kind is one of six");
     }
     if (sky.lights.size() > kMaxSkyLights) {
         return make_error(ErrorCode::InvalidArgument,
@@ -220,12 +225,59 @@ template <typename Known>
                               "a scene's sky and fog numbers are finite");
         }
     }
+    const AtmosphereSky& a = sky.atmosphere;
+    const Clouds3D& c = sky.clouds;
+    for (const float value : {a.planet_radius,
+                              a.atmosphere_height,
+                              a.altitude,
+                              a.rayleigh_scattering[0],
+                              a.rayleigh_scattering[1],
+                              a.rayleigh_scattering[2],
+                              a.rayleigh_scale,
+                              a.rayleigh_height,
+                              a.mie_scattering,
+                              a.mie_absorption,
+                              a.mie_anisotropy,
+                              a.mie_height,
+                              a.ozone_absorption[0],
+                              a.ozone_absorption[1],
+                              a.ozone_absorption[2],
+                              a.ozone_scale,
+                              a.ground_albedo[0],
+                              a.ground_albedo[1],
+                              a.ground_albedo[2],
+                              a.multi_scattering,
+                              a.sun_disk_scale,
+                              a.energy_multiplier,
+                              c.bottom,
+                              c.thickness,
+                              c.coverage,
+                              c.density,
+                              c.albedo[0],
+                              c.albedo[1],
+                              c.albedo[2],
+                              c.ambient,
+                              c.anisotropy,
+                              c.scale,
+                              c.detail,
+                              c.wind[0],
+                              c.wind[1],
+                              c.distance,
+                              sky.time,
+                              sky.origin[0],
+                              sky.origin[1],
+                              sky.origin[2]}) {
+        if (!std::isfinite(value)) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "a scene's atmosphere and cloud numbers are finite");
+        }
+    }
     if (const TextureId texture = sky_texture(sky); texture != TextureId::None && !known(texture)) {
         return unknown_texture(texture);
     }
     const Radiance3D& radiance = scene.radiance;
-    if (static_cast<std::size_t>(radiance.kind) > static_cast<std::size_t>(SkyKind::Panorama)) {
-        return make_error(ErrorCode::InvalidArgument, "a scene's radiance kind is one of five");
+    if (static_cast<std::size_t>(radiance.kind) > static_cast<std::size_t>(SkyKind::Atmosphere)) {
+        return make_error(ErrorCode::InvalidArgument, "a scene's radiance kind is one of six");
     }
     if (radiance.size < 32 || radiance.size > 2048 || (radiance.size & (radiance.size - 1)) != 0) {
         return make_error(ErrorCode::InvalidArgument,

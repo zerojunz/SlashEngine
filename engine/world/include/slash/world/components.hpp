@@ -880,6 +880,57 @@ struct SkyPanorama {
 };
 SLASH_COMPONENT(SkyPanorama, panorama, filter, energy_multiplier)
 
+// On an Environment3D's entity: a planet's air marched for each pixel, scattering each SunLight3D's
+// light (Rayleigh and Mie scattering, ozone absorption), with sunsets, the ground below the
+// horizon and the sky from high up. Lengths are kilometers and coefficients per kilometer; colors
+// are linear ratios. The defaults are Earth's.
+struct SkyAtmosphere {
+    float planet_radius = 6360.0F;
+    float atmosphere_height = 100.0F;
+    float altitude = 0.0F; // kilometers the ground is below the world's y = 0
+    Vec4 rayleigh_scattering{0.175287F, 0.409607F, 1.0F, 1.0F};
+    float rayleigh_scale = 0.0331F;
+    float rayleigh_height = 8.0F;
+    float mie_scattering = 0.003996F;
+    float mie_absorption = 0.000444F;
+    float mie_anisotropy = 0.8F;
+    float mie_height = 1.2F;
+    Vec4 ozone_absorption{0.345561F, 1.0F, 0.045189F, 1.0F};
+    float ozone_scale = 0.001881F;
+    Vec4 ground_albedo{0.4F, 0.4F, 0.4F, 1.0F};
+    float multi_scattering = 1.0F;
+    float sun_disk_scale = 1.0F;
+    float energy_multiplier = 1.0F;
+
+    friend bool operator==(const SkyAtmosphere&, const SkyAtmosphere&) = default;
+};
+SLASH_COMPONENT(SkyAtmosphere, planet_radius, atmosphere_height, altitude, rayleigh_scattering,
+                rayleigh_scale, rayleigh_height, mie_scattering, mie_absorption, mie_anisotropy,
+                mie_height, ozone_absorption, ozone_scale, ground_albedo, multi_scattering,
+                sun_disk_scale, energy_multiplier)
+
+// On an Environment3D's entity: a layer of clouds over its sky, marched for each pixel through
+// noise the wind carries, lit by the first SunLight3D. Heights and lengths are meters.
+struct VolumetricClouds {
+    float bottom = 1500.0F;
+    float thickness = 2500.0F;
+    float coverage = 0.5F;
+    float density = 0.02F;
+    Vec4 albedo{1.0F, 1.0F, 1.0F, 1.0F};
+    float ambient = 1.0F;
+    float anisotropy = 0.6F;
+    float scale = 4000.0F;
+    float detail = 0.5F;
+    Vec2 wind{10.0F, 0.0F};
+    float distance = 30000.0F;
+    int steps = 24;
+    int shadow_steps = 4;
+
+    friend bool operator==(const VolumetricClouds&, const VolumetricClouds&) = default;
+};
+SLASH_COMPONENT(VolumetricClouds, bottom, thickness, coverage, density, albedo, ambient, anisotropy,
+                scale, detail, wind, distance, steps, shadow_steps)
+
 // A box that reflects its surroundings: in the clustered renderer, meshes inside it reflect a cube
 // drawn from origin_offset in place of the sky's, by roughness, and may take their ambient light
 // from it, fading out over blend_distance toward its sides. Where probes overlap, the smallest is
