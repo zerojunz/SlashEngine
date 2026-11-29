@@ -307,9 +307,12 @@ Sky atmosphere and clouds: `SkyAtmosphere` sets `Sky3D::atmosphere` (`SkyKind::A
 place is the world's). `sky.hlsl` marches the atmosphere in 16 steps, each with 6 toward each sun
 (`atmosphere_sky`, heights kept apart from the planet's radius for float precision), then the
 clouds over any sky (`cloudy_sky`: up to 128 steps through value noise from an integer hash, each
-with up to 16 toward the first sun). `SkyUniforms` carries them in `params`, `camera` and `clouds`
-(`options.w` turns the clouds on); `radiance_face_uniforms` leaves the clouds out. The sky's code
-is long enough now to come in pieces (`sky:Sky:sky`). `shade_sky` is the CPU twin.
+with up to 16 toward the first sun, both marches in one loop). `SkyUniforms` carries them in
+`params`, `camera` and `clouds` (`options.w` turns the clouds on); `radiance_face_uniforms` leaves
+the clouds out. The sky's code is long enough now to come in pieces (`sky:Sky:sky`). Direct3D 12
+compiles a fragment shader for each mix of atmosphere and clouds (`sky_variant`, leaving out the
+rest with `SKY_NO_ATMOSPHERE` and `SKY_NO_CLOUDS`), since WARP loses the device running the whole
+shader, and a loop inside a loop. `shade_sky` is the CPU twin.
 `examples/sky-atmosphere` has a midday, a sunset and the view from above the clouds.
 
 SSAO in the clustered renderer is Intel's ASSAO: `Environment3D`'s `ssao_*` fields set

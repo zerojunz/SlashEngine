@@ -323,21 +323,6 @@ float cloud_density(float3 position) {
     return density;
 }
 
-// How much of the first light's sun reaches a place in the clouds through the clouds, with the light
-// scattered more than once as Wrenninge's octaves: each a half as bright, through a quarter as much
-// cloud.
-float cloud_shadow(float3 position, float3 toward) {
-    uint steps = (uint)clouds[3].y;
-    float step_length = (clouds[0].y - clouds[0].x) /
-                        ((float)steps * max(abs(toward.y), 0.2)) * 0.5;
-    float depth = 0.0;
-    [loop] for (uint i = 0u; i < steps; ++i) {
-        depth += cloud_density(position + toward * (((float)i + 0.5) * step_length));
-    }
-    float optical = depth * step_length;
-    return (exp(-optical) + 0.5 * exp(-optical * 0.25) + 0.25 * exp(-optical * 0.0625)) / 1.75;
-}
-
 // The sky with the clouds in front of it, linear.
 float3 cloudy_sky(float3 eye, float3 background) {
     float3 origin = camera.xyz;
@@ -373,16 +358,44 @@ float3 cloudy_sky(float3 eye, float3 background) {
         float gray = dot(background, float3(0.2126, 0.7152, 0.0722));
         float3 ambient = (background * 0.3 + gray * 0.7 + sun * (0.1 * max(toward.y, 0.0))) *
                          clouds[1].w;
+        // Each sample in a cloud is lit by the sun through the clouds toward it, marched in
+        // shadow_steps, with the light scattered more than once as Wrenninge's octaves: each a
+        // half as bright, through a quarter as much cloud. Both marches are one loop, each
+        // sample's shadow samples after it, as WARP loses the device running a loop in a loop.
+        uint shadow_steps = (uint)clouds[3].y;
+        float shadow_length =
+            (top - bottom) / ((float)shadow_steps * max(abs(toward.y), 0.2)) * 0.5;
+        uint group = shadow_steps + 1u;
         float transmittance = 1.0;
         float3 light = (float3)0.0;
-        [loop] for (uint i = 0u; i < steps; ++i) {
-            float3 p = origin + eye * (near + ((float)i + 0.5) * step_length);
-            float density = cloud_density(p);
-            if (density > 0.0) {
-                float3 lit = (ambient + sun * cloud_shadow(p, toward) * phase) * clouds[1].rgb;
-                float step_transmittance = exp(-density * step_length);
-                light += transmittance * lit * (1.0 - step_transmittance);
-                transmittance *= step_transmittance;
+        float3 p = (float3)0.0;
+        float density = 0.0;
+        float depth = 0.0;
+        [loop] for (uint k = 0u; k < steps * group; ++k) {
+            uint i = k / group;
+            uint j = k - i * group;
+            float3 at = j == 0u ? origin + eye * (near + ((float)i + 0.5) * step_length)
+                                : p + toward * (((float)(j - 1u) + 0.5) * shadow_length);
+            float sampled = cloud_density(at);
+            if (j == 0u) {
+                p = at;
+                density = sampled;
+                depth = 0.0;
+                if (density <= 0.0) {
+                    k += shadow_steps; // no shadow outside the clouds
+                }
+            } else {
+                depth += sampled;
+                if (j == shadow_steps) {
+                    float optical = depth * shadow_length;
+                    float shadow = (exp(-optical) + 0.5 * exp(-optical * 0.25) +
+                                    0.25 * exp(-optical * 0.0625)) /
+                                   1.75;
+                    float3 lit = (ambient + sun * shadow * phase) * clouds[1].rgb;
+                    float step_transmittance = exp(-density * step_length);
+                    light += transmittance * lit * (1.0 - step_transmittance);
+                    transmittance *= step_transmittance;
+                }
             }
         }
         float fade = saturate(1.0 - near / clouds[3].w);
