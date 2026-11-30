@@ -239,6 +239,10 @@ Result<std::unique_ptr<Game>> Game::start(const GameOptions& options) {
     // The schema only allows known names, so the mode always parses.
     game->renderer_->set_vsync(
         render::parse_vsync_mode(game->project_.vsync_mode).value_or(render::VsyncMode::Enabled));
+    // The pipelines a run recorded, made before the first frame so none stalls making them.
+    if (auto warmed = warm_up_pipelines(*game->renderer_, game->project_, data_dir); !warmed) {
+        log::warn("no pipeline warm-up", {{"error", warmed.error().message}});
+    }
     game->canvas_ = std::make_unique<canvas::CanvasRenderer>(*game->renderer_, game->assets_);
     services::Backends backends;
     if (options.register_backends != nullptr) {

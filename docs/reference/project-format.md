@@ -4,7 +4,7 @@ A game is a folder with a `project.json` at its root, plus its scenes. The file 
 the game and says which scene starts it. `slash-cli init` writes one, `slash-cli schema project`
 prints its JSON Schema, and `slash-cli project validate` checks it.
 
-Status: current · Updated: 2026-11-22
+Status: current · Updated: 2026-11-27
 
 ```json
 {
@@ -58,6 +58,7 @@ Status: current · Updated: 2026-11-22
 | `rendering.occlusion_culling` | No | off | Leave out 3D meshes that [occluders](scene-format.md#occlusion-culling) hide: see [Occlusion culling](#occlusion-culling) |
 | `rendering.lod.threshold_pixels` | No | `1` | How many pixels a model's coarser [LODs](scene-format.md#mesh-lods) may be off by where they draw: see [Mesh LODs](#mesh-lods) |
 | `rendering.virtual_geometry` | No | no pool | How [virtualized](virtualized-geometry.md) surfaces' cluster pages stream: `streaming_pool_kb` (0) and `max_page_loads_per_frame` (32): see [Virtualized geometry streaming](#virtualized-geometry-streaming) |
+| `rendering.warm_up` | No | `""` | A `.warmup.json` file of the GPU pipelines to make before the first frame, so none stalls making one: see [Pipeline warm-up](#pipeline-warm-up) |
 | `rendering.textures` | No | `lossless`, `linear_mipmaps` | How exports ship textures: as their files, or compressed for each platform's GPUs, and how [decals](scene-format.md#decals) sample theirs: see [Texture forms](#texture-forms) |
 | `rendering.interpolation` | No | `true` | Draw sprites part of the way between fixed ticks, from where they were before the last tick to where they are, so motion looks smooth when the display refreshes faster than the game ticks. Drawing lags the simulation by up to one tick; set `false` to draw exactly where things are |
 | `physics_2d.gravity` | No | `980` | Gravity's strength in pixels per second squared |
@@ -509,6 +510,44 @@ late as it can be, then marks `simulation_start`, `input_sample`, `simulation_en
 or its `supports` says no, the game logs a warning and runs without it; a test run's summary says
 whether it started (`latency_reduction`)
 ([examples/latency-reduction](../../examples/latency-reduction/)).
+
+## Pipeline warm-up
+
+`rendering.warm_up` names a `.warmup.json` file in the project: the GPU pipelines the
+game makes before its first frame, as Unreal's PSO caches, so no frame stalls making one the
+first time it draws a material. `""` (none) is the default.
+
+```json
+"rendering": {"warm_up": "game.warmup.json"}
+```
+
+[`slash-cli run --record-warmup game.warmup.json`](cli.md#run) writes it: the run adds the
+pipelines it made to the file, keeping those it lists, so several runs (a playtest of each level,
+an [Autopilot](autopilot.md) run) add up to all the game draws. The game warms them right after
+its render device starts; one drawing with a game's shader is made when that shader loads. A
+missing or bad file logs a warning and the game runs on, making pipelines as frames need them.
+The file:
+
+```json
+{"format": 1, "pipelines": [
+  {"kind": "sprite", "pass": "canvas", "target": "bgra8"},
+  {"clustered": true, "pass": "mesh", "target": "rgba16f"},
+  {"blend": "add", "blended": true, "cull": "disabled", "pass": "mesh", "shader": "3f09c2a1d4e5b6c7", "target": "rgba16f"},
+  {"pass": "normal"}
+]}
+```
+
+Each pipeline lists only what differs from the defaults: `pass` is `canvas` (2D; `kind` is
+`sprite` or `material`), `mesh`, `normal` (the prepass's normals, for SSAO and SSR) or `motion`
+(its motion vectors too, for TAA); `target` the color format of a `canvas` or `mesh` pipeline
+(`rgba8`, `bgra8`, `rgba16f`, `rgb10a2`, `rgba8_srgb`, `bgra8_srgb`); `shader` a game's shader,
+by the hash of its compiled code (`render::shader_hash`); `cull` (`back`, `front`, `disabled`),
+`blend` (`mix`, `add`, `sub`, `mul`, `premul_alpha`), and for a mesh `blended` (an Alpha
+material's) and `clustered` (lit by the clustered renderer). The GPU devices make these; the
+OpenGL and software devices make none, so there is nothing to warm. The engine's own effect
+passes (post, sky, fog, the upscalers) are few and are made on their first frame
+([rendering.md](rendering.md#pipeline-warm-up),
+[examples/pipeline-warmup](../../examples/pipeline-warmup/)).
 
 ## Texture forms
 

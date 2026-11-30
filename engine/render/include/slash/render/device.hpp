@@ -8,6 +8,7 @@
 #include "slash/render/mesh.hpp"
 #include "slash/render/particles.hpp"
 #include "slash/render/particles3d.hpp"
+#include "slash/render/pipelines.hpp"
 #include "slash/render/shader.hpp"
 #include "slash/render/texture_graph.hpp"
 
@@ -479,6 +480,10 @@ struct Stats {
     std::uint32_t graph_groups = 0;
     std::uint64_t transient_bytes = 0;
     std::uint64_t transient_allocated_bytes = 0;
+    // The pipelines warm_up can make (see pipelines()): those made so far, and those made on
+    // demand, the first time a frame needed them, each a stall warm_up would have saved.
+    std::uint32_t pipelines = 0;
+    std::uint64_t pipelines_on_demand = 0;
 };
 
 // The objects of the native API a GPU device draws with, each unretained: on Vulkan, instance,
@@ -718,6 +723,15 @@ public:
     [[nodiscard]] virtual VsyncMode vsync() const = 0;
 
     [[nodiscard]] virtual Stats stats() const = 0;
+
+    // The pipelines it made on demand or by warm_up, as keys a .warmup.json file keeps, in the
+    // order they were first made: 2D, meshes' and the prepasses', which games make the most of.
+    // Devices that make no pipelines (the software, OpenGL and null devices) list none.
+    [[nodiscard]] virtual std::vector<PipelineKey> pipelines() const { return {}; }
+    // Makes the pipelines keys name now, so no frame stalls making them. One drawing with a game's
+    // shader that isn't made yet waits, and is made when create_shader makes it. Devices that make
+    // no pipelines make none.
+    virtual Result<WarmUp> warm_up(std::span<const PipelineKey> /*keys*/) { return WarmUp{}; }
 
     // The MetalFX scalers the device runs; none but on Metal.
     [[nodiscard]] virtual MetalFxSupport metalfx() const { return {}; }

@@ -68,6 +68,7 @@ add_library(slash_render
     src/particle_layout_3d.cpp
     src/particles3d.cpp
     src/path_trace.cpp
+    src/pipelines.cpp
     src/post.cpp
     src/ray_records.cpp
     src/ray_shadows.cpp

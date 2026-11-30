@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "pipelines": [
+    {
+      "kind": "sprite",
+      "pass": "canvas",
+      "target": "rgba8"
+    },
+    {
+      "clustered": true,
+      "pass": "mesh",
+      "target": "rgba16f"
+    },
+    {
+      "blend": "add",
+      "blended": true,
+      "clustered": true,
+      "cull": "disabled",
+      "pass": "mesh",
+      "target": "rgba16f"
+    }
+  ]
+}
