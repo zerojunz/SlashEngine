@@ -75,6 +75,7 @@
 #include "slash/scene3d/pipeline.hpp"
 #include "slash/scene3d/recipe.hpp"
 #include "slash/scene3d/skeleton.hpp"
+#include "slash/scene3d/spline_mesh.hpp"
 #include "slash/scene3d/streaming.hpp"
 #include "slash/scene3d/voxel_gi.hpp"
 #include "slash/soundtrack/score.hpp"
@@ -3256,6 +3257,63 @@ json::Value brief_model(const scene3d::ModelSummary& summary) {
         out["collision"].push_back(std::move(item));
     }
     return out;
+}
+
+// How a SplineMesh3D bends its model along its path: where on the curve, in how many copies, and
+// the bounds it takes in the path's space.
+Reply spline_mesh_get(Session& session, const json::Value& params) {
+    const std::string id = text(params, "id");
+    const world::World& world = session.world();
+    const entt::entity entity = world.find(id);
+    if (entity == entt::null) {
+        return unknown_entity(world, id, "/id");
+    }
+    const auto* spline = world.ecs().try_get<const world::SplineMesh3D>(entity);
+    if (spline == nullptr) {
+        return param_error(code::kInvalidParams, "/id", quoted(id) + " has no SplineMesh3D");
+    }
+    if (spline->mesh.empty()) {
+        return param_error(code::kInvalidParams, "/id",
+                           quoted(id) + "'s SplineMesh3D has no mesh: set mesh to a model file");
+    }
+    const entt::entity path = scene3d::spline_mesh_path(world, entity);
+    const std::shared_ptr<const world::Curve3D> curve =
+        path != entt::null ? world::curve_3d(world, path) : nullptr;
+    if (curve == nullptr) {
+        return param_error(code::kInvalidParams, "/id",
+                           quoted(id) + "'s SplineMesh3D has no path: set path to an entity with "
+                                        "a Spline3D, or put it on one or under one");
+    }
+    auto loaded = session.assets().load<scene3d::Model>(spline->mesh);
+    if (!loaded) {
+        return param_error(loaded.error(), "/id");
+    }
+    auto bent = scene3d::bend_mesh(loaded.value().share(), spline->mesh, *curve, *spline, entity);
+    if (!bent) {
+        return param_error(code::kInvalidParams, "/id", bent.error().message);
+    }
+    const scene3d::BentMesh& mesh = bent.value();
+    std::size_t vertices = 0;
+    std::size_t triangles = 0;
+    for (const scene3d::MeshSurface& surface : mesh.surfaces) {
+        vertices += surface.vertices.size();
+        triangles += surface.indices.size() / 3;
+    }
+    json::Value out;
+    out["path"] = std::string(world.id_of(path));
+    out["curve_length"] = curve->length();
+    out["copies"] = mesh.copies;
+    out["start"] = mesh.start;
+    out["end"] = mesh.end;
+    out["copy_length"] = (mesh.end - mesh.start) / static_cast<float>(mesh.copies);
+    out["model_length"] = mesh.model_length;
+    out["vertices"] = vertices;
+    out["triangles"] = triangles;
+    out["bounds"] = json::Object{
+        {"min", json::Array{mesh.min.x, mesh.min.y, mesh.min.z}},
+        {"max", json::Array{mesh.max.x, mesh.max.y, mesh.max.z}},
+    };
+    return Reply::success(rounded(out));
 }
 
 // A glTF model's meshes, materials, images and parts, as a Model3D draws them.
@@ -8247,6 +8305,16 @@ void register_builtin_commands(Registry& registry) {
                                           "centers and sizes, attachment points and animations.")},
         }),
         .handler = model_inspect,
+    });
+    registry.add({
+        .name = "spline_mesh.get",
+        .description = "Returns how a SplineMesh3D bends its model along its path: the curve's "
+                       "length, the stretch it covers, its copies and each one's length, its "
+                       "vertices and triangles and its bounds in the path's space.",
+        .capabilities = {Read},
+        .effect = Effect::Read,
+        .params = params_schema({{"id", id_property("An entity with a SplineMesh3D.")}}, {"id"}),
+        .handler = spline_mesh_get,
     });
     registry.add({
         .name = "skeleton.get",

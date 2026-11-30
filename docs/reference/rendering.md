@@ -970,6 +970,14 @@ along the `Spline3D` its `path` names. `path.get` samples a curve and finds its 
 `check_paths` (run from `check_meshes`) reports followers whose parent has no path, and
 `examples/paths` laps a cart round a rail.
 
+Spline meshes are `SplineMesh3D` (`engine/scene3d/src/spline_mesh.cpp`). `bend_mesh` takes the
+model's parts as they rest, finds its length along `forward_axis`, and moves each vertex to the
+frame `Curve3D::sample_with_rotation` gives at its place along the curve, its cross-section scaled
+and rolled; normals take the inverse of the local scale and tangents the scale. The renderer keeps
+each bent mesh until the model's version, the `Spline3D` or the `SplineMesh3D` change, and draws
+it with the path's global transform. `spline_mesh.get` reports one, and `examples/spline-mesh`
+lays a road.
+
 Grid maps are `BlockMap3D` and its block library (`engine/scene3d/src/gridmap.cpp`). A
 `.blocks.json` file (`$cli schema blocks`) holds items by name, each a model's meshes or a
 primitive, a material, shapes and a navigation mesh in one cell's space. A `BlockMap3D` writes its

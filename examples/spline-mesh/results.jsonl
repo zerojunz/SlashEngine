@@ -1,0 +1,9 @@
+{"id":1,"jsonrpc":"2.0","result":{"entities":6,"path":"main.scene.json"}}
+{"id":2,"jsonrpc":"2.0","result":{"bounds":{"max":[4.9,0.05,4],"min":[-5.5,0,-9]},"copies":8,"copy_length":1.9598,"curve_length":15.6784,"end":15.6784,"model_length":2,"path":"road","start":0,"triangles":96,"vertices":192}}
+{"id":3,"jsonrpc":"2.0","result":{"bounds":{"max":[3.07,0.6,4],"min":[-5.7,0,-9]},"copies":8,"copy_length":1.9598,"curve_length":15.6784,"end":15.6784,"model_length":2,"path":"road","start":0,"triangles":192,"vertices":384}}
+{"id":4,"jsonrpc":"2.0","result":{"colors":[[0.227,0.235,0.271,1]],"drawn":{"meshes":4},"height":90,"width":160}}
+{"id":5,"jsonrpc":"2.0","result":{"changed":{"Spline3D":{"points":[{"out":[0.0,0.0,-5.0],"position":[-4.0,0.0,4.0]},{"in":[0.0,0.0,5.0],"position":[4.0,2.0,-9.0]}]}},"id":"road"}}
+{"id":6,"jsonrpc":"2.0","result":{"bounds":{"max":[3.07,2.6,4],"min":[-5.7,0.0302,-9]},"copies":8,"copy_length":1.9782,"curve_length":15.8255,"end":15.8255,"model_length":2,"path":"road","start":0,"triangles":192,"vertices":384}}
+{"id":7,"jsonrpc":"2.0","result":{"changed":{"SplineMesh3D":{"end":8.0,"end_scale":[0.8,1.0]}},"id":"rail"}}
+{"id":8,"jsonrpc":"2.0","result":{"bounds":{"max":[-0.8571,1.7016,4],"min":[-5.7,0.0309,-3.4293]},"copies":4,"copy_length":2,"curve_length":15.8255,"end":8,"model_length":2,"path":"road","start":0,"triangles":96,"vertices":192}}
+{"id":9,"jsonrpc":"2.0","result":{"colors":[[0.329,0.494,0.251,1]],"drawn":{"meshes":4},"height":90,"width":160}}

@@ -1395,6 +1395,29 @@ struct SplineFollower3D {
 SLASH_COMPONENT(SplineFollower3D, progress, h_offset, v_offset, rotation_mode, use_model_front,
                 cubic_interp, loop, tilt_enabled)
 
+// A model bent along a Spline3D's curve, as Unreal's SplineMeshComponent: its forward_axis laid
+// along the curve from start to end meters, in copies end to end ("tile") or one copy ("stretch"),
+// its cross-section scaled and rolled from the start's values to the end's. It draws in the path's
+// space, where the path is; its own Transform3D isn't used.
+struct SplineMesh3D {
+    std::string mesh;               // the model file it bends
+    entt::entity path{entt::null};  // the Spline3D; none: its own, else its parent's
+    std::string forward_axis = "z"; // "x", "y" or "z": the model's axis laid along the curve
+    std::string mode = "tile";      // "tile" or "stretch"
+    float start = 0.0F;             // meters along the curve
+    float end = -1.0F;              // meters along the curve; below 0, the curve's end
+    Vec2 start_scale{1.0F, 1.0F};   // across and up, at start
+    Vec2 end_scale{1.0F, 1.0F};     // at end
+    float start_roll = 0.0F;        // radians about the curve, added to its tilt, at start
+    float end_roll = 0.0F;          // at end
+    std::uint32_t layers = 1;       // render layers, as Model3D's
+    std::string cast_shadow = "on"; // "off", "on", "double_sided" or "shadows_only"
+
+    friend bool operator==(const SplineMesh3D&, const SplineMesh3D&) = default;
+};
+SLASH_COMPONENT(SplineMesh3D, mesh, path, forward_axis, mode, start, end, start_scale, end_scale,
+                start_roll, end_roll, layers, cast_shadow)
+
 // ---- Solid shapes (engine/scene3d/src/csg.cpp) ----
 // An entity with one of the components below is a CSG shape. A shape whose Transform3D parent is
 // a CSG shape too is combined into it, and the outermost one, the root, draws the result. Each
