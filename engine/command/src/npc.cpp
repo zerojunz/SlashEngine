@@ -3,9 +3,12 @@
 #include "slash/command/session.hpp"
 #include "slash/core/text.hpp"
 #include "slash/npc/npc.hpp"
+#include "slash/npc/perception.hpp"
 #include "slash/npc/story.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/world/components.hpp"
+#include "slash/world/tree2d.hpp"
+#include "slash/world/tree3d.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -194,6 +197,81 @@ std::variant<entt::entity, Reply> entity_at(Session& session, const json::Value&
                                did_you_mean(id->as_string(), world.ids()));
     }
     return entity;
+}
+
+double rounded3(double value) {
+    return std::round(value * 1000.0) / 1000.0;
+}
+
+// perception.check: whether a Perceiver sees an entity now, and why not.
+Reply perception_check(Session& session, const json::Value& params) {
+    auto perceiver = entity_at(session, params, "id");
+    if (auto* reply = std::get_if<Reply>(&perceiver)) {
+        return std::move(*reply);
+    }
+    auto target = entity_at(session, params, "target");
+    if (auto* reply = std::get_if<Reply>(&target)) {
+        return std::move(*reply);
+    }
+    world::World& world = session.world();
+    const entt::entity entity = std::get<entt::entity>(perceiver);
+    const auto* senses = world.ecs().try_get<world::Perceiver>(entity);
+    if (senses == nullptr) {
+        return param_error(code::kInvalidParams, "/id", "the entity has no Perceiver");
+    }
+    const npc::SightCheck check = npc::check_sight(world, entity, std::get<entt::entity>(target));
+    json::Value result;
+    result["sees"] = check.sees;
+    if (!check.sees) {
+        result["reason"] = check.reason;
+    }
+    result["distance"] = rounded3(static_cast<double>(check.distance));
+    result["angle"] = rounded3(check.angle);
+    if (check.blocker != entt::null) {
+        result["blocker"] = std::string(world.id_of(check.blocker));
+    }
+    return Reply::success(std::move(result));
+}
+
+// perception.noise: a noise Perceivers hear at the next tick.
+Reply perception_noise(Session& session, const json::Value& params) {
+    auto maker = entity_at(session, params, "source");
+    if (auto* reply = std::get_if<Reply>(&maker)) {
+        return std::move(*reply);
+    }
+    world::World& world = session.world();
+    npc::Noise noise;
+    noise.maker = std::get<entt::entity>(maker);
+    if (const json::Value* loudness = params.find("loudness"); loudness != nullptr) {
+        noise.loudness = static_cast<float>(loudness->as_double());
+    }
+    if (const json::Value* group = params.find("group"); group != nullptr) {
+        noise.group = group->as_string();
+    }
+    if (const json::Value* position = params.find("position"); position != nullptr) {
+        const json::Array& at = position->as_array();
+        noise.position = {static_cast<real_t>(at[0].as_double()),
+                          static_cast<real_t>(at[1].as_double()),
+                          at.size() > 2 ? static_cast<real_t>(at[2].as_double()) : real_t{0}};
+        noise.flat = at.size() == 2;
+    } else if (noise.maker != entt::null) {
+        if (world.ecs().all_of<world::Transform3D>(noise.maker)) {
+            noise.position = world::Tree3D(world).global(noise.maker).origin;
+        } else if (world.ecs().all_of<world::Transform2D>(noise.maker)) {
+            const Vec2 p = world::Tree2D(world).global(noise.maker).position;
+            noise.position = {p.x, p.y, 0.0F};
+            noise.flat = true;
+        } else {
+            return param_error(code::kInvalidParams, "/source",
+                               "the source has no place; give a position");
+        }
+    } else {
+        return param_error(code::kInvalidParams, "", "give a position, a source or both");
+    }
+    npc::make_noise(world, noise);
+    json::Value result;
+    result["queued"] = static_cast<std::int64_t>(npc::pending_noises(world).size());
+    return Reply::success(std::move(result));
 }
 
 json::Value quest_json(const npc::QuestView& view) {
@@ -624,6 +702,43 @@ void register_npc_commands(Registry& registry) {
         {"check", property("boolean", "Also return the brain's warnings: goals no plan reaches "
                                       "and actions no plan uses. Default false.")},
     };
+    registry.add({
+        .name = "perception.check",
+        .description = "Whether a Perceiver sees an entity now, and if not why: no Perceiver, not "
+                       "a PerceptionSource, not visible, group not noticed, too far, outside its "
+                       "sight angle or blocked (with the blocker's id); with the distance and "
+                       "the angle from its forward in degrees.",
+        .capabilities = {Read},
+        .effect = Effect::Read,
+        .params = object_schema({{"id", id_property("The entity with the Perceiver.")},
+                                 {"target", id_property("The entity it should see.")}},
+                                json::Array{"id", "target"}),
+        .handler = perception_check,
+    });
+    json::Value position = property("array", "Where the noise is: [x, y, z], or [x, y] in 2D. "
+                                             "Default the source's place.");
+    position["items"]["type"] = "number";
+    position["minItems"] = 2;
+    position["maxItems"] = 3;
+    json::Value loudness = property("number", "How far it carries: 1 reaches a Perceiver's "
+                                              "hearing_range, 2 twice that. Default 1.");
+    loudness["minimum"] = 0;
+    registry.add({
+        .name = "perception.noise",
+        .description = "Makes a noise that Perceivers within reach hear at the next tick, as "
+                       "gameplay code's npc::make_noise does: footsteps, a shot, a thrown "
+                       "stone. Returns how many noises wait for that tick.",
+        .capabilities = {Edit},
+        .effect = Effect::Edit,
+        .params = object_schema(
+            {{"position", std::move(position)},
+             {"loudness", std::move(loudness)},
+             {"source", id_property("Who made it: not heard by itself, and its group is the "
+                                    "source's PerceptionSource group.")},
+             {"group", property("string", "The noise's group, for Perceivers' groups.")}},
+            {}),
+        .handler = perception_noise,
+    });
     registry.add({
         .name = "npc.plan",
         .description = "Returns the goal an NPC would choose and the cheapest plan to it, as its "

@@ -79,7 +79,7 @@ as `entity.get`, reject it as an unknown param.
 | World streaming | [`streaming.state`](#streamingstate) |
 | Wind | [`wind.sample`](#windsample) |
 | Navigation | [`navigation.path`](#navigationpath), [`navigation.closest`](#navigationclosest), [`navigation.random`](#navigationrandom), [`navigation.map`](#navigationmap), [`navigation.agent`](#navigationagent), [`navigation.bake`](#navigationbake) |
-| NPCs | [`npc.plan`](#npcplan), [`npc.draft`](#npcdraft) |
+| NPCs | [`npc.plan`](#npcplan), [`npc.draft`](#npcdraft), [`perception.check`](#perceptioncheck), [`perception.noise`](#perceptionnoise) |
 | Quests and dialogue | [`quest.start`](#queststart), [`quest.set`](#questset), [`quest.state`](#queststate), [`quest.check`](#questcheck), [`dialogue.start`](#dialoguestart), [`dialogue.choose`](#dialoguechoose), [`dialogue.state`](#dialoguestate) |
 | Visual effects | [`vfx.play`](#vfxplay), [`vfx.state`](#vfxstate), [`vfx.check`](#vfxcheck), [`vfx.preview`](#vfxpreview) |
 | Particles | [`particles.eval`](#particleseval), [`particles.bake_sdf`](#particlesbake_sdf) |
@@ -3190,6 +3190,59 @@ A path that isn't a `.npc.json` file fails at `/path`, an unknown storyboard ID 
 with a "did you mean", and a model whose last draft still has problems fails with them in the
 error's `problems`, writing nothing. [examples/npc-draft](../../examples/npc-draft/) has a model
 write a fruit seller.
+
+### perception.check
+
+Says whether an entity's [`Perceiver`](scene-format.md#perception) sees another now, as the
+`perception` system would, and if not why: `"not a PerceptionSource"`, `"not visible"`,
+`"group not noticed"`, `"too far"`, `"outside its sight angle"`, `"blocked"` (with the
+`blocker`'s ID), `"not in the same 2D or 3D world"` or `"no place"`. It returns the `distance`
+and the `angle` in degrees from its forward. The reach is `lose_sight_radius` for what it already
+sees, else `sight_radius`.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `id` | string | | The entity with the `Perceiver` |
+| `target` | string | | The entity it should see |
+
+Needs: `read`. A guard with a wall between it and the player:
+
+```json
+{"id": "guard", "target": "player"}
+```
+
+```json
+{"angle":3.434,"blocker":"wall","distance":10.018,"reason":"blocked","sees":false}
+```
+
+An unknown ID fails at `/id` or `/target` with a "did you mean", and an entity with no
+`Perceiver` at `/id`.
+
+### perception.noise
+
+Makes a noise that [`Perceiver`s](scene-format.md#perception) within reach hear at the next tick,
+as gameplay code's `npc::make_noise` does. It returns how many noises wait for that tick.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `position` | array | the source's place | `[x, y, z]`, or `[x, y]` for a 2D noise |
+| `loudness` | number | `1` | How far it carries: 1 reaches a `hearing_range`, 2 twice that |
+| `source` | string | | Who made it: it doesn't hear it, and the noise has its `PerceptionSource` group |
+| `group` | string | the source's group | The noise's group, for Perceivers' `groups` |
+
+Needs: `edit`. Give `position`, `source` or both. A stone landing beside the guard:
+
+```json
+{"position": [6, 0, -2], "loudness": 1.5}
+```
+
+```json
+{"queued":1}
+```
+
+An unknown source fails at `/source` with a "did you mean", and so does a source with no
+transform when no `position` is given. [examples/npc-perception](../../examples/npc-perception/)
+throws a stone for a guard to hear.
 
 ## Quests and dialogue
 

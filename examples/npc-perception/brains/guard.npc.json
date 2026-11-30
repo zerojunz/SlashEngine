@@ -1,0 +1,22 @@
+{
+  "actions": [
+    {
+      "do": {"go_to": "$seen", "speed": 4},
+      "effects": {"caught": true},
+      "name": "run_at",
+      "needs": {"sees": true}
+    },
+    {
+      "do": {"go_to": "$heard"},
+      "effects": {"hears": false},
+      "name": "look",
+      "needs": {"hears": true}
+    }
+  ],
+  "facts": {"caught": false, "hears": false, "sees": false},
+  "format": 1,
+  "goals": [
+    {"name": "chase", "priority": 2, "want": {"caught": true}, "when": {"sees": true}},
+    {"name": "search", "priority": 1, "want": {"hears": false}, "when": {"hears": true, "sees": false}}
+  ]
+}

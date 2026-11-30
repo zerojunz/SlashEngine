@@ -107,7 +107,9 @@ std::vector<json::ValidationError> problems_of(const json::Value& draft,
         }
         const std::string at = "/actions/" + std::to_string(i) + "/do/";
         if (const json::Value* target = behavior->find("go_to");
-            target != nullptr && std::ranges::find(targets, target->as_string()) == targets.end()) {
+            target != nullptr && target->as_string() != npc::kSeenTarget &&
+            target->as_string() != npc::kHeardTarget &&
+            std::ranges::find(targets, target->as_string()) == targets.end()) {
             out.push_back({at + "go_to", "no entity \"" + target->as_string() +
                                              "\" to walk to; use one of the entity IDs given"});
         }

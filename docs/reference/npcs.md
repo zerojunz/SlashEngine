@@ -2,7 +2,7 @@
 
 NPC brains, planning, quests, dialogue and fauna.
 
-Status: current · Updated: 2026-11-20
+Status: current · Updated: 2026-11-27
 
 `engine/npc` is NPCs that plan, as F.E.A.R.'s goal-oriented action planning (Jeff Orkin's "Three
 States and a Plan"). A `.npc.json` brain (`$cli schema npc`; `slash/npc/npc.hpp`,
@@ -25,6 +25,16 @@ model from `providers.json` write or revise a brain from a brief and storyboard 
 each draft's problems (`validate_brain`, `go_to` targets, `emit` events, goals `check_brain`
 finds out of reach) back until one checks, and only then writes it. `examples/npc-planner` has
 two farmers and a guard who rings a bell, and `examples/npc-draft` a fruit seller a model wrote.
+
+NPCs see and hear (`slash/npc/perception.hpp`, `src/perception.cpp`), as Unreal's AI Perception.
+The `perception` system (priority 962) has each `Perceiver` see the `PerceptionSource`s in its
+sight cone and reach, with a `physics2d` or `physics3d` ray for line of sight, and hear the
+noises `make_noise` queued since its last tick; what it senses goes in its `known` list, aged and
+forgotten after `memory` seconds, and `perception_seen`, `perception_lost` and `perception_heard`
+are emitted. The `npc` system's `feel_senses` gives a brain the `sees` and `hears` facts, and
+`go_to` `"$seen"` and `"$heard"` walk to what it senses. `check_sight` backs `perception.check`,
+and `perception.noise` makes a noise. `examples/npc-perception` has a guard who hears, looks,
+then sees and chases.
 
 NPCs have stories of their own (`slash/npc/story.hpp`). A brain `extends` a shared one
 (`resolve_brain` in `src/brain.cpp` merges the chain: facts, `traits` and `routes` by key, goals

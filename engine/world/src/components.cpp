@@ -2298,6 +2298,47 @@ void register_navigation_components(ComponentRegistry& registry) {
                                    "the first QuestLog in the world."})
         .describe("enabled", {.doc = "Whether it thinks and acts."});
 
+    registry.add<Perceiver>()
+        .set_doc("An NPC's senses, after Unreal's AI Perception: it sees PerceptionSources in "
+                 "front of it (-z in 3D, +x in 2D) within its sight unless a physics body is in "
+                 "the way, and hears noises within reach. Its NpcAgent's brain gets the facts sees "
+                 "and hears, and go_to \"$seen\" and \"$heard\" walk to what it senses. The "
+                 "perception system emits perception_seen, perception_lost and perception_heard.")
+        .describe("sight_radius",
+                  {.doc = "How far it notices what it sees, in meters (2D: pixels).", .min = 0})
+        .describe(
+            "lose_sight_radius",
+            {.doc = "How far it keeps seeing what it noticed; at least sight_radius.", .min = 0})
+        .describe("sight_angle",
+                  {.doc = "Degrees either side of forward it sees; 180 sees all round.",
+                   .min = 0,
+                   .max = 180})
+        .describe("eye_height", {.doc = "In 3D, how far above its origin its eyes are."})
+        .describe("line_of_sight",
+                  {.doc = "Whether physics bodies in between hide what is behind them."})
+        .describe("hearing_range",
+                  {.doc = "How far it hears a noise of loudness 1; louder ones further.", .min = 0})
+        .describe("memory", {.doc = "Seconds it remembers what it no longer senses.", .min = 0})
+        .describe("groups", {.doc = "The PerceptionSource groups it notices; empty notices every "
+                                    "group."})
+        .describe("groups[]", {.doc = "A group's name."})
+        .describe("known", {.doc = "What it senses now or remembers, most recent first; set by "
+                                   "the system."})
+        .describe("known[].entity", {.doc = "What it sensed; null for a noise nothing made."})
+        .describe("known[].sense", {.doc = "How it sensed it.", .choices = {"sight", "hearing"}})
+        .describe("known[].group", {.doc = "The source's group, or the noise's."})
+        .describe("known[].position", {.doc = "Where it was sensed last; (x, y, 0) in 2D."})
+        .describe("known[].age",
+                  {.doc = "Seconds since it was last sensed; 0 while it is.", .min = 0})
+        .describe("known[].strength", {.doc = "1 for a sight; a noise's loudness.", .min = 0})
+        .describe("enabled", {.doc = "Whether it senses anything."});
+    registry.add<PerceptionSource>()
+        .set_doc("Something Perceivers can see, such as the player; noises it makes carry its "
+                 "group.")
+        .describe("group", {.doc = "Such as \"player\"; Perceivers' groups pick by it."})
+        .describe("visible", {.doc = "Whether it can be seen; its noises are heard either way."})
+        .describe("height", {.doc = "In 3D, how far above its origin perceivers look at it."});
+
     registry.add<QuestLog>()
         .set_doc("The story's facts and the quests started, usually on the player. Each tick the "
                  "quests system starts waiting .quest.json quests whose start_when holds, meets "

@@ -1,0 +1,40 @@
+{
+  "entities": {
+    "guard": {
+      "components": {
+        "NpcAgent": {
+          "brain": "brains/guard.npc.json",
+          "think_interval": 0.25
+        },
+        "Perceiver": {
+          "hearing_range": 6,
+          "memory": 10
+        },
+        "Transform3D": {}
+      }
+    },
+    "player": {
+      "components": {
+        "PerceptionSource": {
+          "group": "player"
+        },
+        "Transform3D": {
+          "position": [0.0, 0.0, -10.0]
+        }
+      }
+    },
+    "wall": {
+      "components": {
+        "Collider3D": {
+          "shape": "box",
+          "size": [4.0, 3.0, 0.5]
+        },
+        "StaticBody3D": {},
+        "Transform3D": {
+          "position": [0.0, 1.5, -5.0]
+        }
+      }
+    }
+  },
+  "format": 1
+}

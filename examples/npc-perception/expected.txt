@@ -1,0 +1,26 @@
+scene.open {"path":"main.scene.json"}
+{"entities":3,"path":"main.scene.json"}
+events.subscribe {"kinds":["perception_seen","perception_lost","perception_heard","npc_goal_changed"]}
+{"subscription":"events_1"}
+tick 30: guard at (0.00, 0.00) -/-, knows 0
+perception.check {"id":"guard","target":"player"}
+{"angle":3.434,"blocker":"wall","distance":10.018,"reason":"blocked","sees":false}
+perception.noise {"position":[6,0,-2]}
+{"queued":1}
+tick 60: guard at (0.00, 0.00) -/-, knows 0
+perception.noise {"loudness":1.5,"position":[6,0,-2]}
+{"queued":1}
+tick 90: guard at (0.92, -0.31) search/look, knows 1
+tick 120: guard at (1.87, -0.62) search/look, knows 1
+tick 150: guard at (2.81, -0.94) search/look, knows 1
+tick 180: guard at (3.71, -1.31) chase/run_at, knows 2
+tick 210: guard at (2.92, -3.15) chase/run_at, knows 2
+tick 240: guard at (2.14, -4.98) chase/run_at, knows 2
+tick 270: guard at (1.35, -6.82) chase/run_at, knows 2
+tick 300: guard at (0.57, -8.66) chase/run_at, knows 2
+tick 330: guard at (0.18, -9.58) -/-, knows 2
+tick 360: guard at (0.18, -9.58) -/-, knows 2
+perception.check {"id":"guard","target":"player"}
+{"angle":56.42,"distance":0.751,"sees":true}
+events.read {"subscription":"events_1"}
+{"dropped":0,"events":[{"data":{"group":"","loudness":1.5,"position":[6.0,0.0,-2.0],"source":null},"id":"guard","kind":"perception_heard","seq":1,"tick":60},{"data":{"goal":"search","previous":""},"id":"guard","kind":"npc_goal_changed","seq":2,"tick":60},{"data":{"group":"player","source":"player"},"id":"guard","kind":"perception_seen","seq":3,"tick":178},{"data":{"goal":"chase","previous":"search"},"id":"guard","kind":"npc_goal_changed","seq":4,"tick":178},{"data":{"goal":"","previous":"chase"},"id":"guard","kind":"npc_goal_changed","seq":5,"tick":314}],"more":false}
