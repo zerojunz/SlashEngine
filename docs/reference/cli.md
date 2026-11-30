@@ -2,7 +2,7 @@
 
 SlashEngine has three programs, built into `build/<preset>/tools/`:
 
-Status: current · Updated: 2026-11-20
+Status: current · Updated: 2026-11-27
 
 - **`slash-cli`** runs games, checks scenes and projects, calls commands, serves them over HTTP
   and exports games.
@@ -50,6 +50,7 @@ slash-cli run [options]
 | `--scene <file>` | Load a `.scene.json` file before the first tick |
 | `--save <file>` | Save the scene to this file after the last tick, making its folder if needed |
 | `--record <file>` | Record the run to a [`.replay.json`](scene-format.md#replays) file inside the project, written when the game stops |
+| `--record-warmup <file>` | Add the GPU pipelines the run made to a `.warmup.json` file inside the project when the game stops, keeping those it lists, for [`rendering.warm_up`](project-format.md#pipeline-warm-up); the summary's `pipelines` gives the `file`, how many it now `listed`, and how many the run `made` and made `on_demand`, while a frame waited. Not with `--headless`, which has no GPU |
 | `--debug-overlay` | Show the [debug panel](#the-debug-overlay) from the start; F3 shows and hides it |
 | `--debug-collisions` | Draw every collision shape over the world |
 | `--serve` | Serve the running game over HTTP between ticks (see [serve](#serve)) |

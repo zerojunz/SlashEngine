@@ -2,7 +2,7 @@
 
 The renderer: devices, passes, materials, lighting and ray tracing.
 
-Status: current · Updated: 2026-11-25
+Status: current · Updated: 2026-11-27
 
 Parts of this area are ported from [Godot Engine](https://godotengine.org) (MIT); see [THIRD_PARTY.md](../../THIRD_PARTY.md).
 
@@ -1001,6 +1001,22 @@ brushes, behind `terrain.generate`, `terrain.brush` and `terrain.get`
 (`engine/command/src/terrain.cpp`), which stage the map files and record their undo. Exports
 ship heightmaps and the maps `Terrain3D`s name as they are, never in compressed forms.
 `examples/terrain` makes an island.
+
+Pipeline warm-up, as Unreal's PSO caches (`slash/render/pipelines.hpp`; not the frame's
+`.pipeline.json` above): the GPU device makes each GPU pipeline the first time a frame needs it,
+which can stall that frame, so it lists the ones it made as `render::PipelineKey`s
+(`RenderDevice::pipelines()`, in the order first made) and `warm_up(keys)` makes them ahead,
+returning how many it `made`, found `ready`, left `waiting` and `failed`. The keys cover the 2D
+pipelines and the meshes' and prepasses' (`canvas`, `mesh`, `normal`, `motion`), the ones games
+make many of, one for each material's target format, cull, blend and game shader; a game's shader
+is named by `render::shader_hash`, the hash of its compiled code, so a key drawing with one that
+isn't made yet waits, and `create_shader` makes it. `Stats::pipelines` counts the pipelines made
+and `pipelines_on_demand` those a frame waited for. `pipelines_document` and `parse_pipelines`
+write and read the `.warmup.json` file that project.json's
+[`rendering.warm_up`](project-format.md#pipeline-warm-up) names and `slash-cli run
+--record-warmup` writes (`runtime::warm_up_pipelines`, `save_pipelines`). The OpenGL, software
+and null devices make no pipelines, so they list and warm none
+([examples/pipeline-warmup](../../examples/pipeline-warmup/)).
 
 Shaders are HLSL in `engine/render/shaders/`. Their SPIR-V, MSL, GLSL ES and WGSL are committed
 in `engine/render/src/*_shaders.hpp`, so only someone changing a shader needs glslang,

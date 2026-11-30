@@ -148,6 +148,8 @@ Usage:
       --save <file>                  Save the scene to this file after the last tick
       --record <file>                Record the run to a .replay.json file in the project,
                                      for replay.run
+      --record-warmup <file>         Add the GPU pipelines the run made to a .warmup.json
+                                     file in the project, for rendering.warm_up
       --debug-overlay                Show the debug panel (F3 shows and hides it)
       --debug-collisions             Draw collision shapes over the world
       --serve                        Serve the running game over HTTP (see serve)
@@ -629,6 +631,7 @@ int cmd_run(const std::vector<std::string>& args) {
     std::string scene_path;
     std::string save_path;
     std::string record_path;
+    std::string warmup_path;
     bool serve = false;
     bool server_args = false;
     bool debug_overlay = false;
@@ -734,6 +737,11 @@ int cmd_run(const std::vector<std::string>& args) {
             }
             std::string& path = arg == "--scene" ? scene_path : save_path;
             (arg == "--record" ? record_path : path) = args[++i];
+        } else if (arg == "--record-warmup") {
+            if (!has_value) {
+                return usage_error(arg + " needs a file path");
+            }
+            warmup_path = args[++i];
         } else if (arg == "--serve") {
             serve = true;
         } else if (arg == "--debug-overlay") {
@@ -812,6 +820,23 @@ int cmd_run(const std::vector<std::string>& args) {
         record_path = full.lexically_relative(root).generic_string();
         if (error || record_path.empty() || record_path.starts_with("..")) {
             return usage_error("--record needs a .replay.json file inside the project folder");
+        }
+    }
+
+    if (!warmup_path.empty()) {
+        if (config.headless) {
+            return usage_error("--record-warmup needs a GPU, so it doesn't run with --headless");
+        }
+        std::error_code error;
+        const std::filesystem::path full =
+            std::filesystem::absolute(warmup_path, error).lexically_normal();
+        const std::filesystem::path root =
+            std::filesystem::absolute(session_options.project_root, error).lexically_normal();
+        warmup_path = full.lexically_relative(root).generic_string();
+        if (error || warmup_path.empty() || warmup_path.starts_with("..") ||
+            !warmup_path.ends_with(".warmup.json")) {
+            return usage_error(
+                "--record-warmup needs a .warmup.json file inside the project folder");
         }
     }
 
@@ -927,6 +952,14 @@ int cmd_run(const std::vector<std::string>& args) {
             : slash::render::create_device_or_null(
                   {.window = platform.value().window(), .driver = driver, .debug = false});
     renderer->set_vsync(vsync);
+    // The pipelines the project's rendering.warm_up lists, made before the first frame.
+    if (project) {
+        if (auto warmed = slash::runtime::warm_up_pipelines(*renderer, project.value(),
+                                                            session_options.project_root);
+            !warmed) {
+            slash::log::warn("no pipeline warm-up", {{"error", warmed.error().message}});
+        }
+    }
     bool draw_failed = false;
     auto loop = slash::platform::Loop::create(platform.value(), options);
     if (!loop) {
@@ -1109,6 +1142,21 @@ int cmd_run(const std::vector<std::string>& args) {
         }
     }
 
+    // The pipelines this run made, added to the file --record-warmup names.
+    json::Value pipelines;
+    if (!warmup_path.empty()) {
+        auto saved =
+            slash::runtime::save_pipelines(*renderer, session_options.project_root, warmup_path);
+        if (!saved) {
+            return failure("could not write the pipelines", saved.error());
+        }
+        const slash::render::Stats drawn = renderer->stats();
+        pipelines["file"] = warmup_path;
+        pipelines["listed"] = saved.value();
+        pipelines["made"] = drawn.pipelines;
+        pipelines["on_demand"] = drawn.pipelines_on_demand;
+    }
+
     json::Value result;
     result["ticks"] = stats.ticks;
     result["quit_requested"] = stats.quit_requested;
@@ -1120,6 +1168,9 @@ int cmd_run(const std::vector<std::string>& args) {
     }
     if (!recorded.is_null()) {
         result["replay"] = std::move(recorded);
+    }
+    if (!pipelines.is_null()) {
+        result["pipelines"] = std::move(pipelines);
     }
     int exit_code = kExitOk;
     if (autopilot_bridge && autopilot_bridge->finished()) {

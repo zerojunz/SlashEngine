@@ -12,6 +12,7 @@
 #include "slash/physics2d/physics2d.hpp"
 #include "slash/physics3d/physics3d.hpp"
 #include "slash/render/mesh.hpp"
+#include "slash/render/pipelines.hpp"
 #include "slash/render/upscaler.hpp"
 #include "slash/scene3d/cluster_streaming.hpp"
 #include "slash/services/services.hpp"
@@ -45,6 +46,10 @@
 // placements, products, analytics and consent), "gameplay" ({"sources"}, the game's own C++
 // code), "plugins" (.plugin.json files), "sdks" (folders of SDK packages) and "threading"
 // ({"max_threads"}).
+namespace slash::render {
+class RenderDevice;
+} // namespace slash::render
+
 namespace slash::runtime {
 
 inline constexpr std::string_view kProjectFile = "project.json";
@@ -184,6 +189,9 @@ struct Project {
     // rendering.latency_reduction: the vendor's latency reduction the game's SDK package adds
     // (render::add_latency_reducer), such as NVIDIA Reflex; "" for none.
     std::string latency_reduction;
+    // rendering.warm_up: a .warmup.json file of the pipelines to make before the first
+    // frame (warm_up_pipelines); "" for none.
+    std::string warm_up;
     // rendering.ray_tracing: the ray-traced effects devices that trace rays draw.
     render::RayTracing3D ray_tracing{};
     // rendering.reflections.sky_samples: the samples the sky's radiance and reflection probes are
@@ -220,6 +228,17 @@ using slash::is_project_path;
 
 // Joins a folder and a project-relative path with '/'.
 [[nodiscard]] std::string join_path(std::string_view folder, std::string_view relative);
+
+// Makes the pipelines the project's rendering.warm_up file lists on device
+// (RenderDevice::warm_up), before the game's first frame, and logs what it did. Nothing when the
+// project names no file; a missing or bad file is an error.
+[[nodiscard]] Result<render::WarmUp>
+warm_up_pipelines(render::RenderDevice& device, const Project& project, std::string_view folder);
+
+// Adds the pipelines device made to the .warmup.json file at path inside folder, keeping the
+// ones it lists, and returns how many it lists now.
+[[nodiscard]] Result<std::size_t> save_pipelines(const render::RenderDevice& device,
+                                                 std::string_view folder, std::string_view path);
 
 // Reads files by project path (is_project_path) from a folder, for World::set_file_reader.
 [[nodiscard]] world::FileReader folder_reader(std::string folder);

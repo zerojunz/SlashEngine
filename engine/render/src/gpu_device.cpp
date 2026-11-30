@@ -1112,6 +1112,65 @@ public:
     }
 
     Result<ShaderId> create_shader(const CompiledShader& shader) override {
+        auto made = make_game_shader(shader);
+        if (!made) {
+            return made;
+        }
+        // Names it in pipeline keys, and makes the pipelines warm_up left waiting for it.
+        std::string hash = shader_hash(shader);
+        game_shaders_.at(made.value()).hash = hash;
+        std::vector<PipelineKey> waiting;
+        std::erase_if(waiting_keys_, [&](const PipelineKey& key) {
+            if (key.shader != hash) {
+                return false;
+            }
+            waiting.push_back(key);
+            return true;
+        });
+        if (!waiting.empty()) {
+            const Result<WarmUp> warmed = warm_up(waiting);
+            if (!warmed || warmed.value().failed > 0) {
+                log::warn(
+                    "warming a shader's pipelines failed",
+                    {{"shader", hash},
+                     {"error", warmed ? std::string("see the log") : warmed.error().message}});
+            }
+        }
+        return made;
+    }
+
+    [[nodiscard]] std::vector<PipelineKey> pipelines() const override { return made_keys_; }
+
+    Result<WarmUp> warm_up(std::span<const PipelineKey> keys) override {
+        WarmUp out;
+        warming_ = true;
+        for (const PipelineKey& key : keys) {
+            ShaderId game = ShaderId::None;
+            if (!key.shader.empty()) {
+                game = shader_named(key.shader);
+                if (game == ShaderId::None) {
+                    if (std::ranges::find(waiting_keys_, key) == waiting_keys_.end()) {
+                        waiting_keys_.push_back(key);
+                    }
+                    ++out.waiting;
+                    continue;
+                }
+            }
+            const std::uint64_t before = pipelines_made_;
+            const Result<void> made = make_keyed(key, game);
+            if (made) {
+                ++(pipelines_made_ > before ? out.made : out.ready);
+            } else {
+                ++out.failed;
+                log::warn("warming a pipeline failed",
+                          {{"pass", key.pass}, {"error", made.error().message}});
+            }
+        }
+        warming_ = false;
+        return out;
+    }
+
+    Result<ShaderId> make_game_shader(const CompiledShader& shader) {
         if (auto checked = check_compiled_shader(shader, backend_); !checked) {
             return checked.error();
         }
@@ -2968,6 +3027,8 @@ public:
             ++(pass.culled ? stats.graph_culled : stats.graph_passes);
         }
         stats.graph_groups = graph_report_.groups;
+        stats.pipelines = static_cast<std::uint32_t>(made_keys_.size());
+        stats.pipelines_on_demand = pipelines_on_demand_;
         stats.transient_bytes = graph_report_.transient_bytes;
         stats.transient_allocated_bytes = graph_report_.allocated_bytes;
         return stats;
@@ -3385,6 +3446,7 @@ private:
         SDL_GPUShader* shadow = nullptr;
         // A compositor shader's pipelines, by the world's format.
         std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>> effect_pipelines;
+        std::string hash{}; // NOLINT(readability-redundant-member-init): shader_hash, in keys
     };
 
     // A spatial shader's fragment stages: the compatibility renderer's, the clustered renderer's
@@ -4359,6 +4421,13 @@ private:
                                    .clustered = clustered,
                                    .game = material.shader,
                                    .pipeline = pipeline});
+        note_pipeline({.pass = "mesh",
+                       .target = std::string(format_key(format)),
+                       .shader = shader_key(material.shader),
+                       .cull = material.cull,
+                       .blend = blend,
+                       .blended = blended,
+                       .clustered = clustered});
         return pipeline;
     }
 
@@ -4444,6 +4513,9 @@ private:
     // Keeps a prepass pipeline made for cull and a game's shader, or the mesh shader's.
     void keep_prepass(SDL_GPUGraphicsPipeline* pipeline, CullMode cull, ShaderId game,
                       MeshPass pass) {
+        note_pipeline({.pass = pass == MeshPass::Normal ? "normal" : "motion",
+                       .shader = shader_key(game),
+                       .cull = cull});
         if (game != ShaderId::None) {
             mesh_pipelines_.push_back(
                 {.cull = cull, .game = game, .pass = pass, .pipeline = pipeline});
@@ -9384,6 +9456,130 @@ private:
         return shader;
     }
 
+    // The name of a color target's format in pipeline keys, or "" for one keys don't name.
+    static std::string_view format_key(SDL_GPUTextureFormat format) {
+        switch (format) {
+        case SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM:
+            return "rgba8";
+        case SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM:
+            return "bgra8";
+        case SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT:
+            return "rgba16f";
+        case SDL_GPU_TEXTUREFORMAT_R10G10B10A2_UNORM:
+            return "rgb10a2";
+        case SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB:
+            return "rgba8_srgb";
+        case SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM_SRGB:
+            return "bgra8_srgb";
+        default:
+            return "";
+        }
+    }
+
+    static SDL_GPUTextureFormat key_format(std::string_view name) {
+        for (const SDL_GPUTextureFormat format :
+             {SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM,
+              SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, SDL_GPU_TEXTUREFORMAT_R10G10B10A2_UNORM,
+              SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB,
+              SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM_SRGB}) {
+            if (format_key(format) == name) {
+                return format;
+            }
+        }
+        return SDL_GPU_TEXTUREFORMAT_INVALID;
+    }
+
+    // A game's shader's name in pipeline keys, or "" for the engine's own.
+    [[nodiscard]] std::string shader_key(ShaderId game) const {
+        const auto found = game_shaders_.find(game);
+        return found != game_shaders_.end() ? found->second.hash : std::string();
+    }
+
+    // The game's shader with this shader_hash, or None.
+    [[nodiscard]] ShaderId shader_named(std::string_view hash) const {
+        for (const auto& [id, shader] : game_shaders_) {
+            if (shader.hash == hash) {
+                return id;
+            }
+        }
+        return ShaderId::None;
+    }
+
+    // Lists a pipeline just made, once, counting it as made on demand unless warm_up made it.
+    // One whose target keys don't name isn't listed.
+    void note_pipeline(PipelineKey key) {
+        const bool drawn = key.pass == "canvas" || key.pass == "mesh";
+        if (drawn && key.target.empty()) {
+            return;
+        }
+        ++pipelines_made_;
+        if (!warming_) {
+            ++pipelines_on_demand_;
+        }
+        if (std::ranges::find(made_keys_, key) == made_keys_.end()) {
+            made_keys_.push_back(std::move(key));
+        }
+    }
+
+    // Makes the pipeline a key names, with game as its game's shader.
+    Result<void> make_keyed(const PipelineKey& key, ShaderId game) {
+        if (game != ShaderId::None) {
+            const ShaderType type = game_shaders_.at(game).type;
+            if ((key.pass == "canvas") != (type == ShaderType::Canvas) ||
+                type == ShaderType::Compositor) {
+                return make_error(ErrorCode::InvalidArgument, "shader " + key.shader +
+                                                                  " doesn't draw " + key.pass +
+                                                                  " pipelines");
+            }
+        }
+        if (key.pass == "canvas" || key.pass == "mesh") {
+            const SDL_GPUTextureFormat format = key_format(key.target);
+            if (format == SDL_GPU_TEXTUREFORMAT_INVALID) {
+                return make_error(ErrorCode::InvalidArgument, "no target format " + key.target);
+            }
+            if (key.pass == "canvas") {
+                const ShaderKind kind =
+                    key.kind == "material" ? ShaderKind::Material : ShaderKind::Sprite;
+                return made_or_error(pipeline_for(format, kind, key.blend, game));
+            }
+            choose_depth_format();
+            Material3D material;
+            material.cull = key.cull;
+            material.transparency = key.blended ? Transparency::Alpha : Transparency::Disabled;
+            material.blend = key.blend;
+            material.shader = game;
+            return made_or_error(mesh_pipeline_for(format, material, key.clustered));
+        }
+        choose_depth_format();
+        if (key.pass == "normal") {
+            return made_or_error(normal_pipeline_for(key.cull, game));
+        }
+        if (key.pass == "motion") {
+            return made_or_error(motion_pipeline_for(key.cull, game));
+        }
+        return make_error(ErrorCode::InvalidArgument, "no pass " + key.pass);
+    }
+
+    static Result<void> made_or_error(const Result<SDL_GPUGraphicsPipeline*>& made) {
+        if (!made) {
+            return made.error();
+        }
+        return {};
+    }
+
+    // The depth format meshes draw over, before the first frame makes the depth buffer.
+    void choose_depth_format() {
+        if (depth_ != nullptr) {
+            return;
+        }
+        depth_format_ = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
+        if (!SDL_GPUTextureSupportsFormat(device_, depth_format_, SDL_GPU_TEXTURETYPE_2D,
+                                          SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET |
+                                              SDL_GPU_TEXTUREUSAGE_SAMPLER)) {
+            depth_format_ = SDL_GPU_TEXTUREFORMAT_D24_UNORM;
+        }
+    }
+
     // The 2D pipeline for a target format, shader and blend mode, made the first time a frame
     // needs it.
     Result<SDL_GPUGraphicsPipeline*> pipeline_for(SDL_GPUTextureFormat format, ShaderKind kind,
@@ -9446,6 +9642,11 @@ private:
         }
         pipelines_.push_back(
             {.format = format, .kind = kind, .blend = blend, .game = game, .pipeline = pipeline});
+        note_pipeline({.pass = "canvas",
+                       .target = std::string(format_key(format)),
+                       .shader = shader_key(game),
+                       .kind = kind == ShaderKind::Sprite ? "sprite" : "material",
+                       .blend = blend});
         return pipeline;
     }
 
@@ -9776,6 +9977,14 @@ private:
     std::uint32_t next_texture_ = 1;
     std::vector<SDL_GPUTexture*> pending_release_;
     std::unordered_map<ShaderId, GameShader> game_shaders_;
+    // The keys of the pipelines warm_up can make, as they were first made; the keys warm_up was
+    // given whose game shader isn't made yet; how many were made, and of them on demand; and
+    // whether warm_up is making them now.
+    std::vector<PipelineKey> made_keys_;
+    std::vector<PipelineKey> waiting_keys_;
+    std::uint64_t pipelines_made_ = 0;
+    std::uint64_t pipelines_on_demand_ = 0;
+    bool warming_ = false;
     std::uint32_t next_shader_ = 1;
     std::vector<SDL_GPUGraphicsPipeline*> pending_pipelines_;
     std::array<SDL_GPUComputePipeline*, kComputeKinds> compute_pipelines_{}; // by ComputeKind

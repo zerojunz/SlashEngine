@@ -1,8 +1,10 @@
 #include "slash/runtime/project.hpp"
 
 #include "slash/core/jobs.hpp"
+#include "slash/core/log.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/platform/run.hpp"
+#include "slash/render/device.hpp"
 #include "slash/scene3d/lightmap.hpp"
 #include "slash/ui/ui.hpp"
 #include "slash/world/aliases.hpp"
@@ -785,6 +787,14 @@ json::Value project_schema() {
         "simulation, input, drawing and present are. \"\" for none; where it doesn't run, the "
         "game logs a warning and runs without it.";
     rendering["properties"]["latency_reduction"] = std::move(latency_reduction);
+    json::Value warm_up;
+    warm_up["type"] = "string";
+    warm_up["default"] = "";
+    warm_up["description"] =
+        "A .warmup.json file of the GPU pipelines to make before the first frame, as Unreal's "
+        "PSO caches, so no frame stalls making one: `slash-cli run --record-warmup` writes it. "
+        "\"\" for none.";
+    rendering["properties"]["warm_up"] = std::move(warm_up);
     json::Value compress_mode;
     compress_mode["enum"] = json::Array{"lossless", "vram_compressed", "vram_uncompressed"};
     compress_mode["description"] =
@@ -1020,6 +1030,16 @@ std::vector<json::ValidationError> validate_project(const json::Value& given) {
         }
     }
     if (const json::Value* rendering = project.find("rendering"); rendering != nullptr) {
+        if (const json::Value* cache = rendering->find("warm_up");
+            cache != nullptr && cache->is_string() && !cache->as_string().empty()) {
+            if (!is_project_path(cache->as_string())) {
+                errors.push_back({"/rendering/warm_up",
+                                  "expected a path inside the project folder, separated by '/', "
+                                  "with no \".\" or \"..\" parts"});
+            } else if (!cache->as_string().ends_with(".warmup.json")) {
+                errors.push_back({"/rendering/warm_up", "expected a .warmup.json file"});
+            }
+        }
         if (const json::Value* textures = rendering->find("textures"); textures != nullptr) {
             if (const json::Value* paths = textures->find("paths"); paths != nullptr) {
                 for (const auto& [path, mode] : paths->as_object()) {
@@ -1227,6 +1247,10 @@ Result<Project> parse_project(const json::Value& given) {
             latency != nullptr && latency->is_string()) {
             out.latency_reduction = latency->as_string();
         }
+        if (const json::Value* cache = rendering->find("warm_up");
+            cache != nullptr && cache->is_string()) {
+            out.warm_up = cache->as_string();
+        }
         out.decal_filter = render::decal_filter(*rendering);
         out.mesh_lod_threshold = render::mesh_lod_threshold(*rendering);
         out.cluster_streaming = scene3d::cluster_streaming_settings(*rendering);
@@ -1361,6 +1385,65 @@ std::string join_path(std::string_view folder, std::string_view relative) {
     }
     path += relative;
     return path;
+}
+
+Result<render::WarmUp> warm_up_pipelines(render::RenderDevice& device, const Project& project,
+                                         std::string_view folder) {
+    if (project.warm_up.empty()) {
+        return render::WarmUp{};
+    }
+    auto text = platform::read_file(join_path(folder, project.warm_up));
+    if (!text) {
+        return make_error(text.error().code,
+                          "rendering.warm_up " + project.warm_up + ": " + text.error().message);
+    }
+    auto document = json::parse(text.value());
+    if (!document) {
+        return make_error(ErrorCode::InvalidArgument,
+                          project.warm_up + ": " + document.error().message);
+    }
+    auto keys = render::parse_pipelines(document.value());
+    if (!keys) {
+        return make_error(ErrorCode::InvalidArgument, project.warm_up + keys.error().message);
+    }
+    auto warmed = device.warm_up(keys.value());
+    if (warmed) {
+        log::info("pipelines warmed", {{"file", project.warm_up},
+                                       {"made", warmed.value().made},
+                                       {"waiting", warmed.value().waiting},
+                                       {"failed", warmed.value().failed}});
+    }
+    return warmed;
+}
+
+Result<std::size_t> save_pipelines(const render::RenderDevice& device, std::string_view folder,
+                                   std::string_view path) {
+    const std::string file = join_path(folder, path);
+    std::vector<render::PipelineKey> keys;
+    if (platform::exists(file)) {
+        auto text = platform::read_file(file);
+        if (!text) {
+            return text.error();
+        }
+        auto document = json::parse(text.value());
+        if (!document) {
+            return make_error(ErrorCode::InvalidArgument,
+                              std::string(path) + ": " + document.error().message);
+        }
+        auto listed = render::parse_pipelines(document.value());
+        if (!listed) {
+            return make_error(ErrorCode::InvalidArgument,
+                              std::string(path) + listed.error().message);
+        }
+        keys = std::move(listed).value();
+    }
+    keys = render::merge_pipelines(std::move(keys), device.pipelines());
+    if (auto written =
+            platform::write_file(file, json::write(render::pipelines_document(keys)) + "\n");
+        !written) {
+        return written.error();
+    }
+    return keys.size();
 }
 
 world::FileReader folder_reader(std::string folder) {

@@ -1,0 +1,6 @@
+rendering.warm_up: game.warmup.json lists 3 pipelines
+  {"kind":"sprite","pass":"canvas","target":"rgba8"}
+  {"clustered":true,"pass":"mesh","target":"rgba16f"}
+  {"blend":"add","blended":true,"clustered":true,"cull":"disabled","pass":"mesh","target":"rgba16f"}
+warmed: the first frame made 0 pipelines on demand
+recording the run adds 0 pipelines the file lacks
