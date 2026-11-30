@@ -2171,9 +2171,10 @@ well as over itself. A frame with no frame before, as a target's first, doesn't 
 ### Skies
 
 A `"sky"` background draws the sky material on the `Environment3D`'s entity behind the meshes,
-worked out for each pixel's view direction: a `SkyGradient`, a `SkyScattering` or a
-`SkyPanorama`. An entity with none has a default procedural sky; one with two is reported,
-and the first of those three draws. Colors are sRGB and textures project paths, and
+worked out for each pixel's view direction: a `SkyGradient`, a `SkyScattering`, a
+`SkyAtmosphere` or a `SkyPanorama`. An entity with none has a default procedural sky; one with two
+is reported, and the first of those four draws. A `VolumetricClouds` on the same entity draws
+clouds over whichever it is. Colors are sRGB and textures project paths, and
 `background_energy_multiplier` brightens the sky. The clustered renderer works the sky out from
 its colors, textures and suns made linear, and leaves the result linear; `compatibility` works
 it out in sRGB and makes the result linear, so the same material is darker and grayer there.
@@ -2210,6 +2211,45 @@ ground's bottom, with each sun on it:
 | `energy_multiplier` | `1` | Brightens it |
 | `use_debanding` | `true` | As the procedural sky's |
 | `night_sky` | `""` | A panorama behind the sky, such as stars |
+
+`SkyAtmosphere` marches each pixel's view through a planet's air, after Hillaire's 2020 sky and
+atmosphere: each sun's light scattered by the air (Rayleigh) and by haze (Mie) and absorbed by
+ozone, dimmed on its way in, so the sky is blue overhead, pale at the horizon and red round a low
+sun; below the horizon is the ground, lit through the air. Lengths are kilometers and
+coefficients per kilometer, and colors are linear ratios; the defaults are Earth's. The camera's
+height is `altitude` plus its own y in meters, so a camera high up sees the sky darken overhead.
+It is worked out linear in both renderers.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `planet_radius`, `atmosphere_height` | `6360`, `100` | The planet's radius and how high its air goes, kilometers |
+| `altitude` | `0` | Kilometers the ground is below the world's y = 0 |
+| `rayleigh_scattering`, `rayleigh_scale`, `rayleigh_height` | `[0.175287, 0.409607, 1, 1]`, `0.0331`, `8` | The air's scattering color, times its scale per kilometer, and the kilometers it thins to 1/e over |
+| `mie_scattering`, `mie_absorption` | `0.003996`, `0.000444` | How much haze scatters and darkens, per kilometer |
+| `mie_anisotropy`, `mie_height` | `0.8`, `1.2` | How much of the haze's light goes on forward (the glow round the sun), and the kilometers it thins over |
+| `ozone_absorption`, `ozone_scale` | `[0.345561, 1, 0.045189, 1]`, `0.001881` | Ozone's absorption, 10 to 40 kilometers up, times its scale per kilometer |
+| `ground_albedo` | `[0.4, 0.4, 0.4, 1]` | How much light the ground below the horizon gives back |
+| `multi_scattering` | `1` | How much light scattered more than once adds, 0 to 2 |
+| `sun_disk_scale` | `1` | Scales the sun's disk |
+| `energy_multiplier` | `1` | Brightens it |
+
+`VolumetricClouds` is a layer of clouds over the sky, marched for each pixel through noise that
+the wind carries by game time, lit by the first sun (red at sunset over a `SkyAtmosphere`, as its
+light comes through the air) and on their shadowed sides by the sky behind them. Heights and
+lengths are meters of the world; a camera above the layer sees them from above. They turn with
+`sky_rotation`. The sky's [light](#sky-light) is drawn without them, so it isn't drawn again each
+frame they move.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `bottom`, `thickness` | `1500`, `2500` | The layer's bottom above y = 0, and how far its top is above that |
+| `coverage`, `density` | `0.5`, `0.02` | How much of the sky they cover, 0 to 1, and the light the thickest cloud stops a meter |
+| `albedo`, `ambient` | `[1, 1, 1, 1]`, `1` | Their color, linear, and how much of the sky lights their shadowed sides |
+| `anisotropy` | `0.6` | How much more light goes on forward, the silver lining toward the sun, 0 to 0.95 |
+| `scale`, `detail` | `4000`, `0.5` | Meters across the noise's biggest features, and how much of the smaller ones show |
+| `wind` | `[10, 0]` | Meters a second they move along x and z |
+| `distance` | `30000` | Meters away they fade out |
+| `steps`, `shadow_steps` | `24`, `4` | Samples along each pixel's view (4 to 128) and toward the sun from each (1 to 16); more is smoother and slower |
 
 `SkyPanorama` is an equirectangular texture all round, x once round the horizon and y from
 straight up to straight down:

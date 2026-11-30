@@ -514,6 +514,7 @@ enum class SkyKind : std::uint8_t {
     Procedural, // a SkyGradient
     Physical,   // a SkyScattering
     Panorama,   // a SkyPanorama
+    Atmosphere, // an AtmosphereSky
 };
 
 // A sky shows the sun of at most this many directional lights.
@@ -577,13 +578,65 @@ struct PanoramaSky {
     bool operator==(const PanoramaSky&) const = default;
 };
 
+// A planet's atmosphere, marched for each pixel: Rayleigh and Mie scattering and ozone absorption
+// in a shell of air over a round planet, lit by each light's sun, after Hillaire's "A Scalable and
+// Production Ready Sky and Atmosphere Rendering Technique" (2020). Lengths are kilometers and
+// coefficients per kilometer; colors are linear ratios, not sRGB.
+struct AtmosphereSky {
+    float planet_radius = 6360.0F;
+    float atmosphere_height = 100.0F;
+    float altitude = 0.0F; // the camera's height above the ground, on top of its own y in meters
+    std::array<float, 3> rayleigh_scattering{0.175287F, 0.409607F, 1.0F};
+    float rayleigh_scale = 0.0331F;
+    float rayleigh_height = 8.0F; // the height the air's density falls to 1/e over
+    float mie_scattering = 0.003996F;
+    float mie_absorption = 0.000444F;
+    float mie_anisotropy = 0.8F;
+    float mie_height = 1.2F;
+    std::array<float, 3> ozone_absorption{0.345561F, 1.0F, 0.045189F};
+    float ozone_scale = 0.001881F;
+    std::array<float, 3> ground_albedo{0.4F, 0.4F, 0.4F};
+    float multi_scattering = 1.0F; // how much light scattered more than once adds, 0 to 2
+    float sun_disk_scale = 1.0F;
+    float energy_multiplier = 1.0F;
+
+    bool operator==(const AtmosphereSky&) const = default;
+};
+
+// A layer of clouds over any sky, marched for each pixel through noise that the wind carries.
+// Heights and lengths are meters of the world.
+struct Clouds3D {
+    bool enabled = false;
+    float bottom = 1500.0F;                        // the layer's bottom, above the world's y = 0
+    float thickness = 2500.0F;                     // and how far its top is above that
+    float coverage = 0.5F;                         // how much of the sky it covers, 0 to 1
+    float density = 0.02F;                         // light the thickest cloud stops a meter
+    std::array<float, 3> albedo{1.0F, 1.0F, 1.0F}; // linear
+    float ambient = 1.0F;    // how much of the sky behind lights the clouds' shadowed sides
+    float anisotropy = 0.6F; // how much more light scatters forward than back, 0 to 0.95
+    float scale = 4000.0F;   // the size of the noise's biggest features
+    float detail = 0.5F;     // how much of the smaller features show, 0 to 1
+    std::array<float, 2> wind{10.0F, 0.0F}; // meters a second along the world's x and z
+    float distance = 30000.0F;              // how far away they fade out
+    std::uint32_t steps = 24;               // samples along each pixel's view, 4 to 128
+    std::uint32_t shadow_steps = 4;         // samples toward the sun from each, 1 to 16
+
+    bool operator==(const Clouds3D&) const = default;
+};
+
 // What a frame draws behind its meshes. Only the material of kind is used.
 struct Sky3D {
     SkyKind kind = SkyKind::None;
     std::array<float, 3> color{}; // SkyKind::Color's, sRGB
-    ProceduralSky procedural;
-    PhysicalSky physical;
-    PanoramaSky panorama;
+    ProceduralSky procedural{};
+    PhysicalSky physical{};
+    PanoramaSky panorama{};
+    AtmosphereSky atmosphere{};
+    Clouds3D clouds{}; // over the sky, whatever its kind but None
+    float time = 0.0F; // seconds of game time, which the clouds' wind moves them by
+    // Where the render origin is in the world: the clouds and the atmosphere's altitude go by the
+    // camera's place in the world, this plus its own.
+    std::array<float, 3> origin{};
     float energy = 1.0F; // multiplies the sky's brightness
     // The world to the sky's space, column-major: the inverse of Environment.sky_rotation's turn.
     std::array<float, 16> orientation = {1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F,

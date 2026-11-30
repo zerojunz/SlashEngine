@@ -2514,8 +2514,8 @@ private:
         if (sky_program_ != 0) {
             return {};
         }
-        auto program =
-            link(shaders::kSkyVertexGlsl, shaders::kSkyFragmentGlsl, kSkySamplerNames, "the sky");
+        auto program = link(joined(shaders::kSkyVertexGlsl), joined(shaders::kSkyFragmentGlsl),
+                            kSkySamplerNames, "the sky");
         if (!program) {
             return program.error();
         }

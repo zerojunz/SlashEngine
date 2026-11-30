@@ -4612,6 +4612,72 @@ void register_3d_components(ComponentRegistry& registry) {
         .describe("panorama", texture)
         .describe("filter", {.doc = "Samples it smoothly; false takes its nearest texel."})
         .describe("energy_multiplier", energy);
+    const FieldMeta ratio{.doc = "A linear color, times its scale.", .min = 0.0};
+    registry.add<SkyAtmosphere>()
+        .set_doc("A sky of a planet's air, marched for each pixel: each SunLight3D's light "
+                 "scattered by air and haze and dimmed by ozone, with sunsets, the ground below "
+                 "the horizon and the sky from high up. Lengths are kilometers; the defaults are "
+                 "Earth's. It goes on a Environment3D's entity, whose background_mode is \"sky\".")
+        .describe("planet_radius", {.doc = "The planet's radius, kilometers.", .min = 1.0})
+        .describe("atmosphere_height",
+                  {.doc = "How high the air goes, kilometers.", .min = 0.1, .max = 10000.0})
+        .describe("altitude", {.doc = "Kilometers the ground is below the world's y = 0; the "
+                                      "camera's own y adds to it (meters).",
+                               .min = 0.0})
+        .describe("rayleigh_scattering", ratio)
+        .describe("rayleigh_scale",
+                  {.doc = "How much the air scatters, which colors the sky; per kilometer.",
+                   .min = 0.0,
+                   .max = 2.0})
+        .describe("rayleigh_height", {.doc = "Kilometers the air thins to 1/e over.", .min = 0.01})
+        .describe("mie_scattering",
+                  {.doc = "How much haze scatters, which glows around the sun; per kilometer.",
+                   .min = 0.0,
+                   .max = 5.0})
+        .describe("mie_absorption", {.doc = "How much haze darkens; per kilometer.", .min = 0.0})
+        .describe(
+            "mie_anisotropy",
+            {.doc = "How much of the haze's light goes on forward.", .min = 0.0, .max = 0.999})
+        .describe("mie_height", {.doc = "Kilometers the haze thins to 1/e over.", .min = 0.01})
+        .describe("ozone_absorption", ratio)
+        .describe(
+            "ozone_scale",
+            {.doc = "How much ozone, 10 to 40 kilometers up, absorbs; per kilometer.", .min = 0.0})
+        .describe("ground_albedo", {.doc = "How much light the ground below the horizon gives "
+                                           "back, a linear color."})
+        .describe("multi_scattering",
+                  {.doc = "How much light scattered more than once adds.", .min = 0.0, .max = 2.0})
+        .describe("sun_disk_scale", {.doc = "Times the sun's size.", .min = 0, .max = 360})
+        .describe("energy_multiplier", energy);
+    registry.add<VolumetricClouds>()
+        .set_doc("A layer of clouds over the sky, marched for each pixel through noise the wind "
+                 "carries and lit by the first SunLight3D, red at sunset over a SkyAtmosphere. "
+                 "Heights are meters of the world. It goes on a Environment3D's entity, whose "
+                 "background_mode is \"sky\".")
+        .describe("bottom", {.doc = "The layer's bottom, meters above y = 0."})
+        .describe("thickness", {.doc = "Meters from its bottom to its top.", .min = 1.0})
+        .describe("coverage",
+                  {.doc = "How much of the sky it covers, 0 to 1.", .min = 0.0, .max = 1.0})
+        .describe(
+            "density",
+            {.doc = "How much light the thickest cloud stops a meter.", .min = 0.0, .max = 1.0})
+        .describe("albedo", {.doc = "The clouds' color, linear."})
+        .describe("ambient",
+                  {.doc = "How much of the sky behind lights their shadowed sides.", .min = 0.0})
+        .describe("anisotropy",
+                  {.doc = "How much more light goes on forward, the silver lining toward the sun.",
+                   .min = 0.0,
+                   .max = 0.95})
+        .describe("scale", {.doc = "Meters across the noise's biggest features.", .min = 1.0})
+        .describe("detail",
+                  {.doc = "How much of the smaller features show, 0 to 1.", .min = 0.0, .max = 1.0})
+        .describe("wind", {.doc = "Meters a second the clouds move along x and z, by game time."})
+        .describe("distance", {.doc = "Meters away they fade out.", .min = 1.0})
+        .describe("steps", {.doc = "Samples along each pixel's view; more is smoother and slower.",
+                            .min = 4,
+                            .max = 128})
+        .describe("shadow_steps",
+                  {.doc = "Samples toward the sun from each.", .min = 1, .max = 16});
 
     registry.add<ReflectionProbe>()
         .set_doc("A box whose meshes reflect a cube drawn from inside it, in the clustered "

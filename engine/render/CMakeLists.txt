@@ -183,8 +183,8 @@ set(slash_shader_headers "")
 # Each shader as file:Name, then compute for compute shaders (compute3d for the 3D particle
 # shaders, which include particles_3d.hlsl), and 3d for the mesh shader and depth for the shadow
 # pass shader, whose varyings GLSL names apart from the canvas shaders' and
-# whose depth it maps to OpenGL's, and post for the post passes, the sky and the radiance filter,
-# which have no varyings. The mesh shader's code is long enough to come in pieces, and its fifteen
+# whose depth it maps to OpenGL's, and post for the post passes and the radiance filter, which
+# have no varyings, as sky, the sky's, whose atmosphere and clouds make its code come in pieces. The mesh shader's code is long enough to come in pieces, and its fifteen
 # textures put its WGSL samplers 16 bindings after them instead of 8, as the thirteen textures of
 # the clustered renderer's post passes (post16) do. clustered is the mesh shader's clustered
 # fragment stage, which reads storage buffers, and normal its fragment stage for the clustered
@@ -212,7 +212,7 @@ set(slash_shaders sprite:Sprite material:Material mesh:Mesh:3d
     mesh_plain:MeshPlain:3d_plain shadow_plain:ShadowPlain:depth_plain
     mesh_instanced:MeshInstanced:instanced
     mesh_motion_instanced:MeshMotionInstanced:instanced
-    post:Post:post sky:Sky:post forward_post:ForwardPost:ssao ssao:Ssao:ssao ssr:Ssr:ssao
+    post:Post:post sky:Sky:sky forward_post:ForwardPost:ssao ssao:Ssao:ssao ssr:Ssr:ssao
     ssr_trace:SsrTrace:ssr_trace radiance:Radiance:post taa:Taa:post subsurface:Subsurface:post
     fsr2_luma:Fsr2Luma:fsr2 fsr2_dilate:Fsr2Dilate:fsr2
     fsr2_reconstruct:Fsr2Reconstruct:fsr2_compute fsr2_depth_clip:Fsr2DepthClip:fsr2_storage
@@ -298,13 +298,13 @@ foreach(entry IN LISTS slash_shaders)
             set(fixup ON)
             set(glsl_only ON)
         elseif(kind STREQUAL "post" OR kind STREQUAL "post16" OR kind STREQUAL "ssao"
-               OR kind STREQUAL "ssr_trace")
+               OR kind STREQUAL "ssr_trace" OR kind STREQUAL "sky")
             set(include tonemap)
             set(interface v_uv)
-            if(NOT kind STREQUAL "post")
+            if(NOT kind STREQUAL "post" AND NOT kind STREQUAL "sky")
                 set(sampler_shift 16)
             endif()
-            if(kind STREQUAL "ssao")
+            if(kind STREQUAL "ssao" OR kind STREQUAL "sky")
                 set(pieces ON)
             elseif(kind STREQUAL "ssr_trace")
                 set(include ssr)

@@ -245,6 +245,259 @@ Float3 physical_sky(const SkyUniforms& u, const Float3& eye, const Float4& night
     return color;
 }
 
+// shaders/sky.hlsl's atmosphere and clouds.
+constexpr float kAtmosphereSun = 10.0F;
+constexpr float kAtmosphereSunDisk = 40.0F;
+constexpr std::uint32_t kAtmosphereSteps = 16;
+constexpr std::uint32_t kAtmosphereLightSteps = 6;
+
+Float3 times(const Float3& a, const Float3& b) {
+    return {a[0] * b[0], a[1] * b[1], a[2] * b[2]};
+}
+
+Float3 exp3(const Float3& v) {
+    return {slash::exp(v[0]), slash::exp(v[1]), slash::exp(v[2])};
+}
+
+Float3 sky_light_color(const SkyUniforms& u, std::uint32_t i) {
+    const SkyLightUniforms& light = u.lights.at(i);
+    Float3 color = rgb(light.color_size);
+    if ((u.options[2] & kSkyLinear) == 0) {
+        color = srgb_to_linear(color);
+    }
+    return scale(color, light.direction_energy[3]);
+}
+
+std::array<float, 2> shell_hits(float r, float h, float mu, float top) {
+    const float b = (r + h) * mu;
+    const float c = (h - top) * ((2.0F * r) + h + top);
+    const float d = (b * b) - c;
+    if (d < 0.0F) {
+        return {-1.0F, -1.0F};
+    }
+    const float s = std::sqrt(d);
+    return {-b - s, -b + s};
+}
+
+Float3 air_densities(const SkyUniforms& u, float height) {
+    const float h = std::max(height, 0.0F);
+    return {slash::exp(-h / u.params[0][3]), slash::exp(-h / u.params[1][2]),
+            std::max(0.0F, 1.0F - (std::abs(height - 25.0F) / 15.0F))};
+}
+
+Float3 air_extinction(const SkyUniforms& u, const Float3& densities) {
+    const auto& p = u.params;
+    const float mie = (p[1][0] + p[1][1]) * densities[1];
+    Float3 out{};
+    for (std::size_t i = 0; i < 3; ++i) {
+        out.at(i) = (p[0].at(i) * densities[0]) + mie + (p[2].at(i) * densities[2]);
+    }
+    return out;
+}
+
+Float3 sun_transmittance(const SkyUniforms& u, float h, float mu) {
+    const float r = u.params[4][0];
+    if (shell_hits(r, h, mu, 0.0F)[0] > 0.0F) {
+        return {};
+    }
+    const float span = std::max(shell_hits(r, h, mu, u.params[4][1])[1], 0.0F);
+    const float step_length = span / static_cast<float>(kAtmosphereLightSteps);
+    Float3 depth{};
+    for (std::uint32_t i = 0; i < kAtmosphereLightSteps; ++i) {
+        const float t = (static_cast<float>(i) + 0.5F) * step_length;
+        const float far =
+            std::sqrt(std::max(((r + h) * (r + h)) + (t * ((2.0F * (r + h) * mu) + t)), 0.0F));
+        depth = add(depth, scale(air_extinction(u, air_densities(u, far - r)), step_length));
+    }
+    return exp3(scale(depth, -1.0F));
+}
+
+float rayleigh_phase(float c) {
+    return 3.0F / (16.0F * kPi) * (1.0F + (c * c));
+}
+
+Float3 atmosphere_sky(const SkyUniforms& u, const Float3& eye) {
+    const auto& p = u.params;
+    const float r = p[4][0];
+    const float h = p[4][2];
+    const std::array<float, 2> top = shell_hits(r, h, eye[1], p[4][1]);
+    Float3 color{};
+    if (!(top[1] > 0.0F)) {
+        return color;
+    }
+    const std::array<float, 2> ground = shell_hits(r, h, eye[1], 0.0F);
+    const bool hits_ground = ground[0] > 0.0F;
+    const float start = std::max(top[0], 0.0F);
+    const float end = hits_ground ? ground[0] : top[1];
+    const float step_length = (end - start) / static_cast<float>(kAtmosphereSteps);
+    const float g = p[1][3];
+    const float isotropic = p[2][3] / (4.0F * kPi);
+    const std::uint32_t count = u.options[1];
+    Float3 transmittance{1.0F, 1.0F, 1.0F};
+    for (std::uint32_t i = 0; i < kAtmosphereSteps; ++i) {
+        const float t = start + ((static_cast<float>(i) + 0.5F) * step_length);
+        const Float3 at = {eye[0] * t, (r + h) + (eye[1] * t), eye[2] * t};
+        const float distance_out = std::sqrt(dot3(at, at));
+        const float height = distance_out - r;
+        const Float3 up = scale(at, 1.0F / distance_out);
+        const Float3 densities = air_densities(u, height);
+        const Float3 extinction = air_extinction(u, densities);
+        Float3 scattered{};
+        for (std::uint32_t l = 0; l < count; ++l) {
+            const Float3 toward = xyz(u.lights.at(l).direction_energy);
+            const float c = dot3(eye, toward);
+            const float rayleigh = densities[0] * (rayleigh_phase(c) + isotropic);
+            const float mie = p[1][0] * densities[1] * (henyey_greenstein(c, g) + isotropic);
+            const Float3 phased = {(p[0][0] * rayleigh) + mie, (p[0][1] * rayleigh) + mie,
+                                   (p[0][2] * rayleigh) + mie};
+            scattered = add(scattered, times(times(sky_light_color(u, l),
+                                                   sun_transmittance(u, height, dot3(up, toward))),
+                                             phased));
+        }
+        const Float3 step_transmittance = exp3(scale(extinction, -step_length));
+        for (std::size_t k = 0; k < 3; ++k) {
+            color.at(k) += transmittance.at(k) * scattered.at(k) *
+                           (1.0F - step_transmittance.at(k)) / std::max(extinction.at(k), 1e-6F);
+        }
+        transmittance = times(transmittance, step_transmittance);
+    }
+    for (std::uint32_t l = 0; l < count; ++l) {
+        const SkyLightUniforms& light = u.lights.at(l);
+        const Float3 toward = xyz(light.direction_energy);
+        if (hits_ground) {
+            const Float3 at = {eye[0] * end, (r + h) + (eye[1] * end), eye[2] * end};
+            const float mu = dot3(normalize3(at), toward);
+            const Float3 lit = scale(times(sky_light_color(u, l), sun_transmittance(u, 0.01F, mu)),
+                                     std::max(mu, 0.0F) / kPi);
+            color = add(color, times(times(transmittance, lit), rgb(p[3])));
+        } else {
+            const float disk = smoothstep(light.disk[0], light.disk[1], dot3(eye, toward));
+            color = add(color, scale(times(transmittance, sky_light_color(u, l)),
+                                     disk * (kAtmosphereSunDisk / kAtmosphereSun)));
+        }
+    }
+    return scale(color, kAtmosphereSun * p[3][3]);
+}
+
+float cloud_lattice(std::int32_t x, std::int32_t y, std::int32_t z) {
+    std::uint32_t h = (static_cast<std::uint32_t>(x) * 0x8da6b343U) ^
+                      (static_cast<std::uint32_t>(y) * 0xd8163841U) ^
+                      (static_cast<std::uint32_t>(z) * 0xcb1ab31fU);
+    h ^= h >> 16U;
+    h *= 0x7feb352dU;
+    h ^= h >> 15U;
+    h *= 0x846ca68bU;
+    h ^= h >> 16U;
+    return static_cast<float>(h & 0xFFFFFFU) / 16777216.0F;
+}
+
+float value_noise(const Float3& p) {
+    const Float3 floored = {std::floor(p[0]), std::floor(p[1]), std::floor(p[2])};
+    Float3 w{};
+    for (std::size_t i = 0; i < 3; ++i) {
+        const float f = p.at(i) - floored.at(i);
+        w.at(i) = f * f * (3.0F - (2.0F * f));
+    }
+    const auto x = static_cast<std::int32_t>(floored[0]);
+    const auto y = static_cast<std::int32_t>(floored[1]);
+    const auto z = static_cast<std::int32_t>(floored[2]);
+    const float x00 = lerp(cloud_lattice(x, y, z), cloud_lattice(x + 1, y, z), w[0]);
+    const float x10 = lerp(cloud_lattice(x, y + 1, z), cloud_lattice(x + 1, y + 1, z), w[0]);
+    const float x01 = lerp(cloud_lattice(x, y, z + 1), cloud_lattice(x + 1, y, z + 1), w[0]);
+    const float x11 =
+        lerp(cloud_lattice(x, y + 1, z + 1), cloud_lattice(x + 1, y + 1, z + 1), w[0]);
+    return lerp(lerp(x00, x10, w[1]), lerp(x01, x11, w[1]), w[2]);
+}
+
+float cloud_density(const SkyUniforms& u, const Float3& position) {
+    const auto& c = u.clouds;
+    const float fraction = (position[1] - c[0][0]) / (c[0][1] - c[0][0]);
+    const bool inside = fraction > 0.0F && fraction < 1.0F;
+    if (!inside) {
+        return 0.0F;
+    }
+    const float profile = saturate(fraction * 5.0F) * saturate((1.0F - fraction) * 2.0F);
+    const float time = u.camera[3];
+    const Float3 p = {(position[0] - (c[2][0] * time)) * c[2][2], position[1] * c[2][2],
+                      (position[2] - (c[2][1] * time)) * c[2][2]};
+    const float base = value_noise(p);
+    const float fine =
+        (value_noise(scale(p, 2.03F)) * 0.5F) + (value_noise(scale(p, 4.11F)) * 0.25F);
+    const float shape = lerp(base, (base + fine) / 1.75F, c[2][3]);
+    return saturate((shape - (1.0F - c[0][2])) * 4.0F) * profile * c[0][3];
+}
+
+float cloud_shadow(const SkyUniforms& u, const Float3& position, const Float3& toward) {
+    const auto& c = u.clouds;
+    const auto steps = static_cast<std::uint32_t>(c[3][1]);
+    const float step_length = (c[0][1] - c[0][0]) /
+                              (static_cast<float>(steps) * std::max(std::abs(toward[1]), 0.2F)) *
+                              0.5F;
+    float depth = 0.0F;
+    for (std::uint32_t i = 0; i < steps; ++i) {
+        depth += cloud_density(
+            u, add(position, scale(toward, (static_cast<float>(i) + 0.5F) * step_length)));
+    }
+    const float optical = depth * step_length;
+    return (slash::exp(-optical) + (0.5F * slash::exp(-optical * 0.25F)) +
+            (0.25F * slash::exp(-optical * 0.0625F))) /
+           1.75F;
+}
+
+Float3 cloudy_sky(const SkyUniforms& u, const Float3& eye, const Float3& background) {
+    const auto& c = u.clouds;
+    const Float3 origin = xyz(u.camera);
+    const float bottom = c[0][0];
+    const float top = c[0][1];
+    float near = 0.0F;
+    float far = 0.0F;
+    if (std::abs(eye[1]) > 1e-5F) {
+        const float a = (bottom - origin[1]) / eye[1];
+        const float b = (top - origin[1]) / eye[1];
+        near = std::max(std::min(a, b), 0.0F);
+        far = std::max(a, b);
+    } else if (origin[1] > bottom && origin[1] < top) {
+        far = c[3][3];
+    }
+    far = std::min(far, c[3][3]);
+    if (!(far > near) || u.options[1] == 0) {
+        return background;
+    }
+    const auto steps = static_cast<std::uint32_t>(c[3][0]);
+    const float step_length = (far - near) / static_cast<float>(steps);
+    const Float3 toward = xyz(u.lights[0].direction_energy);
+    Float3 sun = sky_light_color(u, 0);
+    if (static_cast<SkyKind>(u.options[0]) == SkyKind::Atmosphere) {
+        const float height = u.params[4][2] + ((bottom + top) * 0.0005F);
+        sun = times(sun, sun_transmittance(u, height, toward[1]));
+    }
+    const float phase = 0.5F + (0.5F * henyey_greenstein(dot3(eye, toward), c[3][2]) * 4.0F * kPi);
+    const float gray =
+        (background[0] * 0.2126F) + (background[1] * 0.7152F) + (background[2] * 0.0722F);
+    const float from_sun = 0.1F * std::max(toward[1], 0.0F);
+    Float3 ambient{};
+    for (std::size_t k = 0; k < 3; ++k) {
+        ambient.at(k) =
+            ((background.at(k) * 0.3F) + (gray * 0.7F) + (sun.at(k) * from_sun)) * c[1][3];
+    }
+    float transmittance = 1.0F;
+    Float3 light{};
+    for (std::uint32_t i = 0; i < steps; ++i) {
+        const Float3 p =
+            add(origin, scale(eye, near + ((static_cast<float>(i) + 0.5F) * step_length)));
+        const float density = cloud_density(u, p);
+        if (density > 0.0F) {
+            const Float3 lit =
+                times(add(ambient, scale(sun, cloud_shadow(u, p, toward) * phase)), rgb(c[1]));
+            const float step_transmittance = slash::exp(-density * step_length);
+            light = add(light, scale(lit, transmittance * (1.0F - step_transmittance)));
+            transmittance *= step_transmittance;
+        }
+    }
+    const float fade = saturate(1.0F - (near / c[3][3]));
+    return lerp3(background, add(scale(background, transmittance), light), fade * fade);
+}
+
 // A cube face's own axis (n), and the axes its s and t run along (a and b), as cube_direction
 // takes them: the table every API selects cube faces by.
 struct CubeFace {
@@ -387,7 +640,8 @@ SkyUniforms sky_uniforms(const Scene3D& scene, std::uint32_t width, std::uint32_
         }
         // The angular distance in radians, which the sky takes as the disk's radius.
         const float size = light.angular_distance * kDegrees;
-        const float disk = size * sky.physical.sun_disk_scale;
+        const float disk = size * (sky.kind == SkyKind::Atmosphere ? sky.atmosphere.sun_disk_scale
+                                                                   : sky.physical.sun_disk_scale);
         SkyLightUniforms& packed = out.lights.at(i);
         packed.direction_energy = {toward[0], toward[1], toward[2], light.energy};
         packed.color_size = {light.color[0], light.color[1], light.color[2],
@@ -395,6 +649,14 @@ SkyUniforms sky_uniforms(const Scene3D& scene, std::uint32_t width, std::uint32_
         packed.disk = {slash::cos_sin(disk).x, slash::cos_sin(disk * 0.5F).x, 0.0F, 0.0F};
     }
 
+    // The camera's place in the world: scene.camera's turn undone from its move, from the origin.
+    const std::array<float, 16>& view = scene.camera;
+    Float3 eye_at{};
+    for (std::size_t i = 0; i < 3; ++i) {
+        eye_at.at(i) =
+            sky.origin.at(i) - ((view.at(i * 4) * view[12]) + (view.at((i * 4) + 1) * view[13]) +
+                                (view.at((i * 4) + 2) * view[14]));
+    }
     std::uint32_t flags = sky_texture(sky) != TextureId::None ? kSkyTexture : 0;
     auto& p = out.params;
     switch (sky.kind) {
@@ -439,8 +701,40 @@ SkyUniforms sky_uniforms(const Scene3D& scene, std::uint32_t width, std::uint32_
     case SkyKind::Panorama:
         p[0] = {sky.panorama.energy_multiplier, 0.0F, 0.0F, 0.0F};
         break;
+    case SkyKind::Atmosphere: {
+        const AtmosphereSky& m = sky.atmosphere;
+        p[0] = {m.rayleigh_scattering[0] * m.rayleigh_scale,
+                m.rayleigh_scattering[1] * m.rayleigh_scale,
+                m.rayleigh_scattering[2] * m.rayleigh_scale, std::max(m.rayleigh_height, 0.01F)};
+        p[1] = {m.mie_scattering, m.mie_absorption, std::max(m.mie_height, 0.01F),
+                std::clamp(m.mie_anisotropy, -0.999F, 0.999F)};
+        p[2] = {m.ozone_absorption[0] * m.ozone_scale, m.ozone_absorption[1] * m.ozone_scale,
+                m.ozone_absorption[2] * m.ozone_scale, m.multi_scattering};
+        p[3] = {m.ground_albedo[0], m.ground_albedo[1], m.ground_albedo[2], m.energy_multiplier};
+        // The camera's height over the ground: at least a meter, so that the ground is below it.
+        const float altitude = std::max(m.altitude + (eye_at[1] * 0.001F), 0.001F);
+        const float planet = std::max(m.planet_radius, 1.0F);
+        p[4] = {planet, std::max(m.atmosphere_height, 0.1F), altitude, 0.0F};
+        break;
+    }
     default:
         break;
+    }
+    out.camera = {eye_at[0], eye_at[1], eye_at[2], sky.time};
+    std::uint32_t clouds = 0;
+    if (sky.clouds.enabled && sky.kind != SkyKind::None) {
+        const Clouds3D& c = sky.clouds;
+        clouds = 1;
+        const float thickness = std::max(c.thickness, 1.0F);
+        out.clouds[0] = {c.bottom, c.bottom + thickness, std::clamp(c.coverage, 0.0F, 1.0F),
+                         std::max(c.density, 0.0F)};
+        const Float3& albedo = c.albedo;
+        out.clouds[1] = {albedo[0], albedo[1], albedo[2], std::max(c.ambient, 0.0F)};
+        out.clouds[2] = {c.wind[0], c.wind[1], 1.0F / std::max(c.scale, 1.0F),
+                         std::clamp(c.detail, 0.0F, 1.0F)};
+        out.clouds[3] = {static_cast<float>(std::clamp(c.steps, 4U, 128U)),
+                         static_cast<float>(std::clamp(c.shadow_steps, 1U, 16U)),
+                         std::clamp(c.anisotropy, 0.0F, 0.95F), std::max(c.distance, 1.0F)};
     }
     if (scene.method == RenderMethod::ForwardPlus) {
         // The clustered renderer hands its sky the material's source_color uniforms and the lights'
@@ -465,7 +759,7 @@ SkyUniforms sky_uniforms(const Scene3D& scene, std::uint32_t width, std::uint32_
         }
     }
     out.options = {static_cast<std::uint32_t>(sky.kind), static_cast<std::uint32_t>(count), flags,
-                   0};
+                   clouds};
     return out;
 }
 
@@ -515,12 +809,18 @@ Float4 shade_sky(const SkyUniforms& uniforms, const SkyRay& ray, const Float4& t
             color = scale(rgb(sampled), uniforms.params[0][0]);
         }
         break;
+    case SkyKind::Atmosphere:
+        color = atmosphere_sky(uniforms, eye);
+        break;
     default:
         break;
     }
     color = scale(color, uniforms.pixel[2]);
-    if (!linear || kind == SkyKind::Color) {
+    if ((!linear && kind != SkyKind::Atmosphere) || kind == SkyKind::Color) {
         color = srgb_to_linear(color);
+    }
+    if (uniforms.options[3] != 0) {
+        color = cloudy_sky(uniforms, eye, color);
     }
 
     if (uniforms.fog_color[3] != 0.0F) {
@@ -598,6 +898,11 @@ SkyUniforms radiance_face_uniforms(const Scene3D& scene, std::uint32_t face) {
     out.projection = {0.0F, 1.0F, 0.0F, 1.0F};
     out.tonemap[3] = 0.0F;
     out.fog_color[3] = 0.0F;
+    // Without the clouds, which move with the game's time, so that it is drawn again only when
+    // the sky changes.
+    out.camera = {};
+    out.clouds = {};
+    out.options[3] = 0;
     return out;
 }
 

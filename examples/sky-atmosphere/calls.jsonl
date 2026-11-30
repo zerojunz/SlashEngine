@@ -1,0 +1,8 @@
+{"jsonrpc":"2.0","id":1,"method":"scene.open","params":{"path":"main.scene.json"}}
+{"jsonrpc":"2.0","id":2,"method":"frame.capture","params":{"points":[[160,4],[20,100],[160,60],[260,60]],"path":"shots/midday.png"}}
+{"jsonrpc":"2.0","id":3,"method":"step","params":{"ticks":600}}
+{"jsonrpc":"2.0","id":4,"method":"frame.capture","params":{"points":[[160,4],[20,100],[160,60],[260,60]]}}
+{"jsonrpc":"2.0","id":5,"method":"component.set","params":{"id":"sun","components":{"Transform3D":{"rotation":[-0.03,2.74,0.0]}}}}
+{"jsonrpc":"2.0","id":6,"method":"frame.capture","params":{"points":[[160,4],[20,100],[160,60],[260,60]],"path":"shots/sunset.png"}}
+{"jsonrpc":"2.0","id":7,"method":"component.set","params":{"id":"camera","components":{"Transform3D":{"position":[0.0,8000.0,6.0]}}}}
+{"jsonrpc":"2.0","id":8,"method":"frame.capture","params":{"points":[[160,4],[20,100],[160,60],[260,60]],"path":"shots/above.png"}}

@@ -1489,7 +1489,8 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
         - [x] Motion blur and lens effects (film grain, chromatic aberration, lens flares):
           `CameraLens`'s chromatic aberration, lens flares from glow, vignette, film grain and motion
           blur by the prepass's motion vectors
-        - [ ] Sky atmosphere and volumetric clouds, as Unreal's
+        - [x] Sky atmosphere and volumetric clouds: `SkyAtmosphere`, a planet's air marched for
+          each pixel, and `VolumetricClouds`, a layer of noise clouds the wind moves, on every device
         - [ ] AI perception: sight and hearing senses for NPCs, as Unreal's AI Perception
         - [ ] Client-side prediction and lag compensation for multiplayer
         - [ ] Shader pipeline warm-up, as Unreal's PSO caches

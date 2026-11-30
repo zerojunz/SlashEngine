@@ -929,7 +929,7 @@ public:
                 SDL_ReleaseGPUShader(device_, shader);
             }
         }
-        for (const auto& [format, pipeline] : sky_pipelines_) {
+        for (const auto& [format, variant, pipeline] : sky_pipelines_) {
             SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
         }
         for (SDL_GPUShader* shader : radiance_shaders_) {
@@ -2449,8 +2449,9 @@ public:
         }
         if (frame.scene && sky_draws(*frame.scene)) {
             // The sky draws where the meshes do.
-            if (auto ready =
-                    prepare_sky(world_format(*frame.scene, format), scene_width, scene_height);
+            if (auto ready = prepare_sky(
+                    world_format(*frame.scene, format), scene_width, scene_height,
+                    sky_variant(sky_uniforms(*frame.scene, scene_width, scene_height, {})));
                 !ready) {
                 SDL_CancelGPUCommandBuffer(commands);
                 return ready.error();
@@ -2517,7 +2518,9 @@ public:
             }
         }
         if (sky_draws(scene)) {
-            if (auto ready = prepare_sky(kHdrFormat, size, size); !ready) {
+            if (auto ready = prepare_sky(kHdrFormat, size, size,
+                                         sky_variant(sky_uniforms(scene, size, size, {})));
+                !ready) {
                 return ready.error();
             }
         }
@@ -5247,7 +5250,7 @@ private:
                 SDL_PushGPUFragmentUniformData(commands, 0, &sky,
                                                static_cast<std::uint32_t>(sizeof(sky)));
                 const SDL_GPUTextureSamplerBinding texture = binding(sky_texture(scene.sky), true);
-                SDL_BindGPUGraphicsPipeline(pass, sky_pipeline(format));
+                SDL_BindGPUGraphicsPipeline(pass, sky_pipeline(format, sky_variant(sky)));
                 SDL_BindGPUFragmentSamplers(pass, 0, &texture, 1);
                 SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
                 if (fog != nullptr) {
@@ -5528,14 +5531,17 @@ private:
                 return made;
             }
             // The sky draws into the raw cube with the sky pass's shaders.
-            if (auto made = make_sky_shaders(); !made) {
+            const std::uint32_t variant = sky_variant(radiance_face_uniforms(scene, 0));
+            if (auto made = make_sky_shaders(variant); !made) {
                 return made;
             }
-            const std::array<std::array<SDL_GPUShader*, 2>, 2> stages{sky_shaders_,
-                                                                      radiance_shaders_};
-            for (std::size_t i = 0; i < 2; ++i) {
+            const std::array<std::pair<std::size_t, std::array<SDL_GPUShader*, 2>>, 2> stages{{
+                {variant, {sky_shaders_[0], sky_shaders_.at(1 + variant)}},
+                {2, radiance_shaders_},
+            }};
+            for (const auto& [i, stage] : stages) {
                 if (radiance_pipelines_.at(i) == nullptr) {
-                    auto pipeline = cube_pipeline(stages.at(i)[0], stages.at(i)[1]);
+                    auto pipeline = cube_pipeline(stage[0], stage[1]);
                     if (!pipeline) {
                         return pipeline.error();
                     }
@@ -5580,7 +5586,7 @@ private:
             SDL_PushGPUFragmentUniformData(commands, 0, &sky,
                                            static_cast<std::uint32_t>(sizeof(sky)));
             SDL_GPURenderPass* pass = begin_cube_pass(commands, radiance_.raw, face, 0);
-            SDL_BindGPUGraphicsPipeline(pass, radiance_pipelines_[0]);
+            SDL_BindGPUGraphicsPipeline(pass, radiance_pipelines_.at(sky_variant(sky)));
             SDL_BindGPUFragmentSamplers(pass, 0, &texture, 1);
             SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
             SDL_EndGPURenderPass(pass);
@@ -5605,7 +5611,7 @@ private:
                     static_cast<std::uint32_t>(sizeof(RadianceUniforms)));
                 SDL_GPURenderPass* pass =
                     begin_cube_pass(commands, radiance_.filtered, face, level);
-                SDL_BindGPUGraphicsPipeline(pass, radiance_pipelines_[1]);
+                SDL_BindGPUGraphicsPipeline(pass, radiance_pipelines_[2]);
                 SDL_BindGPUFragmentSamplers(pass, 0, &source, 1);
                 SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
                 SDL_EndGPURenderPass(pass);
@@ -5634,7 +5640,7 @@ private:
                     static_cast<std::uint32_t>(sizeof(RadianceUniforms)));
                 SDL_GPURenderPass* pass =
                     begin_cube_pass(commands, radiance_.filtered, face, level);
-                SDL_BindGPUGraphicsPipeline(pass, radiance_pipelines_[1]);
+                SDL_BindGPUGraphicsPipeline(pass, radiance_pipelines_[2]);
                 SDL_BindGPUFragmentSamplers(pass, 0, &source, 1);
                 SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
                 SDL_EndGPURenderPass(pass);
@@ -5899,7 +5905,8 @@ private:
             SDL_PushGPUFragmentUniformData(commands, 0, &sky,
                                            static_cast<std::uint32_t>(sizeof(sky)));
             const SDL_GPUTextureSamplerBinding texture = binding(sky_texture(scene.sky), true);
-            SDL_BindGPUGraphicsPipeline(pass, sky_pipeline(world_format(scene, frame_format_)));
+            SDL_BindGPUGraphicsPipeline(
+                pass, sky_pipeline(world_format(scene, frame_format_), sky_variant(sky)));
             SDL_BindGPUFragmentSamplers(pass, 0, &texture, 1);
             SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
         }
@@ -9086,22 +9093,22 @@ private:
 
     // The sky's shaders, its pipeline for a target format and the depth buffer its pass has, made
     // at the start of a frame with a sky so a failure shows there.
-    Result<void> prepare_sky(SDL_GPUTextureFormat format, std::uint32_t width,
-                             std::uint32_t height) {
+    Result<void> prepare_sky(SDL_GPUTextureFormat format, std::uint32_t width, std::uint32_t height,
+                             std::uint32_t variant) {
         if (auto depth = depth_target(width, height); !depth) {
             return depth.error();
         }
-        if (auto made = make_sky_shaders(); !made) {
+        if (auto made = make_sky_shaders(variant); !made) {
             return made;
         }
-        if (sky_pipeline(format) != nullptr) {
+        if (sky_pipeline(format, variant) != nullptr) {
             return {};
         }
         SDL_GPUColorTargetDescription color{};
         color.format = format;
         SDL_GPUGraphicsPipelineCreateInfo info{};
         info.vertex_shader = sky_shaders_[0];
-        info.fragment_shader = sky_shaders_[1];
+        info.fragment_shader = sky_shaders_.at(1 + variant);
         info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
         info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
         info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
@@ -9114,37 +9121,66 @@ private:
         if (pipeline == nullptr) {
             return sdl_error("creating the sky pipeline failed");
         }
-        sky_pipelines_.emplace_back(format, pipeline);
+        sky_pipelines_.emplace_back(format, variant, pipeline);
         return {};
     }
 
-    // The sky's shaders, unless they are made already.
-    Result<void> make_sky_shaders() {
-        if (sky_shaders_[0] != nullptr) {
+    // Whether the sky has a fragment shader for each sky_variant: Direct3D 12 has one without an
+    // atmosphere's code and clouds' for skies that have neither, as WARP loses the device running
+    // the whole shader. The others draw every sky with the one.
+    [[nodiscard]] bool sky_split() const {
+        const SDL_GPUShaderFormat formats = SDL_GetGPUShaderFormats(device_);
+        return (formats & SDL_GPU_SHADERFORMAT_DXBC) != 0 &&
+               (formats & (SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL)) == 0;
+    }
+
+    // Which of the sky's fragment shaders draws a sky's uniforms: 0, or with sky_split 1 for an
+    // atmosphere and 2 for clouds.
+    [[nodiscard]] std::uint32_t sky_variant(const SkyUniforms& sky) const {
+        if (!sky_split()) {
+            return 0;
+        }
+        const bool atmosphere = sky.options[0] == static_cast<std::uint32_t>(SkyKind::Atmosphere);
+        return (atmosphere ? 1U : 0U) | (sky.options[3] != 0 ? 2U : 0U);
+    }
+
+    // The sky's vertex shader and a sky_variant's fragment shader, unless they are made already.
+    Result<void> make_sky_shaders(std::uint32_t variant) {
+        if (sky_shaders_[0] != nullptr && sky_shaders_.at(1 + variant) != nullptr) {
             return {};
+        }
+        const std::string vertex_msl = joined(shaders::kSkyVertexMsl);
+        const std::string fragment_msl = joined(shaders::kSkyFragmentMsl);
+        std::string hlsl = joined(shaders::kSkyHlsl);
+        if (sky_split()) {
+            hlsl = std::string((variant & 1U) == 0 ? "#define SKY_NO_ATMOSPHERE 1\n" : "") +
+                   ((variant & 2U) == 0 ? "#define SKY_NO_CLOUDS 1\n" : "") + hlsl;
         }
         const ShaderCode code{.vertex_spirv = shaders::kSkyVertexSpirv,
                               .fragment_spirv = shaders::kSkyFragmentSpirv,
-                              .vertex_msl = shaders::kSkyVertexMsl,
-                              .fragment_msl = shaders::kSkyFragmentMsl,
-                              .hlsl = shaders::kSkyHlsl};
-        auto vertex = make_gpu_shader(SDL_GPU_SHADERSTAGE_VERTEX, code, 0, 0);
-        if (!vertex) {
-            return vertex.error();
+                              .vertex_msl = vertex_msl,
+                              .fragment_msl = fragment_msl,
+                              .hlsl = hlsl};
+        if (sky_shaders_[0] == nullptr) {
+            auto vertex = make_gpu_shader(SDL_GPU_SHADERSTAGE_VERTEX, code, 0, 0);
+            if (!vertex) {
+                return vertex.error();
+            }
+            sky_shaders_[0] = vertex.value();
         }
         auto fragment = make_gpu_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, code, 1, 1);
         if (!fragment) {
-            SDL_ReleaseGPUShader(device_, vertex.value());
             return fragment.error();
         }
-        sky_shaders_ = {vertex.value(), fragment.value()};
+        sky_shaders_.at(1 + variant) = fragment.value();
         return {};
     }
 
-    // The sky's pipeline for a target format, or null before prepare_sky made it.
-    SDL_GPUGraphicsPipeline* sky_pipeline(SDL_GPUTextureFormat format) const {
-        for (const auto& [made, pipeline] : sky_pipelines_) {
-            if (made == format) {
+    // The sky's pipeline for a target format and sky_variant, or null before prepare_sky made it.
+    SDL_GPUGraphicsPipeline* sky_pipeline(SDL_GPUTextureFormat format,
+                                          std::uint32_t variant) const {
+        for (const auto& [made, made_variant, pipeline] : sky_pipelines_) {
+            if (made == format && made_variant == variant) {
                 return pipeline;
             }
         }
@@ -9844,9 +9880,12 @@ private:
         std::uint32_t height = 0;
     };
     std::array<SDL_GPUShader*, 2> post_shaders_{}; // vertex, then fragment
-    std::array<SDL_GPUShader*, 2> sky_shaders_{};  // vertex, then fragment
+    // The sky's vertex shader, then its fragment shader for each sky_variant.
+    std::array<SDL_GPUShader*, 5> sky_shaders_{};
     std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>> post_pipelines_;
-    std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>> sky_pipelines_;
+    // The sky's pipelines, by target format and sky_variant.
+    std::vector<std::tuple<SDL_GPUTextureFormat, std::uint32_t, SDL_GPUGraphicsPipeline*>>
+        sky_pipelines_;
     PostTargets post_targets_;
     // What the clustered renderer's post passes draw with: their shaders, a pipeline for each
     // target format, the world's texture of half floats at the frame's size and glow's levels, made
@@ -10009,8 +10048,8 @@ private:
     };
     RadianceCubes radiance_;
     std::array<SDL_GPUShader*, 2> radiance_shaders_{}; // vertex, then fragment
-    // Drawing the sky into the raw cube, then filtering it.
-    std::array<SDL_GPUGraphicsPipeline*, 2> radiance_pipelines_{};
+    // Drawing the sky into the raw cube, by sky_variant (no clouds), then filtering it.
+    std::array<SDL_GPUGraphicsPipeline*, 3> radiance_pipelines_{};
     SDL_GPUSampler* radiance_sampler_ = nullptr;
     SDL_GPUTexture* no_radiance_ = nullptr; // bound when the frame's meshes have none
     bool radiance_prepared_ = false;        // at the frame's first mesh draw
