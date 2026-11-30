@@ -1497,7 +1497,8 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
           `slash-cli run --record-warmup`
         - [x] Subtitles and captions: `Subtitles` and `SubtitleDisplay`, from `.subtitles.json`,
           `.srt` and `.vtt` files; `subtitles.check` and `subtitles.get`
-        - [ ] Spline meshes, as Unreal's `SplineMeshComponent`
+        - [x] Spline meshes, as Unreal's `SplineMeshComponent`: `SplineMesh3D` and
+          `spline_mesh.get`
         - [ ] Virtual shadow maps
         - [ ] Motion matching
         - [ ] Sound graphs, as Unreal's MetaSounds

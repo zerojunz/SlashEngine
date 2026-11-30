@@ -69,7 +69,7 @@ as `entity.get`, reject it as an unknown param.
 | Hair | [`hair.get`](#hairget) |
 | Damage | [`damage.apply`](#damageapply), [`damage.state`](#damagestate), [`damage.check`](#damagecheck) |
 | Animations | [`animation.eval`](#animationeval), [`animation.seek`](#animationseek) |
-| Models | [`model.inspect`](#modelinspect), [`model.cleanup`](#modelcleanup), [`model.bake_maps`](#modelbake_maps), [`model.retarget`](#modelretarget), [`skeleton.get`](#skeletonget), [`skeleton.bind`](#skeletonbind), [`solid.get`](#csgget) |
+| Models | [`model.inspect`](#modelinspect), [`model.cleanup`](#modelcleanup), [`model.bake_maps`](#modelbake_maps), [`model.retarget`](#modelretarget), [`spline_mesh.get`](#spline_meshget), [`skeleton.get`](#skeletonget), [`skeleton.bind`](#skeletonbind), [`solid.get`](#csgget) |
 | Paths | [`path.get`](#pathget) |
 | Grid maps | [`blockmap.set`](#gridmapset), [`blockmap.get`](#gridmapget) |
 | Terrains | [`terrain.generate`](#terraingenerate), [`terrain.import`](#terrainimport), [`terrain.brush`](#terrainbrush), [`terrain.get`](#terrainget) |
@@ -1883,6 +1883,30 @@ with the closest name; and a bone mapped twice at `/bone_map`.
 and foot), `unmapped` the skeleton's bones no profile bone names, and `moved_aside` the nodes
 renamed to make way, by their new names; each only when there are any. `motion_scale` is the
 hips' height, by which animations' positions scale when they play on another model.
+
+### spline_mesh.get
+
+Returns how a [`SplineMesh3D`](scene-format.md#spline-meshes) bends its model along its path,
+bending it as drawing does: the path, the curve's length, the stretch it covers (`start` and `end`
+meters), its `copies` and each one's length along the curve, the model's length along its
+`forward_axis`, the bent mesh's vertices and triangles and its bounds in the path's space.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `id` | string | | An entity with a `SplineMesh3D` |
+
+Needs: `read`.
+
+```json
+{"id": "road"}
+```
+
+```json
+{"bounds":{"max":[0.5,1,0],"min":[-0.5,1,-9]},"copies":5,"copy_length":1.8,"curve_length":9,"end":9,"model_length":2,"path":"road","start":0,"triangles":10,"vertices":20}
+```
+
+It fails with `path` `/id` for an entity with no `SplineMesh3D`, no `mesh`, no path, a model that
+doesn't load, or a bend that can't be made (as drawing reports it).
 
 ### skeleton.get
 

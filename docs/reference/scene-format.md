@@ -732,6 +732,53 @@ wraps its `progress` and sets its transform's position and rotation.
 A [`SolidExtrusion3D`](#csg-shapes) in `"path"` mode pushes its polygon along a `Spline3D`.
 [examples/paths](../../examples/paths/) laps a cart round a rail.
 
+### Spline meshes
+
+A `SplineMesh3D` bends a model along a `Spline3D`'s curve, as Unreal's `SplineMeshComponent`: a
+road, a pipe, a fence or a rail laid from one model. Its `forward_axis` goes along the curve from
+`start` to `end` meters, in copies end to end (`"tile"`, as many whole copies as fit, each
+squeezed or stretched a little to fill the stretch) or one copy (`"stretch"`). Across the curve the
+model's other axes follow the curve's right and up vectors, scaled from `start_scale` to
+`end_scale` and rolled from `start_roll` to `end_roll` (added to the curve's tilt); normals and
+tangents bend with it. It draws in the path's space, where the path is: its own `Transform3D` is
+not used, but hiding it hides the mesh.
+
+```json
+"road": {"components": {
+  "Transform3D": {},
+  "Spline3D": {"points": [
+    {"position": [0, 0, 0], "out": [0, 0, -4]},
+    {"position": [6, 1, -12], "in": [0, 0, 4]}
+  ]},
+  "SplineMesh3D": {"mesh": "models/road.obj", "end_scale": [0.6, 1]}
+}}
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `mesh` | `""` | The model file it bends, as `Model3D`'s `mesh` |
+| `path` | none | The entity whose `Spline3D` it bends along; none: its own, else its `Transform3D` parent's |
+| `forward_axis` | `"z"` | The model's axis laid along the curve: `"z"` (x across, y up), `"x"` (z across, y up) or `"y"` (x across, z up) |
+| `mode` | `"tile"` | `"tile"` or `"stretch"` |
+| `start`, `end` | `0`, `-1` | Meters along the curve; an `end` below 0 is the curve's end |
+| `start_scale`, `end_scale` | `[1, 1]` | Across and up, at the start and end |
+| `start_roll`, `end_roll` | `0` | Radians about the curve at the start and end |
+| `layers` | `1` | Render layers, as `Model3D`'s |
+| `cast_shadow` | `"on"` | As `Model3D`'s |
+
+- **Materials.** The model's materials, or the entity's `Surface3D` in their place.
+- **Limits.** At most 4096 copies, and each of the model's surfaces at most a mesh's vertex limit
+  in all its copies. A copy bends only at its vertices, so a model needs rings of vertices along
+  its length to follow a curve smoothly, the more so in `"stretch"`.
+- **Problems.** Drawing reports a `SplineMesh3D` with no `mesh`, a model that doesn't load, no
+  path, a model with no length along `forward_axis`, an `end` not after `start` and too many
+  copies, and draws nothing for it.
+- **Commands.** [`spline_mesh.get`](commands.md#spline_meshget) returns the stretch it covers, its
+  copies, vertices, triangles and bounds. The model is bent again only when it, the curve or the
+  `SplineMesh3D` change.
+
+[examples/spline-mesh](../../examples/spline-mesh/) lays a road and a guard rail along a curve.
+
 ## 3D nodes
 
 The 3D world is made of components. Units are meters, y points up, and a camera or light looks down

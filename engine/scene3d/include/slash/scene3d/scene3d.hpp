@@ -15,6 +15,7 @@
 #include "slash/scene3d/pipeline.hpp"
 #include "slash/scene3d/primitive.hpp"
 #include "slash/scene3d/skeleton.hpp"
+#include "slash/scene3d/spline_mesh.hpp"
 #include "slash/scene3d/surface.hpp"
 #include "slash/scene3d/virtual_geometry.hpp"
 #include "slash/world/component_registry.hpp"
@@ -615,6 +616,10 @@ private:
     void add_impostor(entt::entity entity, const world::FoliageType& type, const Bounds& box,
                       const world::Affine3D& placed, const world::Affine3D& camera,
                       std::uint32_t layers, render::ShadowCasting casting);
+    // A SplineMesh3D's model, bent along its path's curve and drawn where the path is.
+    void add_spline_mesh(const world::World& world, entt::entity entity,
+                         const std::function<world::Affine3D(entt::entity)>& global,
+                         std::uint32_t cull_mask);
     // A BlockMap3D's octants.
     void add_gridmap(const world::World& world, entt::entity entity, const world::Affine3D& place,
                      std::uint32_t cull_mask);
@@ -809,6 +814,16 @@ private:
     VoxelGISource voxel_gi_source_;
     ImageSource images_;
     std::unordered_map<entt::entity, std::unique_ptr<KeptVoxelGI>> voxel_gis_;
+    // Each SplineMesh3D's bent model, with what it was bent from, its meshes' version and when it
+    // last drew.
+    struct Bent {
+        std::string from;
+        std::shared_ptr<const BentMesh> mesh;
+        std::uint64_t version = 0;
+        std::uint64_t used = 0; // the frame that last drew it
+    };
+    std::unordered_map<entt::entity, Bent> bent_;
+    std::uint64_t bent_version_ = 0;
     std::unordered_map<entt::entity, std::unique_ptr<VoxelObject>> voxel_objects_;
     // The atlas of this frame's VoxelGIs' light, its size, and the VoxelGIs and versions in it.
     render::TextureId voxel_atlas_ = render::TextureId::None;

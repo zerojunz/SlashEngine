@@ -2721,6 +2721,90 @@ void Renderer::add_multimesh(const world::World& world, entt::entity entity,
     }
 }
 
+void Renderer::add_spline_mesh(const world::World& world, entt::entity entity,
+                               const std::function<world::Affine3D(entt::entity)>& global,
+                               std::uint32_t cull_mask) {
+    const auto& spline = world.ecs().get<const world::SplineMesh3D>(entity);
+    render::ShadowCasting casting = casting_of(spline.cast_shadow);
+    if ((spline.layers & cull_mask) == 0) {
+        if (casting == render::ShadowCasting::Off) {
+            return;
+        }
+        casting = render::ShadowCasting::ShadowsOnly;
+    }
+    const std::string field = "/components/SplineMesh3D/mesh";
+    if (spline.mesh.empty()) {
+        problems_.push_back({entity, field, "has no mesh: set mesh to a model file"});
+        return;
+    }
+    if (std::string problem = mesh_path_problem(world, entity, spline.mesh); !problem.empty()) {
+        problems_.push_back({entity, field, std::move(problem)});
+        return;
+    }
+    const entt::entity path = spline_mesh_path(world, entity);
+    if (path == entt::null) {
+        problems_.push_back({entity, "/components/SplineMesh3D/path",
+                             spline.path != entt::null
+                                 ? "names an entity with no Spline3D"
+                                 : "has no path: it has no Spline3D, nor its parent"});
+        return;
+    }
+    if (!models_) {
+        problems_.push_back({entity, field, "models can't load here"});
+        return;
+    }
+    auto source = models_(spline.mesh);
+    if (!source) {
+        problems_.push_back({entity, field, source.error().message});
+        return;
+    }
+    // Bent again only when the model, the curve or the settings change.
+    const std::string from =
+        spline.mesh + "@" + std::to_string(source.value().version) + "|" +
+        json::write(world::to_json(world, world.ecs().get<const world::Spline3D>(path)),
+                    json::Style::Compact) +
+        "|" + json::write(world::to_json(world, spline), json::Style::Compact);
+    Bent& kept = bent_[entity];
+    if (kept.mesh == nullptr || kept.from != from) {
+        const std::shared_ptr<const world::Curve3D> curve = world::curve_3d(world, path);
+        if (curve == nullptr) {
+            problems_.push_back({entity, "/components/SplineMesh3D/path", "has no curve"});
+            return;
+        }
+        auto bent = bend_mesh(source.value().model, spline.mesh, *curve, spline, entity);
+        if (!bent) {
+            bent_.erase(entity);
+            problems_.push_back({entity, "/components/SplineMesh3D", bent.error().message});
+            return;
+        }
+        kept = {.from = from,
+                .mesh = std::make_shared<const BentMesh>(std::move(bent).value()),
+                .version = ++bent_version_};
+    }
+    kept.used = frame_;
+    const auto* standard = world.ecs().try_get<const world::Surface3D>(entity);
+    const std::array<float, 16> transform = global(path).matrix();
+    const std::string prefix = "spline:" + std::to_string(kept.version) + "/";
+    for (std::size_t i = 0; i < kept.mesh->surfaces.size(); ++i) {
+        const MeshSurface& surface = kept.mesh->surfaces[i];
+        auto made = kept_mesh(prefix + std::to_string(i), surface.vertices, surface.indices);
+        if (!made) {
+            problems_.push_back({entity, field, made.error().message});
+            continue;
+        }
+        Draw draw;
+        draw.mesh = made.value();
+        draw.transform = transform;
+        draw.entity = entity;
+        // The entity's Surface3D takes the place of the model's materials.
+        draw.material = standard != nullptr ? material(*standard, textures_, problems_, entity)
+                                            : surface_material(surface.material, entity, field);
+        draw.layers = spline.layers;
+        draw.shadows = casting;
+        draws_.push_back(draw);
+    }
+}
+
 void Renderer::add_gridmap(const world::World& world, entt::entity entity,
                            const world::Affine3D& place, std::uint32_t cull_mask) {
     // An octant's MultiMesh instances are on the first render layer.
@@ -4767,6 +4851,12 @@ std::optional<Frame3D> Renderer::prepare(
             add_csg(world, tree, root, global(root), lens.layer_filter);
         }
     }
+    // SplineMesh3Ds draw their models bent along their paths.
+    for (const entt::entity entity : made<world::SplineMesh3D>(world)) {
+        if (tree.visible(entity)) {
+            add_spline_mesh(world, entity, global, lens.layer_filter);
+        }
+    }
     // GridMaps draw their octants.
     for (const entt::entity entity : made<world::BlockMap3D>(world)) {
         if (tree.visible(entity)) {
@@ -4924,6 +5014,7 @@ std::optional<Frame3D> Renderer::prepare(
     destroy_lightmaps(true);
     std::erase_if(captured_, [&](const auto& entry) { return entry.second.used != frame_; });
     std::erase_if(model_centers_, [&](const auto& entry) { return entry.second.second != frame_; });
+    std::erase_if(bent_, [&](const auto& entry) { return entry.second.used != frame_; });
     if (auto reflected = reflect(world, frame, clear, reflection_atlas, method); !reflected) {
         problems_.push_back(
             {.entity = camera, .path = "ReflectionProbe", .message = reflected.error().message});

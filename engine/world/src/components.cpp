@@ -3859,6 +3859,32 @@ void register_path_components(ComponentRegistry& registry) {
         .describe("cubic_interp", cubic_interp)
         .describe("loop", loop)
         .describe("tilt_enabled", {.doc = "Rolls it by the curve's tilt."});
+    registry.add<SplineMesh3D>()
+        .set_doc("A model bent along a Spline3D's curve, as Unreal's SplineMeshComponent: fences, "
+                 "pipes, rails and roads. Its forward_axis lies along the curve from start to end, "
+                 "in copies end to end or one stretched copy; it draws in the path's space, "
+                 "where the path is. The model needs vertices along that axis to bend smoothly.")
+        .describe("mesh", {.doc = "The model file it bends: a .gltf, .glb, .obj, .fbx, .blend "
+                                  "or .model.json file."})
+        .describe("path", {.doc = "ID of the entity whose Spline3D it bends along; left out, "
+                                  "its own, else its parent's."})
+        .describe("forward_axis",
+                  {.doc = "The model's axis laid along the curve.", .choices = {"x", "y", "z"}})
+        .describe("mode", {.doc = "Copies of the model end to end, as many as fit, stretched to "
+                                  "fill (\"tile\"), or one copy over the whole stretch "
+                                  "(\"stretch\").",
+                           .choices = {"tile", "stretch"}})
+        .describe("start", {.doc = "Meters along the curve where it starts.", .min = 0})
+        .describe("end", {.doc = "Meters along the curve where it ends; below 0, the curve's "
+                                 "end."})
+        .describe("start_scale", {.doc = "Its cross-section's scale at start, across and up."})
+        .describe("end_scale", {.doc = "Its cross-section's scale at end; it blends between."})
+        .describe("start_roll", {.doc = "Radians it rolls about the curve at start, added to "
+                                        "the curve's tilt."})
+        .describe("end_roll", {.doc = "Radians it rolls at end; it blends between."})
+        .describe("layers", {.doc = "The render layers it draws in, as Model3D's."})
+        .describe("cast_shadow", {.doc = "Which shadows it casts, as Model3D's.",
+                                  .choices = {"off", "on", "double_sided", "shadows_only"}});
 }
 
 void register_csg_components(ComponentRegistry& registry) {

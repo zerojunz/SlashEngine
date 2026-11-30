@@ -1,0 +1,9 @@
+{"jsonrpc":"2.0","id":1,"method":"scene.open","params":{"path":"main.scene.json"}}
+{"jsonrpc":"2.0","id":2,"method":"spline_mesh.get","params":{"id":"road"}}
+{"jsonrpc":"2.0","id":3,"method":"spline_mesh.get","params":{"id":"rail"}}
+{"jsonrpc":"2.0","id":4,"method":"frame.capture","params":{"points":[[80,45]]}}
+{"jsonrpc":"2.0","id":5,"method":"component.set","params":{"id":"road","components":{"Spline3D":{"points":[{"position":[-4,0,4],"out":[0,0,-5]},{"position":[4,2,-9],"in":[0,0,5]}]}}}}
+{"jsonrpc":"2.0","id":6,"method":"spline_mesh.get","params":{"id":"rail"}}
+{"jsonrpc":"2.0","id":7,"method":"component.set","params":{"id":"rail","components":{"SplineMesh3D":{"mesh":"models/rail.obj","end":8,"end_scale":[0.8,1]}}}}
+{"jsonrpc":"2.0","id":8,"method":"spline_mesh.get","params":{"id":"rail"}}
+{"jsonrpc":"2.0","id":9,"method":"frame.capture","params":{"points":[[80,45]]}}

@@ -94,6 +94,7 @@ add_library(slash_scene3d
     src/skeleton.cpp
     src/skin_tool.cpp
     src/soft_body.cpp
+    src/spline_mesh.cpp
     src/surface_tool.cpp
     src/terrain.cpp
     src/vehicle.cpp
