@@ -4009,6 +4009,34 @@ void register_network_components(ComponentRegistry& registry) {
          {"replication_mode",
           {.doc = "\"never\", \"always\" (in every sync, unreliably) or "
                   "\"on_change\" (reliably, when it changes)."}}});
+    registry.add<NetPredict>()
+        .set_doc("Client-side prediction: its controller runs its inputs at once and corrects "
+                 "itself from the server's state; other peers show the server's states, "
+                 "interpolated.")
+        .describe("function",
+                  {.doc = "The prediction function that runs an input, as the game's code named "
+                          "it with add_prediction."})
+        .describe("controller",
+                  {.doc = "The peer whose inputs drive it; 0 for the server's own.", .min = 0})
+        .describe("state", {.doc = "What the server sends back: \"Component/field\" paths, or "
+                                   "parts of one, such as \"Transform2D/position\"."})
+        .describe("tolerance",
+                  {.doc = "The largest difference between the prediction and the server's state "
+                          "taken as right.",
+                   .min = 0.0})
+        .describe("history",
+                  {.doc = "The most inputs kept waiting for the server.", .min = 1, .max = 1024})
+        .describe("interpolation",
+                  {.doc = "Seconds other peers show it behind the server; 0 shows the newest "
+                          "state.",
+                   .min = 0.0,
+                   .max = 2.0})
+        .describe("enabled", {.doc = "Predicts and sends states."});
+    registry.add<NetRewind>()
+        .set_doc("Lag compensation: the server keeps where it was, so a client's shot is checked "
+                 "against where that client saw it.")
+        .describe("seconds",
+                  {.doc = "How far back the server keeps its place.", .min = 0.0, .max = 10.0});
 }
 
 void register_gridmap_components(ComponentRegistry& registry) {

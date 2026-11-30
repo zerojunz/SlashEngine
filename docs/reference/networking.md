@@ -4,7 +4,7 @@ Games talk over the network. A peer is one machine's end of the game's network: 
 1, and each client joins it with an ID of its own. Transports are kinds of peer, so code written
 against `net::Peer` runs over any of them.
 
-Status: current · Updated: 2026-11-26
+Status: current · Updated: 2026-11-27
 
 Parts of this area are ported from [Godot Engine](https://godotengine.org) (MIT); see [THIRD_PARTY.md](../../THIRD_PARTY.md).
 
@@ -13,6 +13,7 @@ Parts of this area are ported from [Godot Engine](https://godotengine.org) (MIT)
 | `net::ENetPeer` | `slash/net/enet.hpp` | Reliable UDP over [ENet](https://github.com/lsalzman/enet): macOS, Windows, Linux, iOS and Android. Not on the web, whose browsers have no UDP sockets. IPv4 only |
 | `net::WebSocketMultiplayerPeer` | `slash/net/websocket.hpp` | Messages over WebSocket, reliable and in order: servers and clients on every platform but the web, where games join as clients through the browser's WebSocket |
 | `net::OfflinePeer` | `slash/net/peer.hpp` | A server with no one else, always connected: a game played alone runs the same code it runs online |
+| `net::LocalPeer` | `slash/net/local.hpp` | A [local network](#local-networks) in one program, with emulated lag and loss: tests, examples and sessions in one process |
 
 A world's multiplayer runs on a peer: it admits the peers that join, tells clients about each
 other through the server, relays their packets and calls remote procedures on entities, and
@@ -312,6 +313,88 @@ calls on an entity with synchronizers go only to the peers that can see it.
 
 Spawns and their synchronizers carry network IDs, and a synchronizer on an entity nothing
 spawned is named by the same short number remote calls use.
+
+## Prediction and lag compensation
+
+A game whose players move their own characters predicts them, as Unreal's predicted character
+movement does: the server owns the character and has the last word, but the player who drives it
+doesn't wait a round trip to see it move. An entity with a `NetPredict` names a prediction
+function, the `controller` peer whose inputs drive it, and its `state`, the fields the server
+sends back:
+
+```json
+"player": {"components": {"Transform2D": {}, "NetPredict": {
+  "function": "walk", "controller": 2, "state": ["Transform2D/position"]}}}
+```
+
+```cpp
+net::Multiplayer& mp = net::multiplayer(world);
+// Every peer registers the same functions. One input, one tick: it must move the entity from
+// the input and the entity's own state alone, the same way each time.
+mp.add_prediction("walk", [](world::World& w, entt::entity e, const json::Value& input,
+                             double seconds) {
+    w.ecs().get<world::Transform2D>(e).position.x +=
+        static_cast<real_t>(input.find("x")->as_double() * 60.0 * seconds);
+});
+// Each tick, on the controller (or the server, for its own):
+(void)mp.input("player", json::Object{{"x", 1}});
+```
+
+`input` on the controller runs the function at once and sends the input to the server, with the
+last few it hasn't heard back about, so a lost packet loses none. The server runs inputs as they
+arrive and, at the end of each tick, the `prediction` system (priority 1220, after every other)
+sends each enabled `NetPredict`'s state with the last input it ran. The controller compares that
+with what it had after that input; when they differ by more than `tolerance`, it takes the
+server's state, runs the inputs since again and emits `prediction_corrected` about the entity
+(`error`, `replayed`, `ack`). Other clients keep the server's states and show the entity
+`interpolation` seconds behind the newest, blending numbers between two states, so it moves
+smoothly though states arrive unevenly. Only the controller and the server may give an entity
+inputs; the server takes them only from its controller. Predicted state travels unreliably on
+channel 0, as compact JSON, to every peer: a `NetPredict` takes the place of a `NetSync` for its
+`state`.
+
+**Lag compensation.** A client shows the others' entities a little in the past, so its shot at
+one must be checked against where it saw it, not where the server has it now. The server keeps
+where each `NetRewind` was for its `seconds`, and each client tells it which server tick it shows
+(with its inputs, or on its own once a tick). On the server, `view_tick(peer)` is that tick and
+`rewind(tick, check)` puts every `NetRewind` back where it was then (blending between the two
+ticks kept around it), runs `check`, such as a raycast, then puts them back:
+
+```cpp
+mp.add_rpc("shoot", {.mode = net::RpcMode::AnyPeer},
+           [](world::World& w, entt::entity, const json::Value& aim) {
+               net::Multiplayer& mp = net::multiplayer(w);
+               mp.rewind(mp.view_tick(mp.remote_sender_id()), [&] {
+                   // physics2d::raycast(w, ...) sees the targets where the shooter saw them.
+               });
+           });
+```
+
+`predictions()` and [`net.state`](commands.md#netstate) say what each peer predicts or shows:
+inputs pending, the last acked, corrections and the last error. Agents give inputs with
+[`net.input`](commands.md#netinput) and check shots with [`net.rewind`](commands.md#netrewind).
+[`examples/net-prediction`](../../examples/net-prediction/) plays a game over a slow link.
+
+## Local networks
+
+`net::LocalNetwork` (`slash/net/local.hpp`) links a server and its clients inside one program,
+with the lag and loss of a slow link on demand, as Unreal's network emulation: tests, examples
+and agents play a multiplayer game in one process, and the same run gives the same result every
+time.
+
+```cpp
+#include "slash/net/local.hpp"
+
+net::LocalNetwork network({.latency = 6, .loss = 0.05F}); // 6 ticks each way, 5% lost
+(void)net::multiplayer(server_world).set_peer(network.host().value());
+(void)net::multiplayer(client_world).set_peer(network.join().value()); // ID 2, then 3...
+```
+
+`latency` counts the receiver's polls (its world's ticks) a packet waits, and `loss` drops that
+share of unreliable packets, drawn from `seed`; reliable ones always arrive. `set_link` changes
+them mid-game. A client is connected once its hello and the server's welcome have crossed the
+link. The server relays between clients. Sessions in one program link by port with
+[`net.host`](commands.md#nethost) and [`net.join`](commands.md#netjoin) and transport `"local"`.
 
 ## Commands
 

@@ -1310,7 +1310,7 @@ TEST_CASE("engine.describe lists systems in the order they run") {
         parse(
             R"(["input", "multiplayer", "http", "gui", "xr", "services", "world_streaming", "wind", "controls", "movement", "character_2d", "animation_player",
                     "animation_tree", "ragdoll", "skeleton_modifiers", "path_follow", "ragdoll_2d", "vehicles_2d", "vehicles_3d", "physics2d", "physics3d", "ragdoll_2d_pose", "multiplayer_visibility", "flesh_2d", "flesh_3d", "fluids", "water", "navigation", "perception", "fauna", "npc", "quests", "foliage", "animated_sprite_2d",
-                    "camera_2d", "parallax_2d", "vfx", "cpu_particles_2d", "cpu_particles_3d", "particle_simulation_2d", "particle_simulation_3d", "gpu_particles_2d", "gpu_particles_3d", "video", "ai", "audio", "subtitles"])"));
+                    "camera_2d", "parallax_2d", "vfx", "cpu_particles_2d", "cpu_particles_3d", "particle_simulation_2d", "particle_simulation_3d", "gpu_particles_2d", "gpu_particles_3d", "video", "ai", "audio", "subtitles", "prediction"])"));
     CHECK(*engine.ok("engine.describe", R"({"full": true})").find("systems") == parse(R"([
         {"name": "input", "doc": "Applies the input events queued since the last tick.",
          "priority": -1000},
@@ -1454,7 +1454,10 @@ TEST_CASE("engine.describe lists systems in the order they run") {
          "priority": 1200},
         {"name": "subtitles",
          "doc": "Shows the subtitle lines of each playing sound or video with Subtitles on every SubtitleDisplay's Label.",
-         "priority": 1210}
+         "priority": 1210},
+        {"name": "prediction",
+         "doc": "Sends the server's state of each NetPredict and keeps where each NetRewind is; on a client, shows the predicted entities it doesn't control, interpolated.",
+         "priority": 1220}
     ])"));
 }
 
