@@ -10,6 +10,7 @@
 #include "slash/core/log.hpp"
 #include "slash/navigation/navigation.hpp"
 #include "slash/npc/fauna.hpp"
+#include "slash/npc/perception.hpp"
 #include "slash/npc/story.hpp"
 #include "slash/world/aliases.hpp"
 #include "slash/world/components.hpp"
@@ -221,9 +222,34 @@ Progress walk_to(world::World& world, Places& places, entt::entity entity,
                                                                                 : Progress::Running;
 }
 
+// Where a go_to to "$seen" or "$heard" walks: what its Perceiver sees, or saw last where it last
+// saw it, or the last noise it heard; none when it has no such thing.
+std::optional<Vec3> perceived_place(world::World& world, Places& places, entt::entity entity,
+                                    std::string_view target) {
+    const auto* perceiver = world.ecs().try_get<world::Perceiver>(entity);
+    if (perceiver == nullptr) {
+        return std::nullopt;
+    }
+    const world::Perceived* known = latest(*perceiver, target == kSeenTarget ? "sight" : "hearing");
+    if (known == nullptr) {
+        return std::nullopt;
+    }
+    if (target == kSeenTarget && known->age == 0.0F && world.valid(known->entity)) {
+        return places.of(known->entity);
+    }
+    return known->position;
+}
+
 // One tick of a go_to.
 Progress walk(world::World& world, Places& places, entt::entity entity,
               const world::NpcAgent& agent, const Behavior& behavior, double seconds) {
+    if (behavior.target == kSeenTarget || behavior.target == kHeardTarget) {
+        const std::optional<Vec3> there = perceived_place(world, places, entity, behavior.target);
+        if (!there) {
+            return Progress::Failed;
+        }
+        return walk_to(world, places, entity, agent, *there, behavior.speed, seconds);
+    }
     const entt::entity target = world.find(behavior.target);
     if (target == entt::null) {
         return Progress::Failed;
@@ -345,6 +371,34 @@ std::optional<int> health_percent(world::World& world, entt::entity entity) {
     return std::nullopt;
 }
 
+// Puts what its Perceiver senses into the brain's "sees" (1 while it sees something) and "hears"
+// facts, where the brain has them; true when one changed. "hears" turns 1 when it hears a noise
+// and 0 when it forgets the last one, so an action that sets it to 0 (it searched) keeps it so.
+bool feel_senses(world::World& world, entt::entity entity, const Brain& brain,
+                 std::vector<int>& facts) {
+    const std::size_t sees = brain.fact("sees");
+    const std::size_t hears = brain.fact("hears");
+    const auto* perceiver = world.ecs().try_get<world::Perceiver>(entity);
+    if (perceiver == nullptr || (sees >= facts.size() && hears >= facts.size())) {
+        return false;
+    }
+    const world::Perceived* seen = latest(*perceiver, "sight");
+    bool changed = false;
+    const auto set = [&](std::size_t index, int value) {
+        if (index < facts.size() && facts[index] != value &&
+            std::ranges::find(brain.traits, index) == brain.traits.end()) {
+            facts[index] = value;
+            changed = true;
+        }
+    };
+    set(sees, seen != nullptr && seen->age == 0.0F ? 1 : 0);
+    const world::Perceived* heard = latest(*perceiver, "hearing");
+    if (heard == nullptr || heard->age == 0.0F) {
+        set(hears, heard != nullptr ? 1 : 0);
+    }
+    return changed;
+}
+
 // Puts a body's health into the brain's "health" (percent of full) and "dead" facts, where the
 // brain has them; true when one changed.
 bool feel_health(world::World& world, entt::entity entity, const Brain& brain,
@@ -393,6 +447,10 @@ void step(world::World& world, State& state, double seconds) {
         state.warned.erase(agent.brain);
         std::vector<int> facts = facts_from(world, entity, *brain, agent);
         if (feel_health(world, entity, *brain, facts)) {
+            store_facts(*brain, facts, agent);
+            agent.think_in = 0.0F;
+        }
+        if (feel_senses(world, entity, *brain, facts)) {
             store_facts(*brain, facts, agent);
             agent.think_in = 0.0F;
         }
@@ -611,6 +669,7 @@ void install(world::World& world, asset::Assets& assets, const Settings& setting
     world.ecs().ctx().emplace<std::shared_ptr<State>>(state);
     world.add_reset([state](world::World& /*world*/) { state->warned.clear(); });
     add_fauna(world);
+    install_perception(world);
     world.add_system(
         "npc", [state](world::World& w, double tick_seconds) { step(w, *state, tick_seconds); },
         {.doc = "Runs each NpcAgent's action, then has those due to think choose a goal and plan "

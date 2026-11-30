@@ -6592,6 +6592,52 @@ as any fact and, when an action ends, write back what it changed, moving quests 
 who forges once a sword is ordered finishes the player's quest. `npc::set_fact` on a story fact
 sets it in the log.
 
+### Perception
+
+NPCs see and hear, as Unreal's AI Perception. A `Perceiver` sees each `PerceptionSource` in
+front of it (along -z in 3D and +x in 2D, turned with the entity) within `sight_angle` degrees
+either side and `sight_radius`, keeps seeing it out to `lose_sight_radius` once it has, and with
+`line_of_sight` only when no 2D or 3D physics body is between its eyes (`eye_height` above it in
+3D) and the source (`height` above it). It hears each noise within its `hearing_range` times the
+noise's loudness, but not its own. `groups` limits what it notices to those groups; a source that
+isn't `visible` is only heard. The `perception` system (priority 962, between navigation and the `npc` system)
+keeps what it senses in `known`, most recent first, with the `sense`, the `group`, where it was
+last sensed and its `age`, and forgets an entry `memory` seconds after it stopped sensing it. It
+emits `perception_seen` and `perception_lost` (`source`, `group`) when it starts and stops seeing
+something, and `perception_heard` (`source`, `group`, `position`, `loudness`) about the
+Perceiver.
+
+Gameplay code makes noises with `npc::make_noise` (`slash/npc/perception.hpp`): footsteps, a
+shot, a thrown stone, at a place with a `loudness` (1 carries as far as a `hearing_range`, 2 twice
+that), from a `maker` whose `PerceptionSource` group it carries. A `flat` noise is heard by 2D
+Perceivers only, and others by 3D ones.
+
+An `NpcAgent` with a `Perceiver` gets what it senses as its brain's facts, where the brain has
+them: `sees` is 1 while it sees something; `hears` turns 1 when it hears a noise and 0 when it
+forgets the last one, so an action whose effects set it to 0 (it went to look) keeps it 0 until
+the next noise. Either change has it think at once. `{"go_to": "$seen"}` walks to what it sees,
+or to where it last saw it, and `{"go_to": "$heard"}` to the last noise it heard; with nothing
+sensed the action fails.
+
+```json
+{"goals": [
+   {"name": "chase", "priority": 2, "when": {"sees": true}, "want": {"caught": true}},
+   {"name": "search", "priority": 1, "when": {"hears": true, "sees": false}, "want": {"hears": false}}],
+ "actions": [
+   {"name": "run_at", "needs": {"sees": true}, "effects": {"caught": true}, "do": {"go_to": "$seen", "speed": 4}},
+   {"name": "look", "needs": {"hears": true}, "effects": {"hears": false}, "do": {"go_to": "$heard"}}]}
+```
+
+| Component | Fields (defaults) |
+| --- | --- |
+| `Perceiver` | `sight_radius` `15`, `lose_sight_radius` `18`, `sight_angle` `60` (degrees either side of forward), `eye_height` `1.6`, `line_of_sight` `true`, `hearing_range` `20`, `memory` `5` (seconds), `groups` `[]` (every group), `known` `[]` (each with `entity`, `sense` `"sight"` or `"hearing"`, `group`, `position`, `age` and `strength`, a noise's loudness), `enabled` `true` |
+| `PerceptionSource` | `group` `""`, `visible` `true`, `height` `1` |
+
+[`perception.check`](commands.md#perceptioncheck) says whether a Perceiver sees an entity and
+why not, and [`perception.noise`](commands.md#perceptionnoise) makes a noise.
+[examples/npc-perception](../../examples/npc-perception/) has a guard who hears a stone, looks,
+then sees and chases the player.
+
 ## Quests
 
 A `.quest.json` file (`slash-cli schema quest`) is a questline over story facts. A `QuestLog`

@@ -35,6 +35,10 @@ namespace slash::npc {
 inline constexpr std::string_view kBrainSuffix = ".npc.json";
 // Facts whose names start with this are the story's facts, from a QuestLog.
 inline constexpr std::string_view kStoryPrefix = "story.";
+// go_to targets that walk to what the agent's Perceiver senses: what it sees (or where it saw it
+// last), and where it last heard a noise.
+inline constexpr std::string_view kSeenTarget = "$seen";
+inline constexpr std::string_view kHeardTarget = "$heard";
 // No fact.
 inline constexpr std::size_t kNoFact = std::numeric_limits<std::size_t>::max();
 

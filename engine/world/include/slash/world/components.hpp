@@ -3912,6 +3912,51 @@ struct NpcAgent {
 SLASH_COMPONENT(NpcAgent, brain, facts, goal, plan, action_time, think_interval, think_in, speed,
                 arrive_distance, waypoint, story, enabled)
 
+// Something a Perceiver senses now or remembers.
+struct Perceived {
+    entt::entity entity = entt::null; // what it sensed; null for a noise nothing made
+    std::string sense = "sight";      // "sight" or "hearing"
+    std::string group;                // the PerceptionSource's group, or the noise's
+    Vec3 position;                    // where it was sensed last, (x, y, 0) in 2D
+    float age = 0.0F;                 // seconds since it was last sensed; 0 while it is
+    float strength = 1.0F;            // 1 for a sight, a noise's loudness
+
+    friend bool operator==(const Perceived&, const Perceived&) = default;
+};
+SLASH_REFLECT(Perceived, entity, sense, group, position, age, strength)
+
+// An NPC's senses, after Unreal's AI Perception: it sees PerceptionSources in front of it (-z in
+// 3D, +x in 2D, turned with the entity) within its sight, unless a physics body is in the way, and
+// hears noises within reach. What it senses, and remembers for memory seconds after, is in known;
+// an NpcAgent's brain gets it as the facts sees and hears, and go_to "$seen" and "$heard" walk to
+// it. The perception system emits perception_seen, perception_lost and perception_heard.
+struct Perceiver {
+    float sight_radius = 15.0F;      // how far it notices what it sees
+    float lose_sight_radius = 18.0F; // how far it keeps seeing what it noticed
+    float sight_angle = 60.0F;       // degrees either side of forward it sees
+    float eye_height = 1.6F;         // in 3D, how far above its origin its eyes are
+    bool line_of_sight = true;       // physics bodies in between hide what is behind them
+    float hearing_range = 20.0F;     // how far it hears a noise of loudness 1
+    float memory = 5.0F;             // seconds it remembers what it no longer senses
+    std::vector<std::string> groups; // the groups it notices; empty for every group
+    std::vector<Perceived> known;    // what it senses or remembers, most recent first
+    bool enabled = true;
+
+    friend bool operator==(const Perceiver&, const Perceiver&) = default;
+};
+SLASH_COMPONENT(Perceiver, sight_radius, lose_sight_radius, sight_angle, eye_height, line_of_sight,
+                hearing_range, memory, groups, known, enabled)
+
+// Something Perceivers can see, such as the player, and whose noises carry its group.
+struct PerceptionSource {
+    std::string group;   // such as "player" or "intruder"; Perceivers' groups pick by it
+    bool visible = true; // false hides it from sight; its noises are still heard
+    float height = 1.0F; // in 3D, how far above its origin perceivers look at it
+
+    friend bool operator==(const PerceptionSource&, const PerceptionSource&) = default;
+};
+SLASH_COMPONENT(PerceptionSource, group, visible, height)
+
 // Where one quest of a QuestLog is.
 struct QuestProgress {
     std::string state = "waiting";    // "waiting", "active", "succeeded" or "failed"
