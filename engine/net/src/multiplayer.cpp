@@ -4,6 +4,8 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/net/multiplayer.hpp"
 
+#include "properties.hpp"
+
 #include "slash/core/log.hpp"
 #include "slash/core/sha256.hpp"
 #include "slash/world/aliases.hpp"
@@ -43,7 +45,17 @@ enum Command : std::uint8_t {
 constexpr std::uint8_t kCommandMask = 7;
 
 // SceneMultiplayer::SysCommands.
-enum SysCommand : std::uint8_t { kSysAuth, kSysAddPeer, kSysDelPeer, kSysRelay };
+enum SysCommand : std::uint8_t {
+    kSysAuth,
+    kSysAddPeer,
+    kSysDelPeer,
+    kSysRelay,
+    // Prediction (prediction.cpp), each with compact JSON after the peer ID: a controller's
+    // inputs, the server's state of a predicted entity, and the tick a client shows.
+    kSysPredictInput,
+    kSysPredictState,
+    kSysPredictSeen,
+};
 constexpr int kSysCommandSize = 6; // command, sys command, peer ID
 
 // SceneRPCInterface's meta byte: the command, then the node ID's and name ID's sizes and whether
@@ -142,6 +154,7 @@ struct Multiplayer::State {
     explicit State(world::World& w) : world(w), peer(std::make_shared<OfflinePeer>()) {}
 
     world::World& world;
+    Multiplayer* owner = nullptr;
     std::shared_ptr<Peer> peer;
     ConnectionStatus last_status = ConnectionStatus::Disconnected;
     std::map<int, PendingPeer> pending_peers;
@@ -199,6 +212,9 @@ struct Multiplayer::State {
         packets.clear();
         on_replication_reset();
         clear_cache();
+        if (owner != nullptr) {
+            owner->reset_prediction();
+        }
     }
 
     Result<void> send_command(int to, std::span<const std::uint8_t> packet) {
@@ -297,6 +313,16 @@ struct Multiplayer::State {
                 remote_sender_id = 0;
             }
         } break;
+        case kSysPredictInput:
+        case kSysPredictState:
+        case kSysPredictSeen:
+            if (owner != nullptr) {
+                owner->receive_prediction(
+                    from, command,
+                    std::string_view(reinterpret_cast<const char*>(packet + kSysCommandSize),
+                                     static_cast<std::size_t>(length - kSysCommandSize)));
+            }
+            break;
         default:
             log::error("invalid network system command", {{"peer", from}});
             break;
@@ -1151,107 +1177,15 @@ struct Multiplayer::State {
     }
 
     // ------------------------------------------------------------------------------------------
-    // Properties: "Component/field[/part...]" on an entity, read and written through reflection.
-
-    [[nodiscard]] static std::vector<std::string_view> split_path(std::string_view path) {
-        std::vector<std::string_view> parts;
-        std::size_t start = 0;
-        while (start <= path.size()) {
-            const std::size_t end = std::min(path.find('/', start), path.size());
-            parts.push_back(path.substr(start, end - start));
-            start = end + 1;
-        }
-        return parts;
-    }
-
-    [[nodiscard]] static std::optional<std::size_t> element_index(std::string_view token) {
-        constexpr std::string_view kXyzw = "xyzw";
-        constexpr std::string_view kRgba = "rgba";
-        if (token.size() == 1) {
-            if (const std::size_t at = kXyzw.find(token.front()); at != std::string_view::npos) {
-                return at;
-            }
-            if (const std::size_t at = kRgba.find(token.front()); at != std::string_view::npos) {
-                return at;
-            }
-        }
-        std::size_t index = 0;
-        const auto [end, error] = std::from_chars(token.data(), token.data() + token.size(), index);
-        if (error != std::errc{} || end != token.data() + token.size()) {
-            return std::nullopt;
-        }
-        return index;
-    }
-
-    // The value a path's parts after the first two name inside a field's value.
-    [[nodiscard]] static json::Value* inside(json::Value& value,
-                                             std::span<const std::string_view> parts) {
-        json::Value* at = &value;
-        for (const std::string_view part : parts) {
-            if (at->is_object()) {
-                at = at->find(part);
-            } else if (at->is_array()) {
-                const auto index = element_index(part);
-                if (!index || *index >= at->as_array().size()) {
-                    return nullptr;
-                }
-                at = &at->as_array()[*index];
-            } else {
-                return nullptr;
-            }
-            if (at == nullptr) {
-                return nullptr;
-            }
-        }
-        return at;
-    }
+    // Properties: "Component/field[/part...]" on an entity (properties.hpp).
 
     Result<json::Value> get_property(entt::entity entity, std::string_view path) const {
-        std::vector<std::string_view> parts = split_path(path);
-        const world::ComponentType* type = world.components().find(parts[0]);
-        if (type == nullptr || !type->has(world, entity)) {
-            return make_error(ErrorCode::NotFound,
-                              "no component for property \"" + std::string(path) + "\"");
-        }
-        // A property may name its field by its old name.
-        if (parts.size() > 1) {
-            parts[1] = world::current_field_name(type->name(), parts[1]);
-        }
-        json::Value fields = type->get(world, entity);
-        json::Value* value = inside(fields, std::span(parts).subspan(1));
-        if (value == nullptr) {
-            return make_error(ErrorCode::NotFound,
-                              "property \"" + std::string(path) + "\" not found");
-        }
-        return *value;
+        return detail::get_property(world, entity, path);
     }
 
     Result<void> set_property(entt::entity entity, std::string_view path,
                               const json::Value& value) {
-        std::vector<std::string_view> parts = split_path(path);
-        const world::ComponentType* type = world.components().find(parts[0]);
-        if (type == nullptr) {
-            return make_error(ErrorCode::NotFound,
-                              "no component for property \"" + std::string(path) + "\"");
-        }
-        std::string at;
-        if (parts.size() == 1) {
-            return type->assign(world, entity, value, at);
-        }
-        parts[1] = world::current_field_name(type->name(), parts[1]);
-        json::Value fields = type->has(world, entity) ? type->get(world, entity) : type->defaults();
-        json::Value* field = fields.find(parts[1]);
-        if (field == nullptr) {
-            return make_error(ErrorCode::NotFound,
-                              "property \"" + std::string(path) + "\" not found");
-        }
-        json::Value* target = inside(*field, std::span(parts).subspan(2));
-        if (target == nullptr) {
-            return make_error(ErrorCode::NotFound,
-                              "property \"" + std::string(path) + "\" not found");
-        }
-        *target = value;
-        return type->assign(world, entity, json::Object{{std::string(parts[1]), *field}}, at);
+        return detail::set_property(world, entity, path, value);
     }
 
     // As MultiplayerSynchronizer::get_state and set_state.
@@ -2322,8 +2256,20 @@ struct Multiplayer::State {
     }
 };
 
-Multiplayer::Multiplayer(world::World& world) : state_(std::make_unique<State>(world)) {
+Multiplayer::Multiplayer(world::World& world)
+    : state_(std::make_unique<State>(world)), prediction_(make_prediction(world)) {
+    state_->owner = this;
     state_->update_status();
+}
+
+void Multiplayer::send_prediction(int to, std::uint8_t command, std::string_view payload) {
+    State& s = *state_;
+    Bytes packet{kSys, command};
+    put_u32(packet, 0);
+    packet.insert(packet.end(), payload.begin(), payload.end());
+    s.peer->set_transfer_mode(TransferMode::UnreliableOrdered);
+    s.peer->set_transfer_channel(0);
+    (void)s.send_command(to, packet);
 }
 
 Multiplayer::~Multiplayer() = default;
@@ -2797,6 +2743,14 @@ void install(world::World& world) {
         {.doc = "Polls the world's multiplayer peer: peers joining and leaving, raw packets, "
                 "remote procedure calls, spawns and synchronizers.",
          .priority = -950});
+    world.add_system("prediction",
+                     [](world::World& w, double tick_seconds) {
+                         multiplayer(w).update_prediction(tick_seconds);
+                     },
+                     {.doc = "Sends the server's state of each NetPredict and keeps where each "
+                             "NetRewind is; on a client, shows the predicted entities it doesn't "
+                             "control, interpolated.",
+                      .priority = 1220});
     world.add_system("multiplayer_visibility",
                      [](world::World& w, double /*tick_seconds*/) {
                          multiplayer(w).state_->update_filtered_visibility("physics");

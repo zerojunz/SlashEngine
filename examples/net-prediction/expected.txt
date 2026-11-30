@@ -1,0 +1,17 @@
+connected: driver 2, watcher 3, at tick 13
+tick  23: server   4.00 | driver  10.00, 10 inputs pending | watcher   0.00, showing server tick 10.0
+tick  33: server  14.00 | driver  20.00, 12 inputs pending | watcher   2.00, showing server tick 20.0
+tick  43: server  24.00 | driver  30.00, 12 inputs pending | watcher  12.00, showing server tick 30.0
+tick  44: the watcher's shot at x 7.00, from tick 38, reaches the server, which has the player at 25.00: a miss now, a hit at the watcher's tick 24.0
+tick  53: server  34.00 | driver  40.00, 12 inputs pending | watcher  22.00, showing server tick 40.0
+tick  63: server  44.00 | driver  50.00, 12 inputs pending | watcher  32.00, showing server tick 50.0
+tick  73: server  54.00 | driver  60.00, 12 inputs pending | watcher  42.00, showing server tick 60.0
+tick  83: server  64.00 | driver  70.00, 12 inputs pending | watcher  52.00, showing server tick 70.0
+tick  93: server  74.00 | driver  80.00, 12 inputs pending | watcher  62.00, showing server tick 80.0
+tick 103: server  84.00 | driver  90.00, 12 inputs pending | watcher  72.00, showing server tick 90.0
+tick 107: the server shuts the gate at x 100, with the driver at 95.00
+tick 113: server  93.00 | driver 100.00, 12 inputs pending | watcher  82.00, showing server tick 100.0
+tick 123: server  93.00 | driver  93.00, 12 inputs pending | watcher  92.00, showing server tick 110.0
+tick 133: server  93.00 | driver  93.00, 12 inputs pending | watcher  93.00, showing server tick 120.0
+tick 153: server  93.00 | driver  93.00,  0 inputs pending | watcher  93.00, showing server tick 140.0
+the driver took the server's word 1 time (1 prediction_corrected); the server ran its inputs up to 120 of 120, from tick 13

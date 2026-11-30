@@ -5307,6 +5307,36 @@ struct NetSync {
 SLASH_COMPONENT(NetSync, root_path, replication_interval, delta_interval, public_visibility,
                 visibility_update_mode, properties)
 
+// Client-side prediction, as Unreal's predicted character movement: the server owns the entity,
+// a client (its controller) drives it with inputs. The controller runs each input through the
+// prediction function at once and sends it to the server, which runs it too and sends back its
+// state, the fields named in state, with the last input it ran. The controller compares that with
+// what it had predicted then and, when they differ by more than tolerance, takes the server's
+// state and runs the inputs since again. Other peers show the server's states interpolation
+// seconds behind, blended between them. net::Multiplayer::add_prediction names the functions.
+struct NetPredict {
+    std::string function;           // the prediction function, as add_prediction named it
+    int controller = 0;             // the peer whose inputs drive it; 0 for the server's own
+    std::vector<std::string> state; // what the server sends: "Component/field" paths
+    float tolerance = 0.01F;        // the largest difference taken as a right prediction
+    int history = 64;               // the most inputs kept waiting for the server
+    float interpolation = 0.1F;     // seconds other peers show it behind the server
+    bool enabled = true;
+
+    friend bool operator==(const NetPredict&, const NetPredict&) = default;
+};
+SLASH_COMPONENT(NetPredict, function, controller, state, tolerance, history, interpolation, enabled)
+
+// Lag compensation: the server keeps where the entity was over the last seconds, so
+// net::Multiplayer::rewind can put it back where a client saw it when checking that client's
+// shot.
+struct NetRewind {
+    float seconds = 1.0F; // how far back the server keeps its place
+
+    friend bool operator==(const NetRewind&, const NetRewind&) = default;
+};
+SLASH_COMPONENT(NetRewind, seconds)
+
 // The components' C++ names before they were renamed (November 2026;
 // slash/world/aliases.hpp), so games' code keeps compiling, with a warning that names
 // the new one.

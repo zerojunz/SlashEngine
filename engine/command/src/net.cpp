@@ -4,11 +4,14 @@
 #include "slash/core/text.hpp"
 #include "slash/net/enet.hpp"
 #include "slash/net/http.hpp"
+#include "slash/net/local.hpp"
 #include "slash/net/multiplayer.hpp"
 #include "slash/net/websocket.hpp"
 #include "slash/platform/file.hpp"
+#include "slash/world/components.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -21,6 +24,7 @@ namespace {
 
 constexpr std::int64_t kMaxPort = 65535;
 constexpr std::int64_t kMaxClients = 4095;
+constexpr std::int64_t kMaxLatency = 600;
 
 // The transport the world's multiplayer runs on, kept beside it for net.state.
 struct Network {
@@ -54,8 +58,17 @@ json::Value integer_property(std::string_view description, std::int64_t minimum,
 
 json::Value transport_property() {
     json::Value schema;
-    schema["enum"] = json::Array{"enet", "websocket"};
-    schema["description"] = "Default: enet.";
+    schema["enum"] = json::Array{"enet", "websocket", "local"};
+    schema["description"] = "Default: enet. local links sessions in this program, by port, with "
+                            "the lag and loss net.host sets.";
+    return schema;
+}
+
+json::Value loss_property() {
+    json::Value schema = property("number", "local only: the share of unreliable packets lost, "
+                                            "0 to 1. Default: 0.");
+    schema["minimum"] = 0;
+    schema["maximum"] = 1;
     return schema;
 }
 
@@ -143,6 +156,27 @@ Reply net_host(Session& session, const json::Value& params) {
     const int port = int_param(params, "port", 0);
     const std::string bind = string_param(params, "bind_address", "*");
     world::World& world = session.world();
+    if (transport == "local") {
+        net::LocalLink link{.latency = int_param(params, "latency", 0)};
+        if (const json::Value* loss = params.find("loss"); loss != nullptr) {
+            link.loss = static_cast<float>(loss->as_double());
+        }
+        auto opened = net::LocalNetwork::open(port, link);
+        if (!opened) {
+            return param_error(code::kInvalidArgument, "/port", opened.error().message);
+        }
+        auto server = opened.value().second->host();
+        if (!server) {
+            return param_error(code::kInvalidArgument, "/port", server.error().message);
+        }
+        return use_peer(world, std::move(server).value(),
+                        {.transport = transport, .port = opened.value().first, .enet = {}});
+    }
+    if (params.find("latency") != nullptr || params.find("loss") != nullptr) {
+        return param_error(code::kInvalidArgument,
+                           params.find("latency") != nullptr ? "/latency" : "/loss",
+                           "only the local transport has emulated lag and loss");
+    }
     if (transport == "websocket") {
         if (!net::websocket_server_supported()) {
             return param_error(code::kInvalidArgument, "/transport",
@@ -196,6 +230,20 @@ Reply net_join(Session& session, const json::Value& params) {
     const std::string address = string_param(params, "address", "127.0.0.1");
     const int port = int_param(params, "port", 0);
     world::World& world = session.world();
+    if (transport == "local") {
+        const auto network = net::LocalNetwork::find(port);
+        if (network == nullptr || !network->has_server()) {
+            return param_error(code::kNotFound, "/port",
+                               "no local server on port " + std::to_string(port) +
+                                   " in this program; net.host it with transport \"local\"");
+        }
+        auto client = network->join(int_param(params, "id", 0));
+        if (!client) {
+            return param_error(code::kInvalidArgument, "/id", client.error().message);
+        }
+        return use_peer(world, std::move(client).value(),
+                        {.transport = transport, .port = 0, .enet = {}});
+    }
     if (transport == "websocket") {
         const std::string trust = string_param(params, "tls", "");
         net::TlsOptions tls;
@@ -399,6 +447,22 @@ Reply net_state(Session& session, const json::Value& params) {
         }
         out["synchronizers"] = std::move(ids);
     }
+    if (const auto predicted = multiplayer.predictions(); !predicted.empty()) {
+        json::Value by_id = json::Object{};
+        for (const net::PredictionStatus& status : predicted) {
+            json::Value entry;
+            entry["controller"] = status.controller;
+            entry["pending"] = status.pending;
+            entry["acked"] = static_cast<std::int64_t>(status.acked);
+            entry["corrections"] = status.corrections;
+            entry["error"] = std::round(status.error * 10000.0) / 10000.0;
+            if (status.server_tick >= 0.0) {
+                entry["server_tick"] = std::round(status.server_tick * 100.0) / 100.0;
+            }
+            by_id[status.entity] = std::move(entry);
+        }
+        out["predicted"] = std::move(by_id);
+    }
     if (const json::Value* entities = params.find("authority"); entities != nullptr) {
         json::Value by_id = json::Object{};
         const json::Array& ids = entities->as_array();
@@ -437,6 +501,80 @@ Reply net_rpc(Session& session, const json::Value& params) {
         return Reply::failure(sent.error());
     }
     return Reply::success(json::Object{});
+}
+
+// net.input: an input for an entity this peer predicts, as game code's Multiplayer::input.
+Reply net_input(Session& session, const json::Value& params) {
+    world::World& world = session.world();
+    net::Multiplayer& multiplayer = net::multiplayer(world);
+    const std::string entity = params.find("entity")->as_string();
+    const entt::entity found = world.find(entity);
+    if (found == entt::null) {
+        return unknown_entity(world, entity, "/entity");
+    }
+    const auto* predict = world.ecs().try_get<world::NetPredict>(found);
+    if (predict == nullptr) {
+        return param_error(code::kInvalidArgument, "/entity",
+                           quoted(entity) + " has no NetPredict to give inputs to");
+    }
+    if (!multiplayer.has_prediction(predict->function)) {
+        return param_error(code::kNotFound, "/entity",
+                           "its prediction function " + quoted(predict->function) +
+                               " isn't registered; the game's code adds them with "
+                               "add_prediction");
+    }
+    if (session.dry_running()) {
+        return Reply::success(json::Object{});
+    }
+    const json::Value* input = params.find("input");
+    auto number = multiplayer.input(entity, input != nullptr ? *input : json::Value{});
+    if (!number) {
+        return param_error(code::kInvalidArgument, "/entity", number.error().message);
+    }
+    json::Value out;
+    out["input"] = static_cast<std::int64_t>(number.value());
+    for (const net::PredictionStatus& status : multiplayer.predictions()) {
+        if (status.entity == entity) {
+            out["pending"] = status.pending;
+        }
+    }
+    return Reply::success(std::move(out));
+}
+
+// net.rewind: a read command run with every NetRewind put back where a peer saw it.
+Reply net_rewind(Session& session, const json::Value& params) {
+    world::World& world = session.world();
+    net::Multiplayer& multiplayer = net::multiplayer(world);
+    if (!multiplayer.is_server()) {
+        return Reply::failure(code::kInvalidArgument, "only the server keeps what to rewind");
+    }
+    const std::string name = params.find("command")->as_string();
+    const Command* command = session.commands().find(name);
+    if (command == nullptr) {
+        return param_error(code::kNotFound, "/command", "no command " + quoted(name));
+    }
+    if (command->effect != Effect::Read) {
+        return param_error(code::kInvalidArgument, "/command",
+                           quoted(name) + " changes the world; rewind runs read commands only");
+    }
+    auto tick = static_cast<double>(world.tick());
+    if (const json::Value* at = params.find("tick"); at != nullptr) {
+        tick = at->as_double();
+    } else if (const json::Value* peer = params.find("peer"); peer != nullptr) {
+        tick = multiplayer.view_tick(static_cast<int>(peer->as_int()));
+    }
+    const json::Value* inner = params.find("params");
+    Reply reply = Reply::success(json::Object{});
+    const double used = multiplayer.rewind(tick, [&] {
+        reply = session.call(name, inner != nullptr ? *inner : json::Value(json::Object{}));
+    });
+    if (!reply.ok) {
+        return reply;
+    }
+    json::Value out;
+    out["tick"] = std::round(used * 100.0) / 100.0;
+    out["result"] = std::move(reply.value);
+    return Reply::success(std::move(out));
 }
 
 } // namespace
@@ -500,6 +638,9 @@ void register_net_commands(Registry& registry) {
             {"max_clients", integer_property("ENet only. Default: 32.", 1, kMaxClients)},
             {"bind_address", property("string", R"(An IPv4 address or "*". Default: "*".)")},
             {"certificate", property("string", "WebSocket only: a PEM file; serves wss://.")},
+            {"latency",
+             integer_property("local only: ticks each packet takes. Default: 0.", 0, kMaxLatency)},
+            {"loss", loss_property()},
             {"key", property("string", "The certificate's PEM private key file.")},
         }),
         .handler = net_host,
@@ -518,6 +659,9 @@ void register_net_commands(Registry& registry) {
                 {"path", property("string", "WebSocket only. Default: \"/\".")},
                 {"tls", property("string", R"(WebSocket only: wss://, trusting "system" )"
                                            R"(certificates, a PEM file's or "any".)")},
+                {"id", integer_property("local only: the client's ID. Default: the next free, "
+                                        "from 2.",
+                                        2, std::numeric_limits<std::int32_t>::max())},
             },
             {"port"}),
         .handler = net_join,
@@ -538,7 +682,9 @@ void register_net_commands(Registry& registry) {
     registry.add({
         .name = "net.state",
         .description = "Returns the world's multiplayer: transport, status, its ID, the peers, "
-                       "and what spawners spawned and synchronizers replicate.",
+                       "what spawners spawned and synchronizers replicate, and the predicted "
+                       "entities: controller, inputs pending and acked, corrections and the "
+                       "last error.",
         .capabilities = {Read},
         .effect = Effect::Read,
         .params = params_schema({{"authority", std::move(authority)}}),
@@ -560,6 +706,39 @@ void register_net_commands(Registry& registry) {
             },
             {"entity", "method"}),
         .handler = net_rpc,
+    });
+    json::Value input;
+    input["description"] = "The input, one JSON value the prediction function reads, such as "
+                           "{\"move\": [1, 0]}. Default: null.";
+    registry.add({
+        .name = "net.input",
+        .description = "Gives an entity with a NetPredict an input for this tick, as its game "
+                       "code would: its controller runs it at once and sends it to the server, "
+                       "which runs it too. Returns the input's number and how many wait for the "
+                       "server's answer.",
+        .capabilities = {Run, Network},
+        .effect = Effect::Edit,
+        .params = params_schema(
+            {{"entity", property("string", "The entity's ID.")}, {"input", std::move(input)}},
+            {"entity"}),
+        .handler = net_input,
+    });
+    json::Value rewound_params = property("object", "Its params. Default: {}.");
+    registry.add({
+        .name = "net.rewind",
+        .description =
+            "On the server, runs a read command (such as physics.raycast) with every NetRewind "
+            "put back where a peer saw it, as lag compensation checks that peer's shot. Returns "
+            "the server tick used and the command's result.",
+        .capabilities = {Read},
+        .effect = Effect::Read,
+        .params = params_schema(
+            {{"command", property("string", "The read command, such as \"physics.raycast\".")},
+             {"params", std::move(rewound_params)},
+             {"peer", property("integer", "Rewind to what this peer shows. Default: now.")},
+             {"tick", property("number", "Or rewind to this server tick.")}},
+            {"command"}),
+        .handler = net_rewind,
     });
 }
 

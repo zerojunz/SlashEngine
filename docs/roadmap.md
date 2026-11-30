@@ -1492,7 +1492,7 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
         - [x] Sky atmosphere and volumetric clouds: `SkyAtmosphere`, a planet's air marched for
           each pixel, and `VolumetricClouds`, a layer of noise clouds the wind moves, on every device
         - [x] AI perception: sight and hearing senses for NPCs, as Unreal's AI Perception
-        - [ ] Client-side prediction and lag compensation for multiplayer
+        - [x] Client-side prediction and lag compensation for multiplayer
         - [ ] Shader pipeline warm-up, as Unreal's PSO caches
         - [x] Subtitles and captions: `Subtitles` and `SubtitleDisplay`, from `.subtitles.json`,
           `.srt` and `.vtt` files; `subtitles.check` and `subtitles.get`

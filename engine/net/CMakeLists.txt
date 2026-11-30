@@ -1,7 +1,9 @@
 add_library(slash_net
     src/enet.cpp
     src/http.cpp
+    src/local.cpp
     src/multiplayer.cpp
+    src/prediction.cpp
     src/peer.cpp
     src/websocket.cpp)
 add_library(slash::net ALIAS slash_net)

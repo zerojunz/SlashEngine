@@ -95,7 +95,7 @@ as `entity.get`, reject it as an unknown param.
 | Services | [`services.state`](#servicesstate), [`services.test`](#servicestest) |
 | Subtitles | [`subtitles.check`](#subtitlescheck), [`subtitles.get`](#subtitlesget) |
 | Save data | [`save.list`](#savelist), [`save.read`](#saveread), [`save.write`](#savewrite), [`save.delete`](#savedelete) |
-| Network | [`net.host`](#nethost), [`net.join`](#netjoin), [`net.state`](#netstate), [`net.rpc`](#netrpc), [`net.close`](#netclose), [`net.http`](#nethttp), [`net.http_fake`](#nethttp_fake) |
+| Network | [`net.host`](#nethost), [`net.join`](#netjoin), [`net.state`](#netstate), [`net.rpc`](#netrpc), [`net.input`](#netinput), [`net.rewind`](#netrewind), [`net.close`](#netclose), [`net.http`](#nethttp), [`net.http_fake`](#nethttp_fake) |
 | XR | [`xr.state`](#xrstate), [`xr.set`](#xrset) |
 | Storyboard | [`storyboard.query`](#storyboardquery), [`storyboard.brief`](#storyboardbrief), [`storyboard.check`](#storyboardcheck), [`storyboard.review`](#storyboardreview), [`storyboard.edit`](#storyboardedit), [`style.mark`](#stylemark), [`style.check`](#stylecheck) |
 | Components | [`component.set`](#componentset), [`component.remove`](#componentremove) |
@@ -5627,13 +5627,16 @@ network is closed first.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `transport` | `"enet"` or `"websocket"` | `"enet"` | ENet's reliable UDP, or WebSocket over TCP for web players. Neither hosts on the web |
+| `transport` | `"enet"`, `"websocket"` or `"local"` | `"enet"` | ENet's reliable UDP, or WebSocket over TCP for web players (neither hosts on the web), or a [local network](networking.md#local-networks) linking sessions in this program by port |
 | `port` | integer, 0 to 65535 | `0` | The port to listen on; 0 picks a free one |
 | `max_clients` | integer, 1 to 4095 | `32` | ENet only: clients beyond it get no answer |
 | `bind_address` | string | `"*"` | An IPv4 address to listen on, such as `"127.0.0.1"` for this machine only, or `"*"` for any |
 | `certificate`, `key` | string | none | WebSocket only: PEM files in the project, the server's certificate chain and private key, which make it serve `wss://` |
+| `latency` | integer, 0 to 600 | `0` | Local only: the ticks each packet takes, each way |
+| `loss` | number, 0 to 1 | `0` | Local only: the share of unreliable packets lost |
 
-Needs: `run`, `network`.
+Needs: `run`, `network`. A local port 0 picks the lowest free one; a port whose server is up
+fails.
 
 ```json
 {"transport": "websocket", "port": 9080}
@@ -5656,6 +5659,7 @@ closed first.
 | `address` | string | `"127.0.0.1"` | The server's IPv4 address or host name |
 | `path` | string | `"/"` | WebSocket only: the URL's path |
 | `tls` | string | none | WebSocket only: connect over `wss://`, trusting the `"system"` certificates, a PEM file's in the project, or `"any"` (tests only). A client checks that the certificate names `address` |
+| `id` | integer, 2 or more | the next free, from 2 | Local only: the client's ID |
 
 Needs: `run`, `network`.
 
@@ -5668,7 +5672,8 @@ Needs: `run`, `network`.
 ```
 
 An ENet client picks its ID at once (a random number above 1); a WebSocket client is `0` until
-the server's first message gives it one.
+the server's first message gives it one. A local client has its ID at once, and fails at `/port`
+when no session in this program hosts that port.
 
 ### net.state
 
@@ -5676,7 +5681,11 @@ Returns the world's multiplayer: its transport (`offline`, `enet` or `websocket`
 (`connecting`, `connected` or `disconnected`), its ID, whether it is the server, the server's
 `port`, the connected peers' IDs and, where there are any, ENet's mean round trip to each peer it
 talks to directly in milliseconds (a client's is the server's alone), peers still authenticating, the entities spawners spawned (by ID, with each one's
-spawner) and the synchronizers replicating.
+spawner), the synchronizers replicating and, under `predicted`, each entity with a
+[`NetPredict`](networking.md#prediction-and-lag-compensation): its `controller`, the inputs
+`pending` (run, not yet answered) and the last one the server `acked`, the `corrections` taken
+from the server, the last `error` found (-1 for states that can't be compared) and the
+`server_tick` it shows.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -5721,6 +5730,58 @@ procedure only its authority may call, fails with the reason.
 ```json
 {"code":-32001,"data":{"path":"/method"},"message":"/method: no remote procedure \"shout\" is registered; the game's code adds them with add_rpc"}
 ```
+
+### net.input
+
+Gives an entity with a [`NetPredict`](networking.md#prediction-and-lag-compensation) an input for
+this tick, as the game's code does with `Multiplayer::input`: on its controller it runs the
+prediction function at once and sends the input to the server; on the server it runs it. It
+returns the input's number and how many inputs wait for the server's answer.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `entity` | string | required | The entity's ID |
+| `input` | any JSON value | `null` | What the prediction function reads, such as `{"x": 1}` |
+
+Needs: `run`, `network`. Takes `dry_run`.
+
+```json
+{"entity": "player", "input": {"x": 2}}
+```
+
+```json
+{"input":1,"pending":1}
+```
+
+An unknown entity fails at `/entity` with a "did you mean"; so do an entity with no `NetPredict`,
+one whose function the game's code didn't register, and a peer that isn't its controller.
+
+### net.rewind
+
+On the server, runs a read command with every
+[`NetRewind`](networking.md#prediction-and-lag-compensation) put back where a peer saw it, as lag
+compensation checks that peer's shot, then puts them back. It returns the server tick used
+(clamped to what is kept) and the command's `result`.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `command` | string | required | A read command, such as `"physics.raycast"` |
+| `params` | object | `{}` | Its params |
+| `peer` | integer | | Rewind to the server tick this peer shows |
+| `tick` | number | now | Or rewind to this server tick |
+
+Needs: `read`. A raycast where player 2 saw the target:
+
+```json
+{"peer": 2, "command": "physics.raycast", "params": {"from": [30, 0], "to": [30, 200]}}
+```
+
+```json
+{"result":{"hit":{"fraction":0.475,"id":"target","normal":[0,-1],"point":[30,95]}},"tick":52.4}
+```
+
+A command that changes the world fails at `/command`, and a client fails, since only the server
+keeps what to rewind.
 
 ### net.close
 

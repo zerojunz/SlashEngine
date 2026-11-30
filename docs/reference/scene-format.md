@@ -621,6 +621,14 @@ A reference must name an entity that exists in the same scene.
 | | `public_visibility` | `bool` | `true` | Visible to every peer, not only those set visible in code |
 | | `visibility_update_mode` | `std::string` | `"idle"` | When visibility filters are checked again: `"idle"` (each tick), `"physics"` (after physics) or `"none"` |
 | | `properties` | Array of objects | `[]` | Each `{"path": "Component/field", "spawn": true, "replication_mode": "always"}`; `replication_mode` is `"never"`, `"always"` or `"on_change"` |
+| `NetPredict` | `function` | `std::string` | `""` | The [prediction](networking.md#prediction-and-lag-compensation) function that runs an input, as the game's code named it with `add_prediction` |
+| | `controller` | `int` | `0` | The peer whose inputs drive it; 0 for the server's own |
+| | `state` | Array of strings | `[]` | What the server sends back: `"Component/field"` paths, or parts of one |
+| | `tolerance` | `float` | `0.01` | The largest difference between the prediction and the server's state taken as right |
+| | `history` | `int` | `64` | The most inputs kept waiting for the server, 1 to 1024 |
+| | `interpolation` | `float` | `0.1` | Seconds other peers show it behind the server, blended between states; 0 shows the newest |
+| | `enabled` | `bool` | `true` | Predicts and sends states |
+| `NetRewind` | `seconds` | `float` | `1` | How far back the server keeps its place, for [lag compensation](networking.md#prediction-and-lag-compensation) |
 
 `engine.describe` lists every registered component with its defaults, including ones a game adds.
 
