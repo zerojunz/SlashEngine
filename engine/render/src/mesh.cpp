@@ -334,12 +334,8 @@ float smooth(float edge0, float edge1, float x) {
 // sample_shadow in shaders/mesh.hlsl: the shadow at a point through a matrix into an atlas, from 1,
 // 5 or 13 samples a texel apart; each sample's coordinate kept within clamp's low and high corners
 // when it is given.
-float sample_shadow(const detail::ShadowAtlas& atlas, const Mat4& matrix, const Float3& point,
+float filter_shadow(const detail::ShadowAtlas& atlas, float u, float v, float reference,
                     float texel, float taps, const Float4* clamp) {
-    const Float4 at = transform(matrix, {point[0], point[1], point[2], 1.0F});
-    const float u = at[0] / at[3];
-    const float v = at[1] / at[3];
-    const float reference = std::clamp(at[2] / at[3], 0.0F, 1.0F);
     const auto tap = [&](float du, float dv) {
         float su = u + (du * texel);
         float sv = v + (dv * texel);
@@ -370,6 +366,18 @@ float sample_shadow(const detail::ShadowAtlas& atlas, const Mat4& matrix, const 
     return sum;
 }
 
+float sample_shadow(const detail::ShadowAtlas& atlas, const Mat4& matrix, const Float3& point,
+                    float texel, float taps, const Float4* clamp) {
+    const Float4 at = transform(matrix, {point[0], point[1], point[2], 1.0F});
+    return filter_shadow(atlas, at[0] / at[3], at[1] / at[3], std::clamp(at[2] / at[3], 0.0F, 1.0F),
+                         texel, taps, clamp);
+}
+
+// Whether a directional light's slot is the virtual one.
+bool is_virtual(const detail::MeshShadowUniforms& u, std::size_t slot) {
+    return u.virtual_shadow[0] == static_cast<float>(slot + 1);
+}
+
 // directional_shadow in shaders/mesh.hlsl: a directional light's shadow at a pixel, its cascade
 // picked by view depth.
 float directional_shadow(const detail::MeshMaps& maps, std::size_t slot, const Float3& world,
@@ -386,7 +394,13 @@ float directional_shadow(const detail::MeshMaps& maps, std::size_t slot, const F
     const auto count = static_cast<std::size_t>(s.params[3]);
     const float depth_z = -view_z;
     float shadow = 1.0F;
-    if (count <= 1) {
+    if (is_virtual(u, slot)) {
+        // Lit where no drawn page holds the point.
+        if (const auto hit = detail::virtual_shadow_at(u, slot, world, base_bias)) {
+            shadow = filter_shadow(maps.directional, hit->u, hit->v, hit->reference, s.options[1],
+                                   u.filters[0], &hit->clamp);
+        }
+    } else if (count <= 1) {
         shadow = cascade(0);
     } else if (depth_z < s.splits.at(count - 1)) {
         std::size_t i = 0;
@@ -451,6 +465,21 @@ float shadow_thickness(const detail::MeshMaps& maps, bool directional, std::size
         std::size_t cascade = 0;
         while (cascade + 1 < count && !(depth_z < s.splits.at(cascade))) {
             ++cascade;
+        }
+        if (is_virtual(u, slot)) {
+            // Measured in the level that holds the point.
+            const auto hit = detail::virtual_shadow_at(u, slot, world, {0.0F, 0.0F, 0.0F});
+            if (!hit) {
+                return fallback;
+            }
+            const Mat4& m = s.matrices.at(hit->level);
+            const float range = 1.0F / length({m[2], m[6], m[10]});
+            const auto moved = detail::virtual_shadow_at(
+                u, slot, sub(world, scale(geometry, s.options[2] * range)), {0.0F, 0.0F, 0.0F});
+            if (!moved || moved->level != hit->level) {
+                return fallback;
+            }
+            return (moved->reference - maps.directional.depth(moved->u, moved->v)) * range;
         }
         const Mat4& m = s.matrices.at(cascade);
         const float range = 1.0F / length({m[2], m[6], m[10]});

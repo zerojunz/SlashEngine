@@ -358,6 +358,10 @@ struct DirectionalShadow {
     float4 options;       // 1 blends cascades, an atlas texel
 };
 
+// A virtual directional shadow's pages: levels of 16 by 16, a 16-bit entry each, eight to a uint4.
+static const uint kVirtualShadowLevels = 4u;
+static const uint kVirtualShadowPages = 16u;
+
 struct PositionalShadow {
     float4x4 light;    // the world to the light's own space, for an omni light's faces
     float4x4 faces[6]; // one a cube face for an omni light; a spot light's first
@@ -371,6 +375,11 @@ cbuffer Shadows : register(b2, space3) {
     float4 filters;  // samples a directional and a spot shadow takes: 1, 5 or 13
     DirectionalShadow directional_shadows[4];
     PositionalShadow positional_shadows[16];
+    // The virtual directional light's slot plus 1 (0: none), a tile's share of the atlas, the
+    // border's share of a tile; then its page table: 0 for a page not drawn, else 1 plus its
+    // tile's column plus 256 times its row.
+    float4 virtual_shadow;
+    uint4 virtual_pages[128];
 };
 
 #ifdef CLUSTERED
@@ -715,11 +724,8 @@ static const float2 kTaps[13] = {float2(0.0, 0.0),  float2(2.0, 0.0),   float2(-
 // The shadow at a point through a matrix into an atlas, from 1, 5 or 13 samples a texel apart, each
 // kept within clamp_rect's low and high corners. The taps run in a loop, so that drivers compile
 // one sample rather than thirteen.
-float sample_shadow(bool positional, float4x4 to_atlas, float3 p, float texel, float taps,
+float filter_shadow(bool positional, float2 uv, float reference, float texel, float taps,
                     float4 clamp_rect) {
-    float4 at = mul(to_atlas, float4(p, 1.0));
-    float2 uv = at.xy / at.w;
-    float reference = saturate(at.z / at.w);
     uint count = taps > 12.0 ? 13u : (taps > 4.0 ? 5u : 1u);
     float sum = 0.0;
     [loop] for (uint i = 0u; i < count; ++i) {
@@ -737,6 +743,50 @@ float sample_shadow(bool positional, float4x4 to_atlas, float3 p, float texel, f
         }
     }
     return count == 13u ? sum * (1.0 / 13.0) : (count == 5u ? sum * (1.0 / 5.0) : sum);
+}
+
+float sample_shadow(bool positional, float4x4 to_atlas, float3 p, float texel, float taps,
+                    float4 clamp_rect) {
+    float4 at = mul(to_atlas, float4(p, 1.0));
+    return filter_shadow(positional, at.xy / at.w, saturate(at.z / at.w), texel, taps,
+                         clamp_rect);
+}
+
+// Where the virtual directional light in slot holds a point: in the first level whose square
+// holds the point, moved along bias times the level's normal bias, and whose page there was drawn.
+// Its place in the atlas and the depth to compare (xyz), the level (w), and the tile's texels
+// filtering stays within; false where no level does.
+bool virtual_shadow_at(uint slot, float3 world, float3 bias, out float4 hit, out float4 rect) {
+    hit = (float4)0.0;
+    rect = (float4)0.0;
+    float tile = virtual_shadow.y;
+    float border = virtual_shadow.z;
+    float texel = directional_shadows[slot].options.y;
+    [loop] for (uint level = 0u; level < kVirtualShadowLevels; ++level) {
+        float3 p = world + bias * directional_shadows[slot].normal_bias[level];
+        float4 at = mul(directional_shadows[slot].matrices[level], float4(p, 1.0));
+        float2 uv = at.xy / at.w;
+        if (!(uv.x >= 0.0 && uv.x < 1.0 && uv.y >= 0.0 && uv.y < 1.0)) {
+            continue;
+        }
+        float2 page = floor(uv * (float)kVirtualShadowPages);
+        uint entry = level * kVirtualShadowPages * kVirtualShadowPages +
+                     (uint)page.y * kVirtualShadowPages + (uint)page.x;
+        uint4 words = virtual_pages[entry / 8u];
+        uint lane = (entry % 8u) / 2u;
+        uint word = lane == 0u ? words.x : (lane == 1u ? words.y : (lane == 2u ? words.z : words.w));
+        uint value = (word >> (16u * (entry % 2u))) & 0xFFFFu;
+        if (value == 0u) {
+            continue;
+        }
+        float2 corner = float2((float)((value - 1u) & 0xFFu), (float)((value - 1u) >> 8u));
+        float2 f = uv * (float)kVirtualShadowPages - page;
+        hit = float4((corner + border + f * (1.0 - 2.0 * border)) * tile, saturate(at.z / at.w),
+                     (float)level);
+        rect = float4(corner * tile + 0.5 * texel, (corner + 1.0) * tile - 0.5 * texel);
+        return true;
+    }
+    return false;
 }
 
 // Directional cascades aren't clamped.
@@ -762,6 +812,19 @@ float light_shadow(bool directional, uint slot, float3 world, float3 normal, flo
         uint count = (uint)directional_shadows[slot].params.w;
         float depth_z = -view_z;
         taps = filters.x;
+        [branch] if (virtual_shadow.x == (float)(slot + 1u)) {
+            // Lit where no drawn page holds the point.
+            float4 hit;
+            float4 rect;
+            float shadow = 1.0;
+            if (virtual_shadow_at(slot, world, base_bias, hit, rect)) {
+                shadow = filter_shadow(false, hit.xy, hit.z, directional_shadows[slot].options.y,
+                                       taps, rect);
+            }
+            float4 params = directional_shadows[slot].params;
+            shadow = lerp(shadow, 1.0, smooth(params.x, params.y, view_z));
+            return lerp(1.0, shadow, params.z);
+        }
         if (count > 1u) {
             if (!(depth_z < splits[count - 1u])) {
                 lookups = 0u; // past the last cascade
@@ -875,6 +938,26 @@ float shadow_thickness(bool directional, uint slot, float3 world, float3 normal,
         uint cascade = 0u;
         while (cascade + 1u < count && !(depth_z < directional_shadows[slot].splits[cascade])) {
             ++cascade;
+        }
+        [branch] if (virtual_shadow.x == (float)(slot + 1u)) {
+            // Measured in the level that holds the point.
+            float4 hit;
+            float4 rect;
+            if (!virtual_shadow_at(slot, world, (float3)0.0, hit, rect)) {
+                return fallback;
+            }
+            float4x4 level = directional_shadows[slot].matrices[(uint)hit.w];
+            float level_range = 1.0 / length(level[2].xyz);
+            float4 moved;
+            if (!virtual_shadow_at(slot,
+                                   world - geometry * (directional_shadows[slot].options.z *
+                                                       level_range),
+                                   (float3)0.0, moved, rect) ||
+                moved.w != hit.w) {
+                return fallback;
+            }
+            return (moved.z - atlas_depth(false, moved.xy, directional_shadows[slot].options.y)) *
+                   level_range;
         }
         float4x4 m = directional_shadows[slot].matrices[cascade];
         float range = 1.0 / length(m[2].xyz);

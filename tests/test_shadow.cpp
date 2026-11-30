@@ -9,6 +9,7 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -429,6 +430,140 @@ TEST_CASE("GPUs draw the last positional shadow slots as the software device doe
     const Image expected = draw_shadow(*render::create_software_device(), scene, {}, 64);
     for (auto& device : slash::test::hardware_devices()) {
         CAPTURE(render::backend_name(device->backend()));
+        const Image image = draw_shadow(*device, scene, {}, 64);
+        int differing = 0;
+        for (std::uint32_t y = 0; y < image.height; ++y) {
+            for (std::uint32_t x = 0; x < image.width; ++x) {
+                const std::array<int, 4> a = pixel(image, x, y);
+                const std::array<int, 4> b = pixel(expected, x, y);
+                int most = 0;
+                for (std::size_t c = 0; c < 4; ++c) {
+                    most = std::max(most, std::abs(a.at(c) - b.at(c)));
+                }
+                differing += most > 3 ? 1 : 0;
+            }
+        }
+        CHECK(differing <= 40);
+    }
+}
+
+namespace {
+
+// The 16-bit page table entry of a virtual shadow's level and page.
+std::uint32_t page_entry(const render::detail::MeshShadowUniforms& uniforms, std::size_t level,
+                         std::size_t x, std::size_t y) {
+    const std::size_t entry = (level * 256) + (y * 16) + x;
+    return (uniforms.virtual_pages.at(entry / 8).at((entry % 8) / 2) >> (16U * (entry % 2))) &
+           0xFFFFU;
+}
+
+// Where a world point lands in a virtual shadow's level, [0, 1] across.
+std::array<float, 2> level_uv(const render::detail::MeshDirectionalShadowUniforms& shadow,
+                              std::size_t level, const Float3& p) {
+    const Mat4& m = shadow.matrices.at(level);
+    const float w = (m[3] * p[0]) + (m[7] * p[1]) + (m[11] * p[2]) + m[15];
+    return {((m[0] * p[0]) + (m[4] * p[1]) + (m[8] * p[2]) + m[12]) / w,
+            ((m[1] * p[0]) + (m[5] * p[1]) + (m[9] * p[2]) + m[13]) / w};
+}
+
+} // namespace
+
+TEST_CASE("virtual shadow maps draw only the pages the view reaches") {
+    render::Scene3D scene = above(shadowed(LightType::Directional));
+    scene.lights[0].shadow_mode = render::DirectionalShadowMode::Virtual;
+    scene.lights[0].shadow_max_distance = 16.0F;
+    const render::detail::ShadowPlan plan = render::detail::plan_shadows(scene, 1024);
+    const render::detail::MeshShadowUniforms& uniforms = *plan.uniforms;
+    const render::detail::MeshDirectionalShadowUniforms& shadow = uniforms.directional[0];
+    CHECK(uniforms.virtual_shadow[0] == 1.0F);
+    CHECK(uniforms.virtual_shadow[1] == doctest::Approx(64.0F / 1024.0F)); // 16 tiles across
+    CHECK(uniforms.virtual_shadow[2] == doctest::Approx(4.0F / 64.0F));
+    CHECK(shadow.params[3] == 4.0F);
+    // Each level twice the last's size, the last 16 meters each way from the camera.
+    CHECK(shadow.splits[0] == doctest::Approx(2.0F));
+    CHECK(shadow.splits[3] == doctest::Approx(16.0F));
+    // Fewer pages than the levels have, each a 64-texel tile of its own.
+    REQUIRE_FALSE(plan.passes.empty());
+    CHECK(plan.passes.size() < 4 * 256);
+    std::vector<std::array<std::uint32_t, 2>> tiles;
+    for (const render::detail::ShadowPass& pass : plan.passes) {
+        CHECK_FALSE(pass.positional);
+        CHECK(pass.rect.width == 64);
+        CHECK(pass.rect.x % 64 == 0);
+        tiles.push_back({pass.rect.x, pass.rect.y});
+    }
+    std::ranges::sort(tiles);
+    CHECK(std::ranges::adjacent_find(tiles) == tiles.end());
+
+    // Round the camera, level 0's middle page is drawn; its corners, past what the camera sees,
+    // are not, nor is level 1's middle, which level 0 covers.
+    const std::array<float, 2> uv = level_uv(shadow, 0, {0.0F, 6.0F, 0.0F});
+    CHECK(uv[0] == doctest::Approx(0.5F).epsilon(0.1));
+    CHECK(uv[1] == doctest::Approx(0.5F).epsilon(0.1));
+    CHECK(page_entry(uniforms, 0, 8, 8) != 0);
+    CHECK(page_entry(uniforms, 1, 8, 8) == 0);
+    CHECK(page_entry(uniforms, 3, 0, 0) == 0);
+    std::size_t drawn = 0;
+    for (std::size_t level = 0; level < 4; ++level) {
+        for (std::size_t i = 0; i < 256; ++i) {
+            drawn += page_entry(uniforms, level, i % 16, i / 16) != 0 ? 1U : 0U;
+        }
+    }
+    CHECK(drawn == plan.passes.size());
+
+    // A point near the camera is found in level 0; the floor below, 6 meters off, in a later
+    // level; one past the last level in none.
+    const auto near = render::detail::virtual_shadow_at(uniforms, 0, {0, 5.5F, 0}, {0, 0, 0});
+    REQUIRE(near.has_value());
+    CHECK(near->level == 0);
+    CHECK(near->u >= near->clamp[0]);
+    CHECK(near->u <= near->clamp[2]);
+    const auto below = render::detail::virtual_shadow_at(uniforms, 0, {0, 0, 0}, {0, 0, 0});
+    REQUIRE(below.has_value());
+    CHECK(below->level >= 1);
+    CHECK_FALSE(render::detail::virtual_shadow_at(uniforms, 0, {0, 0, 60}, {0, 0, 0}).has_value());
+
+    // Levels snap to whole pages: moving the camera a centimeter moves nothing.
+    render::Scene3D nudged = scene;
+    nudged.camera = render::look_at({0.0F, 6.0F, 0.01F}, {0.0F, 0.0F, 0.01F}, {0.0F, 0.0F, -1.0F});
+    const render::detail::ShadowPlan still = render::detail::plan_shadows(nudged, 1024);
+    CHECK(still.uniforms->directional[0].matrices == shadow.matrices);
+
+    // With a second shadowed light the virtual one has half the atlas, 128 tiles, and pages past
+    // them aren't drawn; a second virtual light takes four cascades.
+    scene.lights.push_back(scene.lights[0]);
+    scene.lights[0].shadow_max_distance = 200.0F;
+    scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 400.0F);
+    const render::detail::ShadowPlan shared = render::detail::plan_shadows(scene, 1024);
+    std::size_t first = 0;
+    for (const render::detail::ShadowPass& pass : shared.passes) {
+        first += pass.light == 0 ? 1U : 0U;
+    }
+    CHECK(first <= 128);
+    CHECK(shared.passes.size() - first == 4);
+    CHECK(shared.uniforms->virtual_shadow[0] == 1.0F);
+}
+
+TEST_CASE("every device shades with virtual shadow maps as with cascades") {
+    Light3D light = shadowed(LightType::Directional);
+    light.shadow_mode = render::DirectionalShadowMode::Virtual;
+    light.shadow_max_distance = 16.0F;
+    const render::Scene3D scene = above(light);
+    render::Scene3D unshadowed = scene;
+    unshadowed.lights[0].shadow = false;
+    render::Scene3D cascaded = scene;
+    cascaded.lights[0].shadow_mode = render::DirectionalShadowMode::Parallel4Splits;
+    const Image expected = draw_shadow(*render::create_software_device(), scene, {}, 64);
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        const Image with = draw_shadow(*device, scene, {});
+        const Image without = draw_shadow(*device, unshadowed, {});
+        CHECK(at(with, kShaded) + 30 < at(without, kShaded));
+        CHECK(std::abs(at(with, kLit) - at(without, kLit)) <= 1);
+        CHECK(std::abs(at(with, kTop) - at(without, kTop)) <= 1);
+        CHECK(std::abs(at(with, kShaded) - at(draw_shadow(*device, cascaded, {}), kShaded)) <= 2);
+
+        // GPUs as the software device, edges a pixel apart at most.
         const Image image = draw_shadow(*device, scene, {}, 64);
         int differing = 0;
         for (std::uint32_t y = 0; y < image.height; ++y) {

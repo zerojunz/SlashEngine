@@ -59,7 +59,8 @@ constexpr std::string_view kSpatialTakenNames =
     "decal_info "
     "decal_level decal_sample decal_texel decals depth_blended_weights directional_atlas "
     "directional_sampler directional_shadows emission emission_sampler emission_texture filters "
-    "finish flip fog fog_color fog_depth fog_froxels fog_process fog_volume found frag_coord "
+    "filter_shadow finish flip fog fog_color fog_depth fog_froxels fog_process fog_volume found "
+    "frag_coord "
     "fragment frame_direction front fs_main game_constants game_inv_projection game_inv_view "
     "game_albedo game_light game_model game_normal_model game_previous_model game_projection "
     "game_specular game_surface "
@@ -85,8 +86,10 @@ constexpr std::string_view kSpatialTakenNames =
     "v_binormal v_color v_ggx v_ggx_anisotropic v_normal v_object v_tangent v_uv v_uv2 v_world "
     "vertex view "
     "view_projection "
-    "view_rows volumetric_fog volumetric_fog_process voxel_cone_trace voxel_cone_trace_45_degrees "
-    "voxel_gi voxel_gi_compute voxel_gi_level voxel_gi_sample voxel_gis vs_main world ";
+    "view_rows virtual_pages virtual_shadow virtual_shadow_at volumetric_fog "
+    "volumetric_fog_process "
+    "voxel_cone_trace voxel_cone_trace_45_degrees voxel_gi voxel_gi_compute voxel_gi_level "
+    "voxel_gi_sample voxel_gis vs_main world ";
 
 // The same for a compositor shader: its wrappers' globals and functions (tools/shader_compiler).
 constexpr std::string_view kCompositorTakenNames =

@@ -103,6 +103,8 @@ cbuffer Shadows : SHADOW_UNIFORMS {
     float4 filters;
     DirectionalShadow directional_shadows[4];
     PositionalShadow positional_shadows[16];
+    float4 virtual_shadow; // as mesh.hlsl's: the virtual light's slot plus 1, then its pages
+    uint4 virtual_pages[128];
 };
 
 Texture2D<float4> directional_atlas : register(t0, space0);
@@ -219,7 +221,50 @@ float3 view_place(float3 unit) {
     return view;
 }
 
+// Where the virtual directional light holds a point, as mesh.hlsl's virtual_shadow_at with no
+// bias: its place in the atlas and the depth to compare (xyz) and the level (w).
+bool virtual_fog_shadow_at(uint slot, float3 world, out float4 hit) {
+    hit = (float4)0.0;
+    float tile = virtual_shadow.y;
+    float border = virtual_shadow.z;
+    [loop] for (uint level = 0u; level < 4u; ++level) {
+        float4 at = mul(directional_shadows[slot].matrices[level], float4(world, 1.0));
+        float2 uv = at.xy / at.w;
+        if (!(uv.x >= 0.0 && uv.x < 1.0 && uv.y >= 0.0 && uv.y < 1.0)) {
+            continue;
+        }
+        float2 page = floor(uv * 16.0);
+        uint entry = level * 256u + (uint)page.y * 16u + (uint)page.x;
+        uint4 words = virtual_pages[entry / 8u];
+        uint lane = (entry % 8u) / 2u;
+        uint word = lane == 0u ? words.x : (lane == 1u ? words.y : (lane == 2u ? words.z : words.w));
+        uint value = (word >> (16u * (entry % 2u))) & 0xFFFFu;
+        if (value == 0u) {
+            continue;
+        }
+        float2 corner = float2((float)((value - 1u) & 0xFFu), (float)((value - 1u) >> 8u));
+        float2 f = uv * 16.0 - page;
+        hit = float4((corner + border + f * (1.0 - 2.0 * border)) * tile, saturate(at.z / at.w),
+                     (float)level);
+        return true;
+    }
+    return false;
+}
+
+// A virtual light's is read from the level that holds the point, and is lit where none does.
 float directional_fog_shadow(uint slot, float3 world, float view_z) {
+    [branch] if (virtual_shadow.x == (float)(slot + 1u)) {
+        float lit = 1.0;
+        float4 hit;
+        if (virtual_fog_shadow_at(slot, world, hit)) {
+            float4x4 level = directional_shadows[slot].matrices[(uint)hit.w];
+            float range = 1.0 / length(level[2].xyz);
+            lit = exp(min(0.0, hit.z - atlas_depth(false, hit.xy)) * range * kInvFogFade);
+        }
+        float4 virtual_params = directional_shadows[slot].params;
+        lit = lerp(lit, 1.0, smooth(virtual_params.x, virtual_params.y, view_z));
+        return lerp(1.0 - virtual_params.z, 1.0, lit);
+    }
     float depth_z = -view_z;
     uint count = (uint)directional_shadows[slot].params.w;
     uint cascade = 0u;

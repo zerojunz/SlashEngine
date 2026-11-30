@@ -1,0 +1,6 @@
+{"jsonrpc":"2.0","id":1,"method":"scene.open","params":{"path":"main.scene.json"}}
+{"jsonrpc":"2.0","id":2,"method":"frame.capture","params":{"points":[[77,56],[135,57],[82,44],[95,40],[40,80]]}}
+{"jsonrpc":"2.0","id":3,"method":"component.set","params":{"id":"sun","components":{"SunLight3D":{"directional_shadow_mode":"parallel_4_splits"}}}}
+{"jsonrpc":"2.0","id":4,"method":"frame.capture","params":{"points":[[77,56],[135,57],[82,44],[95,40],[40,80]]}}
+{"jsonrpc":"2.0","id":5,"method":"component.set","params":{"id":"sun","components":{"SunLight3D":{"directional_shadow_max_distance":12,"directional_shadow_mode":"virtual"}}}}
+{"jsonrpc":"2.0","id":6,"method":"frame.capture","params":{"points":[[77,56],[135,57],[82,44],[95,40],[40,80]]}}

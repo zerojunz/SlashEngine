@@ -224,11 +224,21 @@ struct MeshPositionalShadowUniforms {
     Float4 params{};   // normal bias over distance (world units), opacity, an atlas texel, faces
     Float4 position{}; // the light's place, then its range
 };
+// A virtual directional shadow's page table: a 16-bit entry a page, level by level and row by row,
+// eight to a uint4; 0 for a page not drawn, else 1 plus its tile's column plus 256 times its row,
+// counted in tiles of a page's size from the atlas's top left.
+inline constexpr std::size_t kVirtualShadowTableSize =
+    kVirtualShadowLevels * kVirtualShadowPages * kVirtualShadowPages / 8;
 struct MeshShadowUniforms {
     Float4 camera_z{}; // the camera matrix's z row: a point's view z is its dot with (point, 1)
     Float4 filters{};  // samples a directional and a spot shadow takes: 1, 5 or 13
     std::array<MeshDirectionalShadowUniforms, kMaxDirectionalShadows> directional{};
     std::array<MeshPositionalShadowUniforms, kMaxPositionalShadows> positional{};
+    // The virtual directional light's slot plus 1 (0: none), a tile's share of the atlas across,
+    // the border's share of a tile across, 0. Its matrices take a point to its levels' squares,
+    // each [0, 1] across.
+    Float4 virtual_shadow{};
+    std::array<std::array<std::uint32_t, 4>, kVirtualShadowTableSize> virtual_pages{};
 };
 
 // A shadow pass's vertex stage: b0 in space1 of shaders/shadow.hlsl, whose b1 is
@@ -246,8 +256,9 @@ static_assert(sizeof(MeshSurfaceUniforms) == 816);
 static_assert(sizeof(MeshSceneUniforms) == 384 + (80 * kMaxLights3D));
 static_assert(sizeof(MeshDirectionalShadowUniforms) == 320);
 static_assert(sizeof(MeshPositionalShadowUniforms) == 576);
-static_assert(sizeof(MeshShadowUniforms) ==
-              32 + (320 * kMaxDirectionalShadows) + (576 * kMaxPositionalShadows));
+static_assert(sizeof(MeshShadowUniforms) == 32 + (320 * kMaxDirectionalShadows) +
+                                                (576 * kMaxPositionalShadows) + 16 +
+                                                (16 * kVirtualShadowTableSize));
 static_assert(sizeof(MeshShadowPassUniforms) == 144);
 
 // The exact sRGB to linear conversion, for colors the CPU converts before the shader sees them.
@@ -403,6 +414,22 @@ struct ShadowPlan {
 };
 // The plan for a scene, its atlases at most max_size texels across.
 [[nodiscard]] ShadowPlan plan_shadows(const Scene3D& scene, std::uint32_t max_size);
+
+// Where a virtual directional shadow holds a point (virtual_shadow in shaders/mesh.hlsl): in the
+// first level whose square holds the point, moved along bias times the level's normal bias, and
+// whose page there was drawn. Its place in the atlas, the depth to compare there, and the tile's
+// texels within which filtering stays.
+struct VirtualShadowHit {
+    std::size_t level = 0;
+    float u = 0.0F;
+    float v = 0.0F;
+    float reference = 0.0F;
+    Float4 clamp{};
+};
+[[nodiscard]] std::optional<VirtualShadowHit> virtual_shadow_at(const MeshShadowUniforms& uniforms,
+                                                                std::size_t slot,
+                                                                const Float3& world,
+                                                                const Float3& bias);
 // The inverse of a matrix, in doubles; the identity for one that has none.
 [[nodiscard]] std::array<double, 16> inverse_matrix(const Mat4& m);
 

@@ -1956,7 +1956,7 @@ lights each pixel with only the omni and spot lights whose range reaches it, and
 | `shadow_reverse_cull_face` | `false` | all | Shadow maps draw the faces meshes cull, and cull the rest |
 | `shadow_opacity` | `1` | all | How dark its shadows are: `0` casts none, `1` a full one |
 | `shadow_caster_mask` | `4294967295` | all | The render layers whose meshes cast its shadows |
-| `directional_shadow_mode` | `"parallel_4_splits"` | directional | `"orthogonal"` covers the view with one shadow map; `"parallel_2_splits"` and `"parallel_4_splits"` with cascades, sharper near the camera |
+| `directional_shadow_mode` | `"parallel_4_splits"` | directional | `"orthogonal"` covers the view with one shadow map; `"parallel_2_splits"` and `"parallel_4_splits"` with cascades, sharper near the camera; `"virtual"`, as Unreal's virtual shadow maps, with four squares round the camera (the last `directional_shadow_max_distance` each way, each before it half as wide) cut into 16 by 16 pages, of which only those the view reaches are drawn (one light a frame; others take four cascades) |
 | `directional_shadow_split_1`, `_2`, `_3` | `0.1`, `0.2`, `0.5` | directional | Where the cascades end, as fractions of the shadows' reach |
 | `directional_shadow_blend_splits` | `false` | directional | Blends each cascade into the next, so their seams don't show |
 | `directional_shadow_fade_start` | `0.8` | directional | Where shadows start fading out, as a fraction of their reach |
