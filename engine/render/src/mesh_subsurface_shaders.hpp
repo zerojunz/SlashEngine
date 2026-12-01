@@ -14704,7 +14704,9 @@ R"hlsl(// The 3D shader's fragment stage for the clustered renderer's subsurface
 // game_vertex, with its texture params in the vertex stage's slots 0 to 4. With GAME_LIGHT, its
 // light() lights the pixel once a light through game_light, with game_albedo the surface's albedo,
 // and may change ALPHA. mesh_plain.hlsl defines NO_ALPHA_HASH, which leaves alpha hash out, for the
-// OpenGL devices' draws that don't use it.
+// OpenGL devices' draws that don't use it. SLASH_GLSL, which the OpenGL devices' GLSL ES is
+// compiled with, leaves virtual shadow maps out: those devices draw them as four cascades, and
+// Apple's software OpenGL renderer doesn't finish compiling the mesh shader with them in it.
 
 cbuffer Camera : register(b0, space1) {
     float4x4 view_projection;          // world to clip space, with TAA's jitter
@@ -14916,12 +14918,12 @@ float alpha_hash_value(float3 cell) {
 }
 
 // The alpha a pixel at pos on the mesh must reach, its neighbors across and down being dx and dy
-// further on, from noise on cells about a pixel wide at two scales, blended so the dither holds
+)hlsl",
+R"hlsl(// further on, from noise on cells about a pixel wide at two scales, blended so the dither holds
 // still as the mesh moves.
 float alpha_hash_threshold(float3 pos, float3 dx, float3 dy, float hash_scale) {
     float delta_max = max(length(dx), length(dy));
-)hlsl",
-R"hlsl(    float level = clamp(log2(1.0 / (hash_scale * delta_max)), -64.0, 64.0);
+    float level = clamp(log2(1.0 / (hash_scale * delta_max)), -64.0, 64.0);
     float low = floor(level);
     float lerp_factor = level - low;
     float high = lerp_factor > 0.0 ? low + 1.0 : low;
@@ -15134,15 +15136,15 @@ StructuredBuffer<Light> clustered_lights : register(t16, space2);
 StructuredBuffer<uint> clusters : register(t17, space2);
 StructuredBuffer<Probe> probes : register(t18, space2);
 StructuredBuffer<Decal> decals : register(t19, space2);
-StructuredBuffer<uint> decal_atlas : register(t20, space2);
+)hlsl",
+R"hlsl(StructuredBuffer<uint> decal_atlas : register(t20, space2);
 StructuredBuffer<float4> fog_froxels : register(t21, space2);
 #endif
 static const uint kClusterSize = 32u;
 static const uint kClusterSlices = 32u;
 #endif
 
-)hlsl",
-R"hlsl(// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 // Color conversions and tonemappers, which mesh.hlsl and post.hlsl share. Keep it in step with
 // tonemap in src/post.cpp, its CPU twin.
 
@@ -15420,12 +15422,12 @@ void light_compute(float3 n, float3 l, float3 v, float3 light_color, float atten
     float c_n_dot_v = max(dot(n, v), 1e-4);
     [branch] if (layers.transmittance) {
         // Light through the mesh, by how deep the pixel is, onto its side facing away.
-        float d = 8.25 / layers.transmittance_depth * abs(transmittance_z);
+)hlsl",
+R"hlsl(        float d = 8.25 / layers.transmittance_depth * abs(transmittance_z);
         float dd = -d * d;
         float3 through;
         [branch] if (layers.skin) {
-)hlsl",
-R"hlsl(            through = float3(0.233, 0.455, 0.649) * exp(dd / 0.0064) +
+            through = float3(0.233, 0.455, 0.649) * exp(dd / 0.0064) +
                       float3(0.1, 0.336, 0.344) * exp(dd / 0.0484) +
                       float3(0.118, 0.198, 0.0) * exp(dd / 0.187) +
                       float3(0.113, 0.007, 0.007) * exp(dd / 0.567) +
@@ -15546,6 +15548,7 @@ float filter_shadow(bool positional, float2 uv, float reference, float texel, fl
     return count == 13u ? sum * (1.0 / 13.0) : (count == 5u ? sum * (1.0 / 5.0) : sum);
 }
 
+#ifndef SLASH_GLSL
 // The bits set in a word, counted without countbits, which OpenGL ES 3.0 lacks.
 uint count_bits(uint x) {
     x = x - ((x >> 1u) & 0x55555555u);
@@ -15601,6 +15604,7 @@ bool virtual_shadow_at(uint slot, float3 world, float3 bias, out float4 hit, out
     }
     return false;
 }
+#endif
 
 // Directional cascades aren't clamped.
 static const float4 kNoClamp = float4(-2.0, -2.0, 3.0, 3.0);
@@ -15628,12 +15632,15 @@ float light_shadow(bool directional, uint slot, float3 world, float3 normal, flo
         uint count = (uint)directional_shadows[slot].params.w;
         float depth_z = -view_z;
         taps = filters.x;
+#ifndef SLASH_GLSL
         virtual_light = virtual_shadow.x == (float)(slot + 1u);
         [branch] if (virtual_light) {
             // Lit where no drawn page holds the point; it is filtered below with the cascades'
             // sample, so that the shader keeps one.
             lookups = virtual_shadow_at(slot, world, base_bias, virtual_hit, virtual_rect) ? 1u : 0u;
-        } else if (count > 1u) {
+        } else
+#endif
+        if (count > 1u) {
             if (!(depth_z < splits[count - 1u])) {
                 lookups = 0u; // past the last cascade
             } else {
@@ -15676,14 +15683,14 @@ float light_shadow(bool directional, uint slot, float3 world, float3 normal, flo
         if (virtual_light) {
             uv = virtual_hit.xy;
             reference = virtual_hit.z;
-            texel = directional_shadows[slot].options.y;
+)hlsl",
+R"hlsl(            texel = directional_shadows[slot].options.y;
             clamp_rect = virtual_rect;
         } else {
             float4x4 to_atlas;
             float3 at;
             if (directional) {
-)hlsl",
-R"hlsl(                uint i = cascade + k;
+                uint i = cascade + k;
                 to_atlas = directional_shadows[slot].matrices[i];
                 at = world + base_bias * directional_shadows[slot].normal_bias[i];
                 texel = directional_shadows[slot].options.y;
@@ -15764,6 +15771,7 @@ float shadow_thickness(bool directional, uint slot, float3 world, float3 normal,
         float range = 1.0 / length(m[2].xyz);
         float2 uv;
         float reference;
+#ifndef SLASH_GLSL
         [branch] if (virtual_shadow.x == (float)(slot + 1u)) {
             // Measured in the level that holds the point: found once at the point and once where
             // the point moves into the mesh, which must be the same level. One lookup in a loop,
@@ -15786,7 +15794,9 @@ float shadow_thickness(bool directional, uint slot, float3 world, float3 normal,
             }
             uv = hit.xy;
             reference = hit.z;
-        } else {
+        } else
+#endif
+        {
             float3 p = world - geometry * (directional_shadows[slot].options.z * range);
             float4 at = mul(m, float4(p, 1.0));
             uv = at.xy / at.w;
@@ -15947,11 +15957,11 @@ float4 decal_sample(float2 uv, float2 dx, float2 dy, bool srgb) {
 // loops in the light loop lose Direct3D 12's WARP device.
 float3 projector_light(uint projector, bool spot, float3 world) {
     Decal record = decals[(uint)decal_info.x + projector - 1u];
-    float3 local = float3(dot(record.rows[0], float4(world, 1.0)),
+)hlsl",
+R"hlsl(    float3 local = float3(dot(record.rows[0], float4(world, 1.0)),
                           dot(record.rows[1], float4(world, 1.0)),
                           dot(record.rows[2], float4(world, 1.0)));
-)hlsl",
-R"hlsl(    float4 rect = record.rects[0];
+    float4 rect = record.rects[0];
     float2 uv;
     if (spot) {
         // A perspective of twice the spot angle: x and y over the depth in front, by the cotangent
@@ -16211,12 +16221,12 @@ float3 sample_probe(Probe probe, float3 direction, float level) {
 // highest bit, the frame's probes being largest first. reflect_probes in src/reflection.cpp is its
 // CPU twin.
 void reflect_probes(float3 world, float3 ray, float3 normal, float roughness,
-                    inout float4 reflection_accum, inout float4 ambient_accum) {
+)hlsl",
+R"hlsl(                    inout float4 reflection_accum, inout float4 ambient_accum) {
     uint count = (uint)reflections.x;
     for (uint index = 0u; index < ((count + 31u) / 32u) * 32u; ++index) {
         uint at = (index / 32u) * 32u + (31u - index % 32u);
-)hlsl",
-R"hlsl(        if (at >= count) {
+        if (at >= count) {
             continue;
         }
         Probe probe = probes[at];
@@ -16463,7 +16473,8 @@ float bicubic_w2(float a) {
     return (1.0 / 6.0) * (a * (a * (-3.0 * a + 3.0) + 3.0) + 1.0);
 }
 float bicubic_w3(float a) {
-    return (1.0 / 6.0) * (a * a * a);
+)hlsl",
+R"hlsl(    return (1.0 / 6.0) * (a * a * a);
 }
 
 // The lightmap's light at uv, linear, times its exposure: bicubic or bilinear.
@@ -16472,8 +16483,7 @@ float3 lightmap_light(float2 uv) {
     if (lightmap.y != 0.0) {
         uint width;
         uint height;
-)hlsl",
-R"hlsl(        ground_normal_3.GetDimensions(width, height);
+        ground_normal_3.GetDimensions(width, height);
         float2 size = float2((float)width, (float)height);
         float2 texel = 1.0 / size;
         float2 at = uv * size + 0.5;
@@ -16704,14 +16714,14 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
         }
         if (ambient_accum.a > 0.0 && !lightmapped && !captured) {
             ambient_light = ambient_accum.a < 1.0
-                                ? ambient_light * (1.0 - ambient_accum.a) + ambient_accum.rgb
+)hlsl",
+R"hlsl(                                ? ambient_light * (1.0 - ambient_accum.a) + ambient_accum.rgb
                                 : ambient_accum.rgb;
         }
     }
     if (screen.w != 0.0 && !lightmapped &&
         ((options.x & kHasAlpha) == 0u || (options.x & kAlphaScissor) != 0u)) {
-)hlsl",
-R"hlsl(        // Its ray-traced ambient light stands in for all of those but a lightmap's.
+        // Its ray-traced ambient light stands in for all of those but a lightmap's.
         ambient_light = screen_texture.Load(int4((int2)input.position.xy, 4, 0)).rgb;
     }
 #endif
@@ -16964,7 +16974,8 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     // The clustered renderer's subsurface pass: the diffuse light, fogged, and the strength the
     // blur spreads it by.
     return float4(finish(subsurface_light, 1.0, input.world, input.position.xy).rgb,
-                  sss_params.x);
+)hlsl",
+R"hlsl(                  sss_params.x);
 #else
     // One call, so the tonemappers are inlined once and the shader stays small.
     return finish(lit, alpha, input.world, input.position.xy);

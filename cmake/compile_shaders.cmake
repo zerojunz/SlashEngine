@@ -22,7 +22,9 @@
 # A compute shader's sampled textures are combined with their samplers (glslang's
 # --auto-sampled-textures), as SDL binds them, except in the SPIR-V that Tint reads.
 #
-# With NO_GLSL, there is no GLSL ES, for passes the OpenGL devices don't draw.
+# With NO_GLSL, there is no GLSL ES, for passes the OpenGL devices don't draw. The GLSL ES comes
+# from SPIR-V compiled with SLASH_GLSL defined, so a shader can leave out what those devices don't
+# draw (the mesh shader's virtual shadow maps).
 #
 # With GLSL_ONLY, there is only GLSL ES (and the HLSL, which CHECK compares), for variants only the
 # OpenGL devices draw.
@@ -258,8 +260,11 @@ foreach(stage IN LISTS stages)
         set(fixup --fixup-clipspace)
     endif()
     if(NOT STORAGE_BUFFERS AND NOT NO_GLSL)
+        set(glsl_spirv "${WORKDIR}/${base}.${stage}.glsl.spv")
+        run(glslang "${GLSLANG}" -D -V -S ${stage} -e ${entry} --auto-sampled-textures
+            -DSLASH_GLSL "${standalone}" -o "${glsl_spirv}")
         run(spirv-cross "${SPIRV_CROSS}" --es --version 300 --stage ${stage} --entry ${entry}
-            ${renames} ${fixup} "${spirv}" --output "${glsl}")
+            ${renames} ${fixup} "${glsl_spirv}" --output "${glsl}")
     endif()
     set(glsl_code "")
     if(NOT STORAGE_BUFFERS AND NOT NO_GLSL)

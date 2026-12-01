@@ -705,7 +705,7 @@ std::vector<int> ray_shadow_slots(const Scene3D& scene) {
     return slots;
 }
 
-ShadowPlan plan_shadows(const Scene3D& scene, std::uint32_t max_size) {
+ShadowPlan plan_shadows(const Scene3D& scene, std::uint32_t max_size, bool virtual_maps) {
     ShadowPlan plan;
     MeshShadowUniforms& uniforms = *plan.uniforms;
     const Mat4& c = scene.camera;
@@ -731,7 +731,7 @@ ShadowPlan plan_shadows(const Scene3D& scene, std::uint32_t max_size) {
         const std::uint32_t size = std::min(scene.shadows.directional_size, max_size);
         plan.directional_size = size;
         const CameraFrustum camera = camera_frustum(scene);
-        bool virtual_taken = false;
+        bool virtual_taken = !virtual_maps;
         for (std::size_t k = 0; k < directional.size(); ++k) {
             const std::size_t light = directional[k];
             const AtlasRect rect = directional_rect(size, directional.size(), k);

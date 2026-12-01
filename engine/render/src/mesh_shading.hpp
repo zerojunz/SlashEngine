@@ -416,8 +416,11 @@ struct ShadowPlan {
     std::vector<ShadowPass> passes;
     std::unique_ptr<MeshShadowUniforms> uniforms = std::make_unique<MeshShadowUniforms>();
 };
-// The plan for a scene, its atlases at most max_size texels across.
-[[nodiscard]] ShadowPlan plan_shadows(const Scene3D& scene, std::uint32_t max_size);
+// The plan for a scene, its atlases at most max_size texels across. Without virtual_maps, a
+// directional light that asks for a virtual shadow map takes four cascades (the OpenGL devices,
+// whose mesh shader leaves virtual shadow maps out).
+[[nodiscard]] ShadowPlan plan_shadows(const Scene3D& scene, std::uint32_t max_size,
+                                      bool virtual_maps = true);
 
 // Where a virtual directional shadow holds a point (virtual_shadow in shaders/mesh.hlsl): in the
 // first level whose square holds the point, moved along bias times the level's normal bias, and

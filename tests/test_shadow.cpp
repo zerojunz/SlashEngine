@@ -574,6 +574,12 @@ TEST_CASE("virtual shadow maps draw only the pages the view reaches") {
     CHECK(first <= 128);
     CHECK(shared.passes.size() - first == 4);
     CHECK(shared.uniforms->virtual_shadow[0] == 1.0F);
+
+    // Without virtual maps (the OpenGL devices) both take four cascades.
+    const render::detail::ShadowPlan cascaded = render::detail::plan_shadows(scene, 1024, false);
+    CHECK(cascaded.passes.size() == 8);
+    CHECK(cascaded.uniforms->virtual_shadow[0] == 0.0F);
+    CHECK(cascaded.uniforms->directional[0].params[3] == 4.0F);
 }
 
 TEST_CASE("every device shades with virtual shadow maps as with cascades") {

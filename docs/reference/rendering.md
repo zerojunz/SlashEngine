@@ -264,8 +264,11 @@ by row in page order, so the page table is small: a bit a page in
 CPU twins (`detail::virtual_shadow_at`) finds a point's level, page and tile, and `light_shadow`
 filters within it with the one shadow sample it takes for every kind of light. Pages past the
 tiles there are aren't drawn, and points there fall through to the next level, else are lit. One
-light a frame is virtual; others that ask for it take four cascades. `examples/virtual-shadows`
-lights a long colonnade.
+light a frame is virtual; others that ask for it take four cascades, as every one does on the
+OpenGL devices (`plan_shadows` without `virtual_maps`): their GLSL ES is compiled with
+`SLASH_GLSL`, which leaves virtual shadow maps out of `mesh.hlsl`, since Apple's software OpenGL
+renderer doesn't finish compiling the mesh shader with them. `examples/virtual-shadows` lights a
+long colonnade.
 
 Post-processing follows the scene's renderer. `Scene3D::post` (`render::PostProcess`, from
 `Environment3D`'s `tonemap_*`, `glow_*` and `adjustment_*` fields) picks a tonemapper (linear,

@@ -20,7 +20,9 @@
 // game_vertex, with its texture params in the vertex stage's slots 0 to 4. With GAME_LIGHT, its
 // light() lights the pixel once a light through game_light, with game_albedo the surface's albedo,
 // and may change ALPHA. mesh_plain.hlsl defines NO_ALPHA_HASH, which leaves alpha hash out, for the
-// OpenGL devices' draws that don't use it.
+// OpenGL devices' draws that don't use it. SLASH_GLSL, which the OpenGL devices' GLSL ES is
+// compiled with, leaves virtual shadow maps out: those devices draw them as four cascades, and
+// Apple's software OpenGL renderer doesn't finish compiling the mesh shader with them in it.
 
 cbuffer Camera : register(b0, space1) {
     float4x4 view_projection;          // world to clip space, with TAA's jitter
@@ -748,6 +750,7 @@ float filter_shadow(bool positional, float2 uv, float reference, float texel, fl
     return count == 13u ? sum * (1.0 / 13.0) : (count == 5u ? sum * (1.0 / 5.0) : sum);
 }
 
+#ifndef SLASH_GLSL
 // The bits set in a word, counted without countbits, which OpenGL ES 3.0 lacks.
 uint count_bits(uint x) {
     x = x - ((x >> 1u) & 0x55555555u);
@@ -803,6 +806,7 @@ bool virtual_shadow_at(uint slot, float3 world, float3 bias, out float4 hit, out
     }
     return false;
 }
+#endif
 
 // Directional cascades aren't clamped.
 static const float4 kNoClamp = float4(-2.0, -2.0, 3.0, 3.0);
@@ -830,12 +834,15 @@ float light_shadow(bool directional, uint slot, float3 world, float3 normal, flo
         uint count = (uint)directional_shadows[slot].params.w;
         float depth_z = -view_z;
         taps = filters.x;
+#ifndef SLASH_GLSL
         virtual_light = virtual_shadow.x == (float)(slot + 1u);
         [branch] if (virtual_light) {
             // Lit where no drawn page holds the point; it is filtered below with the cascades'
             // sample, so that the shader keeps one.
             lookups = virtual_shadow_at(slot, world, base_bias, virtual_hit, virtual_rect) ? 1u : 0u;
-        } else if (count > 1u) {
+        } else
+#endif
+        if (count > 1u) {
             if (!(depth_z < splits[count - 1u])) {
                 lookups = 0u; // past the last cascade
             } else {
@@ -965,6 +972,7 @@ float shadow_thickness(bool directional, uint slot, float3 world, float3 normal,
         float range = 1.0 / length(m[2].xyz);
         float2 uv;
         float reference;
+#ifndef SLASH_GLSL
         [branch] if (virtual_shadow.x == (float)(slot + 1u)) {
             // Measured in the level that holds the point: found once at the point and once where
             // the point moves into the mesh, which must be the same level. One lookup in a loop,
@@ -987,7 +995,9 @@ float shadow_thickness(bool directional, uint slot, float3 world, float3 normal,
             }
             uv = hit.xy;
             reference = hit.z;
-        } else {
+        } else
+#endif
+        {
             float3 p = world - geometry * (directional_shadows[slot].options.z * range);
             float4 at = mul(m, float4(p, 1.0));
             uv = at.xy / at.w;

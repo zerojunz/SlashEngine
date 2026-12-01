@@ -6124,7 +6124,7 @@ struct VoxelLighting3D
     highp vec4 levels[10];
 };
 
-const vec2 _1600[13] = vec2[](vec2(0.0), vec2(2.0, 0.0), vec2(-2.0, 0.0), vec2(0.0, 2.0), vec2(0.0, -2.0), vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0), vec2(1.0), vec2(-1.0, 1.0), vec2(1.0, -1.0), vec2(-1.0));
+const vec2 _1582[13] = vec2[](vec2(0.0), vec2(2.0, 0.0), vec2(-2.0, 0.0), vec2(0.0, 2.0), vec2(0.0, -2.0), vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0), vec2(1.0), vec2(-1.0, 1.0), vec2(1.0, -1.0), vec2(-1.0));
 
 struct DirectionalShadow
 {
@@ -6144,10 +6144,8 @@ struct PositionalShadow
     highp vec4 position;
 };
 
-bool _8675;
-float _8961;
-vec3 _9263;
-float _9264;
+float _8233;
+vec3 _8434;
 
 layout(std140) uniform Scene
 {
@@ -6170,7 +6168,7 @@ layout(std140) uniform Scene
     highp vec4 volumetric_fog;
     highp vec4 fog_volume;
     Light lights[64];
-} _776;
+} _757;
 
 layout(std140) uniform Surface
 {
@@ -6188,7 +6186,7 @@ layout(std140) uniform Surface
     VoxelLighting3D voxel_gis[2];
     highp vec4 sss_params;
     highp vec4 sss_transmittance;
-} _923;
+} _905;
 
 layout(std140) uniform Shadows
 {
@@ -6199,7 +6197,7 @@ layout(std140) uniform Shadows
     highp vec4 virtual_shadow;
     uvec4 virtual_mask[8];
     uvec4 virtual_first[4];
-} _1729;
+} _1673;
 
 uniform highp sampler2DShadow positional_atlas;
 uniform highp sampler2DShadow directional_atlas;
@@ -6231,962 +6229,834 @@ mediump mat4 spvWorkaroundRowMajorMP(mediump mat4 wrap) { return wrap; }
 
 void main()
 {
-    bool _4219 = (_923.options.w & 1u) != 0u;
-    highp vec4 _4223 = texture(albedo_texture, v_uv);
-    highp vec4 _4227 = texture(metallic_texture, v_uv);
-    highp vec4 _4231 = texture(roughness_texture, v_uv);
-    highp vec2 _4238 = v_uv * _923.terrain_uv.x;
-    bvec2 _4241 = bvec2(_4219);
-    highp vec4 _4243 = texture(emission_texture, vec2(_4241.x ? _4238.x : v_uv.x, _4241.y ? _4238.y : v_uv.y));
-    highp vec2 _4250 = v_uv * _923.terrain_uv.y;
-    bvec2 _4253 = bvec2(_4219);
-    highp vec4 _4255 = texture(normal_texture, vec2(_4253.x ? _4250.x : v_uv.x, _4253.y ? _4250.y : v_uv.y));
-    highp vec4 _4262 = texture(ground_texture_2, v_uv * _923.terrain_uv.z);
-    highp vec4 _4269 = texture(ground_texture_3, v_uv * _923.terrain_uv.w);
-    highp vec4 _4276 = texture(ground_normal_0, v_uv * _923.terrain_uv.x);
-    highp vec4 _4283 = texture(ground_normal_1, v_uv * _923.terrain_uv.y);
-    highp vec4 _4290 = texture(ground_normal_2, v_uv * _923.terrain_uv.z);
-    highp vec4 _4297 = texture(ground_normal_3, v_uv * _923.terrain_uv.w);
-    highp vec4 _4303 = _923.albedo * _4223;
-    highp vec4 _8556;
-    if ((_923.options.x & 2u) != 0u)
+    bool _3916 = (_905.options.w & 1u) != 0u;
+    highp vec4 _3920 = texture(albedo_texture, v_uv);
+    highp vec4 _3924 = texture(metallic_texture, v_uv);
+    highp vec4 _3928 = texture(roughness_texture, v_uv);
+    highp vec2 _3935 = v_uv * _905.terrain_uv.x;
+    bvec2 _3938 = bvec2(_3916);
+    highp vec4 _3940 = texture(emission_texture, vec2(_3938.x ? _3935.x : v_uv.x, _3938.y ? _3935.y : v_uv.y));
+    highp vec2 _3947 = v_uv * _905.terrain_uv.y;
+    bvec2 _3950 = bvec2(_3916);
+    highp vec4 _3952 = texture(normal_texture, vec2(_3950.x ? _3947.x : v_uv.x, _3950.y ? _3947.y : v_uv.y));
+    highp vec4 _3959 = texture(ground_texture_2, v_uv * _905.terrain_uv.z);
+    highp vec4 _3966 = texture(ground_texture_3, v_uv * _905.terrain_uv.w);
+    highp vec4 _3973 = texture(ground_normal_0, v_uv * _905.terrain_uv.x);
+    highp vec4 _3980 = texture(ground_normal_1, v_uv * _905.terrain_uv.y);
+    highp vec4 _3987 = texture(ground_normal_2, v_uv * _905.terrain_uv.z);
+    highp vec4 _3994 = texture(ground_normal_3, v_uv * _905.terrain_uv.w);
+    highp vec4 _4000 = _905.albedo * _3920;
+    highp vec4 _7943;
+    if ((_905.options.x & 2u) != 0u)
     {
-        _8556 = _4303 * v_color;
+        _7943 = _4000 * v_color;
     }
     else
     {
-        _8556 = _4303;
+        _7943 = _4000;
     }
-    highp float _4318 = ((_923.options.x & 64u) != 0u) ? _8556.w : 1.0;
-    bool _4321 = (_923.options.x & 4u) != 0u;
-    if (_4321)
+    highp float _4015 = ((_905.options.x & 64u) != 0u) ? _7943.w : 1.0;
+    bool _4018 = (_905.options.x & 4u) != 0u;
+    if (_4018)
     {
-        highp float _4325 = uintBitsToFloat(_923.options.y);
-        highp float _8560;
-        if ((_923.options.x & 1024u) != 0u)
+        highp float _4022 = uintBitsToFloat(_905.options.y);
+        highp float _7947;
+        if ((_905.options.x & 1024u) != 0u)
         {
-            highp vec3 _4332 = dFdx(v_object);
-            highp vec3 _4335 = dFdy(v_object);
-            highp float _4650 = clamp(log2(1.0 / (_4325 * max(length(_4332), length(_4335)))), -64.0, 64.0);
-            highp float _4652 = floor(_4650);
-            highp float _4655 = _4650 - _4652;
-            uvec3 _4737 = (uvec3(ivec3(clamp(floor(v_object * exp2(_4652)), vec3(-1073741824.0), vec3(1073741824.0)))) * uvec3(1664525u)) + uvec3(1013904223u);
-            uint _4745 = _4737.x + (_4737.y * _4737.z);
-            uint _4754 = _4737.y + (_4737.z * _4745);
-            uvec3 _8522 = uvec3(_4745, _4754, _4737.z + (_4745 * _4754));
-            uvec3 _4769 = _8522 ^ (_8522 >> uvec3(16u));
-            uvec3 _4812 = (uvec3(ivec3(clamp(floor(v_object * exp2((_4655 > 0.0) ? (_4652 + 1.0) : _4652)), vec3(-1073741824.0), vec3(1073741824.0)))) * uvec3(1664525u)) + uvec3(1013904223u);
-            uint _4820 = _4812.x + (_4812.y * _4812.z);
-            uint _4829 = _4812.y + (_4812.z * _4820);
-            uvec3 _8525 = uvec3(_4820, _4829, _4812.z + (_4820 * _4829));
-            uvec3 _4844 = _8525 ^ (_8525 >> uvec3(16u));
-            highp float _4681 = ((1.0 - _4655) * (float((_4769.x + (_4769.y * _4769.z)) >> 8u) * 5.9604644775390625e-08)) + (_4655 * (float((_4844.x + (_4844.y * _4844.z)) >> 8u) * 5.9604644775390625e-08));
-            highp float _4685 = min(_4655, 1.0 - _4655);
-            highp float _8557;
-            if (_4681 < (1.0 - _4685))
+            highp vec3 _4029 = dFdx(v_object);
+            highp vec3 _4032 = dFdy(v_object);
+            highp float _4347 = clamp(log2(1.0 / (_4022 * max(length(_4029), length(_4032)))), -64.0, 64.0);
+            highp float _4349 = floor(_4347);
+            highp float _4352 = _4347 - _4349;
+            uvec3 _4434 = (uvec3(ivec3(clamp(floor(v_object * exp2(_4349)), vec3(-1073741824.0), vec3(1073741824.0)))) * uvec3(1664525u)) + uvec3(1013904223u);
+            uint _4442 = _4434.x + (_4434.y * _4434.z);
+            uint _4451 = _4434.y + (_4434.z * _4442);
+            uvec3 _7909 = uvec3(_4442, _4451, _4434.z + (_4442 * _4451));
+            uvec3 _4466 = _7909 ^ (_7909 >> uvec3(16u));
+            uvec3 _4509 = (uvec3(ivec3(clamp(floor(v_object * exp2((_4352 > 0.0) ? (_4349 + 1.0) : _4349)), vec3(-1073741824.0), vec3(1073741824.0)))) * uvec3(1664525u)) + uvec3(1013904223u);
+            uint _4517 = _4509.x + (_4509.y * _4509.z);
+            uint _4526 = _4509.y + (_4509.z * _4517);
+            uvec3 _7912 = uvec3(_4517, _4526, _4509.z + (_4517 * _4526));
+            uvec3 _4541 = _7912 ^ (_7912 >> uvec3(16u));
+            highp float _4378 = ((1.0 - _4352) * (float((_4466.x + (_4466.y * _4466.z)) >> 8u) * 5.9604644775390625e-08)) + (_4352 * (float((_4541.x + (_4541.y * _4541.z)) >> 8u) * 5.9604644775390625e-08));
+            highp float _4382 = min(_4352, 1.0 - _4352);
+            highp float _7944;
+            if (_4378 < (1.0 - _4382))
             {
-                _8557 = (_4681 < _4685) ? ((_4681 * _4681) / ((2.0 * _4685) * (1.0 - _4685))) : ((_4681 - (0.5 * _4685)) / (1.0 - _4685));
+                _7944 = (_4378 < _4382) ? ((_4378 * _4378) / ((2.0 * _4382) * (1.0 - _4382))) : ((_4378 - (0.5 * _4382)) / (1.0 - _4382));
             }
             else
             {
-                _8557 = 1.0 - (((1.0 - _4681) * (1.0 - _4681)) / ((2.0 * _4685) * (1.0 - _4685)));
+                _7944 = 1.0 - (((1.0 - _4378) * (1.0 - _4378)) / ((2.0 * _4382) * (1.0 - _4382)));
             }
-            _8560 = clamp(_8557, 9.9999997473787516355514526367188e-06, 1.0);
+            _7947 = clamp(_7944, 9.9999997473787516355514526367188e-06, 1.0);
         }
         else
         {
-            _8560 = _4325;
+            _7947 = _4022;
         }
-        if (_4318 < _8560)
+        if (_4015 < _7947)
         {
             discard;
         }
     }
-    highp float _9256 = _4321 ? 1.0 : _4318;
-    highp vec3 _8567;
-    highp vec3 _8568;
-    highp vec3 _8579;
-    highp float _8587;
-    highp float _8592;
-    if (_4219)
+    highp float _8427 = _4018 ? 1.0 : _4015;
+    highp vec3 _7954;
+    highp vec3 _7955;
+    highp vec3 _7966;
+    highp float _7974;
+    highp float _7979;
+    if (_3916)
     {
-        highp vec4 _4165[4] = vec4[](_4276, _4283, _4290, _4297);
-        highp vec4 _4166[4] = vec4[](_4243, _4255, _4262, _4269);
-        highp vec4 _4888 = (vec4(_4166[0].w, _4166[1].w, _4166[2].w, _4166[3].w) + _4227) * smoothstep(vec4(0.0), vec4(0.0500000007450580596923828125), _4227);
-        highp vec4 _4892 = _4888 + vec4(0.20000000298023223876953125);
-        highp vec4 _4944 = clamp(vec4(_4892.x - max(_4888.y, max(_4888.z, _4888.w)), _4892.y - max(_4888.x, max(_4888.z, _4888.w)), _4892.z - max(_4888.y, max(_4888.x, _4888.w)), _4892.w - max(_4888.y, max(_4888.z, _4888.x))), vec4(0.0), vec4(1.0));
-        bvec4 _4377 = bvec4((_923.options.w & 2u) != 0u);
-        highp vec4 _4168 = vec4(_4377.x ? _4944.x : _4227.x, _4377.y ? _4944.y : _4227.y, _4377.z ? _4944.z : _4227.z, _4377.w ? _4944.w : _4227.w);
-        highp float _4390 = max(((_4168.x + _4168.y) + _4168.z) + _4168.w, 9.9999999747524270787835121154785e-07);
-        highp vec3 _8565;
-        highp float _8566;
-        highp vec3 _8569;
-        _8569 = vec3(0.0);
-        _8566 = 0.0;
-        _8565 = vec3(0.0);
-        for (uint _8564 = 0u; _8564 < 4u; )
+        highp vec4 _3862[4] = vec4[](_3973, _3980, _3987, _3994);
+        highp vec4 _3863[4] = vec4[](_3940, _3952, _3959, _3966);
+        highp vec4 _4585 = (vec4(_3863[0].w, _3863[1].w, _3863[2].w, _3863[3].w) + _3924) * smoothstep(vec4(0.0), vec4(0.0500000007450580596923828125), _3924);
+        highp vec4 _4589 = _4585 + vec4(0.20000000298023223876953125);
+        highp vec4 _4641 = clamp(vec4(_4589.x - max(_4585.y, max(_4585.z, _4585.w)), _4589.y - max(_4585.x, max(_4585.z, _4585.w)), _4589.z - max(_4585.y, max(_4585.x, _4585.w)), _4589.w - max(_4585.y, max(_4585.z, _4585.x))), vec4(0.0), vec4(1.0));
+        bvec4 _4074 = bvec4((_905.options.w & 2u) != 0u);
+        highp vec4 _3865 = vec4(_4074.x ? _4641.x : _3924.x, _4074.y ? _4641.y : _3924.y, _4074.z ? _4641.z : _3924.z, _4074.w ? _4641.w : _3924.w);
+        highp float _4087 = max(((_3865.x + _3865.y) + _3865.z) + _3865.w, 9.9999999747524270787835121154785e-07);
+        highp vec3 _7952;
+        highp float _7953;
+        highp vec3 _7956;
+        _7956 = vec3(0.0);
+        _7953 = 0.0;
+        _7952 = vec3(0.0);
+        for (uint _7951 = 0u; _7951 < 4u; )
         {
-            bvec4 _4404 = bvec4((_923.options.w & (16u << _8564)) != 0u);
-            highp vec4 _4405 = vec4(_4404.x ? _4165[_8564].x : vec4(0.5, 0.5, 1.0, 1.0).x, _4404.y ? _4165[_8564].y : vec4(0.5, 0.5, 1.0, 1.0).y, _4404.z ? _4165[_8564].z : vec4(0.5, 0.5, 1.0, 1.0).z, _4404.w ? _4165[_8564].w : vec4(0.5, 0.5, 1.0, 1.0).w);
-            highp float _4410 = _4168[_8564] / _4390;
-            highp vec3 _4964 = (_4405.xzy * 2.0) - vec3(1.0);
-            _4964.z = -_4964.z;
-            _8569 += (_4964 * _4410);
-            _8566 += (_4405.w * _4410);
-            _8565 += (((_4166[_8564].xyz * ((_4166[_8564].xyz * ((_4166[_8564].xyz * 0.305306017398834228515625) + vec3(0.6821711063385009765625))) + vec3(0.01252287812530994415283203125))) * mix(vec3(1.0), _4223.xyz, vec3(_923.terrain_opacity[_8564]))) * _4410);
-            _8564++;
+            bvec4 _4101 = bvec4((_905.options.w & (16u << _7951)) != 0u);
+            highp vec4 _4102 = vec4(_4101.x ? _3862[_7951].x : vec4(0.5, 0.5, 1.0, 1.0).x, _4101.y ? _3862[_7951].y : vec4(0.5, 0.5, 1.0, 1.0).y, _4101.z ? _3862[_7951].z : vec4(0.5, 0.5, 1.0, 1.0).z, _4101.w ? _3862[_7951].w : vec4(0.5, 0.5, 1.0, 1.0).w);
+            highp float _4107 = _3865[_7951] / _4087;
+            highp vec3 _4661 = (_4102.xzy * 2.0) - vec3(1.0);
+            _4661.z = -_4661.z;
+            _7956 += (_4661 * _4107);
+            _7953 += (_4102.w * _4107);
+            _7952 += (((_3863[_7951].xyz * ((_3863[_7951].xyz * ((_3863[_7951].xyz * 0.305306017398834228515625) + vec3(0.6821711063385009765625))) + vec3(0.01252287812530994415283203125))) * mix(vec3(1.0), _3920.xyz, vec3(_905.terrain_opacity[_7951]))) * _4107);
+            _7951++;
             continue;
         }
-        _8592 = _923.surface.y * _8566;
-        _8587 = _923.surface.x;
-        _8579 = (_923.albedo.xyz * ((_923.albedo.xyz * ((_923.albedo.xyz * 0.305306017398834228515625) + vec3(0.6821711063385009765625))) + vec3(0.01252287812530994415283203125))) * _8565;
-        _8568 = _8569;
-        _8567 = normalize((_4231.xyz * 2.0) - vec3(1.0));
+        _7979 = _905.surface.y * _7953;
+        _7974 = _905.surface.x;
+        _7966 = (_905.albedo.xyz * ((_905.albedo.xyz * ((_905.albedo.xyz * 0.305306017398834228515625) + vec3(0.6821711063385009765625))) + vec3(0.01252287812530994415283203125))) * _7952;
+        _7955 = _7956;
+        _7954 = normalize((_3928.xyz * 2.0) - vec3(1.0));
     }
     else
     {
-        _8592 = _923.surface.y * dot(_4231, _923.roughness_channel);
-        _8587 = _923.surface.x * dot(_4227, _923.metallic_channel);
-        _8579 = _8556.xyz * ((_8556.xyz * ((_8556.xyz * 0.305306017398834228515625) + vec3(0.6821711063385009765625))) + vec3(0.01252287812530994415283203125));
-        _8568 = vec3(0.0);
-        _8567 = vec3(0.0);
+        _7979 = _905.surface.y * dot(_3928, _905.roughness_channel);
+        _7974 = _905.surface.x * dot(_3924, _905.metallic_channel);
+        _7966 = _7943.xyz * ((_7943.xyz * ((_7943.xyz * 0.305306017398834228515625) + vec3(0.6821711063385009765625))) + vec3(0.01252287812530994415283203125));
+        _7955 = vec3(0.0);
+        _7954 = vec3(0.0);
     }
-    highp vec3 _4495 = normalize(vec3(_8567.x + _8568.x, _8567.y, _8567.z + _8568.z));
-    highp vec3 _5013 = normalize(((v_tangent * _4495.x) + (v_normal * _4495.y)) - (v_binormal * _4495.z));
-    bvec3 _4500 = bvec3(_4219);
-    highp vec3 _4501 = vec3(_4500.x ? _5013.x : v_normal.x, _4500.y ? _5013.y : v_normal.y, _4500.z ? _5013.z : v_normal.z);
-    highp vec3 _8570;
-    if (((_923.options.x & 32u) != 0u) && (!gl_FrontFacing))
+    highp vec3 _4192 = normalize(vec3(_7954.x + _7955.x, _7954.y, _7954.z + _7955.z));
+    highp vec3 _4710 = normalize(((v_tangent * _4192.x) + (v_normal * _4192.y)) - (v_binormal * _4192.z));
+    bvec3 _4197 = bvec3(_3916);
+    highp vec3 _4198 = vec3(_4197.x ? _4710.x : v_normal.x, _4197.y ? _4710.y : v_normal.y, _4197.z ? _4710.z : v_normal.z);
+    highp vec3 _7957;
+    if (((_905.options.x & 32u) != 0u) && (!gl_FrontFacing))
     {
-        _8570 = -_4501;
-    }
-    else
-    {
-        _8570 = _4501;
-    }
-    highp vec3 _8582;
-    if ((_923.options.x & 16u) != 0u)
-    {
-        highp vec2 _4522 = (_4255.xy * 2.0) - vec2(1.0);
-        highp float _4524 = _4522.x;
-        highp vec3 _8402;
-        _8402.x = _4524;
-        highp float _4526 = _4522.y;
-        _8402.y = _4526;
-        _8582 = normalize(mix(_8570, ((v_tangent * _4524) + (v_binormal * _4526)) + (_8570 * sqrt(max(0.0, 1.0 - dot(_8402.xy, _8402.xy)))), vec3(_923.surface.w)));
+        _7957 = -_4198;
     }
     else
     {
-        _8582 = normalize(_8570);
+        _7957 = _4198;
     }
-    highp vec3 _8594;
-    if ((_923.options.x & 1u) == 0u)
+    highp vec3 _7969;
+    if ((_905.options.x & 16u) != 0u)
     {
-        highp vec3 _8571;
-        if ((_923.options.x & 8u) != 0u)
+        highp vec2 _4219 = (_3952.xy * 2.0) - vec2(1.0);
+        highp float _4221 = _4219.x;
+        highp vec3 _7806;
+        _7806.x = _4221;
+        highp float _4223 = _4219.y;
+        _7806.y = _4223;
+        _7969 = normalize(mix(_7957, ((v_tangent * _4221) + (v_binormal * _4223)) + (_7957 * sqrt(max(0.0, 1.0 - dot(_7806.xy, _7806.xy)))), vec3(_905.surface.w)));
+    }
+    else
+    {
+        _7969 = normalize(_7957);
+    }
+    highp vec3 _7981;
+    if ((_905.options.x & 1u) == 0u)
+    {
+        highp vec3 _7958;
+        if ((_905.options.x & 8u) != 0u)
         {
-            _8571 = _923.emission.xyz + _4243.xyz;
+            _7958 = _905.emission.xyz + _3940.xyz;
         }
         else
         {
-            _8571 = _923.emission.xyz;
+            _7958 = _905.emission.xyz;
         }
-        _8594 = (_8571 * ((_8571 * ((_8571 * 0.305306017398834228515625) + vec3(0.6821711063385009765625))) + vec3(0.01252287812530994415283203125))) * _923.emission.w;
+        _7981 = (_7958 * ((_7958 * ((_7958 * 0.305306017398834228515625) + vec3(0.6821711063385009765625))) + vec3(0.01252287812530994415283203125))) * _905.emission.w;
     }
     else
     {
-        _8594 = vec3(0.0);
+        _7981 = vec3(0.0);
     }
-    highp vec3 _5045 = normalize(((v_tangent * _8567.x) + (v_normal * _8567.y)) - (v_binormal * _8567.z));
-    highp vec3 _4590 = normalize(v_normal);
-    bvec3 _4591 = bvec3(_4219);
-    highp vec3 _4592 = vec3(_4591.x ? _5045.x : _4590.x, _4591.y ? _5045.y : _4590.y, _4591.z ? _5045.z : _4590.z);
-    highp vec3 _8621;
-    if ((_923.options.x & 1u) == 0u)
+    highp vec3 _4742 = normalize(((v_tangent * _7954.x) + (v_normal * _7954.y)) - (v_binormal * _7954.z));
+    highp vec3 _4287 = normalize(v_normal);
+    bvec3 _4288 = bvec3(_3916);
+    highp vec3 _4289 = vec3(_4288.x ? _4742.x : _4287.x, _4288.y ? _4742.y : _4287.y, _4288.z ? _4742.z : _4287.z);
+    highp vec3 _8008;
+    if ((_905.options.x & 1u) == 0u)
     {
-        bool _5108 = (_923.options.x & 256u) != 0u;
-        bool _5112 = (_923.options.x & 512u) != 0u;
-        highp vec3 _5121 = normalize(_776.camera.xyz - v_world);
-        highp vec3 _5130 = mix(vec3((0.1599999964237213134765625 * _923.surface.z) * _923.surface.z), _8579, vec3(_8587));
-        highp vec3 _8595;
-        highp vec3 _8597;
-        if (_923.voxel_gi.w != 0.0)
+        bool _4805 = (_905.options.x & 256u) != 0u;
+        bool _4809 = (_905.options.x & 512u) != 0u;
+        highp vec3 _4818 = normalize(_757.camera.xyz - v_world);
+        highp vec3 _4827 = mix(vec3((0.1599999964237213134765625 * _905.surface.z) * _905.surface.z), _7966, vec3(_7974));
+        highp vec3 _7982;
+        highp vec3 _7984;
+        if (_905.voxel_gi.w != 0.0)
         {
-            highp vec3 _5606 = normalize(v_tangent);
-            highp vec3 _5609 = normalize(v_binormal);
-            highp vec3 _8596;
+            highp vec3 _5303 = normalize(v_tangent);
+            highp vec3 _5306 = normalize(v_binormal);
+            highp vec3 _7983;
 )glsl",
-R"glsl(            highp vec3 _8598;
-            if (_923.voxel_gi.w > 0.00999999977648258209228515625)
+R"glsl(            highp vec3 _7985;
+            if (_905.voxel_gi.w > 0.00999999977648258209228515625)
             {
-                _8598 = normalize((_5606 * 1.0) + (_5609 * 0.0039215688593685626983642578125));
-                _8596 = normalize((_5606 * (-0.0039215688593685626983642578125)) + (_5609 * 1.0));
+                _7985 = normalize((_5303 * 1.0) + (_5306 * 0.0039215688593685626983642578125));
+                _7983 = normalize((_5303 * (-0.0039215688593685626983642578125)) + (_5306 * 1.0));
             }
             else
             {
-                _8598 = _5606;
-                _8596 = _5609;
+                _7985 = _5303;
+                _7983 = _5306;
             }
-            _8597 = _8598;
-            _8595 = _8596;
+            _7984 = _7985;
+            _7982 = _7983;
         }
         else
         {
-            _8597 = vec3(0.0);
-            _8595 = vec3(0.0);
+            _7984 = vec3(0.0);
+            _7982 = vec3(0.0);
         }
-        uint _5137 = uint(_776.camera.w);
-        highp vec3 _8613;
-        highp vec3 _8619;
-        _8619 = vec3(0.0);
-        _8613 = vec3(0.0);
-        highp vec3 _8990;
-        highp vec3 _8991;
-        bool _9065;
-        highp float _9244;
-        bool _8667;
-        highp float _8953;
-        for (uint _8599 = 0u; _8599 < _5137; _8953 = _9244, _8667 = _9065, _8619 = _8991, _8613 = _8990, _8599++)
+        uint _4834 = uint(_757.camera.w);
+        highp vec3 _8000;
+        highp vec3 _8006;
+        _8006 = vec3(0.0);
+        _8000 = vec3(0.0);
+        highp vec3 _8256;
+        highp vec3 _8257;
+        highp float _8416;
+        highp float _8225;
+        for (uint _7986 = 0u; _7986 < _4834; _8225 = _8416, _8006 = _8257, _8000 = _8256, _7986++)
         {
             do
             {
-                if ((uint(_776.lights[_8599].params.w) & _923.options.z) == 0u)
+                if ((uint(_757.lights[_7986].params.w) & _905.options.z) == 0u)
                 {
-                    _9244 = _8953;
-                    _9065 = _8667;
-                    _8991 = _8619;
-                    _8990 = _8613;
+                    _8416 = _8225;
+                    _8257 = _8006;
+                    _8256 = _8000;
                     break;
                 }
-                if (((uint(_776.lights[_8599].shadow.y) & 1u) != 0u) && ((_923.options.x & 256u) != 0u))
+                if (((uint(_757.lights[_7986].shadow.y) & 1u) != 0u) && ((_905.options.x & 256u) != 0u))
                 {
-                    _9244 = _8953;
-                    _9065 = _8667;
-                    _8991 = _8619;
-                    _8990 = _8613;
+                    _8416 = _8225;
+                    _8257 = _8006;
+                    _8256 = _8000;
                     break;
                 }
-                bool _5713 = _776.lights[_8599].direction.w == 0.0;
-                highp vec3 _5718 = _776.lights[_8599].position.xyz - v_world;
-                highp vec3 _5723 = normalize(_776.lights[_8599].direction.xyz);
-                highp vec3 _5725 = normalize(_5718);
-                bvec3 _5726 = bvec3(_5713);
-                highp vec3 _5727 = vec3(_5726.x ? _5723.x : _5725.x, _5726.y ? _5723.y : _5725.y, _5726.z ? _5723.z : _5725.z);
-                highp float _8654;
-                if (!_5713)
+                bool _5410 = _757.lights[_7986].direction.w == 0.0;
+                highp vec3 _5415 = _757.lights[_7986].position.xyz - v_world;
+                highp vec3 _5420 = normalize(_757.lights[_7986].direction.xyz);
+                highp vec3 _5422 = normalize(_5415);
+                bvec3 _5423 = bvec3(_5410);
+                highp vec3 _5424 = vec3(_5423.x ? _5420.x : _5422.x, _5423.y ? _5420.y : _5422.y, _5423.z ? _5420.z : _5422.z);
+                highp float _8041;
+                if (!_5410)
                 {
-                    highp float _5732 = length(_5718);
-                    highp float _5816 = _5732 * _776.lights[_8599].position.w;
-                    highp float _5819 = _5816 * _5816;
-                    highp float _5825 = max(1.0 - (_5819 * _5819), 0.0);
-                    highp float _5835 = (_5825 * _5825) * pow(max(_5732, 9.9999997473787516355514526367188e-05), -_776.lights[_8599].params.x);
-                    highp float _8655;
-                    if (_776.lights[_8599].direction.w == 2.0)
+                    highp float _5429 = length(_5415);
+                    highp float _5513 = _5429 * _757.lights[_7986].position.w;
+                    highp float _5516 = _5513 * _5513;
+                    highp float _5522 = max(1.0 - (_5516 * _5516), 0.0);
+                    highp float _5532 = (_5522 * _5522) * pow(max(_5429, 9.9999997473787516355514526367188e-05), -_757.lights[_7986].params.x);
+                    highp float _8042;
+                    if (_757.lights[_7986].direction.w == 2.0)
                     {
-                        _8655 = _5835 * (1.0 - pow(max(9.9999997473787516355514526367188e-05, (1.0 - max(dot(-normalize(_5718), _776.lights[_8599].direction.xyz), _776.lights[_8599].params.y)) / (1.0 - _776.lights[_8599].params.y)), _776.lights[_8599].params.z));
+                        _8042 = _5532 * (1.0 - pow(max(9.9999997473787516355514526367188e-05, (1.0 - max(dot(-normalize(_5415), _757.lights[_7986].direction.xyz), _757.lights[_7986].params.y)) / (1.0 - _757.lights[_7986].params.y)), _757.lights[_7986].params.z));
                     }
                     else
                     {
-                        _8655 = _5835;
+                        _8042 = _5532;
                     }
-                    _8654 = _8655;
+                    _8041 = _8042;
                 }
                 else
                 {
-                    _8654 = 1.0;
+                    _8041 = 1.0;
                 }
-                highp float _5771 = _923.lightmap.z * _8654;
-                highp float _8749;
-                bool _9070;
-                highp float _9249;
-                if ((_776.lights[_8599].shadow.w >= 0.0) && (_776.lights[_8599].shadow.x >= 0.0))
+                highp float _5468 = _905.lightmap.z * _8041;
+                highp float _8095;
+                highp float _8421;
+                if ((_757.lights[_7986].shadow.w >= 0.0) && (_757.lights[_7986].shadow.x >= 0.0))
                 {
-                    uint _5784 = uint(_776.lights[_8599].shadow.x);
-                    highp float _8731;
-                    highp float _8949;
-                    bool _9073;
+                    uint _5481 = uint(_757.lights[_7986].shadow.x);
+                    highp float _8081;
+                    highp float _8221;
                     do
                     {
-                        uint _8690;
-                        highp float _8702;
-                        highp float _8717;
-                        bool _8821;
-                        uint _8835;
-                        highp vec3 _8849;
-                        uint _8863;
-                        highp vec3 _8876;
-                        highp vec4 _8892;
-                        highp vec4 _8903;
-                        highp float _8920;
-                        if (_5713)
+                        uint _8049;
+                        highp float _8060;
+                        highp float _8071;
+                        uint _8155;
+                        highp vec3 _8165;
+                        uint _8175;
+                        highp vec3 _8184;
+                        highp float _8198;
+                        if (_5410)
                         {
-                            highp float _5904 = dot(v_world, _1729.camera_z.xyz) + _1729.camera_z.w;
-                            highp vec3 _5912 = _4592 * (1.0 - max(0.0, -dot(_5727, _4592)));
-                            highp vec4 _5849 = _1729.directional_shadows[_5784].splits;
-                            uint _5919 = uint(_1729.directional_shadows[_5784].params.w);
-                            highp float _5921 = -_5904;
-                            bool _5929 = _1729.virtual_shadow.x == float(_5784 + 1u);
-                            uint _8694;
-                            highp float _8706;
-                            uint _8867;
-                            highp vec4 _8896;
-                            highp vec4 _8907;
-                            bool _9077;
-                            if (_5929)
+                            highp float _5596 = dot(v_world, _1673.camera_z.xyz) + _1673.camera_z.w;
+                            highp vec4 _5546 = _1673.directional_shadows[_5481].splits;
+                            uint _5611 = uint(_1673.directional_shadows[_5481].params.w);
+                            highp float _5613 = -_5596;
+                            uint _8053;
+                            highp float _8064;
+                            uint _8179;
+                            if (_5611 > 1u)
                             {
-                                bool _8663;
-                                highp vec4 _8683;
-                                highp vec4 _8686;
-                                do
+                                uint _8054;
+                                highp float _8065;
+                                uint _8180;
+                                if (!(_5613 < _5546[_5611 - 1u]))
                                 {
-                                    highp float _6238 = (4.0 * _1729.directional_shadows[_5784].options.y) / _1729.virtual_shadow.y;
-                                    uint _6241 = uint(_1729.virtual_shadow.z);
-                                    uint _6244 = uint(_1729.virtual_shadow.w);
-                                    bool _8661;
-                                    bool _8664;
-                                    uint _8660 = 0u;
-                                    for (;;)
-                                    {
-                                        if (_8660 < 4u)
-                                        {
-                                            highp vec4 _6267 = vec4(v_world + (_5912 * _1729.directional_shadows[_5784].normal_bias[_8660]), 1.0) * spvWorkaroundRowMajor(_1729.directional_shadows[_5784].matrices[_8660]);
-                                            highp vec2 _6273 = _6267.xy / vec2(_6267.w);
-                                            if (!((((_6273.x >= 0.0) && (_6273.x < 1.0)) && (_6273.y >= 0.0)) && (_6273.y < 1.0)))
-                                            {
-                                                uint _6409 = _8660 + uint(1);
-                                                _8660 = _6409;
-                                                continue;
-                                            }
-                                            highp vec2 _6294 = floor(_6273 * 16.0);
-                                            uint _6306 = ((_8660 * 256u) + (uint(_6294.y) * 16u)) + uint(_6294.x);
-                                            uint _6308 = _6306 / 32u;
-                                            uint _6310 = _6308 / 4u;
-                                            uint _6312 = _6308 % 4u;
-                                            uint _6433 = (_6312 == 0u) ? _1729.virtual_mask[_6310].x : ((_6312 == 1u) ? _1729.virtual_mask[_6310].y : ((_6312 == 2u) ? _1729.virtual_mask[_6310].z : _1729.virtual_mask[_6310].w));
-                                            uint _6318 = 1u << (_6306 % 32u);
-                                            if ((_6433 & _6318) == 0u)
-                                            {
-                                                uint _6409 = _8660 + uint(1);
-                                                _8660 = _6409;
-                                                continue;
-                                            }
-                                            uint _6326 = _6308 / 8u;
-                                            uint _6329 = (_6308 % 8u) / 2u;
-                                            uint _6341 = _6433 & (_6318 - 1u);
-                                            uint _6459 = _6341 - ((_6341 >> 1u) & 1431655765u);
-                                            uint _6465 = (_6459 & 858993459u) + ((_6459 >> 2u) & 858993459u);
-                                            uint _6343 = ((((_6329 == 0u) ? _1729.virtual_first[_6326].x : ((_6329 == 1u) ? _1729.virtual_first[_6326].y : ((_6329 == 2u) ? _1729.virtual_first[_6326].z : _1729.virtual_first[_6326].w))) >> (16u * (_6308 % 2u))) & 65535u) + ((((_6465 + (_6465 >> 4u)) & 252645135u) * 16843009u) >> 24u);
-                                            highp vec2 _6358 = vec2(float((_6244 & 255u) + (_6343 % _6241)), float((_6244 >> 8u) + (_6343 / _6241)));
-                                            _8686 = vec4((_6358 * _1729.virtual_shadow.y) + vec2(0.5 * _1729.directional_shadows[_5784].options.y), ((_6358 + vec2(1.0)) * _1729.virtual_shadow.y) - vec2(0.5 * _1729.directional_shadows[_5784].options.y));
-                                            _8683 = vec4(((_6358 + vec2(_6238)) + (((_6273 * 16.0) - _6294) * (1.0 - (2.0 * _6238)))) * _1729.virtual_shadow.y, clamp(_6267.z / _6267.w, 0.0, 1.0), _9264);
-                                            _8664 = true;
-                                            _8661 = true;
-                                            break;
-                                        }
-                                        else
-                                        {
-                                            _8686 = vec4(0.0);
-                                            _8683 = vec4(0.0);
-                                            _8664 = _8667;
-                                            _8661 = false;
-                                            break;
-                                        }
-                                    }
-                                    if (_8661)
-                                    {
-                                        _8663 = _8664;
-                                        break;
-                                    }
-                                    _8663 = false;
-                                    break;
-                                } while(false);
-                                _9077 = _8663;
-                                _8907 = _8686;
-                                _8896 = _8683;
-                                _8867 = 0u;
-                                _8706 = 0.0;
-                                _8694 = uint(_8663);
-                            }
-                            else
-                            {
-                                uint _8695;
-                                highp float _8707;
-                                uint _8868;
-                                if (_5919 > 1u)
-                                {
-                                    uint _8696;
-                                    highp float _8708;
-                                    uint _8869;
-                                    if (!(_5921 < _5849[_5919 - 1u]))
-                                    {
-                                        _8869 = 0u;
-                                        _8708 = 0.0;
-                                        _8696 = 0u;
-                                    }
-                                    else
-                                    {
-                                        uint _8658;
-                                        _8658 = 0u;
-                                        for (; ((_8658 + 1u) < _5919) && (!(_5921 < _5849[_8658])); )
-                                        {
-                                            _8658++;
-                                            continue;
-                                        }
-                                        bool _5978 = (_1729.directional_shadows[_5784].options.x != 0.0) && ((_8658 + 1u) < _5919);
-                                        highp float _8709;
-                                        if (_5978)
-                                        {
-)glsl",
-R"glsl(                                            highp float _5986 = (_8658 == 0u) ? 0.0 : _5849[_8658 - 1u];
-                                            highp float _8659;
-                                            do
-                                            {
-                                                if (_5986 == _5849[_8658])
-                                                {
-                                                    _8659 = (_5921 < _5986) ? 0.0 : 1.0;
-                                                    break;
-                                                }
-                                                highp float _6496 = clamp((_5921 - _5986) / (_5849[_8658] - _5986), 0.0, 1.0);
-                                                _8659 = (_6496 * _6496) * (3.0 - (2.0 * _6496));
-                                                break;
-                                            } while(false);
-                                            _8709 = _8659;
-                                        }
-                                        else
-                                        {
-                                            _8709 = 0.0;
-                                        }
-                                        _8869 = _8658;
-                                        _8708 = _8709;
-                                        _8696 = _5978 ? 2u : 1u;
-                                    }
-                                    _8868 = _8869;
-                                    _8707 = _8708;
-                                    _8695 = _8696;
+                                    _8180 = 0u;
+                                    _8065 = 0.0;
+                                    _8054 = 0u;
                                 }
                                 else
                                 {
-                                    _8868 = 0u;
-                                    _8707 = 0.0;
-                                    _8695 = 1u;
+                                    uint _8045;
+                                    _8045 = 0u;
+                                    for (; ((_8045 + 1u) < _5611) && (!(_5613 < _5546[_8045])); )
+                                    {
+                                        _8045++;
+                                        continue;
+                                    }
+                                    bool _5654 = (_1673.directional_shadows[_5481].options.x != 0.0) && ((_8045 + 1u) < _5611);
+                                    highp float _8066;
+                                    if (_5654)
+                                    {
+                                        highp float _5662 = (_8045 == 0u) ? 0.0 : _5546[_8045 - 1u];
+                                        highp float _8046;
+                                        do
+                                        {
+                                            if (_5662 == _5546[_8045])
+                                            {
+                                                _8046 = (_5613 < _5662) ? 0.0 : 1.0;
+                                                break;
+                                            }
+                                            highp float _5900 = clamp((_5613 - _5662) / (_5546[_8045] - _5662), 0.0, 1.0);
+                                            _8046 = (_5900 * _5900) * (3.0 - (2.0 * _5900));
+                                            break;
+                                        } while(false);
+                                        _8066 = _8046;
+                                    }
+                                    else
+                                    {
+                                        _8066 = 0.0;
+                                    }
+                                    _8180 = _8045;
+                                    _8065 = _8066;
+                                    _8054 = _5654 ? 2u : 1u;
                                 }
-                                _9077 = _8667;
-                                _8907 = vec4(0.0);
-                                _8896 = vec4(0.0);
-                                _8867 = _8868;
-                                _8706 = _8707;
-                                _8694 = _8695;
+                                _8179 = _8180;
+                                _8064 = _8065;
+                                _8053 = _8054;
                             }
-                            _9073 = _9077;
-                            _8920 = _1729.filters.x;
-                            _8903 = _8907;
-                            _8892 = _8896;
-                            _8876 = _5912;
-                            _8863 = _8867;
-                            _8849 = v_world;
-                            _8835 = 0u;
-                            _8821 = _5929;
-                            _8717 = _5904;
-                            _8702 = _8706;
-                            _8690 = _8694;
+                            else
+                            {
+                                _8179 = 0u;
+                                _8064 = 0.0;
+                                _8053 = 1u;
+                            }
+                            _8198 = _1673.filters.x;
+                            _8184 = _4289 * (1.0 - max(0.0, -dot(_5424, _4289)));
+                            _8175 = _8179;
+                            _8165 = v_world;
+                            _8155 = 0u;
+                            _8071 = _5596;
+                            _8060 = _8064;
+                            _8049 = _8053;
                         }
                         else
                         {
-                            highp vec3 _6006 = _1729.positional_shadows[_5784].position.xyz - v_world;
-                            highp float _6008 = length(_6006);
-                            highp vec3 _6026 = v_world + (_4592 * (((1.0 - abs(dot(_4592, _6006 / vec3(_6008)))) * _1729.positional_shadows[_5784].params.x) * _6008));
-                            bool _6029 = _1729.positional_shadows[_5784].params.w > 1.5;
-                            uint _8836;
-                            if (_6029)
+                            highp vec3 _5681 = _1673.positional_shadows[_5481].position.xyz - v_world;
+                            highp float _5683 = length(_5681);
+                            highp vec3 _5701 = v_world + (_4289 * (((1.0 - abs(dot(_4289, _5681 / vec3(_5683)))) * _1673.positional_shadows[_5481].params.x) * _5683));
+                            bool _5704 = _1673.positional_shadows[_5481].params.w > 1.5;
+                            uint _8156;
+                            if (_5704)
                             {
-                                highp vec4 _6039 = vec4(_6026, 1.0) * spvWorkaroundRowMajor(_1729.positional_shadows[_5784].light);
-                                highp vec3 _6042 = abs(_6039.xyz);
-                                uint _8837;
-                                if ((_6042.x >= _6042.y) && (_6042.x >= _6042.z))
+                                highp vec4 _5714 = vec4(_5701, 1.0) * spvWorkaroundRowMajor(_1673.positional_shadows[_5481].light);
+                                highp vec3 _5717 = abs(_5714.xyz);
+                                uint _8157;
+                                if ((_5717.x >= _5717.y) && (_5717.x >= _5717.z))
                                 {
-                                    _8837 = (_6039.x > 0.0) ? 0u : 1u;
+                                    _8157 = (_5714.x > 0.0) ? 0u : 1u;
                                 }
                                 else
                                 {
-                                    uint _8838;
-                                    if (_6042.y >= _6042.z)
+                                    uint _8158;
+                                    if (_5717.y >= _5717.z)
                                     {
-                                        _8838 = (_6039.y < 0.0) ? 2u : 3u;
+                                        _8158 = (_5714.y < 0.0) ? 2u : 3u;
                                     }
                                     else
                                     {
-                                        _8838 = (_6039.z > 0.0) ? 4u : 5u;
+                                        _8158 = (_5714.z > 0.0) ? 4u : 5u;
                                     }
-                                    _8837 = _8838;
+                                    _8157 = _8158;
                                 }
-                                _8836 = _8837;
+                                _8156 = _8157;
                             }
                             else
                             {
-                                _8836 = 0u;
+                                _8156 = 0u;
                             }
-                            _9073 = _8667;
-                            _8920 = _6029 ? 1.0 : _1729.filters.y;
-                            _8903 = vec4(0.0);
-                            _8892 = vec4(0.0);
-                            _8876 = vec3(0.0);
-                            _8863 = 0u;
-                            _8849 = _6026;
-                            _8835 = _8836;
-                            _8821 = false;
-                            _8717 = 0.0;
-                            _8702 = 0.0;
-                            _8690 = 1u;
+                            _8198 = _5704 ? 1.0 : _1673.filters.y;
+                            _8184 = vec3(0.0);
+                            _8175 = 0u;
+                            _8165 = _5701;
+                            _8155 = _8156;
+                            _8071 = 0.0;
+                            _8060 = 0.0;
+                            _8049 = 1u;
                         }
-                        highp float _8699;
-                        highp float _8700;
-                        _8949 = _8953;
-                        _8700 = 1.0;
-                        _8699 = 1.0;
-                        highp float _9260;
-                        highp float _9261;
-                        highp float _8944;
-                        for (uint _8688 = 0u; _8688 < _8690; _8949 = _8944, _8700 = _9260, _8699 = _9261, _8688++)
+                        highp float _8057;
+                        highp float _8058;
+                        _8221 = _8225;
+                        _8058 = 1.0;
+                        _8057 = 1.0;
+                        highp float _8431;
+                        highp float _8432;
+                        highp float _8217;
+                        for (uint _8047 = 0u; _8047 < _8049; _8221 = _8217, _8058 = _8431, _8057 = _8432, _8047++)
                         {
-                            highp vec2 _8913;
-                            highp float _8914;
-                            highp float _8915;
-                            highp vec4 _8931;
-                            if (_8821)
+                            highp vec3 _8193;
+                            highp mat4 _8194;
+                            highp float _8195;
+                            highp vec4 _8205;
+                            if (_5410)
                             {
-                                _8931 = _8903;
-                                _8915 = _1729.directional_shadows[_5784].options.y;
-                                _8914 = _8892.z;
-                                _8913 = _8892.xy;
+                                uint _5775 = _8175 + _8047;
+                                _8205 = vec4(-2.0, -2.0, 3.0, 3.0);
+                                _8195 = _1673.directional_shadows[_5481].options.y;
+                                _8194 = spvWorkaroundRowMajor(_1673.directional_shadows[_5481].matrices[_5775]);
+                                _8193 = v_world + (_8184 * _1673.directional_shadows[_5481].normal_bias[_5775]);
                             }
                             else
                             {
-                                highp vec3 _8889;
-                                highp mat4 _8890;
-                                highp float _8916;
-                                highp vec4 _8932;
-                                if (_5713)
-                                {
-                                    uint _6100 = _8863 + _8688;
-                                    _8932 = vec4(-2.0, -2.0, 3.0, 3.0);
-                                    _8916 = _1729.directional_shadows[_5784].options.y;
-                                    _8890 = spvWorkaroundRowMajor(_1729.directional_shadows[_5784].matrices[_6100]);
-                                    _8889 = v_world + (_8876 * _1729.directional_shadows[_5784].normal_bias[_6100]);
-                                }
-                                else
-                                {
-                                    _8932 = _1729.positional_shadows[_5784].rects[_8835];
-                                    _8916 = _1729.positional_shadows[_5784].params.z;
-                                    _8890 = spvWorkaroundRowMajor(_1729.positional_shadows[_5784].faces[_8835]);
-                                    _8889 = _8849;
-                                }
-                                highp vec4 _6136 = vec4(_8889, 1.0) * _8890;
-                                _8931 = _8932;
-                                _8915 = _8916;
-                                _8914 = clamp(_6136.z / _6136.w, 0.0, 1.0);
-                                _8913 = _6136.xy / vec2(_6136.w);
+                                _8205 = _1673.positional_shadows[_5481].rects[_8155];
+                                _8195 = _1673.positional_shadows[_5481].params.z;
+                                _8194 = spvWorkaroundRowMajor(_1673.positional_shadows[_5481].faces[_8155]);
+                                _8193 = _8165;
                             }
-                            bool _6151 = !_5713;
+                            highp vec4 _5811 = vec4(_8193, 1.0) * _8194;
+                            highp vec2 _5817 = _5811.xy / vec2(_5811.w);
+                            highp float _5823 = clamp(_5811.z / _5811.w, 0.0, 1.0);
+                            bool _5826 = !_5410;
                             do
                             {
-                                uint _6524 = (_8920 > 12.0) ? 13u : ((_8920 > 4.0) ? 5u : 1u);
-                                highp float _6556;
-                                bool _8939;
-                                highp float _8943;
-                                highp float _8945;
-                                uint _8933 = 0u;
-                                highp float _8936 = 0.0;
+)glsl",
+R"glsl(                                uint _5928 = (_8198 > 12.0) ? 13u : ((_8198 > 4.0) ? 5u : 1u);
+                                highp float _5960;
+                                bool _8212;
+                                highp float _8216;
+                                highp float _8218;
+                                uint _8206 = 0u;
+                                highp float _8209 = 0.0;
                                 for (;;)
                                 {
-                                    if (_8933 < _6524)
+                                    if (_8206 < _5928)
                                     {
-                                        highp vec2 _6551 = clamp(_8913 + (_1600[((_6524 == 5u) && (_8933 > 0u)) ? (_8933 + 4u) : _8933] * _8915), _8931.xy, _8931.zw);
-                                        highp float _8934;
+                                        highp vec2 _5955 = clamp(_5817 + (_1582[((_5928 == 5u) && (_8206 > 0u)) ? (_8206 + 4u) : _8206] * _8195), _8205.xy, _8205.zw);
+                                        highp float _8207;
                                         do
                                         {
-                                            if (_6151)
+                                            if (_5826)
                                             {
-                                                _8934 = textureLod(positional_atlas, vec3(vec3(_6551, _8914).xy, _8914), 0.0);
+                                                _8207 = textureLod(positional_atlas, vec3(vec3(_5955, _5823).xy, _5823), 0.0);
                                                 break;
                                             }
-                                            _8934 = textureLod(directional_atlas, vec3(vec3(_6551, _8914).xy, _8914), 0.0);
+                                            _8207 = textureLod(directional_atlas, vec3(vec3(_5955, _5823).xy, _5823), 0.0);
                                             break;
                                         } while(false);
-                                        _6556 = _8936 + _8934;
-                                        if ((_6524 == 13u) && (_8933 == 4u))
+                                        _5960 = _8209 + _8207;
+                                        if ((_5928 == 13u) && (_8206 == 4u))
                                         {
-                                            if (_6556 <= 9.9999999747524270787835121154785e-07)
+                                            if (_5960 <= 9.9999999747524270787835121154785e-07)
                                             {
-                                                _8945 = 0.0;
-                                                _8943 = _6556;
-                                                _8939 = true;
+                                                _8218 = 0.0;
+                                                _8216 = _5960;
+                                                _8212 = true;
                                                 break;
                                             }
-                                            if (_6556 >= 4.99999904632568359375)
+                                            if (_5960 >= 4.99999904632568359375)
                                             {
-                                                _8945 = 1.0;
-                                                _8943 = _6556;
-                                                _8939 = true;
+                                                _8218 = 1.0;
+                                                _8216 = _5960;
+                                                _8212 = true;
                                                 break;
                                             }
                                         }
-                                        _8936 = _6556;
-                                        _8933++;
+                                        _8209 = _5960;
+                                        _8206++;
                                         continue;
                                     }
                                     else
                                     {
-                                        _8945 = _8949;
-                                        _8943 = _8936;
-                                        _8939 = false;
+                                        _8218 = _8221;
+                                        _8216 = _8209;
+                                        _8212 = false;
                                         break;
                                     }
                                 }
-                                if (_8939)
+                                if (_8212)
                                 {
-                                    _8944 = _8945;
+                                    _8217 = _8218;
                                     break;
                                 }
-                                _8944 = (_6524 == 13u) ? (_8943 * 0.076923079788684844970703125) : ((_6524 == 5u) ? (_8943 * 0.20000000298023223876953125) : _8943);
+                                _8217 = (_5928 == 13u) ? (_8216 * 0.076923079788684844970703125) : ((_5928 == 5u) ? (_8216 * 0.20000000298023223876953125) : _8216);
                                 break;
                             } while(false);
-                            bool _6159 = _8688 == 0u;
-                            _9260 = _6159 ? _8700 : _8944;
-                            _9261 = _6159 ? _8944 : _8699;
+                            bool _5834 = _8047 == 0u;
+                            _8431 = _5834 ? _8058 : _8217;
+                            _8432 = _5834 ? _8217 : _8057;
                         }
-                        if (!_5713)
+                        if (!_5410)
                         {
-                            _8731 = mix(1.0, _8699, _1729.positional_shadows[_5784].params.y);
+                            _8081 = mix(1.0, _8057, _1673.positional_shadows[_5481].params.y);
                             break;
                         }
-                        highp float _8714;
-                        if (_8690 == 2u)
+                        highp float _8068;
+                        if (_8049 == 2u)
                         {
-                            _8714 = mix(_8699, _8700, _8702);
-)glsl",
-R"glsl(                        }
+                            _8068 = mix(_8057, _8058, _8060);
+                        }
                         else
                         {
-                            _8714 = _8699;
+                            _8068 = _8057;
                         }
-                        highp float _8730;
+                        highp float _8080;
                         do
                         {
-                            if (_1729.directional_shadows[_5784].params.x == _1729.directional_shadows[_5784].params.y)
+                            if (_1673.directional_shadows[_5481].params.x == _1673.directional_shadows[_5481].params.y)
                             {
-                                _8730 = (_8717 < _1729.directional_shadows[_5784].params.x) ? 0.0 : 1.0;
+                                _8080 = (_8071 < _1673.directional_shadows[_5481].params.x) ? 0.0 : 1.0;
                                 break;
                             }
-                            highp float _6639 = clamp((_8717 - _1729.directional_shadows[_5784].params.x) / (_1729.directional_shadows[_5784].params.y - _1729.directional_shadows[_5784].params.x), 0.0, 1.0);
-                            _8730 = (_6639 * _6639) * (3.0 - (2.0 * _6639));
+                            highp float _6043 = clamp((_8071 - _1673.directional_shadows[_5481].params.x) / (_1673.directional_shadows[_5481].params.y - _1673.directional_shadows[_5481].params.x), 0.0, 1.0);
+                            _8080 = (_6043 * _6043) * (3.0 - (2.0 * _6043));
                             break;
                         } while(false);
-                        _8731 = mix(1.0, mix(_8714, 1.0, _8730), _1729.directional_shadows[_5784].params.z);
+                        _8081 = mix(1.0, mix(_8068, 1.0, _8080), _1673.directional_shadows[_5481].params.z);
                         break;
                     } while(false);
-                    _9249 = _8949;
-                    _9070 = _9073;
-                    _8749 = _8654 * _8731;
+                    _8421 = _8221;
+                    _8095 = _8041 * _8081;
                 }
                 else
                 {
-                    _9249 = _8953;
-                    _9070 = _8667;
-                    _8749 = _8654;
+                    _8421 = _8225;
+                    _8095 = _8041;
                 }
-                highp float _6710 = max(min(dot(_8582, _5727), 1.0), 0.0);
-                highp float _6714 = max(dot(_8582, _5121), 9.9999997473787516355514526367188e-05);
-                highp vec3 _8810;
-                if (_5771 > 0.0)
+                highp float _6114 = max(min(dot(_7969, _5424), 1.0), 0.0);
+                highp float _6118 = max(dot(_7969, _4818), 9.9999997473787516355514526367188e-05);
+                highp vec3 _8144;
+                if (_5468 > 0.0)
                 {
-                    _8810 = _8613 + ((mix(vec3(1.0), _8579, vec3(_923.lightmap.w)) * (pow(max(9.9999997473787516355514526367188e-05, 1.0 - _6714), max(0.0, (1.0 - _8592) * 16.0)) * _5771)) * _776.lights[_8599].color.xyz);
-                }
-                else
-                {
-                    _8810 = _8613;
-                }
-                highp vec3 _6815 = normalize(_5121 + _5727);
-                highp float _6819 = clamp(dot(_8582, _6815), 0.0, 1.0);
-                highp float _6823 = clamp(dot(_5727, _6815), 0.0, 1.0);
-                highp vec3 _8815;
-                if (_923.voxel_gi.y > 0.0)
-                {
-                    highp float _6832 = clamp(dot(_4592, _6815), 0.0, 1.0);
-                    highp float _6835 = mix(0.001000000047497451305389404296875, 0.100000001490116119384765625, _923.voxel_gi.z);
-                    highp float _6998 = _6832 * _6835;
-                    highp float _7008 = _6835 / ((1.0 - (_6832 * _6832)) + (_6998 * _6998));
-                    highp float _7018 = 1.0 - _6823;
-                    highp float _7021 = _7018 * _7018;
-                    _8815 = _8619 + (((_776.lights[_8599].color.xyz * ((((_923.voxel_gi.y * (0.25 / ((_6823 * _6823) + 9.9999997473787516355514526367188e-05))) * mix(0.039999999105930328369140625, 1.0, (_7021 * _7021) * _7018)) * ((_7008 * _7008) * 0.3183098733425140380859375)) * _6710)) * _8749) * _776.lights[_8599].color.w);
+                    _8144 = _8000 + ((mix(vec3(1.0), _7966, vec3(_905.lightmap.w)) * (pow(max(9.9999997473787516355514526367188e-05, 1.0 - _6118), max(0.0, (1.0 - _7979) * 16.0)) * _5468)) * _757.lights[_7986].color.xyz);
                 }
                 else
                 {
-                    _8815 = _8619;
+                    _8144 = _8000;
                 }
-                highp vec3 _8817;
-                if (_8587 < 1.0)
+                highp vec3 _6219 = normalize(_4818 + _5424);
+                highp float _6223 = clamp(dot(_7969, _6219), 0.0, 1.0);
+                highp float _6227 = clamp(dot(_5424, _6219), 0.0, 1.0);
+                highp vec3 _8149;
+                if (_905.voxel_gi.y > 0.0)
                 {
-                    highp float _6875 = (((2.0 * _6823) * _6823) * _8592) - 0.5;
-                    highp float _7032 = 1.0 - _6714;
-                    highp float _7035 = _7032 * _7032;
-                    highp float _7046 = 1.0 - _6710;
-                    highp float _7049 = _7046 * _7046;
-                    _8817 = _8810 + ((_776.lights[_8599].color.xyz * (((0.3183098733425140380859375 * (1.0 + (_6875 * ((_7035 * _7035) * _7032)))) * (1.0 + (_6875 * ((_7049 * _7049) * _7046)))) * _6710)) * _8749);
+                    highp float _6236 = clamp(dot(_4289, _6219), 0.0, 1.0);
+                    highp float _6239 = mix(0.001000000047497451305389404296875, 0.100000001490116119384765625, _905.voxel_gi.z);
+                    highp float _6402 = _6236 * _6239;
+                    highp float _6412 = _6239 / ((1.0 - (_6236 * _6236)) + (_6402 * _6402));
+                    highp float _6422 = 1.0 - _6227;
+                    highp float _6425 = _6422 * _6422;
+                    _8149 = _8006 + (((_757.lights[_7986].color.xyz * ((((_905.voxel_gi.y * (0.25 / ((_6227 * _6227) + 9.9999997473787516355514526367188e-05))) * mix(0.039999999105930328369140625, 1.0, (_6425 * _6425) * _6422)) * ((_6412 * _6412) * 0.3183098733425140380859375)) * _6114)) * _8095) * _757.lights[_7986].color.w);
                 }
                 else
                 {
-                    _8817 = _8810;
+                    _8149 = _8006;
                 }
-                highp vec3 _8819;
-                if (_8592 > 0.0)
+                highp vec3 _8151;
+                if (_7974 < 1.0)
                 {
-                    highp float _6905 = _8592 * _8592;
-                    highp float _8811;
-                    highp float _8812;
-                    if (_923.voxel_gi.w != 0.0)
+                    highp float _6279 = (((2.0 * _6227) * _6227) * _7979) - 0.5;
+                    highp float _6436 = 1.0 - _6118;
+                    highp float _6439 = _6436 * _6436;
+                    highp float _6450 = 1.0 - _6114;
+                    highp float _6453 = _6450 * _6450;
+                    _8151 = _8144 + ((_757.lights[_7986].color.xyz * (((0.3183098733425140380859375 * (1.0 + (_6279 * ((_6439 * _6439) * _6436)))) * (1.0 + (_6279 * ((_6453 * _6453) * _6450)))) * _6114)) * _8095);
+                }
+                else
+                {
+                    _8151 = _8144;
+                }
+                highp vec3 _8153;
+                if (_7979 > 0.0)
+                {
+                    highp float _6309 = _7979 * _7979;
+                    highp float _8145;
+                    highp float _8146;
+                    if (_905.voxel_gi.w != 0.0)
                     {
-                        highp float _6914 = sqrt(1.0 - (_923.voxel_gi.w * 0.89999997615814208984375));
-                        highp float _6917 = _6905 / _6914;
-                        highp float _6920 = _6905 * _6914;
-                        highp float _7063 = _6917 * _6920;
-                        highp vec3 _7073 = vec3(_6920 * dot(_8597, _6815), _6917 * dot(_8595, _6815), _7063 * _6819);
-                        highp float _7079 = _7063 / dot(_7073, _7073);
-                        _8812 = clamp(0.5 / ((_6710 * length(vec3(_6917 * dot(_8597, _5121), _6920 * dot(_8595, _5121), _6714))) + (_6714 * length(vec3(_6917 * dot(_8597, _5727), _6920 * dot(_8595, _5727), _6710)))), 0.0, 1.0);
-                        _8811 = ((_7063 * _7079) * _7079) * 0.3183098733425140380859375;
+                        highp float _6318 = sqrt(1.0 - (_905.voxel_gi.w * 0.89999997615814208984375));
+                        highp float _6321 = _6309 / _6318;
+                        highp float _6324 = _6309 * _6318;
+                        highp float _6467 = _6321 * _6324;
+                        highp vec3 _6477 = vec3(_6324 * dot(_7984, _6219), _6321 * dot(_7982, _6219), _6467 * _6223);
+                        highp float _6483 = _6467 / dot(_6477, _6477);
+                        _8146 = clamp(0.5 / ((_6114 * length(vec3(_6321 * dot(_7984, _4818), _6324 * dot(_7982, _4818), _6118))) + (_6118 * length(vec3(_6321 * dot(_7984, _5424), _6324 * dot(_7982, _5424), _6114)))), 0.0, 1.0);
+                        _8145 = ((_6467 * _6483) * _6483) * 0.3183098733425140380859375;
                     }
                     else
                     {
-                        highp float _7123 = _6819 * _6905;
-                        highp float _7133 = _6905 / ((1.0 - (_6819 * _6819)) + (_7123 * _7123));
-                        _8812 = 0.5 / mix((2.0 * _6710) * _6714, _6710 + _6714, _6905);
-                        _8811 = (_7133 * _7133) * 0.3183098733425140380859375;
+                        highp float _6527 = _6223 * _6309;
+                        highp float _6537 = _6309 / ((1.0 - (_6223 * _6223)) + (_6527 * _6527));
+                        _8146 = 0.5 / mix((2.0 * _6114) * _6118, _6114 + _6118, _6309);
+                        _8145 = (_6537 * _6537) * 0.3183098733425140380859375;
                     }
-                    highp float _7155 = 1.0 - _6823;
-                    highp float _7158 = _7155 * _7155;
-                    _8819 = _8815 + ((((((_5130 + ((vec3(clamp(50.0 * _5130.y, 0.0, 1.0)) - _5130) * ((_7158 * _7158) * _7155))) * (_6710 * _8811)) * _8812) * _776.lights[_8599].color.xyz) * _8749) * _776.lights[_8599].color.w);
+                    highp float _6559 = 1.0 - _6227;
+                    highp float _6562 = _6559 * _6559;
+                    _8153 = _8149 + ((((((_4827 + ((vec3(clamp(50.0 * _4827.y, 0.0, 1.0)) - _4827) * ((_6562 * _6562) * _6559))) * (_6114 * _8145)) * _8146) * _757.lights[_7986].color.xyz) * _8095) * _757.lights[_7986].color.w);
                 }
                 else
                 {
-                    _8819 = _8815;
+                    _8153 = _8149;
                 }
-                _9244 = _9249;
-                _9065 = _9070;
-                _8991 = _8819;
-                _8990 = _8817;
+                _8416 = _8421;
+                _8257 = _8153;
+                _8256 = _8151;
                 break;
             } while(false);
         }
-        highp vec3 _8600;
-        if (_923.lightmap.y != 0.0)
+        highp vec3 _7987;
+        if (_905.lightmap.y != 0.0)
         {
-            uvec2 _7201 = uvec2(textureSize(ground_normal_3, 0));
-            highp vec2 _7210 = vec2(float(_7201.x), float(_7201.y));
-            highp vec2 _7213 = vec2(1.0) / _7210;
-            highp vec2 _7218 = (v_uv2 * _7210) + vec2(0.5);
-            highp vec2 _7220 = floor(_7218);
-            highp vec2 _7223 = _7218 - _7220;
-            highp float _7225 = _7223.x;
-            highp float _7228 = _7223.y;
-            highp float _7232 = _7223.x;
-            highp float _7235 = _7223.y;
-            highp vec2 _7237 = vec2(0.16666667163372039794921875 * (((_7232 * _7232) * ((3.0 * _7232) - 6.0)) + 4.0), 0.16666667163372039794921875 * (((_7235 * _7235) * ((3.0 * _7235) - 6.0)) + 4.0));
-            highp float _7239 = _7223.x;
-            highp float _7242 = _7223.y;
-            highp float _7246 = _7223.x;
-            highp float _7249 = _7223.y;
-            highp vec2 _7251 = vec2(0.16666667163372039794921875 * ((_7246 * _7246) * _7246), 0.16666667163372039794921875 * ((_7249 * _7249) * _7249));
-            highp vec2 _7254 = vec2(0.16666667163372039794921875 * ((_7225 * ((_7225 * (3.0 - _7225)) - 3.0)) + 1.0), 0.16666667163372039794921875 * ((_7228 * ((_7228 * (3.0 - _7228)) - 3.0)) + 1.0)) + _7237;
-            highp vec2 _7257 = vec2(0.16666667163372039794921875 * ((_7239 * ((_7239 * (((-3.0) * _7239) + 3.0)) + 3.0)) + 1.0), 0.16666667163372039794921875 * ((_7242 * ((_7242 * (((-3.0) * _7242) + 3.0)) + 3.0)) + 1.0)) + _7251;
-            highp vec2 _7262 = vec2(-1.0) + (_7237 / _7254);
-            highp vec2 _7267 = vec2(1.0) + (_7251 / _7257);
-            _8600 = (((textureLod(ground_normal_3, ((_7220 + _7262) - vec2(0.5)) * _7213, 0.0).xyz * _7254.x) + (textureLod(ground_normal_3, ((_7220 + vec2(_7267.x, _7262.y)) - vec2(0.5)) * _7213, 0.0).xyz * _7257.x)) * _7254.y) + (((textureLod(ground_normal_3, ((_7220 + vec2(_7262.x, _7267.y)) - vec2(0.5)) * _7213, 0.0).xyz * _7254.x) + (textureLod(ground_normal_3, ((_7220 + _7267) - vec2(0.5)) * _7213, 0.0).xyz * _7257.x)) * _7257.y);
+            uvec2 _6605 = uvec2(textureSize(ground_normal_3, 0));
+            highp vec2 _6614 = vec2(float(_6605.x), float(_6605.y));
+            highp vec2 _6617 = vec2(1.0) / _6614;
+            highp vec2 _6622 = (v_uv2 * _6614) + vec2(0.5);
+            highp vec2 _6624 = floor(_6622);
+            highp vec2 _6627 = _6622 - _6624;
+            highp float _6629 = _6627.x;
+            highp float _6632 = _6627.y;
+            highp float _6636 = _6627.x;
+            highp float _6639 = _6627.y;
+            highp vec2 _6641 = vec2(0.16666667163372039794921875 * (((_6636 * _6636) * ((3.0 * _6636) - 6.0)) + 4.0), 0.16666667163372039794921875 * (((_6639 * _6639) * ((3.0 * _6639) - 6.0)) + 4.0));
+            highp float _6643 = _6627.x;
+            highp float _6646 = _6627.y;
+            highp float _6650 = _6627.x;
+            highp float _6653 = _6627.y;
+            highp vec2 _6655 = vec2(0.16666667163372039794921875 * ((_6650 * _6650) * _6650), 0.16666667163372039794921875 * ((_6653 * _6653) * _6653));
+            highp vec2 _6658 = vec2(0.16666667163372039794921875 * ((_6629 * ((_6629 * (3.0 - _6629)) - 3.0)) + 1.0), 0.16666667163372039794921875 * ((_6632 * ((_6632 * (3.0 - _6632)) - 3.0)) + 1.0)) + _6641;
+            highp vec2 _6661 = vec2(0.16666667163372039794921875 * ((_6643 * ((_6643 * (((-3.0) * _6643) + 3.0)) + 3.0)) + 1.0), 0.16666667163372039794921875 * ((_6646 * ((_6646 * (((-3.0) * _6646) + 3.0)) + 3.0)) + 1.0)) + _6655;
+            highp vec2 _6666 = vec2(-1.0) + (_6641 / _6658);
+            highp vec2 _6671 = vec2(1.0) + (_6655 / _6661);
+)glsl",
+R"glsl(            _7987 = (((textureLod(ground_normal_3, ((_6624 + _6666) - vec2(0.5)) * _6617, 0.0).xyz * _6658.x) + (textureLod(ground_normal_3, ((_6624 + vec2(_6671.x, _6666.y)) - vec2(0.5)) * _6617, 0.0).xyz * _6661.x)) * _6658.y) + (((textureLod(ground_normal_3, ((_6624 + vec2(_6666.x, _6671.y)) - vec2(0.5)) * _6617, 0.0).xyz * _6658.x) + (textureLod(ground_normal_3, ((_6624 + _6671) - vec2(0.5)) * _6617, 0.0).xyz * _6661.x)) * _6661.y);
         }
         else
         {
-            _8600 = textureLod(ground_normal_3, v_uv2, 0.0).xyz;
+            _7987 = textureLod(ground_normal_3, v_uv2, 0.0).xyz;
         }
-        highp vec3 _7358 = _8600 * _923.lightmap.x;
-        highp vec3 _7537 = ((((((((_923.capture[0].xyz * 0.88622701168060302734375) + ((_923.capture[1].xyz * 1.02332699298858642578125) * _8582.y)) + ((_923.capture[2].xyz * 1.02332699298858642578125) * _8582.z)) + ((_923.capture[3].xyz * 1.02332699298858642578125) * _8582.x)) + ((_923.capture[4].xyz * 0.85808598995208740234375) * (_8582.x * _8582.y))) + ((_923.capture[5].xyz * 0.85808598995208740234375) * (_8582.y * _8582.z))) + ((_923.capture[6].xyz * 0.2477079927921295166015625) * (((3.0 * _8582.z) * _8582.z) - 1.0))) + ((_923.capture[7].xyz * 0.85808598995208740234375) * (_8582.x * _8582.z))) + ((_923.capture[8].xyz * 0.429042994976043701171875) * ((_8582.x * _8582.x) - (_8582.y * _8582.y)));
-        bvec3 _5186 = bvec3(_5112);
-        highp vec3 _5187 = vec3(_5186.x ? _7537.x : _776.ambient.xyz.x, _5186.y ? _7537.y : _776.ambient.xyz.y, _5186.z ? _7537.z : _776.ambient.xyz.z);
-        bvec3 _5188 = bvec3(_5108);
-        highp vec3 _5189 = vec3(_5188.x ? _7358.x : _5187.x, _5188.y ? _7358.y : _5187.y, _5188.z ? _7358.z : _5187.z);
-        highp vec3 _8606;
-        if (_776.sky.y != 0.0)
+        highp vec3 _6762 = _7987 * _905.lightmap.x;
+        highp vec3 _6941 = ((((((((_905.capture[0].xyz * 0.88622701168060302734375) + ((_905.capture[1].xyz * 1.02332699298858642578125) * _7969.y)) + ((_905.capture[2].xyz * 1.02332699298858642578125) * _7969.z)) + ((_905.capture[3].xyz * 1.02332699298858642578125) * _7969.x)) + ((_905.capture[4].xyz * 0.85808598995208740234375) * (_7969.x * _7969.y))) + ((_905.capture[5].xyz * 0.85808598995208740234375) * (_7969.y * _7969.z))) + ((_905.capture[6].xyz * 0.2477079927921295166015625) * (((3.0 * _7969.z) * _7969.z) - 1.0))) + ((_905.capture[7].xyz * 0.85808598995208740234375) * (_7969.x * _7969.z))) + ((_905.capture[8].xyz * 0.429042994976043701171875) * ((_7969.x * _7969.x) - (_7969.y * _7969.y)));
+        bvec3 _4883 = bvec3(_4809);
+        highp vec3 _4884 = vec3(_4883.x ? _6941.x : _757.ambient.xyz.x, _4883.y ? _6941.y : _757.ambient.xyz.y, _4883.z ? _6941.z : _757.ambient.xyz.z);
+        bvec3 _4885 = bvec3(_4805);
+        highp vec3 _4886 = vec3(_4885.x ? _6762.x : _4884.x, _4885.y ? _6762.y : _4884.y, _4885.z ? _6762.z : _4884.z);
+        highp vec3 _7993;
+        if (_757.sky.y != 0.0)
         {
-            highp vec3 _8601;
-            if (_923.voxel_gi.w != 0.0)
+            highp vec3 _7988;
+            if (_905.voxel_gi.w != 0.0)
             {
-                bvec3 _5206 = bvec3(_923.voxel_gi.w >= 0.0);
-                highp vec3 _5207 = vec3(_5206.x ? _8595.x : _8597.x, _5206.y ? _8595.y : _8597.y, _5206.z ? _8595.z : _8597.z);
-                _8601 = normalize(mix(_8582, cross(cross(_5207, _5121), _5207), vec3(abs(_923.voxel_gi.w) * clamp(5.0 * _8592, 0.0, 1.0))));
+                bvec3 _4903 = bvec3(_905.voxel_gi.w >= 0.0);
+                highp vec3 _4904 = vec3(_4903.x ? _7982.x : _7984.x, _4903.y ? _7982.y : _7984.y, _4903.z ? _7982.z : _7984.z);
+                _7988 = normalize(mix(_7969, cross(cross(_4904, _4818), _4904), vec3(abs(_905.voxel_gi.w) * clamp(5.0 * _7979, 0.0, 1.0))));
             }
             else
             {
-                _8601 = _8582;
+                _7988 = _7969;
             }
-            highp vec3 _5237 = mix(reflect(-_5121, _8601), _8601, vec3(_8592 * _8592));
-            highp float _5242 = min(1.0 + dot(_5237, _8582), 1.0);
-            highp vec3 _5265 = textureLod(radiance_map, vec3(dot(_776.sky_rows[0].xyz, _5237), dot(_776.sky_rows[1].xyz, _5237), dot(_776.sky_rows[2].xyz, _5237)), sqrt(_8592) * 5.0).xyz;
-            _8606 = (((_5265 * ((_5265 * ((_5265 * 0.305306017398834228515625) + vec3(0.6821711063385009765625))) + vec3(0.01252287812530994415283203125))) * _5242) * _5242) * _776.sky.z;
+            highp vec3 _4934 = mix(reflect(-_4818, _7988), _7988, vec3(_7979 * _7979));
+            highp float _4939 = min(1.0 + dot(_4934, _7969), 1.0);
+            highp vec3 _4962 = textureLod(radiance_map, vec3(dot(_757.sky_rows[0].xyz, _4934), dot(_757.sky_rows[1].xyz, _4934), dot(_757.sky_rows[2].xyz, _4934)), sqrt(_7979) * 5.0).xyz;
+            _7993 = (((_4962 * ((_4962 * ((_4962 * 0.305306017398834228515625) + vec3(0.6821711063385009765625))) + vec3(0.01252287812530994415283203125))) * _4939) * _4939) * _757.sky.z;
         }
         else
         {
-            _8606 = vec3(0.0);
+            _7993 = vec3(0.0);
         }
-        highp vec3 _8604;
-        if (((_776.sky.x != 0.0) && (!_5108)) && (!_5112))
+        highp vec3 _7991;
+        if (((_757.sky.x != 0.0) && (!_4805)) && (!_4809))
         {
-            highp vec3 _5305 = textureLod(radiance_map, vec3(dot(_776.sky_rows[0].xyz, _8582), dot(_776.sky_rows[1].xyz, _8582), dot(_776.sky_rows[2].xyz, _8582)), 5.0).xyz;
-            _8604 = mix(_5189, (_5305 * ((_5305 * ((_5305 * 0.305306017398834228515625) + vec3(0.6821711063385009765625))) + vec3(0.01252287812530994415283203125))) * _776.sky.z, vec3(_776.sky.w));
+            highp vec3 _5002 = textureLod(radiance_map, vec3(dot(_757.sky_rows[0].xyz, _7969), dot(_757.sky_rows[1].xyz, _7969), dot(_757.sky_rows[2].xyz, _7969)), 5.0).xyz;
+            _7991 = mix(_4886, (_5002 * ((_5002 * ((_5002 * 0.305306017398834228515625) + vec3(0.6821711063385009765625))) + vec3(0.01252287812530994415283203125))) * _757.sky.z, vec3(_757.sky.w));
         }
         else
         {
-            _8604 = _5189;
+            _7991 = _4886;
         }
-        highp vec3 _8607;
-        highp vec3 _8608;
-        if ((_776.sky.y != 0.0) && (_923.voxel_gi.y > 0.0))
+        highp vec3 _7994;
+        highp vec3 _7995;
+        if ((_757.sky.y != 0.0) && (_905.voxel_gi.y > 0.0))
         {
-            highp vec3 _5341 = mix(reflect(-_5121, _4592), _4592, vec3(_923.voxel_gi.z * _923.voxel_gi.z));
-            highp float _7567 = 1.0 - max(dot(_4592, _5121), 9.9999997473787516355514526367188e-05);
-            highp float _7570 = _7567 * _7567;
-            highp float _5348 = _923.voxel_gi.y * (0.039999999105930328369140625 + (0.959999978542327880859375 * ((_7570 * _7570) * _7567)));
-            highp float _5361 = min(1.0 + dot(_5341, _8582), 1.0);
-            highp vec3 _5387 = textureLod(radiance_map, vec3(dot(_776.sky_rows[0].xyz, _5341), dot(_776.sky_rows[1].xyz, _5341), dot(_776.sky_rows[2].xyz, _5341)), mix(0.001000000047497451305389404296875, 0.100000001490116119384765625, sqrt(_923.voxel_gi.z)) * 5.0).xyz;
-)glsl",
-R"glsl(            _8608 = (_8606 * (1.0 - _5348)) + (((((_5387 * ((_5387 * ((_5387 * 0.305306017398834228515625) + vec3(0.6821711063385009765625))) + vec3(0.01252287812530994415283203125))) * _5361) * _5361) * _5348) * _776.sky.z);
-            _8607 = _8604 * (1.0 - _5348);
+            highp vec3 _5038 = mix(reflect(-_4818, _4289), _4289, vec3(_905.voxel_gi.z * _905.voxel_gi.z));
+            highp float _6971 = 1.0 - max(dot(_4289, _4818), 9.9999997473787516355514526367188e-05);
+            highp float _6974 = _6971 * _6971;
+            highp float _5045 = _905.voxel_gi.y * (0.039999999105930328369140625 + (0.959999978542327880859375 * ((_6974 * _6974) * _6971)));
+            highp float _5058 = min(1.0 + dot(_5038, _7969), 1.0);
+            highp vec3 _5084 = textureLod(radiance_map, vec3(dot(_757.sky_rows[0].xyz, _5038), dot(_757.sky_rows[1].xyz, _5038), dot(_757.sky_rows[2].xyz, _5038)), mix(0.001000000047497451305389404296875, 0.100000001490116119384765625, sqrt(_905.voxel_gi.z)) * 5.0).xyz;
+            _7995 = (_7993 * (1.0 - _5045)) + (((((_5084 * ((_5084 * ((_5084 * 0.305306017398834228515625) + vec3(0.6821711063385009765625))) + vec3(0.01252287812530994415283203125))) * _5058) * _5058) * _5045) * _757.sky.z);
+            _7994 = _7991 * (1.0 - _5045);
         }
         else
         {
-            _8608 = _8606;
-            _8607 = _8604;
+            _7995 = _7993;
+            _7994 = _7991;
         }
-        highp vec3 _5404 = _8607 * 1.0;
-        highp float _5419 = min((((_5404.x * 0.300000011920928955078125) + (_5404.y * 0.589999973773956298828125)) + (_5404.z * 0.10999999940395355224609375)) * 8.0, 1.0);
-        highp vec4 _5437 = (vec4(-1.0, -0.0274999998509883880615234375, -0.572000026702880859375, 0.02199999988079071044921875) * _8592) + vec4(1.0, 0.0425000004470348358154296875, 1.03999996185302734375, -0.039999999105930328369140625);
-        highp vec2 _5457 = (vec2(-1.03999996185302734375, 1.03999996185302734375) * ((min(_5437.x * _5437.x, exp2((-9.27999973297119140625) * clamp(dot(_8582, _5121), 0.0, 1.0))) * _5437.x) + _5437.y)) + _5437.zw;
-        _8621 = ((((_8613 * ((_8579 * 1.0) * (1.0 - _8587))) + (_8619 * 1.0)) + (_8608 * (((_5130 * _5457.x) + vec3(_5457.y * clamp(50.0 * _5130.y, _8587, 1.0))) * max(min((((1.0 - _8592) * _8587) * _5419) * 10.0, 1.0), _5419)))) + _8594) + (_5404 * (_8579 * (1.0 - _8587)));
+        highp vec3 _5101 = _7994 * 1.0;
+        highp float _5116 = min((((_5101.x * 0.300000011920928955078125) + (_5101.y * 0.589999973773956298828125)) + (_5101.z * 0.10999999940395355224609375)) * 8.0, 1.0);
+        highp vec4 _5134 = (vec4(-1.0, -0.0274999998509883880615234375, -0.572000026702880859375, 0.02199999988079071044921875) * _7979) + vec4(1.0, 0.0425000004470348358154296875, 1.03999996185302734375, -0.039999999105930328369140625);
+        highp vec2 _5154 = (vec2(-1.03999996185302734375, 1.03999996185302734375) * ((min(_5134.x * _5134.x, exp2((-9.27999973297119140625) * clamp(dot(_7969, _4818), 0.0, 1.0))) * _5134.x) + _5134.y)) + _5134.zw;
+        _8008 = ((((_8000 * ((_7966 * 1.0) * (1.0 - _7974))) + (_8006 * 1.0)) + (_7995 * (((_4827 * _5154.x) + vec3(_5154.y * clamp(50.0 * _4827.y, _7974, 1.0))) * max(min((((1.0 - _7979) * _7974) * _5116) * 10.0, 1.0), _5116)))) + _7981) + (_5101 * (_7966 * (1.0 - _7974)));
     }
     else
     {
-        _8621 = _8579;
+        _8008 = _7966;
     }
-    highp vec4 _8652;
+    highp vec4 _8039;
     do
     {
-        highp vec3 _8649;
-        if ((_776.fog_color.w != 0.0) && ((_923.options.x & 128u) == 0u))
+        highp vec3 _8036;
+        if ((_757.fog_color.w != 0.0) && ((_905.options.x & 128u) == 0u))
         {
-            highp vec3 _7671 = v_world - _776.camera.xyz;
-            highp float _7673 = length(_7671);
-            highp vec3 _8642;
-            if (_776.fog.y > 0.001000000047497451305389404296875)
+            highp vec3 _7075 = v_world - _757.camera.xyz;
+            highp float _7077 = length(_7075);
+            highp vec3 _8029;
+            if (_757.fog.y > 0.001000000047497451305389404296875)
             {
-                highp vec3 _7686 = _7671 / vec3(_7673);
-                bvec3 _7687 = bvec3(_7673 > 0.0);
-                highp vec3 _7688 = vec3(_7687.x ? _7686.x : vec3(0.0).x, _7687.y ? _7686.y : vec3(0.0).y, _7687.z ? _7686.z : vec3(0.0).z);
-                uint _7691 = uint(_776.camera.w);
-                highp vec3 _8643;
-                _8643 = _776.fog_color.xyz;
-                highp vec3 _9062;
-                for (uint _8638 = 0u; _8638 < _7691; _8643 = _9062, _8638++)
+                highp vec3 _7090 = _7075 / vec3(_7077);
+                bvec3 _7091 = bvec3(_7077 > 0.0);
+                highp vec3 _7092 = vec3(_7091.x ? _7090.x : vec3(0.0).x, _7091.y ? _7090.y : vec3(0.0).y, _7091.z ? _7090.z : vec3(0.0).z);
+                uint _7095 = uint(_757.camera.w);
+                highp vec3 _8030;
+                _8030 = _757.fog_color.xyz;
+                highp vec3 _8316;
+                for (uint _8025 = 0u; _8025 < _7095; _8030 = _8316, _8025++)
                 {
-                    if (_776.lights[_8638].direction.w == 0.0)
+                    if (_757.lights[_8025].direction.w == 0.0)
                     {
-                        _9062 = _8643 + ((_776.lights[_8638].color.xyz * pow(max(dot(_7688, normalize(_776.lights[_8638].direction.xyz)), 0.0), 8.0)) * _776.fog.y);
+                        _8316 = _8030 + ((_757.lights[_8025].color.xyz * pow(max(dot(_7092, normalize(_757.lights[_8025].direction.xyz)), 0.0), 8.0)) * _757.fog.y);
                     }
                     else
                     {
-                        _9062 = _8643;
+                        _8316 = _8030;
                     }
                 }
-                _8642 = _8643;
+                _8029 = _8030;
             }
             else
             {
-                _8642 = _776.fog_color.xyz;
+                _8029 = _757.fog_color.xyz;
             }
-            highp float _8639;
-            if (_776.fog_color.w == 2.0)
+            highp float _8026;
+            if (_757.fog_color.w == 2.0)
             {
-                _8639 = pow(smoothstep(_776.fog_depth.x, _776.fog_depth.y, _7673), _776.fog_depth.z) * _776.fog.x;
+                _8026 = pow(smoothstep(_757.fog_depth.x, _757.fog_depth.y, _7077), _757.fog_depth.z) * _757.fog.x;
             }
             else
             {
-                _8639 = 1.0 - exp(min(0.0, (-_7673) * _776.fog.x));
+                _8026 = 1.0 - exp(min(0.0, (-_7077) * _757.fog.x));
             }
-            highp float _8644;
-            if (abs(_776.fog.w) >= 9.9999997473787516355514526367188e-05)
+            highp float _8031;
+            if (abs(_757.fog.w) >= 9.9999997473787516355514526367188e-05)
             {
-                _8644 = max(_8639, 1.0 - exp(min(0.0, (v_world.y - _776.fog.z) * _776.fog.w)));
+                _8031 = max(_8026, 1.0 - exp(min(0.0, (v_world.y - _757.fog.z) * _757.fog.w)));
             }
             else
             {
-                _8644 = _8639;
+                _8031 = _8026;
             }
-            _8649 = mix(_8621, vec4(_8642, _8644).xyz, vec3(_8644));
+            _8036 = mix(_8008, vec4(_8029, _8031).xyz, vec3(_8031));
         }
         else
         {
-            _8649 = _8621;
+            _8036 = _8008;
         }
-        if (_776.tonemap.w == 2.0)
+        if (_757.tonemap.w == 2.0)
         {
-            _8652 = vec4(_8649, _9256);
+            _8039 = vec4(_8036, _8427);
             break;
         }
-        highp vec3 _7634 = _8649 * _776.tonemap.x;
-        highp vec3 _8651;
-        if (_776.tonemap.w != 0.0)
+        highp vec3 _7038 = _8036 * _757.tonemap.x;
+        highp vec3 _8038;
+        if (_757.tonemap.w != 0.0)
         {
-            uint _7641 = uint(_776.tonemap.z);
-            highp vec3 _8650;
+            uint _7045 = uint(_757.tonemap.z);
+            highp vec3 _8037;
             do
             {
-                if (_7641 == 0u)
+                if (_7045 == 0u)
                 {
-                    _8650 = _7634;
+                    _8037 = _7038;
                     break;
                 }
-                if (_7641 == 1u)
+                if (_7045 == 1u)
                 {
-                    highp vec3 _7802 = max(_7634, vec3(0.0));
-                    highp float _7832 = _776.tonemap.y * _776.tonemap.y;
-                    highp vec3 _7835 = _7802 * _7832;
-                    _8650 = (_7835 + (_7802 * _7802)) / (_7835 + vec3(_7832));
+                    highp vec3 _7206 = max(_7038, vec3(0.0));
+                    highp float _7236 = _757.tonemap.y * _757.tonemap.y;
+                    highp vec3 _7239 = _7206 * _7236;
+                    _8037 = (_7239 + (_7206 * _7206)) / (_7239 + vec3(_7236));
                     break;
                 }
-                if (_7641 == 2u)
+                if (_7045 == 2u)
                 {
-                    highp vec3 _7810 = max(_7634, vec3(0.0));
-                    _8650 = ((((_7810 * ((_7810 * 0.87999999523162841796875) + vec3(0.0599999986588954925537109375))) + vec3(0.00200000009499490261077880859375)) / ((_7810 * ((_7810 * 0.87999999523162841796875) + vec3(0.60000002384185791015625))) + vec3(0.0599999986588954925537109375))) - vec3(0.0333333350718021392822265625)) / vec3((((_776.tonemap.y * ((0.87999999523162841796875 * _776.tonemap.y) + 0.0599999986588954925537109375)) + 0.00200000009499490261077880859375) / ((_776.tonemap.y * ((0.87999999523162841796875 * _776.tonemap.y) + 0.60000002384185791015625)) + 0.0599999986588954925537109375)) - 0.0333333350718021392822265625);
+                    highp vec3 _7214 = max(_7038, vec3(0.0));
+                    _8037 = ((((_7214 * ((_7214 * 0.87999999523162841796875) + vec3(0.0599999986588954925537109375))) + vec3(0.00200000009499490261077880859375)) / ((_7214 * ((_7214 * 0.87999999523162841796875) + vec3(0.60000002384185791015625))) + vec3(0.0599999986588954925537109375))) - vec3(0.0333333350718021392822265625)) / vec3((((_757.tonemap.y * ((0.87999999523162841796875 * _757.tonemap.y) + 0.0599999986588954925537109375)) + 0.00200000009499490261077880859375) / ((_757.tonemap.y * ((0.87999999523162841796875 * _757.tonemap.y) + 0.60000002384185791015625)) + 0.0599999986588954925537109375)) - 0.0333333350718021392822265625);
                     break;
                 }
-                if (_7641 == 3u)
+                if (_7045 == 3u)
                 {
-                    highp vec3 _7892 = max(_7634, vec3(0.0)) * mat3(vec3(1.07494199275970458984375, 0.638243973255157470703125, 0.08681400120258331298828125), vec3(0.13680000603199005126953125, 1.63501203060150146484375, 0.02818799950182437896728515625), vec3(0.0511200018227100372314453125, 0.24089400470256805419921875, 1.50798594951629638671875));
-                    highp float _7912 = _776.tonemap.y * 1.7999999523162841796875;
-                    _8650 = ((((_7892 * (_7892 + vec3(0.02457859925925731658935546875))) - vec3(9.0537003416102379560470581054688e-05)) / ((_7892 * ((_7892 * 0.98372900485992431640625) + vec3(0.4329510033130645751953125))) + vec3(0.23808099329471588134765625))) * mat3(vec3(1.60475003719329833984375, -0.5310800075531005859375, -0.0736699998378753662109375), vec3(-0.10208000242710113525390625, 1.108129978179931640625, -0.00604999996721744537353515625), vec3(-0.00326999998651444911956787109375, -0.07276000082492828369140625, 1.0760200023651123046875))) / vec3(((_7912 * (_7912 + 0.02457859925925731658935546875)) - 9.0537003416102379560470581054688e-05) / ((_7912 * ((_776.tonemap.y * 1.7707121372222900390625) + 0.4329510033130645751953125)) + 0.23808099329471588134765625));
+                    highp vec3 _7296 = max(_7038, vec3(0.0)) * mat3(vec3(1.07494199275970458984375, 0.638243973255157470703125, 0.08681400120258331298828125), vec3(0.13680000603199005126953125, 1.63501203060150146484375, 0.02818799950182437896728515625), vec3(0.0511200018227100372314453125, 0.24089400470256805419921875, 1.50798594951629638671875));
+                    highp float _7316 = _757.tonemap.y * 1.7999999523162841796875;
+                    _8037 = ((((_7296 * (_7296 + vec3(0.02457859925925731658935546875))) - vec3(9.0537003416102379560470581054688e-05)) / ((_7296 * ((_7296 * 0.98372900485992431640625) + vec3(0.4329510033130645751953125))) + vec3(0.23808099329471588134765625))) * mat3(vec3(1.60475003719329833984375, -0.5310800075531005859375, -0.0736699998378753662109375), vec3(-0.10208000242710113525390625, 1.108129978179931640625, -0.00604999996721744537353515625), vec3(-0.00326999998651444911956787109375, -0.07276000082492828369140625, 1.0760200023651123046875))) / vec3(((_7316 * (_7316 + 0.02457859925925731658935546875)) - 9.0537003416102379560470581054688e-05) / ((_7316 * ((_757.tonemap.y * 1.7707121372222900390625) + 0.4329510033130645751953125)) + 0.23808099329471588134765625));
                     break;
                 }
-                highp vec3 _7943 = (clamp(log2(mat3(vec3(0.54490816593170166015625, 0.14044006168842315673828125, 0.088827408850193023681640625), vec3(0.3737794458866119384765625, 0.7541096210479736328125, 0.17887713015079498291015625), vec3(0.081384979188442230224609375, 0.10543358325958251953125, 0.7322499752044677734375)) * max(_7634, vec3(2.0000000267028639200361794792116e-10))), vec3(-12.47393131256103515625), vec3(4.02606868743896484375)) - vec3(-12.47393131256103515625)) * vec3(0.060606062412261962890625);
-                highp vec3 _7956 = _7943 * _7943;
-                highp vec3 _7959 = _7956 * _7956;
-                _8650 = mat3(vec3(1.96455097198486328125, -0.299322426319122314453125, -0.164368331432342529296875), vec3(-0.85585844516754150390625, 1.3264510631561279296875, -0.23822464048862457275390625), vec3(-0.108867108821868896484375, -0.02708402089774608612060546875, 1.4026653766632080078125)) * pow((((((_7943 * 0.02099999971687793731689453125) + (_7956 * 4.01109981536865234375)) - ((_7956 * 25.68199920654296875) * _7943)) + (_7959 * 70.35900115966796875)) - ((_7959 * 74.7779998779296875) * _7943)) + ((_7959 * 27.069000244140625) * _7956), vec3(2.400000095367431640625));
+                highp vec3 _7347 = (clamp(log2(mat3(vec3(0.54490816593170166015625, 0.14044006168842315673828125, 0.088827408850193023681640625), vec3(0.3737794458866119384765625, 0.7541096210479736328125, 0.17887713015079498291015625), vec3(0.081384979188442230224609375, 0.10543358325958251953125, 0.7322499752044677734375)) * max(_7038, vec3(2.0000000267028639200361794792116e-10))), vec3(-12.47393131256103515625), vec3(4.02606868743896484375)) - vec3(-12.47393131256103515625)) * vec3(0.060606062412261962890625);
+                highp vec3 _7360 = _7347 * _7347;
+                highp vec3 _7363 = _7360 * _7360;
+                _8037 = mat3(vec3(1.96455097198486328125, -0.299322426319122314453125, -0.164368331432342529296875), vec3(-0.85585844516754150390625, 1.3264510631561279296875, -0.23822464048862457275390625), vec3(-0.108867108821868896484375, -0.02708402089774608612060546875, 1.4026653766632080078125)) * pow((((((_7347 * 0.02099999971687793731689453125) + (_7360 * 4.01109981536865234375)) - ((_7360 * 25.68199920654296875) * _7347)) + (_7363 * 70.35900115966796875)) - ((_7363 * 74.7779998779296875) * _7347)) + ((_7363 * 27.069000244140625) * _7360), vec3(2.400000095367431640625));
                 break;
             } while(false);
-            _8651 = _8650;
+            _8038 = _8037;
         }
         else
-        {
-            _8651 = _7634;
+)glsl",
+R"glsl(        {
+            _8038 = _7038;
         }
-        _8652 = vec4(max((pow(max(_8651, vec3(0.0)), vec3(0.4166666567325592041015625)) * 1.05499994754791259765625) - vec3(0.054999999701976776123046875), vec3(0.0)), _9256);
+        _8039 = vec4(max((pow(max(_8038, vec3(0.0)), vec3(0.4166666567325592041015625)) * 1.05499994754791259765625) - vec3(0.054999999701976776123046875), vec3(0.0)), _8427);
         break;
     } while(false);
-    _entryPointOutput = _8652;
+    _entryPointOutput = _8039;
 }
 
 )glsl"};
@@ -8506,7 +8376,9 @@ R"hlsl(// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY
 // game_vertex, with its texture params in the vertex stage's slots 0 to 4. With GAME_LIGHT, its
 // light() lights the pixel once a light through game_light, with game_albedo the surface's albedo,
 // and may change ALPHA. mesh_plain.hlsl defines NO_ALPHA_HASH, which leaves alpha hash out, for the
-// OpenGL devices' draws that don't use it.
+// OpenGL devices' draws that don't use it. SLASH_GLSL, which the OpenGL devices' GLSL ES is
+// compiled with, leaves virtual shadow maps out: those devices draw them as four cascades, and
+// Apple's software OpenGL renderer doesn't finish compiling the mesh shader with them in it.
 
 cbuffer Camera : register(b0, space1) {
     float4x4 view_projection;          // world to clip space, with TAA's jitter
@@ -8726,11 +8598,11 @@ float alpha_hash_threshold(float3 pos, float3 dx, float3 dy, float hash_scale) {
     float low = floor(level);
     float lerp_factor = level - low;
     float high = lerp_factor > 0.0 ? low + 1.0 : low;
-    float a_low = alpha_hash_value(floor(exp2(low) * pos));
+)hlsl",
+R"hlsl(    float a_low = alpha_hash_value(floor(exp2(low) * pos));
     float a_high = alpha_hash_value(floor(exp2(high) * pos));
     float a_interp = (1.0 - lerp_factor) * a_low + lerp_factor * a_high;
-)hlsl",
-R"hlsl(    float min_lerp = min(lerp_factor, 1.0 - lerp_factor);
+    float min_lerp = min(lerp_factor, 1.0 - lerp_factor);
     float threshold;
     if (a_interp < 1.0 - min_lerp) {
         threshold = a_interp < min_lerp
@@ -8947,14 +8819,14 @@ static const uint kClusterSlices = 32u;
 // Color conversions and tonemappers, which mesh.hlsl and post.hlsl share. Keep it in step with
 // tonemap in src/post.cpp, its CPU twin.
 
-// Approximations of the sRGB curves, for colors from 0 to 1.
+)hlsl",
+R"hlsl(// Approximations of the sRGB curves, for colors from 0 to 1.
 float3 srgb_to_linear(float3 color) {
     return color * (color * (color * 0.305306011 + 0.682171111) + 0.012522878);
 }
 
 float3 linear_to_srgb(float3 color) {
-)hlsl",
-R"hlsl(    return max(1.055 * pow(max(color, 0.0), 0.416666667) - 0.055, 0.0);
+    return max(1.055 * pow(max(color, 0.0), 0.416666667) - 0.055, 0.0);
 }
 
 static const uint kTonemapLinear = 0u;
@@ -9230,13 +9102,13 @@ void light_compute(float3 n, float3 l, float3 v, float3 light_color, float atten
                       float3(0.1, 0.336, 0.344) * exp(dd / 0.0484) +
                       float3(0.118, 0.198, 0.0) * exp(dd / 0.187) +
                       float3(0.113, 0.007, 0.007) * exp(dd / 0.567) +
-                      float3(0.358, 0.004, 0.0) * exp(dd / 1.99) +
+)hlsl",
+R"hlsl(                      float3(0.358, 0.004, 0.0) * exp(dd / 1.99) +
                       float3(0.078, 0.0, 0.0) * exp(dd / 7.41);
         } else {
             through = exp(dd) * layers.transmittance_color.rgb;
         }
-)hlsl",
-R"hlsl(        diffuse_light += through * layers.transmittance_color.a * light_color *
+        diffuse_light += through * layers.transmittance_color.a * light_color *
                          clamp(layers.transmittance_boost - n_dot_l, 0.0, 1.0) * (1.0 / kPi);
     }
     if (layers.rim > 0.0) {
@@ -9348,6 +9220,7 @@ float filter_shadow(bool positional, float2 uv, float reference, float texel, fl
     return count == 13u ? sum * (1.0 / 13.0) : (count == 5u ? sum * (1.0 / 5.0) : sum);
 }
 
+#ifndef SLASH_GLSL
 // The bits set in a word, counted without countbits, which OpenGL ES 3.0 lacks.
 uint count_bits(uint x) {
     x = x - ((x >> 1u) & 0x55555555u);
@@ -9403,6 +9276,7 @@ bool virtual_shadow_at(uint slot, float3 world, float3 bias, out float4 hit, out
     }
     return false;
 }
+#endif
 
 // Directional cascades aren't clamped.
 static const float4 kNoClamp = float4(-2.0, -2.0, 3.0, 3.0);
@@ -9430,12 +9304,15 @@ float light_shadow(bool directional, uint slot, float3 world, float3 normal, flo
         uint count = (uint)directional_shadows[slot].params.w;
         float depth_z = -view_z;
         taps = filters.x;
+#ifndef SLASH_GLSL
         virtual_light = virtual_shadow.x == (float)(slot + 1u);
         [branch] if (virtual_light) {
             // Lit where no drawn page holds the point; it is filtered below with the cascades'
             // sample, so that the shader keeps one.
             lookups = virtual_shadow_at(slot, world, base_bias, virtual_hit, virtual_rect) ? 1u : 0u;
-        } else if (count > 1u) {
+        } else
+#endif
+        if (count > 1u) {
             if (!(depth_z < splits[count - 1u])) {
                 lookups = 0u; // past the last cascade
             } else {
@@ -9488,15 +9365,15 @@ float light_shadow(bool directional, uint slot, float3 world, float3 normal, flo
                 to_atlas = directional_shadows[slot].matrices[i];
                 at = world + base_bias * directional_shadows[slot].normal_bias[i];
                 texel = directional_shadows[slot].options.y;
-                clamp_rect = kNoClamp;
+)hlsl",
+R"hlsl(                clamp_rect = kNoClamp;
             } else {
                 to_atlas = positional_shadows[slot].faces[face];
                 at = p;
                 texel = positional_shadows[slot].params.z;
                 clamp_rect = positional_shadows[slot].rects[face];
             }
-)hlsl",
-R"hlsl(            float4 projected = mul(to_atlas, float4(at, 1.0));
+            float4 projected = mul(to_atlas, float4(at, 1.0));
             uv = projected.xy / projected.w;
             reference = saturate(projected.z / projected.w);
         }
@@ -9566,6 +9443,7 @@ float shadow_thickness(bool directional, uint slot, float3 world, float3 normal,
         float range = 1.0 / length(m[2].xyz);
         float2 uv;
         float reference;
+#ifndef SLASH_GLSL
         [branch] if (virtual_shadow.x == (float)(slot + 1u)) {
             // Measured in the level that holds the point: found once at the point and once where
             // the point moves into the mesh, which must be the same level. One lookup in a loop,
@@ -9588,7 +9466,9 @@ float shadow_thickness(bool directional, uint slot, float3 world, float3 normal,
             }
             uv = hit.xy;
             reference = hit.z;
-        } else {
+        } else
+#endif
+        {
             float3 p = world - geometry * (directional_shadows[slot].options.z * range);
             float4 at = mul(m, float4(p, 1.0));
             uv = at.xy / at.w;
@@ -9757,7 +9637,8 @@ float3 projector_light(uint projector, bool spot, float3 world) {
     if (spot) {
         // A perspective of twice the spot angle: x and y over the depth in front, by the cotangent
         // of the angle, from -1 to 1 across the cone.
-        float depth = max(-local.z, 0.00001);
+)hlsl",
+R"hlsl(        float depth = max(-local.z, 0.00001);
         // A spot light's rect is flipped, as its shadow is flipped.
         uv = local.xy * (record.params.y / depth) * 0.5 + 0.5;
         uv.y = 1.0 - uv.y;
@@ -9766,8 +9647,7 @@ float3 projector_light(uint projector, bool spot, float3 world) {
         if (d.z >= 0.0) {
             rect.y += rect.w * 0.5;
         }
-)hlsl",
-R"hlsl(        rect.w *= 0.5;
+        rect.w *= 0.5;
         uv = d.xy / (1.0 + abs(d.z)) * 0.5 + 0.5;
     }
     uv = frac(uv + record.params.zw);
@@ -10024,15 +9904,15 @@ void reflect_probes(float3 world, float3 ray, float3 normal, float roughness,
         if (((uint)probe.options.z & options.z) == 0u) {
             continue;
         }
-        if (reflection_accum.a >= 1.0 && ambient_accum.a >= 1.0) {
+)hlsl",
+R"hlsl(        if (reflection_accum.a >= 1.0 && ambient_accum.a >= 1.0) {
             break;
         }
         float3 extents = probe.extents.xyz;
         float3 local_pos = float3(dot(probe.rows[0], float4(world, 1.0)),
                                   dot(probe.rows[1], float4(world, 1.0)),
                                   dot(probe.rows[2], float4(world, 1.0)));
-)hlsl",
-R"hlsl(        if (any(abs(local_pos) > extents)) {
+        if (any(abs(local_pos) > extents)) {
             continue;
         }
         float blend = 1.0;
@@ -10278,15 +10158,15 @@ float3 lightmap_light(float2 uv) {
         float2 size = float2((float)width, (float)height);
         float2 texel = 1.0 / size;
         float2 at = uv * size + 0.5;
-        float2 iuv = floor(at);
+)hlsl",
+R"hlsl(        float2 iuv = floor(at);
         float2 fuv = at - iuv;
         float2 w0 = float2(bicubic_w0(fuv.x), bicubic_w0(fuv.y));
         float2 w1 = float2(bicubic_w1(fuv.x), bicubic_w1(fuv.y));
         float2 w2 = float2(bicubic_w2(fuv.x), bicubic_w2(fuv.y));
         float2 w3 = float2(bicubic_w3(fuv.x), bicubic_w3(fuv.y));
         float2 g0 = w0 + w1;
-)hlsl",
-R"hlsl(        float2 g1 = w2 + w3;
+        float2 g1 = w2 + w3;
         float2 h0 = -1.0 + w1 / g0;
         float2 h1 = 1.0 + w3 / g1;
         float2 p0 = (iuv + float2(h0.x, h0.y) - 0.5) * texel;
@@ -10516,15 +10396,15 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
         ambient_light = screen_texture.Load(int4((int2)input.position.xy, 4, 0)).rgb;
     }
 #endif
-    ambient_light *= ao;
+)hlsl",
+R"hlsl(    ambient_light *= ao;
     float occlusion =
         (ambient_light.r * 0.3 + ambient_light.g * 0.59 + ambient_light.b * 0.11) * 2.0;
     occlusion = min(occlusion * 4.0, 1.0);
     float reflective = (1.0 - roughness) * metallic;
     occlusion = max(min(reflective * occlusion * 10.0, 1.0), occlusion);
     float n_dot_v = saturate(dot(normal, view));
-)hlsl",
-R"hlsl(    float4 r = roughness * float4(-1.0, -0.0275, -0.572, 0.022) +
+    float4 r = roughness * float4(-1.0, -0.0275, -0.572, 0.022) +
                float4(1.0, 0.0425, 1.04, -0.04);
     float a004 = min(r.x * r.x, exp2(-9.28 * n_dot_v)) * r.x + r.y;
     float2 env = float2(-1.04, 1.04) * a004 + r.zw;
