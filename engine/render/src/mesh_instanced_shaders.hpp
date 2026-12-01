@@ -1473,9 +1473,10 @@ static const float2 kTaps[13] = {float2(0.0, 0.0),  float2(2.0, 0.0),   float2(-
                                  float2(1.0, 1.0),  float2(-1.0, 1.0),  float2(1.0, -1.0),
                                  float2(-1.0, -1.0)};
 
-// The shadow at a point through a matrix into an atlas, from 1, 5 or 13 samples a texel apart, each
-// kept within clamp_rect's low and high corners. The taps run in a loop, so that drivers compile
-// one sample rather than thirteen.
+// The shadow at uv in an atlas against reference, from 1, 5 or 13 samples a texel apart, each kept
+// within clamp_rect's low and high corners. The taps run in a loop, so that drivers compile one
+// sample rather than thirteen, and light_shadow calls it once for every kind of light, so that the
+// shader holds one sample.
 float filter_shadow(bool positional, float2 uv, float reference, float texel, float taps,
                     float4 clamp_rect) {
     uint count = taps > 12.0 ? 13u : (taps > 4.0 ? 5u : 1u);
@@ -1495,13 +1496,6 @@ float filter_shadow(bool positional, float2 uv, float reference, float texel, fl
         }
     }
     return count == 13u ? sum * (1.0 / 13.0) : (count == 5u ? sum * (1.0 / 5.0) : sum);
-}
-
-float sample_shadow(bool positional, float4x4 to_atlas, float3 p, float texel, float taps,
-                    float4 clamp_rect) {
-    float4 at = mul(to_atlas, float4(p, 1.0));
-    return filter_shadow(positional, at.xy / at.w, saturate(at.z / at.w), texel, taps,
-                         clamp_rect);
 }
 
 // Where the virtual directional light in slot holds a point: in the first level whose square
@@ -1557,6 +1551,9 @@ float light_shadow(bool directional, uint slot, float3 world, float3 normal, flo
     float3 p = world;
     uint face = 0u;
     float taps = filters.y;
+    bool virtual_light = false;
+    float4 virtual_hit = (float4)0.0;
+    float4 virtual_rect = (float4)0.0;
     if (directional) {
         view_z = dot(world, camera_z.xyz) + camera_z.w;
         base_bias = normal * (1.0 - max(0.0, -dot(toward_light, normal)));
@@ -1564,20 +1561,12 @@ float light_shadow(bool directional, uint slot, float3 world, float3 normal, flo
         uint count = (uint)directional_shadows[slot].params.w;
         float depth_z = -view_z;
         taps = filters.x;
-        [branch] if (virtual_shadow.x == (float)(slot + 1u)) {
-            // Lit where no drawn page holds the point.
-            float4 hit;
-            float4 rect;
-            float shadow = 1.0;
-            if (virtual_shadow_at(slot, world, base_bias, hit, rect)) {
-                shadow = filter_shadow(false, hit.xy, hit.z, directional_shadows[slot].options.y,
-                                       taps, rect);
-            }
-            float4 params = directional_shadows[slot].params;
-            shadow = lerp(shadow, 1.0, smooth(params.x, params.y, view_z));
-            return lerp(1.0, shadow, params.z);
-        }
-        if (count > 1u) {
+        virtual_light = virtual_shadow.x == (float)(slot + 1u);
+        [branch] if (virtual_light) {
+            // Lit where no drawn page holds the point; it is filtered below with the cascades'
+            // sample, so that the shader keeps one.
+            lookups = virtual_shadow_at(slot, world, base_bias, virtual_hit, virtual_rect) ? 1u : 0u;
+        } else if (count > 1u) {
             if (!(depth_z < splits[count - 1u])) {
                 lookups = 0u; // past the last cascade
             } else {
@@ -1613,23 +1602,35 @@ float light_shadow(bool directional, uint slot, float3 world, float3 normal, flo
     float shadow = 1.0;
     float next = 1.0;
     [loop] for (uint k = 0u; k < lookups; ++k) {
-        float4x4 to_atlas;
-        float3 at;
+        float2 uv;
+        float reference;
         float texel;
         float4 clamp_rect;
-        if (directional) {
-            uint i = cascade + k;
-            to_atlas = directional_shadows[slot].matrices[i];
-            at = world + base_bias * directional_shadows[slot].normal_bias[i];
+        if (virtual_light) {
+            uv = virtual_hit.xy;
+            reference = virtual_hit.z;
             texel = directional_shadows[slot].options.y;
-            clamp_rect = kNoClamp;
+            clamp_rect = virtual_rect;
         } else {
-            to_atlas = positional_shadows[slot].faces[face];
-            at = p;
-            texel = positional_shadows[slot].params.z;
-            clamp_rect = positional_shadows[slot].rects[face];
+            float4x4 to_atlas;
+            float3 at;
+            if (directional) {
+                uint i = cascade + k;
+                to_atlas = directional_shadows[slot].matrices[i];
+                at = world + base_bias * directional_shadows[slot].normal_bias[i];
+                texel = directional_shadows[slot].options.y;
+                clamp_rect = kNoClamp;
+            } else {
+                to_atlas = positional_shadows[slot].faces[face];
+                at = p;
+                texel = positional_shadows[slot].params.z;
+                clamp_rect = positional_shadows[slot].rects[face];
+            }
+            float4 projected = mul(to_atlas, float4(at, 1.0));
+            uv = projected.xy / projected.w;
+            reference = saturate(projected.z / projected.w);
         }
-        float sampled = sample_shadow(!directional, to_atlas, at, texel, taps, clamp_rect);
+        float sampled = filter_shadow(!directional, uv, reference, texel, taps, clamp_rect);
         if (k == 0u) {
             shadow = sampled;
         } else {
@@ -1637,13 +1638,13 @@ float light_shadow(bool directional, uint slot, float3 world, float3 normal, flo
         }
     }
     if (!directional) {
-        return lerp(1.0, shadow, positional_shadows[slot].params.y);
+)hlsl",
+R"hlsl(        return lerp(1.0, shadow, positional_shadows[slot].params.y);
     }
     if (lookups == 2u) {
         shadow = lerp(shadow, next, blend);
     }
-)hlsl",
-R"hlsl(    float4 params = directional_shadows[slot].params;
+    float4 params = directional_shadows[slot].params;
     shadow = lerp(shadow, 1.0, smooth(params.x, params.y, view_z));
     return lerp(1.0, shadow, params.z);
 }
@@ -1692,32 +1693,40 @@ float shadow_thickness(bool directional, uint slot, float3 world, float3 normal,
         while (cascade + 1u < count && !(depth_z < directional_shadows[slot].splits[cascade])) {
             ++cascade;
         }
-        [branch] if (virtual_shadow.x == (float)(slot + 1u)) {
-            // Measured in the level that holds the point.
-            float4 hit;
-            float4 rect;
-            if (!virtual_shadow_at(slot, world, (float3)0.0, hit, rect)) {
-                return fallback;
-            }
-            float4x4 level = directional_shadows[slot].matrices[(uint)hit.w];
-            float level_range = 1.0 / length(level[2].xyz);
-            float4 moved;
-            if (!virtual_shadow_at(slot,
-                                   world - geometry * (directional_shadows[slot].options.z *
-                                                       level_range),
-                                   (float3)0.0, moved, rect) ||
-                moved.w != hit.w) {
-                return fallback;
-            }
-            return (moved.z - atlas_depth(false, moved.xy, directional_shadows[slot].options.y)) *
-                   level_range;
-        }
         float4x4 m = directional_shadows[slot].matrices[cascade];
         float range = 1.0 / length(m[2].xyz);
-        float3 p = world - geometry * (directional_shadows[slot].options.z * range);
-        float4 at = mul(m, float4(p, 1.0));
-        float caster = atlas_depth(false, at.xy / at.w, directional_shadows[slot].options.y);
-        return (at.z / at.w - caster) * range;
+        float2 uv;
+        float reference;
+        [branch] if (virtual_shadow.x == (float)(slot + 1u)) {
+            // Measured in the level that holds the point: found once at the point and once where
+            // the point moves into the mesh, which must be the same level. One lookup in a loop,
+            // so that the shader keeps one.
+            float4 hit = (float4)0.0;
+            float4 rect;
+            float3 q = world;
+            float level = 0.0;
+            [loop] for (uint look = 0u; look < 2u; ++look) {
+                if (!virtual_shadow_at(slot, q, (float3)0.0, hit, rect) ||
+                    (look == 1u && hit.w != level)) {
+                    return fallback;
+                }
+                if (look == 0u) {
+                    level = hit.w;
+                    float4x4 held = directional_shadows[slot].matrices[(uint)hit.w];
+                    range = 1.0 / length(held[2].xyz);
+                    q = world - geometry * (directional_shadows[slot].options.z * range);
+                }
+            }
+            uv = hit.xy;
+            reference = hit.z;
+        } else {
+            float3 p = world - geometry * (directional_shadows[slot].options.z * range);
+            float4 at = mul(m, float4(p, 1.0));
+            uv = at.xy / at.w;
+            reference = at.z / at.w;
+        }
+        float caster = atlas_depth(false, uv, directional_shadows[slot].options.y);
+        return (reference - caster) * range;
     }
     if (!(positional_shadows[slot].params.y > 0.001)) {
         return fallback;
@@ -1899,7 +1908,8 @@ float3 projector_light(uint projector, bool spot, float3 world) {
     float2 low = floor(at);
     float2 f = at - low;
     int2 corner = (int2)clamp(low, -2.0, float2((float)width, (float)height) + 1.0);
-    float4 a = decal_texel(0u, width, height, corner, true);
+)hlsl",
+R"hlsl(    float4 a = decal_texel(0u, width, height, corner, true);
     float4 b = decal_texel(0u, width, height, corner + int2(1, 0), true);
     float4 c = decal_texel(0u, width, height, corner + int2(0, 1), true);
     float4 e = decal_texel(0u, width, height, corner + int2(1, 1), true);
@@ -1908,8 +1918,7 @@ float3 projector_light(uint projector, bool spot, float3 world) {
 }
 #endif
 
-)hlsl",
-R"hlsl(// An opaque pixel's ray-traced shadows, when its frame has them (on): the screen texture's layers
+// An opaque pixel's ray-traced shadows, when its frame has them (on): the screen texture's layers
 // 2 and 3 at the pixel, loaded once before its lights, as a texture load in their loop loses
 // Direct3D 12's WARP device.
 struct RayShadows {
@@ -2163,14 +2172,14 @@ void reflect_probes(float3 world, float3 ray, float3 normal, float roughness,
             float product = axes.x * axes.y * axes.z;
             blend = product * product;
         }
-        if (probe.extents.w > 0.0 && reflection_accum.a < 1.0) {
+)hlsl",
+R"hlsl(        if (probe.extents.w > 0.0 && reflection_accum.a < 1.0) {
             float3 local_ray = float3(dot(probe.rows[0].xyz, ray), dot(probe.rows[1].xyz, ray),
                                       dot(probe.rows[2].xyz, ray));
             if (probe.options.x != 0.0) {
                 float3 nrdir = normalize(local_ray);
                 float3 rbmax = (extents - local_pos) / nrdir;
-)hlsl",
-R"hlsl(                float3 rbmin = (-extents - local_pos) / nrdir;
+                float3 rbmin = (-extents - local_pos) / nrdir;
                 float3 rbminmax = nrdir > 0.0 ? rbmax : rbmin;
                 // A direction along an axis's walls never meets them: dividing by zero there, and
                 // the zero times infinity after it is not a number.
@@ -2414,13 +2423,13 @@ float3 lightmap_light(float2 uv) {
         float2 p1 = (iuv + float2(h1.x, h0.y) - 0.5) * texel;
         float2 p2 = (iuv + float2(h0.x, h1.y) - 0.5) * texel;
         float2 p3 = (iuv + float2(h1.x, h1.y) - 0.5) * texel;
-        light = g0.y * (g0.x * ground_normal_3.SampleLevel(ground_normal_sampler_3, p0, 0.0).rgb +
+)hlsl",
+R"hlsl(        light = g0.y * (g0.x * ground_normal_3.SampleLevel(ground_normal_sampler_3, p0, 0.0).rgb +
                         g1.x * ground_normal_3.SampleLevel(ground_normal_sampler_3, p1, 0.0).rgb) +
                 g1.y * (g0.x * ground_normal_3.SampleLevel(ground_normal_sampler_3, p2, 0.0).rgb +
                         g1.x * ground_normal_3.SampleLevel(ground_normal_sampler_3, p3, 0.0).rgb);
     } else {
-)hlsl",
-R"hlsl(        light = ground_normal_3.SampleLevel(ground_normal_sampler_3, uv, 0.0).rgb;
+        light = ground_normal_3.SampleLevel(ground_normal_sampler_3, uv, 0.0).rgb;
     }
     return light * lightmap.x;
 }
@@ -2651,15 +2660,15 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
     float2 env = float2(-1.04, 1.04) * a004 + r.zw;
     if (ssr.a < 0.0) {
         reflected *= occlusion * (env.x * f0 + env.y * clamp(50.0 * f0.g, metallic, 1.0));
-    } else {
+)hlsl",
+R"hlsl(    } else {
         // SSR: the reflection, faded out toward the trace's roughness cutoff, put over the sky's by
         // its premultiplied alpha.
         reflected *= occlusion;
         float4 faded = ssr * smoothstep(0.0, 1.0, 1.0 - saturate((roughness - 0.6) / 0.1));
         reflected = reflected * (1.0 - faded.a) + faded.rgb;
         reflected *= env.x * f0 + env.y * clamp(50.0 * f0.g, metallic, 1.0);
-)hlsl",
-R"hlsl(    }
+    }
 
     ambient_light *= base * (1.0 - metallic);
     diffuse_light *= base * ao_direct * (1.0 - metallic);

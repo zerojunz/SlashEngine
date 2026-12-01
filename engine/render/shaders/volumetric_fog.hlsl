@@ -251,32 +251,37 @@ bool virtual_fog_shadow_at(uint slot, float3 world, out float4 hit) {
     return false;
 }
 
-// A virtual light's is read from the level that holds the point, and is lit where none does.
+// A virtual light's is read from the level that holds the point, and is lit where none does. Both
+// read the atlas in one place, so that the shader holds one read.
 float directional_fog_shadow(uint slot, float3 world, float view_z) {
+    float lit = 1.0;
+    float2 uv;
+    float reference;
+    float z_range;
+    bool found = true;
     [branch] if (virtual_shadow.x == (float)(slot + 1u)) {
-        float lit = 1.0;
         float4 hit;
-        if (virtual_fog_shadow_at(slot, world, hit)) {
-            float4x4 level = directional_shadows[slot].matrices[(uint)hit.w];
-            float range = 1.0 / length(level[2].xyz);
-            lit = exp(min(0.0, hit.z - atlas_depth(false, hit.xy)) * range * kInvFogFade);
+        found = virtual_fog_shadow_at(slot, world, hit);
+        uv = hit.xy;
+        reference = hit.z;
+        z_range = 1.0 / length(directional_shadows[slot].matrices[(uint)hit.w][2].xyz);
+    } else {
+        float depth_z = -view_z;
+        uint count = (uint)directional_shadows[slot].params.w;
+        uint cascade = 0u;
+        while (cascade + 1u < count && !(depth_z < directional_shadows[slot].splits[cascade])) {
+            ++cascade;
         }
-        float4 virtual_params = directional_shadows[slot].params;
-        lit = lerp(lit, 1.0, smooth(virtual_params.x, virtual_params.y, view_z));
-        return lerp(1.0 - virtual_params.z, 1.0, lit);
+        float4x4 m = directional_shadows[slot].matrices[cascade];
+        float4 at = mul(m, float4(world, 1.0));
+        uv = at.xy / at.w;
+        reference = at.z / at.w;
+        z_range = 1.0 / length(m[2].xyz);
     }
-    float depth_z = -view_z;
-    uint count = (uint)directional_shadows[slot].params.w;
-    uint cascade = 0u;
-    while (cascade + 1u < count && !(depth_z < directional_shadows[slot].splits[cascade])) {
-        ++cascade;
+    if (found) {
+        float depth = atlas_depth(false, uv);
+        lit = exp(min(0.0, reference - depth) * z_range * kInvFogFade);
     }
-    float4x4 m = directional_shadows[slot].matrices[cascade];
-    float4 at = mul(m, float4(world, 1.0));
-    at.xyz /= at.w;
-    float z_range = 1.0 / length(m[2].xyz);
-    float depth = atlas_depth(false, at.xy);
-    float lit = exp(min(0.0, at.z - depth) * z_range * kInvFogFade);
     float4 shadow_params = directional_shadows[slot].params;
     lit = lerp(lit, 1.0, smooth(shadow_params.x, shadow_params.y, view_z));
     return lerp(1.0 - shadow_params.z, 1.0, lit);
