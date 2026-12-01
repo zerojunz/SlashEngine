@@ -18,6 +18,10 @@
 #include <string>
 #include <thread>
 
+#ifdef __APPLE__
+#include <unistd.h>
+#endif
+
 // The web build (tests/web) has only the drawing tests, and no threads.
 #ifndef __EMSCRIPTEN__
 namespace {
@@ -111,6 +115,24 @@ private:
         file << seconds.data() << name_ << " (" << file_ << ")\n";
     }
 
+    // Every thread's stack, so that a stuck case shows where it waits: on macOS from sample,
+    // which comes with the system, into the run's output. Elsewhere nothing.
+    static void print_stacks() {
+#ifdef __APPLE__
+        const std::string file = "/tmp/slash-stuck-" + std::to_string(getpid()) + ".txt";
+        const std::string sample =
+            "/usr/bin/sample " + std::to_string(getpid()) + " 1 -file " + file;
+        // CI's runners let sudo run without a password, should sample need it.
+        const std::string command =
+            "(" + sample + " || sudo -n " + sample + ") >/dev/null 2>&1 && cat " + file + " >&2";
+        const int printed = std::system(command.c_str());
+        if (printed != 0) {
+            std::fprintf(stderr, "sample couldn't print the stacks (%d)\n", printed);
+        }
+        std::fflush(stderr);
+#endif
+    }
+
     void watch() {
         std::unique_lock lock(mutex_);
         while (!stopping_) {
@@ -126,6 +148,7 @@ private:
                              name_.c_str(), file_.c_str(),
                              static_cast<long long>(std::chrono::seconds(kTestCaseLimit).count()));
                 std::fflush(stderr);
+                print_stacks();
                 std::_Exit(kStuckExitCode);
             }
         }
