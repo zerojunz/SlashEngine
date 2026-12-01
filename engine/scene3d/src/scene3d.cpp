@@ -204,6 +204,9 @@ render::DirectionalShadowMode shadow_mode_of(const std::string& name) {
     if (name == "parallel_2_splits") {
         return render::DirectionalShadowMode::Parallel2Splits;
     }
+    if (name == "virtual") {
+        return render::DirectionalShadowMode::Virtual;
+    }
     return render::DirectionalShadowMode::Parallel4Splits;
 }
 

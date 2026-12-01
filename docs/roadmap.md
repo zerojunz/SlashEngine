@@ -1499,7 +1499,7 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
           `.srt` and `.vtt` files; `subtitles.check` and `subtitles.get`
         - [x] Spline meshes, as Unreal's `SplineMeshComponent`: `SplineMesh3D` and
           `spline_mesh.get`
-        - [ ] Virtual shadow maps
+        - [x] Virtual shadow maps: `directional_shadow_mode` `"virtual"`, a paged clipmap
         - [ ] Motion matching
         - [ ] Sound graphs, as Unreal's MetaSounds
         - [ ] A gameplay ability system, as Unreal's

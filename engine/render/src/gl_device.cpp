@@ -2036,7 +2036,8 @@ private:
         while (limit < kMaxTextureSize && static_cast<GLint>(limit * 2) <= max_texture_size_) {
             limit *= 2;
         }
-        ShadowPlan plan = plan_shadows(scene, limit);
+        // Virtual shadow maps take four cascades: the mesh shader's GLSL ES leaves them out.
+        ShadowPlan plan = plan_shadows(scene, limit, false);
         const std::array<std::uint32_t, 2> sizes{plan.directional_size, plan.positional_size};
         for (std::size_t i = 0; i < 2; ++i) {
             GlShadowAtlas& atlas = shadow_atlases_.at(i);

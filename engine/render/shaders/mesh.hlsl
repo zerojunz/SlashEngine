@@ -20,7 +20,9 @@
 // game_vertex, with its texture params in the vertex stage's slots 0 to 4. With GAME_LIGHT, its
 // light() lights the pixel once a light through game_light, with game_albedo the surface's albedo,
 // and may change ALPHA. mesh_plain.hlsl defines NO_ALPHA_HASH, which leaves alpha hash out, for the
-// OpenGL devices' draws that don't use it.
+// OpenGL devices' draws that don't use it. SLASH_GLSL, which the OpenGL devices' GLSL ES is
+// compiled with, leaves virtual shadow maps out: those devices draw them as four cascades, and
+// Apple's software OpenGL renderer doesn't finish compiling the mesh shader with them in it.
 
 cbuffer Camera : register(b0, space1) {
     float4x4 view_projection;          // world to clip space, with TAA's jitter
@@ -358,6 +360,11 @@ struct DirectionalShadow {
     float4 options;       // 1 blends cascades, an atlas texel
 };
 
+// A virtual directional shadow's pages: levels of 16 by 16, a bit each, 32 to a word.
+static const uint kVirtualShadowLevels = 4u;
+static const uint kVirtualShadowPages = 16u;
+static const float kVirtualShadowBorder = 4.0; // texels round a page's tile
+
 struct PositionalShadow {
     float4x4 light;    // the world to the light's own space, for an omni light's faces
     float4x4 faces[6]; // one a cube face for an omni light; a spot light's first
@@ -371,6 +378,12 @@ cbuffer Shadows : register(b2, space3) {
     float4 filters;  // samples a directional and a spot shadow takes: 1, 5 or 13
     DirectionalShadow directional_shadows[4];
     PositionalShadow positional_shadows[16];
+    // The virtual directional light's slot plus 1 (0: none), a tile's share of the atlas, its
+    // tiles' columns, and its first tile's column plus 256 times its row; then its page table: a
+    // bit a page drawn, and each word's pages drawn before it, 16 bits a word (mesh_shading.hpp).
+    float4 virtual_shadow;
+    uint4 virtual_mask[8];
+    uint4 virtual_first[4];
 };
 
 #ifdef CLUSTERED
@@ -712,14 +725,12 @@ static const float2 kTaps[13] = {float2(0.0, 0.0),  float2(2.0, 0.0),   float2(-
                                  float2(1.0, 1.0),  float2(-1.0, 1.0),  float2(1.0, -1.0),
                                  float2(-1.0, -1.0)};
 
-// The shadow at a point through a matrix into an atlas, from 1, 5 or 13 samples a texel apart, each
-// kept within clamp_rect's low and high corners. The taps run in a loop, so that drivers compile
-// one sample rather than thirteen.
-float sample_shadow(bool positional, float4x4 to_atlas, float3 p, float texel, float taps,
+// The shadow at uv in an atlas against reference, from 1, 5 or 13 samples a texel apart, each kept
+// within clamp_rect's low and high corners. The taps run in a loop, so that drivers compile one
+// sample rather than thirteen, and light_shadow calls it once for every kind of light, so that the
+// shader holds one sample.
+float filter_shadow(bool positional, float2 uv, float reference, float texel, float taps,
                     float4 clamp_rect) {
-    float4 at = mul(to_atlas, float4(p, 1.0));
-    float2 uv = at.xy / at.w;
-    float reference = saturate(at.z / at.w);
     uint count = taps > 12.0 ? 13u : (taps > 4.0 ? 5u : 1u);
     float sum = 0.0;
     [loop] for (uint i = 0u; i < count; ++i) {
@@ -739,6 +750,64 @@ float sample_shadow(bool positional, float4x4 to_atlas, float3 p, float texel, f
     return count == 13u ? sum * (1.0 / 13.0) : (count == 5u ? sum * (1.0 / 5.0) : sum);
 }
 
+#ifndef SLASH_GLSL
+// The bits set in a word, counted without countbits, which OpenGL ES 3.0 lacks.
+uint count_bits(uint x) {
+    x = x - ((x >> 1u) & 0x55555555u);
+    x = (x & 0x33333333u) + ((x >> 2u) & 0x33333333u);
+    x = (x + (x >> 4u)) & 0x0F0F0F0Fu;
+    return (x * 0x01010101u) >> 24u;
+}
+
+// One of four words of a uint4.
+uint word_of(uint4 words, uint lane) {
+    return lane == 0u ? words.x : (lane == 1u ? words.y : (lane == 2u ? words.z : words.w));
+}
+
+// Where the virtual directional light in slot holds a point: in the first level whose square
+// holds the point, moved along bias times the level's normal bias, and whose page there was drawn.
+// Its place in the atlas and the depth to compare (xyz), the level (w), and the tile's texels
+// filtering stays within; false where no level does. A drawn page's tile is the pages drawn before
+// it, counted row by row through the light's tiles.
+bool virtual_shadow_at(uint slot, float3 world, float3 bias, out float4 hit, out float4 rect) {
+    hit = (float4)0.0;
+    rect = (float4)0.0;
+    float tile = virtual_shadow.y;
+    float texel = directional_shadows[slot].options.y;
+    float border = kVirtualShadowBorder * texel / tile;
+    uint columns = (uint)virtual_shadow.z;
+    uint first = (uint)virtual_shadow.w;
+    [loop] for (uint level = 0u; level < kVirtualShadowLevels; ++level) {
+        float3 p = world + bias * directional_shadows[slot].normal_bias[level];
+        float4 at = mul(directional_shadows[slot].matrices[level], float4(p, 1.0));
+        float2 uv = at.xy / at.w;
+        if (!(uv.x >= 0.0 && uv.x < 1.0 && uv.y >= 0.0 && uv.y < 1.0)) {
+            continue;
+        }
+        float2 page = floor(uv * (float)kVirtualShadowPages);
+        uint entry = level * kVirtualShadowPages * kVirtualShadowPages +
+                     (uint)page.y * kVirtualShadowPages + (uint)page.x;
+        uint word = entry / 32u;
+        uint mask = word_of(virtual_mask[word / 4u], word % 4u);
+        uint bit = 1u << (entry % 32u);
+        if ((mask & bit) == 0u) {
+            continue;
+        }
+        uint t = ((word_of(virtual_first[word / 8u], (word % 8u) / 2u) >> (16u * (word % 2u))) &
+                  0xFFFFu) +
+                 count_bits(mask & (bit - 1u));
+        float2 corner = float2((float)((first & 0xFFu) + t % columns),
+                               (float)((first >> 8u) + t / columns));
+        float2 f = uv * (float)kVirtualShadowPages - page;
+        hit = float4((corner + border + f * (1.0 - 2.0 * border)) * tile, saturate(at.z / at.w),
+                     (float)level);
+        rect = float4(corner * tile + 0.5 * texel, (corner + 1.0) * tile - 0.5 * texel);
+        return true;
+    }
+    return false;
+}
+#endif
+
 // Directional cascades aren't clamped.
 static const float4 kNoClamp = float4(-2.0, -2.0, 3.0, 3.0);
 
@@ -755,6 +824,9 @@ float light_shadow(bool directional, uint slot, float3 world, float3 normal, flo
     float3 p = world;
     uint face = 0u;
     float taps = filters.y;
+    bool virtual_light = false;
+    float4 virtual_hit = (float4)0.0;
+    float4 virtual_rect = (float4)0.0;
     if (directional) {
         view_z = dot(world, camera_z.xyz) + camera_z.w;
         base_bias = normal * (1.0 - max(0.0, -dot(toward_light, normal)));
@@ -762,6 +834,14 @@ float light_shadow(bool directional, uint slot, float3 world, float3 normal, flo
         uint count = (uint)directional_shadows[slot].params.w;
         float depth_z = -view_z;
         taps = filters.x;
+#ifndef SLASH_GLSL
+        virtual_light = virtual_shadow.x == (float)(slot + 1u);
+        [branch] if (virtual_light) {
+            // Lit where no drawn page holds the point; it is filtered below with the cascades'
+            // sample, so that the shader keeps one.
+            lookups = virtual_shadow_at(slot, world, base_bias, virtual_hit, virtual_rect) ? 1u : 0u;
+        } else
+#endif
         if (count > 1u) {
             if (!(depth_z < splits[count - 1u])) {
                 lookups = 0u; // past the last cascade
@@ -798,23 +878,35 @@ float light_shadow(bool directional, uint slot, float3 world, float3 normal, flo
     float shadow = 1.0;
     float next = 1.0;
     [loop] for (uint k = 0u; k < lookups; ++k) {
-        float4x4 to_atlas;
-        float3 at;
+        float2 uv;
+        float reference;
         float texel;
         float4 clamp_rect;
-        if (directional) {
-            uint i = cascade + k;
-            to_atlas = directional_shadows[slot].matrices[i];
-            at = world + base_bias * directional_shadows[slot].normal_bias[i];
+        if (virtual_light) {
+            uv = virtual_hit.xy;
+            reference = virtual_hit.z;
             texel = directional_shadows[slot].options.y;
-            clamp_rect = kNoClamp;
+            clamp_rect = virtual_rect;
         } else {
-            to_atlas = positional_shadows[slot].faces[face];
-            at = p;
-            texel = positional_shadows[slot].params.z;
-            clamp_rect = positional_shadows[slot].rects[face];
+            float4x4 to_atlas;
+            float3 at;
+            if (directional) {
+                uint i = cascade + k;
+                to_atlas = directional_shadows[slot].matrices[i];
+                at = world + base_bias * directional_shadows[slot].normal_bias[i];
+                texel = directional_shadows[slot].options.y;
+                clamp_rect = kNoClamp;
+            } else {
+                to_atlas = positional_shadows[slot].faces[face];
+                at = p;
+                texel = positional_shadows[slot].params.z;
+                clamp_rect = positional_shadows[slot].rects[face];
+            }
+            float4 projected = mul(to_atlas, float4(at, 1.0));
+            uv = projected.xy / projected.w;
+            reference = saturate(projected.z / projected.w);
         }
-        float sampled = sample_shadow(!directional, to_atlas, at, texel, taps, clamp_rect);
+        float sampled = filter_shadow(!directional, uv, reference, texel, taps, clamp_rect);
         if (k == 0u) {
             shadow = sampled;
         } else {
@@ -878,10 +970,41 @@ float shadow_thickness(bool directional, uint slot, float3 world, float3 normal,
         }
         float4x4 m = directional_shadows[slot].matrices[cascade];
         float range = 1.0 / length(m[2].xyz);
-        float3 p = world - geometry * (directional_shadows[slot].options.z * range);
-        float4 at = mul(m, float4(p, 1.0));
-        float caster = atlas_depth(false, at.xy / at.w, directional_shadows[slot].options.y);
-        return (at.z / at.w - caster) * range;
+        float2 uv;
+        float reference;
+#ifndef SLASH_GLSL
+        [branch] if (virtual_shadow.x == (float)(slot + 1u)) {
+            // Measured in the level that holds the point: found once at the point and once where
+            // the point moves into the mesh, which must be the same level. One lookup in a loop,
+            // so that the shader keeps one.
+            float4 hit = (float4)0.0;
+            float4 rect;
+            float3 q = world;
+            float level = 0.0;
+            [loop] for (uint look = 0u; look < 2u; ++look) {
+                if (!virtual_shadow_at(slot, q, (float3)0.0, hit, rect) ||
+                    (look == 1u && hit.w != level)) {
+                    return fallback;
+                }
+                if (look == 0u) {
+                    level = hit.w;
+                    float4x4 held = directional_shadows[slot].matrices[(uint)hit.w];
+                    range = 1.0 / length(held[2].xyz);
+                    q = world - geometry * (directional_shadows[slot].options.z * range);
+                }
+            }
+            uv = hit.xy;
+            reference = hit.z;
+        } else
+#endif
+        {
+            float3 p = world - geometry * (directional_shadows[slot].options.z * range);
+            float4 at = mul(m, float4(p, 1.0));
+            uv = at.xy / at.w;
+            reference = at.z / at.w;
+        }
+        float caster = atlas_depth(false, uv, directional_shadows[slot].options.y);
+        return (reference - caster) * range;
     }
     if (!(positional_shadows[slot].params.y > 0.001)) {
         return fallback;

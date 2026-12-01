@@ -4558,9 +4558,10 @@ void register_3d_components(ComponentRegistry& registry) {
         .describe("shadow_opacity", shadow_opacity)
         .describe("shadow_caster_mask", shadow_caster_mask)
         .describe("directional_shadow_mode",
-                  {.doc = "How its shadow map covers the view: in one piece, or in 2 or 4 "
-                          "cascades split by distance.",
-                   .choices = {"orthogonal", "parallel_2_splits", "parallel_4_splits"}})
+                  {.doc = "How its shadow map covers the view: in one piece, in 2 or 4 "
+                          "cascades split by distance, or virtual: pages of four squares round "
+                          "the camera, drawn only where the view reaches.",
+                   .choices = {"orthogonal", "parallel_2_splits", "parallel_4_splits", "virtual"}})
         .describe("directional_shadow_split_1",
                   {.doc = "Where the first cascade ends, as a fraction of max_distance.",
                    .min = 0,

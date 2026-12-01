@@ -1,0 +1,6 @@
+{"id":1,"jsonrpc":"2.0","result":{"entities":28,"path":"main.scene.json"}}
+{"id":2,"jsonrpc":"2.0","result":{"colors":[[0.286,0.314,0.349,1],[0.286,0.314,0.349,1],[0.286,0.314,0.349,1],[0.8,0.729,0.608,1],[0.651,0.6,0.522,1]],"drawn":{"meshes":25},"height":90,"width":160}}
+{"id":3,"jsonrpc":"2.0","result":{"changed":{"SunLight3D":{"directional_shadow_mode":"parallel_4_splits"}},"id":"sun"}}
+{"id":4,"jsonrpc":"2.0","result":{"colors":[[0.286,0.314,0.349,1],[0.286,0.314,0.349,1],[0.286,0.314,0.349,1],[0.8,0.729,0.608,1],[0.651,0.6,0.522,1]],"drawn":{"meshes":25},"height":90,"width":160}}
+{"id":5,"jsonrpc":"2.0","result":{"changed":{"SunLight3D":{"directional_shadow_max_distance":12.0,"directional_shadow_mode":"virtual"}},"id":"sun"}}
+{"id":6,"jsonrpc":"2.0","result":{"colors":[[0.286,0.314,0.349,1],[0.286,0.314,0.349,1],[0.757,0.69,0.584,1],[0.8,0.729,0.608,1],[0.651,0.6,0.522,1]],"drawn":{"meshes":25},"height":90,"width":160}}

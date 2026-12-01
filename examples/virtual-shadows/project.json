@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "main_scene": "main.scene.json",
+  "name": "Virtual shadows",
+  "rendering": {
+    "clear_color": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "shadows": {
+      "directional_size": 2048
+    }
+  },
+  "version": "1.0.0",
+  "window": {
+    "height": 90,
+    "width": 160
+  }
+}

@@ -332,8 +332,9 @@ Parts cpu_fragment_parts(const render::ShaderSource& source, const Scan& found) 
 // shadow passes' (shaders/shadow.hlsl).
 enum class MeshStage : std::uint8_t { Compatibility, Clustered, NormalRoughness, Motion, Shadow };
 
-// Which backend a stage's code is for, where mesh.hlsl declares storage buffers apart for it.
-enum class MeshTarget : std::uint8_t { Other, Msl, Wgsl };
+// Which backend a stage's code is for, where mesh.hlsl declares storage buffers apart for it, or
+// leaves virtual shadow maps out for OpenGL's GLSL ES.
+enum class MeshTarget : std::uint8_t { Other, Msl, Wgsl, Glsl };
 
 // Where a spatial shader's wrappers declare its uniform buffer and textures, as SDL binds them
 // for the stage: vertex stages read textures with SampleLevel, as they have no derivatives.
@@ -656,6 +657,8 @@ Parts spatial_parts(const render::ShaderSource& source, const Scan& found, MeshS
         parts.before += "#define SLASH_MSL\n";
     } else if (target == MeshTarget::Wgsl) {
         parts.before += "#define SLASH_WGSL\n";
+    } else if (target == MeshTarget::Glsl) {
+        parts.before += "#define SLASH_GLSL\n";
     }
     parts.before += "\n// The game's shader, as a spatial material's (tools/shader_compiler).\n";
     const SpatialBindings* bindings = &kMeshFragmentBindings;
@@ -1201,6 +1204,12 @@ void compile_mesh_stage(const render::ShaderSource& source, const Scan& found, M
         to_spirv(spatial_parts(source, found, which,
                                apart || vertex ? MeshTarget::Wgsl : MeshTarget::Other, vertex),
                  source, language, entry, errors, Samplers::Apart, kMeshSamplerShift);
+    // A compatibility fragment stage's GLSL ES leaves virtual shadow maps out (mesh.hlsl).
+    std::vector<std::uint32_t> glsl_spirv;
+    if (glsl && which == MeshStage::Compatibility && !vertex && errors.empty()) {
+        glsl_spirv = to_spirv(spatial_parts(source, found, which, MeshTarget::Glsl, vertex), source,
+                              language, entry, errors);
+    }
     if (!errors.empty()) {
         return;
     }
@@ -1211,7 +1220,8 @@ void compile_mesh_stage(const render::ShaderSource& source, const Scan& found, M
     try {
         stage.msl = to_msl(apart ? msl_spirv : stage.spirv);
         if (glsl) {
-            stage.glsl = to_glsl(stage.spirv, vertex, kMeshVaryings, kMeshSamplerNames, true);
+            stage.glsl = to_glsl(glsl_spirv.empty() ? stage.spirv : glsl_spirv, vertex,
+                                 kMeshVaryings, kMeshSamplerNames, true);
         }
     } catch (const std::exception& error) {
         errors.push_back(source.path + ": SPIRV-Cross can't translate it: " + error.what());

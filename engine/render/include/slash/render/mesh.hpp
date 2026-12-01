@@ -163,9 +163,22 @@ enum class ShadowCasting : std::uint8_t {
     ShadowsOnly, // the same as On, and it isn't drawn in the frame: it casts but isn't seen
 };
 
-// How a directional light's shadow map covers what the camera sees: in one piece, or in cascades
-// split by distance.
-enum class DirectionalShadowMode : std::uint8_t { Orthogonal, Parallel2Splits, Parallel4Splits };
+// How a directional light's shadow map covers what the camera sees: in one piece, in cascades
+// split by distance, or virtual, as Unreal's virtual shadow maps: a clipmap of
+// kVirtualShadowLevels squares round the camera, each twice the last's size and cut into
+// kVirtualShadowPages by kVirtualShadowPages pages, of which only those the view reaches are drawn,
+// each into a tile of the atlas that a page table points to. One light a frame is virtual; others
+// that ask for it take four cascades.
+enum class DirectionalShadowMode : std::uint8_t {
+    Orthogonal,
+    Parallel2Splits,
+    Parallel4Splits,
+    Virtual
+};
+inline constexpr std::size_t kVirtualShadowLevels = 4;
+inline constexpr std::size_t kVirtualShadowPages = 16;
+// Texels round each page's tile drawn past its edge, so filtering near the edge reads the page.
+inline constexpr std::uint32_t kVirtualShadowBorder = 4;
 
 // How soft shadows' edges are in the compatibility renderer: hard and very low take one sample of
 // the shadow map, low and medium five, high and ultra thirteen. Every sample filters four texels.

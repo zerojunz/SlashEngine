@@ -240,13 +240,26 @@ Float3 view_place(const FogUniforms& u, const Float3& unit) {
 
 // A directional light's shadow in the fog: its cascade's atlas, faded softly behind what it
 // occludes, then faded out with distance and by its opacity.
-float directional_fog_shadow(const MeshDirectionalShadowUniforms& shadow, const ShadowAtlas& atlas,
-                             const Float3& world, float view_z) {
+// A virtual light's is read from the level that holds the point, and is lit where none does.
+float directional_fog_shadow(const MeshShadowUniforms& shadows, std::size_t slot,
+                             const ShadowAtlas& atlas, const Float3& world, float view_z) {
+    const MeshDirectionalShadowUniforms& shadow = shadows.directional.at(slot);
     const float depth_z = -view_z;
     const auto count = static_cast<std::size_t>(shadow.params[3]);
     std::size_t cascade = 0;
     while (cascade + 1 < count && !(depth_z < shadow.splits.at(cascade))) {
         ++cascade;
+    }
+    float lit = 1.0F;
+    if (shadows.virtual_shadow[0] == static_cast<float>(slot + 1)) {
+        if (const auto hit = virtual_shadow_at(shadows, slot, world, {0.0F, 0.0F, 0.0F})) {
+            const Mat4& m = shadow.matrices.at(hit->level);
+            const float z_range = 1.0F / length({m[2], m[6], m[10]});
+            const float depth = atlas_depth(atlas, hit->u, hit->v);
+            lit = slash::exp(std::min(0.0F, hit->reference - depth) * z_range * kInvFogFade);
+        }
+        lit = lerp(lit, 1.0F, smooth(shadow.params[0], shadow.params[1], view_z));
+        return lerp(1.0F - shadow.params[2], 1.0F, lit);
     }
     const Mat4& m = shadow.matrices.at(cascade);
     Float4 at = transform(m, {world[0], world[1], world[2], 1.0F});
@@ -255,7 +268,7 @@ float directional_fog_shadow(const MeshDirectionalShadowUniforms& shadow, const 
     // over it.
     const float z_range = 1.0F / length({m[2], m[6], m[10]});
     const float depth = atlas_depth(atlas, at[0], at[1]);
-    float lit = slash::exp(std::min(0.0F, at[2] - depth) * z_range * kInvFogFade);
+    lit = slash::exp(std::min(0.0F, at[2] - depth) * z_range * kInvFogFade);
     lit = lerp(lit, 1.0F, smooth(shadow.params[0], shadow.params[1], view_z));
     return lerp(1.0F - shadow.params[2], 1.0F, lit);
 }
@@ -737,10 +750,10 @@ Float4 fog_density(const FogUniforms& u, const FogMaps& maps, std::span<const Fl
             }
             float shadow = 1.0F;
             if (light.shadow[0] >= 0.0F && maps.shadows != nullptr) {
-                const MeshDirectionalShadowUniforms& cascades =
-                    maps.shadows->directional.at(static_cast<std::size_t>(light.shadow[0]));
-                if (cascades.params[2] > 0.001F) {
-                    shadow = directional_fog_shadow(cascades, maps.directional, world, view[2]);
+                const auto slot = static_cast<std::size_t>(light.shadow[0]);
+                if (maps.shadows->directional.at(slot).params[2] > 0.001F) {
+                    shadow = directional_fog_shadow(*maps.shadows, slot, maps.directional, world,
+                                                    view[2]);
                 }
             }
             const float phase =

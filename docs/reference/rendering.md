@@ -249,6 +249,27 @@ the CPU twins, and `tests/test_shadow.cpp` holds every device to the software de
 `Model3D.cast_shadow` and the lights' `shadow_*` fields set what casts; `examples/shadows-3d` is a
 courtyard with three shadowed lights.
 
+Virtual shadow maps, as Unreal's, are a directional light's `"virtual"` shadow mode
+(`plan_virtual` in `src/shadow.cpp`). The light's map is a clipmap of `kVirtualShadowLevels` (4)
+squares round the camera, the last reaching `shadow_max_distance` and each before it half as wide,
+each `kVirtualShadowPages` (16) pages across and centered on whole pages, so they stay still as the
+camera moves. The planner projects the view into the light's space and marks the pages it reaches,
+leaving out a level's pages that the level before wholly covers; each marked page takes a tile of
+the light's share of the directional atlas (a sixteenth of the atlas across), nearer levels and
+pages first while tiles last, and is drawn as a shadow pass of its own, `kVirtualShadowBorder`
+texels wider each way so filtering near its edge stays in it. The drawn pages take the tiles row
+by row in page order, so the page table is small: a bit a page in
+`MeshShadowUniforms::virtual_mask` and, for each 32-page word, the pages drawn before it in
+`virtual_first`, 192 bytes. `virtual_shadow_at` in `mesh.hlsl`, `volumetric_fog.hlsl` and their
+CPU twins (`detail::virtual_shadow_at`) finds a point's level, page and tile, and `light_shadow`
+filters within it with the one shadow sample it takes for every kind of light. Pages past the
+tiles there are aren't drawn, and points there fall through to the next level, else are lit. One
+light a frame is virtual; others that ask for it take four cascades, as every one does on the
+OpenGL devices (`plan_shadows` without `virtual_maps`): their GLSL ES is compiled with
+`SLASH_GLSL`, which leaves virtual shadow maps out of `mesh.hlsl`, since Apple's software OpenGL
+renderer doesn't finish compiling the mesh shader with them. `examples/virtual-shadows` lights a
+long colonnade.
+
 Post-processing follows the scene's renderer. `Scene3D::post` (`render::PostProcess`, from
 `Environment3D`'s `tonemap_*`, `glow_*` and `adjustment_*` fields) picks a tonemapper (linear,
 Reinhard, filmic, ACES, AgX), the exposure and white, glow, and brightness, contrast, saturation and

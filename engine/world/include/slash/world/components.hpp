@@ -679,7 +679,10 @@ struct SunLight3D {
     // "parallel_4_splits" in cascades, which split where the splits say, as fractions of
     // max_distance (or the camera's far plane, if nearer). Shadows fade out from fade_start of
     // that distance, neighboring cascades blend when blend_splits is set, and casters up to
-    // pancake_size behind the view still cast.
+    // pancake_size behind the view still cast. "virtual", as Unreal's virtual shadow maps: four
+    // squares round the camera, the last max_distance across each way and each before it half as
+    // wide, cut into 16 by 16 pages, of which only those the view reaches are drawn (one light a
+    // frame; others take four cascades).
     std::string directional_shadow_mode = "parallel_4_splits";
     float directional_shadow_split_1 = 0.1F;
     float directional_shadow_split_2 = 0.2F;
