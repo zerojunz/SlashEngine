@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -455,7 +456,8 @@ std::vector<std::array<float, 2>> hull(std::vector<std::array<float, 2>> points)
 // pages across and centered on whole pages so they stay still as the camera moves. The pages the
 // view reaches that the level before doesn't wholly cover take tiles of rect, nearer levels and
 // pages first, each drawn as a pass of its own a border wider than the page; pages past the tiles
-// there are aren't drawn, and points there fall through to the next level.
+// there are aren't drawn, and points there fall through to the next level. The pages drawn take
+// the tiles in page order, so that the page table needs only a bit a page and a count a word.
 void plan_virtual(const Scene3D& scene, const CameraFrustum& camera, std::size_t index, int slot,
                   const AtlasRect& rect, std::uint32_t size, ShadowPlan& plan) {
     const Light3D& light = scene.lights[index];
@@ -482,13 +484,12 @@ void plan_virtual(const Scene3D& scene, const CameraFrustum& camera, std::size_t
     const Float3 eye = project(camera.to_world, {0.0, 0.0, 0.0, 1.0});
     const std::array<float, 2> eye_at{dot3(basis.x, eye), dot3(basis.y, eye)};
 
-    // The tiles of rect, in order.
-    std::vector<std::array<std::uint32_t, 2>> free;
-    for (std::uint32_t y = rect.y / tile; y < (rect.y + rect.height) / tile; ++y) {
-        for (std::uint32_t x = rect.x / tile; x < (rect.x + rect.width) / tile; ++x) {
-            free.push_back({x, y});
-        }
-    }
+    // The tiles of rect, row by row.
+    const std::uint32_t first_column = rect.x / tile;
+    const std::uint32_t first_row = rect.y / tile;
+    const std::uint32_t columns = ((rect.x + rect.width) / tile) - first_column;
+    const std::uint32_t rows = ((rect.y + rect.height) / tile) - first_row;
+    const std::size_t tiles = std::size_t{columns} * rows;
     std::size_t next = 0;
 
     std::array<float, 2> inner_low{};
@@ -536,17 +537,18 @@ void plan_virtual(const Scene3D& scene, const CameraFrustum& camera, std::size_t
                 wanted.push_back({.x = px, .y = py, .distance = (dx * dx) + (dy * dy)});
             }
         }
+        // The nearest as many as there are tiles left, then in page order.
         std::ranges::stable_sort(wanted, {}, &Wanted::distance);
+        wanted.resize(std::min(wanted.size(), tiles - next));
+        std::ranges::sort(wanted, {}, [](const Wanted& w) { return (w.y * kPages) + w.x; });
         for (const Wanted& w : wanted) {
-            if (next == free.size()) {
-                break;
-            }
-            const std::array<std::uint32_t, 2> at = free[next++];
+            const std::size_t t = next++;
+            const std::array<std::uint32_t, 2> at{
+                first_column + static_cast<std::uint32_t>(t % columns),
+                first_row + static_cast<std::uint32_t>(t / columns)};
             const std::size_t entry = (level * kVirtualShadowPages * kVirtualShadowPages) +
                                       (std::size_t{w.y} * kVirtualShadowPages) + w.x;
-            const std::uint32_t value = 1U + at[0] + (at[1] << 8U);
-            uniforms.virtual_pages.at(entry / 8).at((entry % 8) / 2) |= value
-                                                                        << (16U * (entry % 2));
+            uniforms.virtual_mask.at(entry / 128).at((entry / 32) % 4) |= 1U << (entry % 32);
             const float page_x = center[0] - half + ((static_cast<float>(w.x) + 0.5F) * page);
             const float page_y = center[1] + half - ((static_cast<float>(w.y) + 0.5F) * page);
             const float drawn = page * 0.5F * static_cast<float>(tile) / interior;
@@ -573,7 +575,14 @@ void plan_virtual(const Scene3D& scene, const CameraFrustum& camera, std::size_t
                    1.0F};
     uniforms.virtual_shadow = {
         static_cast<float>(slot + 1), static_cast<float>(tile) / static_cast<float>(size),
-        static_cast<float>(kVirtualShadowBorder) / static_cast<float>(tile), 0.0F};
+        static_cast<float>(columns), static_cast<float>(first_column + (first_row * 256))};
+    // Each word's pages drawn before it.
+    std::uint32_t before = 0;
+    for (std::size_t word = 0; word < kVirtualShadowWords; ++word) {
+        uniforms.virtual_first.at(word / 8).at((word % 8) / 2) |= before << (16U * (word % 2));
+        before += static_cast<std::uint32_t>(
+            std::popcount(uniforms.virtual_mask.at(word / 4).at(word % 4)));
+    }
 }
 
 // An omni or spot light's passes into tiles of the positional atlas, from first, and its
@@ -756,7 +765,8 @@ std::optional<VirtualShadowHit> virtual_shadow_at(const MeshShadowUniforms& unif
                                                   const Float3& bias) {
     const MeshDirectionalShadowUniforms& s = uniforms.directional.at(slot);
     const float tile = uniforms.virtual_shadow[1];
-    const float border = uniforms.virtual_shadow[2];
+    // The border's share of a tile.
+    const float border = static_cast<float>(kVirtualShadowBorder) * s.options[1] / tile;
     constexpr auto kPages = static_cast<float>(kVirtualShadowPages);
     for (std::size_t level = 0; level < kVirtualShadowLevels; ++level) {
         const Float3 p = add(world, scale(bias, s.normal_bias.at(level)));
@@ -773,13 +783,22 @@ std::optional<VirtualShadowHit> virtual_shadow_at(const MeshShadowUniforms& unif
         const std::size_t entry = (level * kVirtualShadowPages * kVirtualShadowPages) +
                                   (static_cast<std::size_t>(page_v) * kVirtualShadowPages) +
                                   static_cast<std::size_t>(page_u);
-        const std::uint32_t word = uniforms.virtual_pages.at(entry / 8).at((entry % 8) / 2);
-        const std::uint32_t value = (word >> (16U * (entry % 2))) & 0xFFFFU;
-        if (value == 0) {
+        const std::uint32_t mask = uniforms.virtual_mask.at(entry / 128).at((entry / 32) % 4);
+        const std::uint32_t bit = 1U << (entry % 32);
+        if ((mask & bit) == 0) {
             continue;
         }
-        const auto column = static_cast<float>((value - 1U) & 0xFFU);
-        const auto row = static_cast<float>((value - 1U) >> 8U);
+        const std::size_t word = entry / 32;
+        const std::uint32_t t =
+            ((uniforms.virtual_first.at(word / 8).at((word % 8) / 2) >> (16U * (word % 2))) &
+             0xFFFFU) +
+            static_cast<std::uint32_t>(std::popcount(mask & (bit - 1U)));
+        const auto columns = static_cast<std::uint32_t>(uniforms.virtual_shadow[2]);
+        const auto first = static_cast<std::uint32_t>(uniforms.virtual_shadow[3]);
+        const std::uint32_t tile_column = (first & 0xFFU) + (t % columns);
+        const std::uint32_t tile_row = (first >> 8U) + (t / columns); // whole rows of tiles
+        const auto column = static_cast<float>(tile_column);
+        const auto row = static_cast<float>(tile_row);
         const float inside = 1.0F - (2.0F * border);
         const float fu = (u * kPages) - page_u;
         const float fv = (v * kPages) - page_v;

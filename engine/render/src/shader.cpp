@@ -53,7 +53,8 @@ constexpr std::string_view kSpatialTakenNames =
     "apply_decals apply_tonemapping atlas_depth before bicubic_w0 bicubic_w1 bicubic_w2 bicubic_w3 "
     "binormal "
     "camera camera_z capture capture_light clip clip_rows cluster cluster_stride clustered_lights "
-    "clusters color compare_atlas corner cpu_fragment cpu_light cpu_vertex d_ggx d_ggx_anisotropic "
+    "clusters color compare_atlas corner count_bits cpu_fragment cpu_light cpu_vertex d_ggx "
+    "d_ggx_anisotropic "
     "decal_atlas "
     "decal_fade "
     "decal_info "
@@ -78,7 +79,7 @@ constexpr std::string_view kSpatialTakenNames =
     "probe_atlas probe_sampler probes projection projector_light radiance_map radiance_sampler "
     "range_mask "
     "reflect_probes reflections roughness_channel roughness_sampler roughness_texture "
-    "sample_fog_froxels sample_probe sample_shadow scene_voxel_gi schlick_fresnel screen "
+    "sample_fog_froxels sample_probe scene_voxel_gi schlick_fresnel screen "
     "screen_sampler screen_texture shading shadow_thickness sky sky_rows smooth srgb_to_linear "
     "ssao sss_params sss_transmittance subsurface_light surface "
     "surface_out surface_steps tangent terrain_opacity terrain_uv texture tonemap tonemap_aces "
@@ -86,10 +87,10 @@ constexpr std::string_view kSpatialTakenNames =
     "v_binormal v_color v_ggx v_ggx_anisotropic v_normal v_object v_tangent v_uv v_uv2 v_world "
     "vertex view "
     "view_projection "
-    "view_rows virtual_pages virtual_shadow virtual_shadow_at volumetric_fog "
+    "view_rows virtual_first virtual_mask virtual_shadow virtual_shadow_at volumetric_fog "
     "volumetric_fog_process "
     "voxel_cone_trace voxel_cone_trace_45_degrees voxel_gi voxel_gi_compute voxel_gi_level "
-    "voxel_gi_sample voxel_gis vs_main world ";
+    "voxel_gi_sample voxel_gis vs_main word_of world ";
 
 // The same for a compositor shader: its wrappers' globals and functions (tools/shader_compiler).
 constexpr std::string_view kCompositorTakenNames =

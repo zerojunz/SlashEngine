@@ -256,13 +256,16 @@ each `kVirtualShadowPages` (16) pages across and centered on whole pages, so the
 camera moves. The planner projects the view into the light's space and marks the pages it reaches,
 leaving out a level's pages that the level before wholly covers; each marked page takes a tile of
 the light's share of the directional atlas (a sixteenth of the atlas across), nearer levels and
-pages first, and is drawn as a shadow pass of its own, `kVirtualShadowBorder` texels wider each
-way so filtering near its edge stays in it. The page table, a 16-bit tile number a page, rides in
-`MeshShadowUniforms::virtual_pages`; `virtual_shadow_at` in `mesh.hlsl`, `volumetric_fog.hlsl` and
-their CPU twins (`detail::virtual_shadow_at`) finds a point's level, page and tile and filters
-within it. Pages past the tiles there are aren't drawn, and points there fall through to the next
-level, else are lit. One light a frame is virtual; others that ask for it take four cascades.
-`examples/virtual-shadows` lights a long colonnade.
+pages first while tiles last, and is drawn as a shadow pass of its own, `kVirtualShadowBorder`
+texels wider each way so filtering near its edge stays in it. The drawn pages take the tiles row
+by row in page order, so the page table is small: a bit a page in
+`MeshShadowUniforms::virtual_mask` and, for each 32-page word, the pages drawn before it in
+`virtual_first`, 192 bytes. `virtual_shadow_at` in `mesh.hlsl`, `volumetric_fog.hlsl` and their
+CPU twins (`detail::virtual_shadow_at`) finds a point's level, page and tile, and `light_shadow`
+filters within it with the one shadow sample it takes for every kind of light. Pages past the
+tiles there are aren't drawn, and points there fall through to the next level, else are lit. One
+light a frame is virtual; others that ask for it take four cascades. `examples/virtual-shadows`
+lights a long colonnade.
 
 Post-processing follows the scene's renderer. `Scene3D::post` (`render::PostProcess`, from
 `Environment3D`'s `tonemap_*`, `glow_*` and `adjustment_*` fields) picks a tonemapper (linear,

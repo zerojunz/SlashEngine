@@ -358,9 +358,10 @@ struct DirectionalShadow {
     float4 options;       // 1 blends cascades, an atlas texel
 };
 
-// A virtual directional shadow's pages: levels of 16 by 16, a 16-bit entry each, eight to a uint4.
+// A virtual directional shadow's pages: levels of 16 by 16, a bit each, 32 to a word.
 static const uint kVirtualShadowLevels = 4u;
 static const uint kVirtualShadowPages = 16u;
+static const float kVirtualShadowBorder = 4.0; // texels round a page's tile
 
 struct PositionalShadow {
     float4x4 light;    // the world to the light's own space, for an omni light's faces
@@ -375,11 +376,12 @@ cbuffer Shadows : register(b2, space3) {
     float4 filters;  // samples a directional and a spot shadow takes: 1, 5 or 13
     DirectionalShadow directional_shadows[4];
     PositionalShadow positional_shadows[16];
-    // The virtual directional light's slot plus 1 (0: none), a tile's share of the atlas, the
-    // border's share of a tile; then its page table: 0 for a page not drawn, else 1 plus its
-    // tile's column plus 256 times its row.
+    // The virtual directional light's slot plus 1 (0: none), a tile's share of the atlas, its
+    // tiles' columns, and its first tile's column plus 256 times its row; then its page table: a
+    // bit a page drawn, and each word's pages drawn before it, 16 bits a word (mesh_shading.hpp).
     float4 virtual_shadow;
-    uint4 virtual_pages[128];
+    uint4 virtual_mask[8];
+    uint4 virtual_first[4];
 };
 
 #ifdef CLUSTERED
@@ -746,16 +748,32 @@ float filter_shadow(bool positional, float2 uv, float reference, float texel, fl
     return count == 13u ? sum * (1.0 / 13.0) : (count == 5u ? sum * (1.0 / 5.0) : sum);
 }
 
+// The bits set in a word, counted without countbits, which OpenGL ES 3.0 lacks.
+uint count_bits(uint x) {
+    x = x - ((x >> 1u) & 0x55555555u);
+    x = (x & 0x33333333u) + ((x >> 2u) & 0x33333333u);
+    x = (x + (x >> 4u)) & 0x0F0F0F0Fu;
+    return (x * 0x01010101u) >> 24u;
+}
+
+// One of four words of a uint4.
+uint word_of(uint4 words, uint lane) {
+    return lane == 0u ? words.x : (lane == 1u ? words.y : (lane == 2u ? words.z : words.w));
+}
+
 // Where the virtual directional light in slot holds a point: in the first level whose square
 // holds the point, moved along bias times the level's normal bias, and whose page there was drawn.
 // Its place in the atlas and the depth to compare (xyz), the level (w), and the tile's texels
-// filtering stays within; false where no level does.
+// filtering stays within; false where no level does. A drawn page's tile is the pages drawn before
+// it, counted row by row through the light's tiles.
 bool virtual_shadow_at(uint slot, float3 world, float3 bias, out float4 hit, out float4 rect) {
     hit = (float4)0.0;
     rect = (float4)0.0;
     float tile = virtual_shadow.y;
-    float border = virtual_shadow.z;
     float texel = directional_shadows[slot].options.y;
+    float border = kVirtualShadowBorder * texel / tile;
+    uint columns = (uint)virtual_shadow.z;
+    uint first = (uint)virtual_shadow.w;
     [loop] for (uint level = 0u; level < kVirtualShadowLevels; ++level) {
         float3 p = world + bias * directional_shadows[slot].normal_bias[level];
         float4 at = mul(directional_shadows[slot].matrices[level], float4(p, 1.0));
@@ -766,14 +784,17 @@ bool virtual_shadow_at(uint slot, float3 world, float3 bias, out float4 hit, out
         float2 page = floor(uv * (float)kVirtualShadowPages);
         uint entry = level * kVirtualShadowPages * kVirtualShadowPages +
                      (uint)page.y * kVirtualShadowPages + (uint)page.x;
-        uint4 words = virtual_pages[entry / 8u];
-        uint lane = (entry % 8u) / 2u;
-        uint word = lane == 0u ? words.x : (lane == 1u ? words.y : (lane == 2u ? words.z : words.w));
-        uint value = (word >> (16u * (entry % 2u))) & 0xFFFFu;
-        if (value == 0u) {
+        uint word = entry / 32u;
+        uint mask = word_of(virtual_mask[word / 4u], word % 4u);
+        uint bit = 1u << (entry % 32u);
+        if ((mask & bit) == 0u) {
             continue;
         }
-        float2 corner = float2((float)((value - 1u) & 0xFFu), (float)((value - 1u) >> 8u));
+        uint t = ((word_of(virtual_first[word / 8u], (word % 8u) / 2u) >> (16u * (word % 2u))) &
+                  0xFFFFu) +
+                 count_bits(mask & (bit - 1u));
+        float2 corner = float2((float)((first & 0xFFu) + t % columns),
+                               (float)((first >> 8u) + t / columns));
         float2 f = uv * (float)kVirtualShadowPages - page;
         hit = float4((corner + border + f * (1.0 - 2.0 * border)) * tile, saturate(at.z / at.w),
                      (float)level);

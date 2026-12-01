@@ -449,12 +449,11 @@ TEST_CASE("GPUs draw the last positional shadow slots as the software device doe
 
 namespace {
 
-// The 16-bit page table entry of a virtual shadow's level and page.
-std::uint32_t page_entry(const render::detail::MeshShadowUniforms& uniforms, std::size_t level,
-                         std::size_t x, std::size_t y) {
+// Whether a virtual shadow's page of a level was drawn.
+bool page_drawn(const render::detail::MeshShadowUniforms& uniforms, std::size_t level,
+                std::size_t x, std::size_t y) {
     const std::size_t entry = (level * 256) + (y * 16) + x;
-    return (uniforms.virtual_pages.at(entry / 8).at((entry % 8) / 2) >> (16U * (entry % 2))) &
-           0xFFFFU;
+    return ((uniforms.virtual_mask.at(entry / 128).at((entry / 32) % 4) >> (entry % 32)) & 1U) != 0;
 }
 
 // Where a world point lands in a virtual shadow's level, [0, 1] across.
@@ -477,7 +476,8 @@ TEST_CASE("virtual shadow maps draw only the pages the view reaches") {
     const render::detail::MeshDirectionalShadowUniforms& shadow = uniforms.directional[0];
     CHECK(uniforms.virtual_shadow[0] == 1.0F);
     CHECK(uniforms.virtual_shadow[1] == doctest::Approx(64.0F / 1024.0F)); // 16 tiles across
-    CHECK(uniforms.virtual_shadow[2] == doctest::Approx(4.0F / 64.0F));
+    CHECK(uniforms.virtual_shadow[2] == 16.0F);                            // its tiles' columns
+    CHECK(uniforms.virtual_shadow[3] == 0.0F); // from the atlas's top left
     CHECK(shadow.params[3] == 4.0F);
     // Each level twice the last's size, the last 16 meters each way from the camera.
     CHECK(shadow.splits[0] == doctest::Approx(2.0F));
@@ -500,13 +500,13 @@ TEST_CASE("virtual shadow maps draw only the pages the view reaches") {
     const std::array<float, 2> uv = level_uv(shadow, 0, {0.0F, 6.0F, 0.0F});
     CHECK(uv[0] == doctest::Approx(0.5F).epsilon(0.1));
     CHECK(uv[1] == doctest::Approx(0.5F).epsilon(0.1));
-    CHECK(page_entry(uniforms, 0, 8, 8) != 0);
-    CHECK(page_entry(uniforms, 1, 8, 8) == 0);
-    CHECK(page_entry(uniforms, 3, 0, 0) == 0);
+    CHECK(page_drawn(uniforms, 0, 8, 8));
+    CHECK_FALSE(page_drawn(uniforms, 1, 8, 8));
+    CHECK_FALSE(page_drawn(uniforms, 3, 0, 0));
     std::size_t drawn = 0;
     for (std::size_t level = 0; level < 4; ++level) {
         for (std::size_t i = 0; i < 256; ++i) {
-            drawn += page_entry(uniforms, level, i % 16, i / 16) != 0 ? 1U : 0U;
+            drawn += page_drawn(uniforms, level, i % 16, i / 16) ? 1U : 0U;
         }
     }
     CHECK(drawn == plan.passes.size());
@@ -518,6 +518,38 @@ TEST_CASE("virtual shadow maps draw only the pages the view reaches") {
     CHECK(near->level == 0);
     CHECK(near->u >= near->clamp[0]);
     CHECK(near->u <= near->clamp[2]);
+    // Every drawn page's lookup lands in the tile its pass draws.
+    for (std::size_t level = 0; level < 4; ++level) {
+        for (std::size_t i = 0; i < 256; ++i) {
+            if (!page_drawn(uniforms, level, i % 16, i / 16)) {
+                continue;
+            }
+            // The page's middle, back through the level's matrix to the world.
+            const Mat4& m = shadow.matrices.at(level);
+            const auto inverse = render::detail::inverse_matrix(m);
+            const double u = (static_cast<double>(i % 16) + 0.5) / 16.0;
+            const double v = (static_cast<double>(i / 16) + 0.5) / 16.0;
+            const double z = 0.5;
+            std::array<double, 4> world{};
+            for (std::size_t r = 0; r < 4; ++r) {
+                world.at(r) = (inverse.at(r) * u) + (inverse.at(4 + r) * v) +
+                              (inverse.at(8 + r) * z) + inverse.at(12 + r);
+            }
+            const Float3 at{static_cast<float>(world[0] / world[3]),
+                            static_cast<float>(world[1] / world[3]),
+                            static_cast<float>(world[2] / world[3])};
+            const auto hit = render::detail::virtual_shadow_at(uniforms, 0, at, {0, 0, 0});
+            REQUIRE(hit.has_value());
+            if (hit->level != level) {
+                continue; // a nearer level holds it
+            }
+            const auto x = static_cast<std::uint32_t>(hit->u * 1024.0F) / 64 * 64;
+            const auto y = static_cast<std::uint32_t>(hit->v * 1024.0F) / 64 * 64;
+            CHECK(std::ranges::any_of(plan.passes, [&](const render::detail::ShadowPass& pass) {
+                return pass.rect.x == x && pass.rect.y == y;
+            }));
+        }
+    }
     const auto below = render::detail::virtual_shadow_at(uniforms, 0, {0, 0, 0}, {0, 0, 0});
     REQUIRE(below.has_value());
     CHECK(below->level >= 1);
