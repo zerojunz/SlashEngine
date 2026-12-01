@@ -74,8 +74,15 @@ every push that changes C++. It needs `slash-cli toolchain install web`.
 The unit tests run as seven ctest shards (`unit_1` to `unit_7`, by test file name). A test case
 that runs over eight minutes is stuck: the watchdog in `tests/test_main.cpp` names it and stops
 the shard, and `tests/retry_stuck.cmake` runs the shard once more, so a hang that comes back
-still fails. Each case of 5 s or more is written to `build/<preset>/tests/unit_<n>-times.txt`
-(`SLASH_TEST_TIMES`), which CI prints after the tests, slowest first.
+still fails. On macOS the watchdog first prints every thread's stack (`sample`), so the log shows
+where the case waits. Each case of 5 s or more is written to
+`build/<preset>/tests/unit_<n>-times.txt` (`SLASH_TEST_TIMES`), which CI prints after the tests,
+slowest first.
+
+On a fresh macOS runner, the first OpenGL context waits on the system's OpenGL compiler service
+(`CGLChoosePixelFormat` blocks in `cvms_connection_create`), in CI for minutes, and longer while
+the shards ask at once. So CI makes one OpenGL device with `slash-cli run --driver opengl` before
+`ctest`, alone, and the shards then find the service ready.
 
 Claude Code sessions run `.claude/hooks/task_nudge.py` after each tool call. It says nothing
 until one task has taken 30 minutes, then adds a `[task-nudge]` line asking the agent to check

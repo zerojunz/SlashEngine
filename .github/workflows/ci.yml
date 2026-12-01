@@ -107,6 +107,16 @@ jobs:
       - name: Build
         run: cmake --build --preset ci
 
+      # macOS's first OpenGL context waits on the system's OpenGL compiler service, for minutes
+      # on a fresh runner and longer while the test shards all ask at once, which ran test cases
+      # past the watchdog's eight minutes. One OpenGL device made first, alone, warms it up
+      # (docs/reference/build-and-test.md).
+      - name: Warm up OpenGL (macOS)
+        if: runner.os == 'macOS'
+        timeout-minutes: 30
+        continue-on-error: true
+        run: ./build/ci/tools/slash-cli/slash-cli run --driver opengl --ticks 2
+
       - name: Test
         run: ctest --preset ci
 
