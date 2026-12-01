@@ -68,7 +68,7 @@ as `entity.get`, reject it as an unknown param.
 | Foliage | [`foliage.paint`](#foliagepaint), [`foliage.erase`](#foliageerase), [`foliage.get`](#foliageget), [`foliage.harvest`](#foliageharvest), [`foliage.sway`](#foliagesway) |
 | Hair | [`hair.get`](#hairget) |
 | Damage | [`damage.apply`](#damageapply), [`damage.state`](#damagestate), [`damage.check`](#damagecheck) |
-| Animations | [`animation.eval`](#animationeval), [`animation.seek`](#animationseek) |
+| Animations | [`animation.eval`](#animationeval), [`animation.seek`](#animationseek), [`motion_matching.get`](#motion_matchingget) |
 | Models | [`model.inspect`](#modelinspect), [`model.cleanup`](#modelcleanup), [`model.bake_maps`](#modelbake_maps), [`model.retarget`](#modelretarget), [`spline_mesh.get`](#spline_meshget), [`skeleton.get`](#skeletonget), [`skeleton.bind`](#skeletonbind), [`solid.get`](#csgget) |
 | Paths | [`path.get`](#pathget) |
 | Grid maps | [`blockmap.set`](#gridmapset), [`blockmap.get`](#gridmapget) |
@@ -1637,6 +1637,39 @@ Needs: `edit`.
 A parameter the tree hasn't fails with `-32001` at `/parameters/<name>` with "did you mean",
 and one the tree keeps in `state` (as `shot/active`) or a value its node doesn't take with
 `-32602`.
+
+### motion_matching.get
+
+Returns how a [`MotionMatcher3D`](scene-format.md#built-in-components) searches (see
+[motion matching](animation.md#motion-matching)): its database's `frames` and `dimensions`, what
+it `playing` (with `previous` and `blend` while it blends, and the last search's `cost`), and the
+`matches`, the frames nearest what it is asked now, nearest first. Each match has its
+`animation`, `time` and `cost`, and `pose_cost`, the part of the cost from the pose; the rest is
+the path's. Give `velocity` or `facing` to see what it would pick for another path: a check
+before setting them. The database is built afresh, so a change to the matcher's settings shows at
+once.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `id` | string | required | An entity with a `MotionMatcher3D` |
+| `velocity` | array | its `velocity` | `[x, y, z]` meters a second to search for, in the entity's space |
+| `facing` | array | its `facing` | `[x, y, z]`, the way to face |
+| `count` | integer | `5` | How many matches, 1 to 64 |
+| `database` | boolean | `false` | Also list its `animations`, each with `name`, `length`, `loop` and `frames` |
+
+Needs: `read`.
+
+```json
+{"id": "walker", "count": 1}
+```
+
+```json
+{"dimensions":30,"facing":[0,0,0],"frames":205,"matches":[{"animation":"Run-loop","cost":0.0251,"pose_cost":0.0251,"time":0.1667}],"playing":{"animation":"Run-loop","blend":0.5833,"cost":0,"previous":"Walk-loop","time":0.15},"velocity":[0,0,4]}
+```
+
+Numbers are rounded to four decimals. With nothing playing, the pose is left out of the search
+and `playing` is `null`. An entity with no `MotionMatcher3D`, or one whose library doesn't load or
+whose `root`, `bones` or `animations` the model hasn't (with "did you mean"), fails at `/id`.
 
 ## Tile maps
 

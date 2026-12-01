@@ -7,6 +7,7 @@
 #include "skeleton2d.hpp"
 
 #include "slash/animation/animation.hpp"
+#include "slash/animation/motion_matching.hpp"
 #include "slash/animation/tree.hpp"
 #include "slash/asset/assets.hpp"
 #include "slash/audio/analysis.hpp"
@@ -3313,6 +3314,90 @@ Reply spline_mesh_get(Session& session, const json::Value& params) {
         {"min", json::Array{mesh.min.x, mesh.min.y, mesh.min.z}},
         {"max", json::Array{mesh.max.x, mesh.max.y, mesh.max.z}},
     };
+    return Reply::success(rounded(out));
+}
+
+// A MotionMatcher3D's database and what its search finds now, or for another velocity or facing.
+Reply motion_matching_get(Session& session, const json::Value& params) {
+    const std::string id = text(params, "id");
+    const world::World& world = session.world();
+    const entt::entity entity = world.find(id);
+    if (entity == entt::null) {
+        return unknown_entity(world, id, "/id");
+    }
+    const auto* matcher = world.ecs().try_get<const world::MotionMatcher3D>(entity);
+    if (matcher == nullptr) {
+        return param_error(code::kInvalidParams, "/id", quoted(id) + " has no MotionMatcher3D");
+    }
+    if (matcher->library.empty()) {
+        return param_error(code::kInvalidParams, "/id",
+                           quoted(id) + "'s MotionMatcher3D has no library: set library to a "
+                                        "model file with animations");
+    }
+    auto loaded = session.assets().load<scene3d::Model>(matcher->library);
+    if (!loaded) {
+        return param_error(loaded.error(), "/id");
+    }
+    const std::shared_ptr<const scene3d::Model> model = loaded.value().share();
+    auto built = animation::build_motion_database(*model, animation::motion_settings(*matcher));
+    if (!built) {
+        return param_error(code::kInvalidParams, "/id",
+                           matcher->library + ": " + built.error().message);
+    }
+    const animation::MotionDatabase& database = built.value();
+    const json::Value* asked_velocity = params.find("velocity");
+    const json::Value* asked_facing = params.find("facing");
+    const Vec3 velocity = asked_velocity != nullptr ? vec3_of(*asked_velocity) : matcher->velocity;
+    const Vec3 facing = asked_facing != nullptr ? vec3_of(*asked_facing) : matcher->facing;
+    const auto count = static_cast<std::size_t>(integer(params, "count", 5));
+
+    json::Value out;
+    if (flag(params, "database")) {
+        json::Array animations;
+        for (std::size_t i = 0; i < database.animations.size(); ++i) {
+            const scene3d::ModelAnimation& clip = model->animations[database.model_animations[i]];
+            const auto frames = std::ranges::count_if(
+                database.frames, [i](const auto& frame) { return frame.animation == i; });
+            animations.emplace_back(json::Object{{"name", clip.name},
+                                                 {"length", clip.length},
+                                                 {"loop", clip.loop},
+                                                 {"frames", static_cast<std::int64_t>(frames)}});
+        }
+        out["animations"] = std::move(animations);
+    }
+    out["frames"] = database.frames.size();
+    out["dimensions"] = database.dimensions;
+    std::optional<animation::MotionPoint> playing;
+    const auto found = std::ranges::find(database.animations, matcher->animation);
+    if (found != database.animations.end()) {
+        playing = animation::MotionPoint{
+            .animation = static_cast<std::uint32_t>(found - database.animations.begin()),
+            .time = matcher->time};
+        out["playing"] = json::Object{
+            {"animation", matcher->animation}, {"time", matcher->time}, {"cost", matcher->cost}};
+        if (!matcher->previous.empty()) {
+            out["playing"]["previous"] = matcher->previous;
+            out["playing"]["blend"] = matcher->blend;
+        }
+    } else {
+        out["playing"] = nullptr;
+    }
+    out["velocity"] = point_value(velocity);
+    out["facing"] = point_value(facing);
+    const auto query = animation::motion_query(database, *model, playing, velocity, facing);
+    json::Array matches;
+    for (const animation::MotionMatch& match :
+         animation::motion_search(database, query, count, playing.has_value())) {
+        const animation::MotionFrame& frame = database.frames[match.frame];
+        matches.emplace_back(json::Object{{"animation", database.animations[frame.animation]},
+                                          {"time", frame.time},
+                                          {"cost", match.cost},
+                                          {"pose_cost", match.pose_cost}});
+    }
+    out["matches"] = std::move(matches);
+    if (!matcher->invalid.empty()) {
+        out["invalid"] = matcher->invalid;
+    }
     return Reply::success(rounded(out));
 }
 
@@ -7550,6 +7635,40 @@ void register_builtin_commands(Registry& registry) {
                                                  "or \"shot/request\"; null resets one to its "
                                                  "default.");
     tree_values["minProperties"] = 1;
+    json::Value motion_velocity =
+        property("array", "[x, y, z] meters a second to search for, in the entity's space, in "
+                          "place of its velocity.");
+    motion_velocity["items"]["type"] = "number";
+    motion_velocity["minItems"] = 3;
+    motion_velocity["maxItems"] = 3;
+    json::Value motion_facing =
+        property("array", "[x, y, z]: the way to face, in place of its facing.");
+    motion_facing["items"]["type"] = "number";
+    motion_facing["minItems"] = 3;
+    motion_facing["maxItems"] = 3;
+    json::Value motion_count = property("integer", "How many matches. Default 5.");
+    motion_count["minimum"] = 1;
+    motion_count["maximum"] = 64;
+    registry.add({
+        .name = "motion_matching.get",
+        .description = "Returns the size of a MotionMatcher3D's database, what it plays and the "
+                       "frames its search finds nearest, each with its cost and the pose's part "
+                       "of it; give velocity or facing to search for another path.",
+        .capabilities = {Read},
+        .effect = Effect::Read,
+        .params = params_schema(
+            {
+                {"id", id_property("An entity with a MotionMatcher3D.")},
+                {"velocity", std::move(motion_velocity)},
+                {"facing", std::move(motion_facing)},
+                {"count", std::move(motion_count)},
+                {"database", property("boolean", "Also list the database's animations, each "
+                                                 "with its length, loop and frames. Default "
+                                                 "false.")},
+            },
+            {"id"}),
+        .handler = motion_matching_get,
+    });
     registry.add({
         .name = "animation.set_parameters",
         .description = "Sets parameters of an entity's AnimationGraph, checking each against its "

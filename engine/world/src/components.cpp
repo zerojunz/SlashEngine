@@ -5476,6 +5476,53 @@ void register_builtin_components(ComponentRegistry& registry) {
         .describe("root_motion_scale_accumulator",
                   {.doc = "The scale the animations give the root motion track."});
 
+    registry.add<MotionMatcher3D>()
+        .set_doc("Plays a model file's animations by motion matching, as Unreal's Motion "
+                 "Matching: every search_interval it picks the frame whose pose and coming path "
+                 "best match the pose it is in and the velocity and facing the game asks for, and "
+                 "blends to it, on the skeleton of the model its Model3D draws. The root node "
+                 "stays at rest; its motion is reported in root_motion_* for the game to move "
+                 "the entity by. motion_matching.get shows the search.")
+        .describe("library", {.doc = "A .gltf, .glb, .fbx or .blend model whose animations it "
+                                     "plays; they need the root's motion in them."})
+        .describe("animations", {.doc = "The animations it picks from; empty for all."})
+        .describe("root", {.doc = "The node that carries the motion along the ground, facing "
+                                  "its +z: its path is matched, and it stays at rest."})
+        .describe("bones", {.doc = "Nodes whose places and speeds, in the root's space, match "
+                                   "poses: feet and hips, say."})
+        .describe("trajectory_times",
+                  {.doc = "Seconds ahead where the root's place and facing are matched.", .min = 0})
+        .describe("pose_weight", {.doc = "How much matching the pose counts.", .min = 0})
+        .describe("trajectory_weight", {.doc = "How much matching the path counts.", .min = 0})
+        .describe("velocity", {.doc = "The motion the game asks for, in meters a second in the "
+                                      "entity's space; y is left out."})
+        .describe("facing", {.doc = "The way the game asks it to face, in the entity's space; "
+                                    "zero faces the way of velocity, or keeps its way when "
+                                    "it stands."})
+        .describe("search_interval",
+                  {.doc = "Seconds between searches; 0 searches every tick.", .min = 0})
+        .describe("blend_time", {.doc = "Seconds a change of animation blends over.", .min = 0})
+        .describe("active", {.doc = "Search and play each tick."})
+        .describe("animation", {.doc = "The animation it plays. Set as it plays."})
+        .describe("time", {.doc = "Seconds into animation. Set as it plays.", .min = 0})
+        .describe("previous", {.doc = "The animation it blends from. Set as it plays."})
+        .describe("previous_time", {.doc = "Seconds into previous. Set as it plays.", .min = 0})
+        .describe("blend", {.doc = "How far the blend from previous is, 0 to 1. Set as it "
+                                   "plays.",
+                            .min = 0,
+                            .max = 1})
+        .describe("since_search",
+                  {.doc = "Seconds since the last search. Set as it plays.", .min = 0})
+        .describe("cost", {.doc = "How far the last search's match was from what was asked: 0 "
+                                  "is exact. Set as it plays.",
+                           .min = 0})
+        .describe("root_motion_position", {.doc = "How far the root moved in the last tick, in "
+                                                  "the entity's space."})
+        .describe("root_motion_rotation", {.doc = "How the root turned in the last tick, as a "
+                                                  "quaternion."})
+        .describe("invalid", {.doc = "Why it plays nothing, as a library that doesn't load or "
+                                     "a root it hasn't; \"\" when it plays."});
+
     registry.add<TileLayer2D>()
         .set_doc("A grid of tiles from a .tileset.json file, drawn at the entity's Transform2D "
                  "if it has one. Cells are text: rows of legend keys, \".\" for empty. Edit them "

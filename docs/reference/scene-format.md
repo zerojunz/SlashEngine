@@ -140,6 +140,22 @@ A reference must name an entity that exists in the same scene.
 | | `invalid` | `std::string` | `""` | Why the last tick played nothing; `""` when it played |
 | | `root_motion_position`, `root_motion_rotation`, `root_motion_scale` | `Vec3`, `Quat`, `Vec3` | zero, identity, zero | How the root motion track moved, turned and scaled in the last tick |
 | | `root_motion_position_accumulator`, `root_motion_rotation_accumulator`, `root_motion_scale_accumulator` | `Vec3`, `Quat`, `Vec3` | zero, identity, one | Where the animations put the root motion track |
+| `MotionMatcher3D` | `library` | `std::string` | `""` | A model file whose animations it plays by [motion matching](animation.md#motion-matching); they need the root's motion in them |
+| | `animations` | `std::vector<std::string>` | `[]` | The animations it picks from; empty for all |
+| | `root` | `std::string` | `""` | The node that carries the motion along the ground, facing its +z: its path is matched, and it stays at rest |
+| | `bones` | `std::vector<std::string>` | `[]` | Nodes whose places and speeds in the root's space match poses, such as feet and hips |
+| | `trajectory_times` | `std::vector<float>` | `[0.2, 0.4, 0.6]` | Seconds ahead where the root's place and facing are matched |
+| | `pose_weight`, `trajectory_weight` | `float` | `1` | How much the pose and the path count; at 1 and 1 they count alike |
+| | `velocity` | `Vec3` | `[0, 0, 0]` | The motion the game asks for, meters a second in the entity's space; y is left out |
+| | `facing` | `Vec3` | `[0, 0, 0]` | The way the game asks it to face; zero faces the way of `velocity`, or keeps its way standing |
+| | `search_interval` | `float` | `0.1` | Seconds between searches; 0 searches every tick |
+| | `blend_time` | `float` | `0.2` | Seconds a change of animation blends over |
+| | `active` | `bool` | `true` | Search and play each tick |
+| | `animation`, `time` | `std::string`, `double` | `""`, `0` | What it plays and how far in. Set as it plays |
+| | `previous`, `previous_time`, `blend` | `std::string`, `double`, `float` | `""`, `0`, `1` | The animation it blends from, how far in, and how far the blend is. Set as it plays |
+| | `since_search`, `cost` | `float` | `0` | Seconds since the last search, and how far its match was from what was asked (0 is exact). Set as it plays |
+| | `root_motion_position`, `root_motion_rotation` | `Vec3`, `Quat` | zero, identity | How the root moved and turned in the last tick, in the entity's space |
+| | `invalid` | `std::string` | `""` | Why it plays nothing, as a library that doesn't load or a root it hasn't; `""` when it plays |
 | `TileLayer2D` | `tile_set` | `std::string` | `""` | Project path of a [`.tileset.json`](#tile-sets) file |
 | | `origin` | `Vec2i` | `[0, 0]` | The cell the first key of the first row stands for, as [column, row] |
 | | `legend` | `std::map<std::string, std::string>` | `{}` | The tile each key in `rows` stands for, by name or as `"source:column,row"`, then `:<alternative>` and `:<turns>` if any ([turned cells](#alternative-tiles-and-turned-cells)) |
