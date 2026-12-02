@@ -4721,14 +4721,16 @@ and so is a `path` that doesn't end in `.wav`. In a dry-run `batch`, `path` writ
 
 Measures a sound so an agent can judge it without listening: loudness, peaks, clipping,
 silence, tempo, key, each octave band's share of the energy and, for a looping file, how cleanly
-the loop joins. It measures a sound file, a `.audio.json` sound as it loops, or what a bus
-played. From [examples/music-analysis](../../examples/music-analysis/).
+the loop joins. It measures a sound file, a `.audio.json` sound as it loops, a
+[sound graph](scene-format.md#sound-graphs) played on its own, or what a bus played. From
+[examples/music-analysis](../../examples/music-analysis/).
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `path` | string | | A sound (`.wav`, `.ogg`, `.mp3`) or a `.audio.json` file with a `source` |
+| `path` | string | | A sound (`.wav`, `.ogg`, `.mp3`) or a `.audio.json` file with a `source` or a `graph` |
+| `parameters` | object | the graph's defaults | A sound graph's inputs by name, as a player's `parameters` set them; a name the graph hasn't fails at `/parameters/<name>` with "did you mean" |
 | `bus` | string | | A bus to measure instead of a file |
-| `seconds` | number, 0 to 10 | `10` | With `bus`, how far back; surround is measured folded to stereo |
+| `seconds` | number, 0 to 10 | `10` | With `bus`, how far back; surround is measured folded to stereo. With a sound graph, how long it plays: by default its `length`, or 1 for one that plays until stopped |
 | `loop` | boolean | the file's settings | Measure the loop's join; `true` loops a plain sound whole |
 | `tempo` | object | `{"min": 50, "max": 240, "likely": 120}` | The tempos in bpm to look between (`min`, `max`), and the one to lean toward (`likely`) when a beat could be counted at half or twice the speed; 10 to 1000, `max` above `min` |
 

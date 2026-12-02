@@ -29,6 +29,7 @@ add_library(slash_audio
     src/sdl.cpp
     src/server.cpp
     src/sound.cpp
+    src/sound_graph.cpp
     src/stream.cpp
     src/subtitles.cpp)
 add_library(slash::audio ALIAS slash_audio)
