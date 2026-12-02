@@ -4022,6 +4022,38 @@ struct PerceptionSource {
 };
 SLASH_COMPONENT(PerceptionSource, group, visible, height)
 
+// Many lightweight agents walking at once, as Unreal's Mass: not entities, but numbers the crowds
+// system moves, each agent walking to a goal (one of goals, or a random place in its box) along
+// the navigation map's paths where there is one, keeping apart from those near it. Agents near
+// the viewer move every tick; farther ones every 4th or 16th tick, and those past the cull
+// distance aren't drawn. A ModelInstances3D on the entity draws one instance per agent shown.
+// Places are in the entity's space.
+struct Crowd3D {
+    int count = 100;
+    std::uint32_t seed = 0;
+    Vec3 extents{10.0F, 0.0F, 10.0F}; // half sizes of the box they start and wander in
+    std::vector<Vec3> goals;          // places they walk between; empty: random ones in the box
+    float speed = 1.4F;               // meters a second
+    float speed_variation = 0.2F;     // share each agent's speed differs, either way
+    float radius = 0.3F;
+    float separation = 1.0F; // how hard they steer apart; 0 not at all
+    float arrive_distance = 0.5F;
+    bool use_navigation = true; // walk the navigation map's paths, where there is one
+    std::uint32_t navigation_layers = 1;
+    Vec3 lod_distances{20.0F, 60.0F, 150.0F}; // near, far and cull distances from the viewer
+    entt::entity viewer = entt::null;         // null: the current Camera3D
+    // 11 numbers an agent: position x, y, z, velocity x, z, goal x, y, z, the next corner of its
+    // path x, y, z. The system fills it.
+    std::vector<float> agents;
+    std::int64_t arrived = 0; // goals reached in all
+    bool enabled = true;
+
+    friend bool operator==(const Crowd3D&, const Crowd3D&) = default;
+};
+SLASH_COMPONENT(Crowd3D, count, seed, extents, goals, speed, speed_variation, radius, separation,
+                arrive_distance, use_navigation, navigation_layers, lod_distances, viewer, agents,
+                arrived, enabled)
+
 // Where one quest of a QuestLog is.
 struct QuestProgress {
     std::string state = "waiting";    // "waiting", "active", "succeeded" or "failed"

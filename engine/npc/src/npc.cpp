@@ -10,6 +10,7 @@
 #include "slash/core/log.hpp"
 #include "slash/navigation/navigation.hpp"
 #include "slash/npc/abilities.hpp"
+#include "slash/npc/crowd.hpp"
 #include "slash/npc/fauna.hpp"
 #include "slash/npc/perception.hpp"
 #include "slash/npc/story.hpp"
@@ -678,6 +679,7 @@ void install(world::World& world, asset::Assets& assets, const Settings& setting
     add_fauna(world);
     install_abilities(world, assets);
     install_perception(world);
+    install_crowds(world);
     world.add_system(
         "npc", [state](world::World& w, double tick_seconds) { step(w, *state, tick_seconds); },
         {.doc = "Runs each NpcAgent's action, then has those due to think choose a goal and plan "

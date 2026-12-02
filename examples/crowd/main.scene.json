@@ -1,0 +1,28 @@
+{
+  "entities": {
+    "camera": {
+      "components": {
+        "Camera3D": {"current": true},
+        "Transform3D": {"position": [0.0, 12.0, -40.0]}
+      }
+    },
+    "crowd": {
+      "components": {
+        "Crowd3D": {
+          "count": 120,
+          "extents": [20.0, 0.0, 20.0],
+          "lod_distances": [30.0, 50.0, 58.0],
+          "seed": 3
+        },
+        "Transform3D": {}
+      }
+    },
+    "floor": {
+      "components": {
+        "NavArea3D": {"navmesh": "nav/rooms.navmesh.json"},
+        "Transform3D": {}
+      }
+    }
+  },
+  "format": 1
+}

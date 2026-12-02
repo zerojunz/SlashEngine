@@ -45,6 +45,13 @@ change it at once and back `ability.activate`, `ability.apply` and `ability.get`
 system's `health_percent` reads an `AbilitySystem`'s `health` against its max for a brain's
 `health` and `dead` facts. `examples/abilities` has a mage casting a firebolt at a goblin.
 
+Crowds (`slash/npc/crowd.hpp`, `src/crowd.cpp`), as Unreal's Mass: a `Crowd3D` keeps its agents
+as numbers, 11 an agent, not entities ([scene-format](scene-format.md#crowds)). The `crowds`
+system (priority 963) walks them to goals along the navigation map's paths, steering apart from
+neighbours found in a grid, moves far ones less often (every 4th or 16th tick), and writes one
+instance per agent shown into the entity's `ModelInstances3D`. `crowd_stats` backs `crowd.get`.
+`examples/crowd` walks 120 people round a wall between two rooms.
+
 NPCs have stories of their own (`slash/npc/story.hpp`). A brain `extends` a shared one
 (`resolve_brain` in `src/brain.cpp` merges the chain: facts, `traits` and `routes` by key, goals
 and actions by name field by field, `"remove"` dropping one), `traits` are facts no action
