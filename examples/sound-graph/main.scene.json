@@ -1,0 +1,12 @@
+{
+  "entities": {
+    "blaster": {
+      "components": {
+        "SoundPlayer": {
+          "stream": "sfx/laser.audio.json"
+        }
+      }
+    }
+  },
+  "format": 1
+}

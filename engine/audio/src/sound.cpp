@@ -1,6 +1,7 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "slash/audio/audio.hpp"
+#include "slash/audio/sound_graph.hpp"
 #include "slash/core/text.hpp"
 
 #include <algorithm>
@@ -494,13 +495,14 @@ json::Value stream_file_schema() {
     microphone["properties"] = json::Object{};
     microphone["description"] = "Plays what the microphone records, 50 ms late; only as a player's "
                                 "own stream, with project.json's audio.input_enabled on.";
+    properties["graph"] = sound_graph_schema();
     return schema;
 }
 
 namespace {
 
 // The kinds of .audio.json file, by the member that makes one.
-constexpr std::array<std::pair<std::string_view, StreamFile::Kind>, 8> kKinds{{
+constexpr std::array<std::pair<std::string_view, StreamFile::Kind>, 9> kKinds{{
     {"source", StreamFile::Kind::Sound},
     {"streams", StreamFile::Kind::Randomizer},
     {"playlist", StreamFile::Kind::Playlist},
@@ -509,17 +511,18 @@ constexpr std::array<std::pair<std::string_view, StreamFile::Kind>, 8> kKinds{{
     {"generator", StreamFile::Kind::Generator},
     {"polyphonic", StreamFile::Kind::Polyphonic},
     {"microphone", StreamFile::Kind::Microphone},
+    {"graph", StreamFile::Kind::Graph},
 }};
 
 // Members only some kinds take, and the message for the others.
 struct KindKey {
     std::string_view key;
-    std::uint8_t kinds; // a bit per Kind
+    std::uint16_t kinds; // a bit per Kind
     std::string_view who;
 };
 
-constexpr std::uint8_t bit(StreamFile::Kind kind) {
-    return static_cast<std::uint8_t>(1U << static_cast<unsigned>(kind));
+constexpr std::uint16_t bit(StreamFile::Kind kind) {
+    return static_cast<std::uint16_t>(1U << static_cast<unsigned>(kind));
 }
 
 constexpr std::string_view kSoundOnly = "only a sound (\"source\") takes this";
@@ -640,10 +643,10 @@ std::vector<json::ValidationError> validate_stream_file(const json::Value& doc) 
             {"", found.empty()
                      ? "needs one of \"source\" (a sound with settings), \"streams\" (a "
                        "randomizer), \"playlist\", \"synchronized\", \"clips\" (music), "
-                       "\"generator\", \"polyphonic\" or \"microphone\""
+                       "\"generator\", \"polyphonic\", \"microphone\" or \"graph\""
                      : "has both \"" + std::string(found[0]) + "\" and \"" + std::string(found[1]) +
                            "\"; a file is one sound, randomizer, piece of music, generator, "
-                           "polyphonic stream or microphone"});
+                           "polyphonic stream, microphone or sound graph"});
         return errors;
     }
     for (const auto& [key, value] : doc.as_object()) {
@@ -695,6 +698,11 @@ std::vector<json::ValidationError> validate_stream_file(const json::Value& doc) 
         kind == StreamFile::Kind::Microphone) {
         return errors;
     }
+    if (kind == StreamFile::Kind::Graph) {
+        auto graph = validate_sound_graph(*doc.find("graph"), "/graph");
+        errors.insert(errors.end(), graph.begin(), graph.end());
+        return errors;
+    }
     const std::string member(found[0]);
     const json::Array& entries = doc.find(member)->as_array();
     for (std::size_t i = 0; i < entries.size(); ++i) {
@@ -722,6 +730,9 @@ Result<StreamFile> parse_stream_file(const json::Value& doc) {
     }
     if (const json::Value* source = doc.find("source"); source != nullptr) {
         out.source = source->as_string();
+    }
+    if (const json::Value* graph = doc.find("graph"); graph != nullptr) {
+        out.graph = std::make_shared<const SoundGraph>(parse_sound_graph(*graph));
     }
     out.loop_mode = parse_choice(doc.find("loop_mode"), kLoopModes, out.loop_mode);
     if (const json::Value* begin = doc.find("loop_begin"); begin != nullptr) {

@@ -1,0 +1,10 @@
+{"jsonrpc":"2.0","id":1,"method":"audio.analyze","params":{"path":"sfx/laser.audio.json"}}
+{"jsonrpc":"2.0","id":2,"method":"audio.analyze","params":{"path":"sfx/laser.audio.json","parameters":{"pitch":220}}}
+{"jsonrpc":"2.0","id":3,"method":"audio.analyze","params":{"path":"sfx/laser.audio.json","parameters":{"pich":220}}}
+{"jsonrpc":"2.0","id":4,"method":"scene.open","params":{"path":"main.scene.json"}}
+{"jsonrpc":"2.0","id":5,"method":"component.set","params":{"id":"blaster","components":{"SoundPlayer":{"parameters":{"pitch":440}}}}}
+{"jsonrpc":"2.0","id":6,"method":"audio.play","params":{"id":"blaster"}}
+{"jsonrpc":"2.0","id":7,"method":"step","params":{"ticks":6}}
+{"jsonrpc":"2.0","id":8,"method":"audio.state","params":{}}
+{"jsonrpc":"2.0","id":9,"method":"step","params":{"ticks":60}}
+{"jsonrpc":"2.0","id":10,"method":"audio.state","params":{}}

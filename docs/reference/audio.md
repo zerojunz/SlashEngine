@@ -57,3 +57,16 @@ audio, shows the lines of each playing sound or `Video` with a
 [`Subtitles`](scene-format.md#subtitles) component on every `SubtitleDisplay`'s label,
 translated with `l10n::tr`; `subtitles.check` flags lines that are hard to read and
 `subtitles.get` lists the ones playing. `examples/subtitles` subtitles a radio call.
+
+## Sound graphs
+
+A `.audio.json` file's `graph` (`slash/audio/sound_graph.hpp`, `src/sound_graph.cpp`) is a sound
+made as it plays, as Unreal's MetaSounds. `validate_sound_graph` checks what JSON Schema can't
+(pins by type, names, nodes reading each other round), and `parse_sound_graph` puts the nodes in
+the order their pins need. `graph_stream` plays it: each mix runs the nodes over blocks of up to
+64 frames (`kGraphControlFrames`), oscillators, noise, envelopes, sums and products a value a
+frame, biquad filters (the Audio EQ Cookbook's low, high and band pass), delay lines and wave
+nodes (a sound's own playback, mixed to mono at the block's pitch) once a block. Inputs come
+from `Playback::set_parameter`, so a player's `parameters` drive it like interactive music's
+`switch_to_clip`. `render_stream` plays any stream on its own for some seconds, which
+`audio.analyze` measures a graph with.

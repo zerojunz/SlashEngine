@@ -25,7 +25,8 @@
 // music: streams in turn (a playlist), together
 // (synchronized), or as clips a game switches between (interactive). It can
 // also play frames a game makes as it goes (a generator), sounds a game starts on one
-// player (polyphonic), or what the microphone records:
+// player (polyphonic), what the microphone records, or a graph of nodes that makes its sound as
+// it plays (sound_graph.hpp):
 //
 //   {"format": 1, "loop": true, "loop_offset": 4, "source": "music/theme.ogg"}
 //   {"format": 1, "random_pitch": 1.1, "streams": [{"stream": "sfx/step1.wav"},
@@ -39,6 +40,7 @@
 //   {"format": 1, "generator": {"mix_rate": 22050, "buffer_length": 0.25}}
 //   {"format": 1, "polyphonic": {"polyphony": 16}}
 //   {"format": 1, "microphone": {}}
+//   {"format": 1, "graph": {"nodes": {"tone": {"type": "sine"}}, "output": "tone"}}
 //
 // SoundPlayer, SoundPlayer2D and SoundPlayer3D components play them through
 // the buses a .bus_layout.json file sets up, each bus with its volume, mute, solo, effects
@@ -128,8 +130,10 @@ enum class FadeMode : std::uint8_t { Disabled, In, Out, Cross, Automatic };
 // (the server's), or the generator's own.
 enum class MixRateMode : std::uint8_t { Output, Input, Custom };
 
+struct SoundGraph; // sound_graph.hpp
+
 // A .audio.json file: a sound with settings, a randomizer of streams, music, a generator, a
-// polyphonic stream or the microphone. Members are ordered by size, to pack.
+// polyphonic stream, the microphone or a sound graph. Members are ordered by size, to pack.
 struct StreamFile {
     enum class Kind : std::uint8_t {
         Sound,
@@ -139,10 +143,12 @@ struct StreamFile {
         Interactive,
         Generator,
         Polyphonic,
-        Microphone
+        Microphone,
+        Graph
     };
 
-    std::string source; // a sound's file
+    std::string source;                      // a sound's file
+    std::shared_ptr<const SoundGraph> graph; // a sound graph's nodes
 
     // A randomizer's, playlist's or synchronized stream's streams.
     struct Entry {

@@ -13,6 +13,7 @@
 #include "slash/audio/analysis.hpp"
 #include "slash/audio/audio.hpp"
 #include "slash/audio/effects.hpp"
+#include "slash/audio/sound_graph.hpp"
 #include "slash/canvas/canvas.hpp"
 #include "slash/canvas/gpu_particles.hpp"
 #include "slash/canvas/light.hpp"
@@ -5076,6 +5077,65 @@ json::Value analysis_json(const audio::Analysis& analysis) {
     return out;
 }
 
+// The tempos audio.analyze looks between, from its "tempo" param.
+Result<audio::TempoRange> tempo_range(const json::Value& params) {
+    audio::TempoRange tempo;
+    if (const json::Value* range = params.find("tempo"); range != nullptr) {
+        const auto read = [range](std::string_view key, double& value) {
+            if (const json::Value* given = range->find(key); given != nullptr) {
+                value = given->as_double();
+            }
+        };
+        read("min", tempo.slowest_bpm);
+        read("max", tempo.fastest_bpm);
+        read("likely", tempo.likely_bpm);
+        if (tempo.fastest_bpm <= tempo.slowest_bpm) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "/tempo/max: must be faster than \"min\"");
+        }
+    }
+    return tempo;
+}
+
+// audio.analyze of a sound graph: played on its own for its length, or seconds, with parameters.
+Reply analyze_graph(Session& session, const json::Value& params, const std::string& path,
+                    const audio::SoundGraph& graph) {
+    if (params.find("loop") != nullptr) {
+        return param_error(code::kInvalidArgument, "/loop", "a sound graph has no loop to join");
+    }
+    auto loaded = audio::load_stream(session.assets(), path);
+    if (!loaded) {
+        return param_error(loaded.error(), "/path");
+    }
+    double seconds = graph.length > 0.0 ? graph.length : 1.0;
+    if (const json::Value* asked = params.find("seconds"); asked != nullptr) {
+        seconds = asked->as_double();
+    }
+    std::map<std::string, json::Value> parameters;
+    if (const json::Value* given = params.find("parameters"); given != nullptr) {
+        for (const auto& [name, value] : given->as_object()) {
+            if (std::ranges::find(graph.inputs, name) == graph.inputs.end()) {
+                std::string message = quoted(path) + " has no input " + quoted(name);
+                if (const std::string_view close = closest_match(name, graph.inputs);
+                    !close.empty()) {
+                    message += "; did you mean " + quoted(std::string(close)) + "?";
+                }
+                return param_error(code::kInvalidArgument, "/parameters/" + name, message);
+            }
+            parameters[name] = value;
+        }
+    }
+    auto tempo = tempo_range(params);
+    if (!tempo) {
+        return param_error(code::kInvalidArgument, "/tempo/max", "must be faster than \"min\"");
+    }
+    const int mix_rate = audio_server(session).mix_rate();
+    const std::vector<audio::Frame> frames =
+        audio::render_stream(*loaded.value().stream, mix_rate, seconds, parameters);
+    return Reply::success(
+        analysis_json(audio::analyze(frames, mix_rate, std::nullopt, tempo.value())));
+}
+
 Reply audio_analyze(Session& session, const json::Value& params) {
     const json::Value* path_value = params.find("path");
     const json::Value* bus_value = params.find("bus");
@@ -5100,6 +5160,9 @@ Reply audio_analyze(Session& session, const json::Value& params) {
             auto file = session.assets().load<audio::StreamFile>(path);
             if (!file) {
                 return param_error(file.error(), "/path");
+            }
+            if (file.value()->kind == audio::StreamFile::Kind::Graph) {
+                return analyze_graph(session, params, path, *file.value()->graph);
             }
             if (file.value()->source.empty()) {
                 return param_error(code::kInvalidArgument, "/path",
@@ -5145,21 +5208,11 @@ Reply audio_analyze(Session& session, const json::Value& params) {
                      : std::move(captured).value().frames;
         mix_rate = audio_server(session).mix_rate();
     }
-    audio::TempoRange tempo;
-    if (const json::Value* range = params.find("tempo"); range != nullptr) {
-        const auto read = [range](std::string_view key, double& value) {
-            if (const json::Value* given = range->find(key); given != nullptr) {
-                value = given->as_double();
-            }
-        };
-        read("min", tempo.slowest_bpm);
-        read("max", tempo.fastest_bpm);
-        read("likely", tempo.likely_bpm);
-        if (tempo.fastest_bpm <= tempo.slowest_bpm) {
-            return param_error(code::kInvalidArgument, "/tempo/max", "must be faster than \"min\"");
-        }
+    auto tempo = tempo_range(params);
+    if (!tempo) {
+        return param_error(code::kInvalidArgument, "/tempo/max", "must be faster than \"min\"");
     }
-    return Reply::success(analysis_json(audio::analyze(frames, mix_rate, loop, tempo)));
+    return Reply::success(analysis_json(audio::analyze(frames, mix_rate, loop, tempo.value())));
 }
 
 // The index of the effect of a type on a bus: the "effect" asked for, or the first such.
@@ -8659,7 +8712,8 @@ void register_builtin_commands(Registry& registry) {
         .handler = audio_capture,
     });
     json::Value analyze_seconds =
-        property("number", "With bus: how far back, in seconds. Default: 10, all that is kept.");
+        property("number", "With bus: how far back, in seconds. Default: 10, all that is kept. "
+                           "With a sound graph: how long it plays. Default: its length, or 1.");
     analyze_seconds["minimum"] = 0;
     analyze_seconds["maximum"] = kMaxCaptureSeconds;
     json::Value analyze_tempo = property(
@@ -8681,13 +8735,16 @@ void register_builtin_commands(Registry& registry) {
             "Measures a sound so you can judge it without listening: loudness (LUFS, range, "
             "loudest 3 s), true and sample peak, RMS, clipping, silence and gaps, tempo (bpm, "
             "first beat, length in beats), key, each octave band's share of the energy (31.5 Hz "
-            "to 16 kHz, in dB) and, for a looping file, how cleanly the loop joins. Takes a sound "
-            "or a .audio.json sound (\"path\", looping as its settings say) or what a bus played.",
+            "to 16 kHz, in dB) and, for a looping file, how cleanly the loop joins. Takes a sound, "
+            "a .audio.json sound (\"path\", looping as its settings say), a sound graph (played "
+            "on its own with parameters) or what a bus played.",
         .capabilities = {Read},
         .effect = Effect::Read,
         .params = params_schema(
-            {{"path", property("string", "A sound file (.wav, .ogg, .mp3) or a .audio.json file "
-                                         "with a \"source\".")},
+            {{"path", property("string", "A sound file (.wav, .ogg, .mp3), or a .audio.json file "
+                                         "with a \"source\" or a \"graph\".")},
+             {"parameters", property("object", "A sound graph's inputs, by name, as a player's "
+                                               "parameters set them.")},
              {"bus", id_property("Measure what this bus played instead, as audio.capture.")},
              {"seconds", std::move(analyze_seconds)},
              {"tempo", std::move(analyze_tempo)},

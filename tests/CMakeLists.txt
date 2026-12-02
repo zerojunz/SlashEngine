@@ -158,6 +158,7 @@ add_executable(slash_tests
     test_pipelines.cpp
     test_prediction.cpp
     test_spline_mesh.cpp
+    test_sound_graph.cpp
     test_net.cpp
     test_occlusion.cpp
     test_openxr.cpp

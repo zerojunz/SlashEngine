@@ -1,6 +1,7 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "slash/audio/audio.hpp"
+#include "slash/audio/sound_graph.hpp"
 
 #include <algorithm>
 #include <array>
@@ -974,6 +975,28 @@ Result<std::shared_ptr<const Stream>> load_stream_at(asset::Assets& assets, std:
     if (settings->kind == StreamFile::Kind::Polyphonic) {
         return polyphonic_stream(*settings);
     }
+    if (settings->kind == StreamFile::Kind::Graph) {
+        // Each wave node's sound, looping as it says.
+        std::vector<std::shared_ptr<const Stream>> waves;
+        for (const GraphNode& node : settings->graph->nodes) {
+            if (node.type != GraphNodeType::Wave) {
+                continue;
+            }
+            auto sound = load_sound(node.stream);
+            if (!sound) {
+                return make_error(ErrorCode::InvalidArgument, "\"" + std::string(path) +
+                                                                  "\" node \"" + node.name +
+                                                                  "\": " + sound.error().message);
+            }
+            StreamFile loop;
+            if (node.loop) {
+                loop.loop_mode = LoopMode::Forward;
+                loop.loop = true;
+            }
+            waves.push_back(sound_stream(std::move(sound).value(), loop));
+        }
+        return graph_stream(settings->graph, std::move(waves));
+    }
     if (settings->kind == StreamFile::Kind::Microphone) {
         if (depth > 0) {
             // It reads the server's input, which only a player's own playback is given.
@@ -1020,6 +1043,7 @@ Result<std::shared_ptr<const Stream>> load_stream_at(asset::Assets& assets, std:
     case StreamFile::Kind::Generator:
     case StreamFile::Kind::Polyphonic:
     case StreamFile::Kind::Microphone:
+    case StreamFile::Kind::Graph:
         break;
     }
     std::vector<std::pair<std::shared_ptr<const Stream>, float>> pool;

@@ -9402,6 +9402,53 @@ sings.
   for the answer. Exports of a project with `enable_input` ask for the microphone on every
   platform that needs it: see [`audio.input_usage_description`](project-format.md).
 
+### Sound graphs
+
+A `graph` stream makes its sound as it plays, as Unreal's MetaSounds: nodes wired together, each
+pin a number, the name of one of the graph's `inputs` or another node's name, whose output it
+reads a frame at a time. A player's `parameters` set the inputs, at once on a new voice and at the
+next mix on one playing. [examples/sound-graph](../../examples/sound-graph/) plays a laser whose
+pitch a parameter sets.
+
+```json
+{"format": 1, "graph": {
+  "inputs": {"pitch": 220},
+  "nodes": {
+    "tone": {"type": "saw", "frequency": "pitch"},
+    "env": {"type": "envelope", "attack": 0.01, "release": 0.3, "duration": 0.4},
+    "voice": {"type": "multiply", "inputs": ["tone", "env", 0.5]},
+    "out": {"type": "low_pass", "input": "voice", "cutoff": 1200}},
+  "output": "out", "length": 1}}
+```
+
+| Member | Default | Meaning |
+| --- | --- | --- |
+| `inputs` | `{}` | Up to 64 values by name, with their defaults |
+| `nodes` | required | Up to 256 nodes by name, each with its `type` and pins |
+| `output` | required | The node or input that plays on both sides, or `{"left": ..., "right": ...}` |
+| `length` | `0` | Seconds it plays, up to 3600; 0 plays until it is stopped |
+
+| Type | Pins (default) | Makes |
+| --- | --- | --- |
+| `sine`, `saw`, `square`, `triangle` | `frequency` (440), `amplitude` (1), `offset` (0), `phase` (0); `square` also `width` (0.5) | A wave at `frequency` Hz: `offset` plus `amplitude` times the wave, from `phase` (0 to 1) of a cycle. A saw rises from -1 to 1; a square is 1 for `width` of each cycle |
+| `noise` | `amplitude` (1), `offset` (0); `seed` (0) | White noise from -1 to 1, the same each time for a seed and a player |
+| `envelope` | `gate` (1), `attack` (0.01), `decay` (0.1), `sustain` (1), `release` (0.1); `duration` (-1) | From 0 to 1: while `gate` is above 0.5 it rises over `attack` seconds, falls to `sustain` over `decay` and holds; then it falls to 0 over `release`. A gate that opens again starts it over. `duration` closes the gate that many seconds in |
+| `add`, `multiply` | `inputs` (required) | The sum or product of a list of pins |
+| `low_pass`, `high_pass`, `band_pass` | `input` (0), `cutoff` (1000), `resonance` (0.707) | `input` filtered at `cutoff` Hz by a biquad whose Q is `resonance` |
+| `delay` | `input` (0), `time` (0.25), `feedback` (0), `mix` (0.5); `max_time` (1) | `input` echoed `time` seconds later, up to `max_time` (at most 4), `feedback` of the echo fed back (-0.99 to 0.99), `mix` of the echo with `1 - mix` of the input |
+| `wave` | `pitch` (1); `stream` (required), `loop` (false) | A `.wav`, `.ogg` or `.mp3` file played `pitch` times as fast, once or over and over, its channels mixed to one |
+
+- Nodes run in the order their pins need: one whose pins read each other round is an error,
+  naming the nodes in the circle. Filters, delays and waves take their pins' values once every 64
+  frames; the rest every frame.
+- A player's `pitch` plays the whole graph faster: oscillators, envelopes, sounds and its
+  `length`.
+- `scene validate` and loading check it: pins the type hasn't and names that are neither an
+  input nor a node, each with "did you mean", an input and a node of the same name, and sounds
+  that aren't sound files, each at its JSON Pointer.
+- [`audio.analyze`](commands.md#audioanalyze) plays a graph on its own, with `parameters`, and
+  measures it, so an agent can hear what a parameter does without a player.
+
 ### Scores
 
 A `.score.json` file is a piece of music written as text, so an agent can change one bar or one

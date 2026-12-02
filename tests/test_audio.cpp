@@ -330,10 +330,10 @@ TEST_CASE(".audio.json files give a sound settings or pick one of several stream
     CHECK(first(R"({"format": 1})").message ==
           "needs one of \"source\" (a sound with settings), \"streams\" (a randomizer), "
           "\"playlist\", \"synchronized\", \"clips\" (music), \"generator\", "
-          "\"polyphonic\" or \"microphone\"");
+          "\"polyphonic\", \"microphone\" or \"graph\"");
     CHECK(first(R"({"format": 1, "source": "a.wav", "streams": [{"stream": "b.wav"}]})").message ==
           "has both \"source\" and \"streams\"; a file is one sound, randomizer, piece of "
-          "music, generator, polyphonic stream or microphone");
+          "music, generator, polyphonic stream, microphone or sound graph");
     CHECK(first(R"({"format": 1, "source": "a.wav", "loop": true})").path == "/loop");
     CHECK(first(R"({"format": 1, "source": "a.ogg", "loop_mode": "forward"})").path ==
           "/loop_mode");

@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "graph": {
+    "inputs": {"pitch": 880},
+    "nodes": {
+      "sweep": {"type": "envelope", "attack": 0, "decay": 0.25, "sustain": 0.25, "release": 0.05, "duration": 0.3},
+      "drop": {"type": "multiply", "inputs": ["pitch", "sweep"]},
+      "tone": {"type": "square", "frequency": "drop", "width": 0.3},
+      "env": {"type": "envelope", "attack": 0.005, "decay": 0.05, "sustain": 0.6, "release": 0.1, "duration": 0.25},
+      "voice": {"type": "multiply", "inputs": ["tone", "env", 0.4]},
+      "soft": {"type": "low_pass", "input": "voice", "cutoff": 3000},
+      "out": {"type": "delay", "input": "soft", "time": 0.12, "feedback": 0.3, "mix": 0.3}
+    },
+    "output": "out",
+    "length": 0.6
+  }
+}
