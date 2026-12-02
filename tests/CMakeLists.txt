@@ -138,6 +138,7 @@ add_executable(slash_tests
     test_mesh_maps.cpp
     test_paint.cpp
     test_model.cpp
+    test_motion_matching.cpp
     test_multiplayer.cpp
     test_replication.cpp
     test_net_commands.cpp

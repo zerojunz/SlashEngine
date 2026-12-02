@@ -2,7 +2,7 @@
 
 Keyframe animation and animation trees.
 
-Status: current · Updated: 2026-11-20
+Status: current · Updated: 2026-11-27
 
 Parts of this area are ported from [Godot Engine](https://godotengine.org) (MIT); see [THIRD_PARTY.md](../../THIRD_PARTY.md).
 
@@ -105,3 +105,31 @@ at the end of each `skeleton_modifiers` run, `place_attachments` poses each foll
 (`pose_of`, then `apply_modifiers`) and writes the attachment's `Transform3D`, parents first, so
 bodies under it reach physics where the bone is. `check_attachments` backs `scene validate`;
 `examples/bone-attachment` puts a sword in a waving hand.
+
+## Motion matching
+
+`MotionMatcher3D` plays a model's animations by motion matching, as Unreal's Motion Matching
+(`slash/animation/motion_matching.hpp`). `build_motion_database` samples every frame of its
+`animations`, 30 a second, into features: each of its `bones`' place and speed in the `root`
+node's space, then for each of `trajectory_times` where the root will be and which way its +z
+will face, on x and z, in its space now. Past a looping animation's end the root goes on from where
+the loop left it; a frame whose path runs past the end of one that doesn't loop is left out. Each
+group of numbers (a bone's places, its speeds, the path's places, its facings) is scaled by its
+spread over the frames, and the pose's and the path's by how many numbers each has, so at
+`pose_weight` and `trajectory_weight` 1 they count alike. `motion_query` makes the features asked
+for: the pose of the frame playing, and the path of moving at `velocity` from now on, facing
+`facing` (zero: the way of `velocity`, or +z standing). `motion_search` finds the nearest frames
+by brute force, the sum of squares of the features' differences.
+
+The `motion_matching` system (priority 905, between `animation_player` and `animation_tree`) moves
+each active matcher's animation on, and every `search_interval` (or when nothing plays, or one
+that doesn't loop ends) searches. The best frame plays on when it is the same animation within
+0.2 seconds of where it is; otherwise the matcher blends to it from what played over `blend_time`
+(`previous`, `previous_time`, `blend`). Its clips pose the entity's model as an `Animator`'s do,
+after an `AnimationGraph`'s, with the root's weight 0, so the root stays at rest; its motion in the
+tick, blended alike, is in `root_motion_position` and `root_motion_rotation` in the entity's space,
+for the game to move the entity by. The database is kept for the matcher's settings and model and
+built again when either changes. `motion_matching.get` shows the search, each match's cost and its
+pose's part, and `examples/motion-matching` walks, runs, strafes and turns a walker. A pose that
+matches its own animation closely can hold it against the path: raise `trajectory_weight`, or add
+animations that go between.

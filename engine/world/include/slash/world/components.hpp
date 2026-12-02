@@ -1812,6 +1812,45 @@ SLASH_COMPONENT(AnimationGraph, root, libraries, targets, active, deterministic,
                 root_motion_position_accumulator, root_motion_rotation_accumulator,
                 root_motion_scale_accumulator)
 
+// Plays a model file's animations by motion matching, as Unreal's Motion Matching: every
+// search_interval it finds the frame of its library's animations whose pose and coming path
+// best match the pose it is in and the path the game asks for (velocity and facing), and blends
+// to it. The root node carries the motion: its path along the ground in the animations is what
+// is matched, and it stays at rest in the pose, its motion reported in root_motion_* for the game
+// to move the entity by. The model's root faces its +z.
+struct MotionMatcher3D {
+    std::string library;                 // a model file whose animations it plays
+    std::vector<std::string> animations; // the ones it picks from; empty for all
+    std::string root;                    // the node that carries the motion
+    std::vector<std::string> bones;      // nodes whose places and speeds match poses
+    // Seconds ahead where the path is matched.
+    std::vector<float> trajectory_times{0.2F, 0.4F, 0.6F};
+    float pose_weight = 1.0F;       // how much the pose counts
+    float trajectory_weight = 1.0F; // how much the path counts
+    Vec3 velocity;                  // the motion the game asks for, meters a second, on x and z
+    Vec3 facing;                    // the way to face, on x and z; zero: the way of velocity
+    float search_interval = 0.1F;   // seconds between searches
+    float blend_time = 0.2F;        // seconds a change of animation blends over
+    bool active = true;
+    // What it plays, set as it plays: the animation and time, the one it blends from, how far
+    // the blend is and how well the last search matched.
+    std::string animation;
+    double time = 0.0;
+    std::string previous;
+    double previous_time = 0.0;
+    float blend = 1.0F;
+    float since_search = 0.0F;
+    float cost = 0.0F;
+    // The root's motion in the last tick, in the entity's space.
+    Vec3 root_motion_position;
+    Quat root_motion_rotation;
+    std::string invalid; // why it plays nothing; "" when it plays
+};
+SLASH_COMPONENT(MotionMatcher3D, library, animations, root, bones, trajectory_times, pose_weight,
+                trajectory_weight, velocity, facing, search_interval, blend_time, active, animation,
+                time, previous, previous_time, blend, since_search, cost, root_motion_position,
+                root_motion_rotation, invalid)
+
 // A grid of tiles from a .tileset.json file, drawn at the entity's Transform2D with cell [0, 0]'s
 // top left corner there. Its cells are text: each row is a string of keys, each key standing for
 // the tile the legend names, and "." for an empty cell. The tilemap commands keep them in canonical

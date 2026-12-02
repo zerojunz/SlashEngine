@@ -1,0 +1,47 @@
+{
+  "entities": {
+    "camera": {
+      "components": {
+        "Camera3D": {"current": true, "fov": 60.0},
+        "Transform3D": {"position": [0.0, 1.0, 4.0]}
+      }
+    },
+    "environment": {
+      "components": {
+        "Environment3D": {
+          "ambient_light_color": [0.6, 0.7, 0.9, 1.0],
+          "ambient_light_energy": 0.5,
+          "ambient_light_source": "color",
+          "background_color": [0.45, 0.65, 0.9, 1.0],
+          "background_mode": "color"
+        }
+      }
+    },
+    "ground": {
+      "components": {
+        "SolidBox3D": {"size": [16.0, 1.0, 16.0]},
+        "Surface3D": {"albedo_color": [0.3, 0.45, 0.2, 1.0]},
+        "Transform3D": {"position": [0.0, -0.5, -2.0]}
+      }
+    },
+    "sun": {
+      "components": {
+        "SunLight3D": {"light_energy": 1.2},
+        "Transform3D": {"rotation": [-0.9, 0.5, 0.0]}
+      }
+    },
+    "walker": {
+      "components": {
+        "Model3D": {"mesh": "models/walker.gltf"},
+        "MotionMatcher3D": {
+          "bones": ["Hips", "LeftFoot", "RightFoot"],
+          "library": "models/walker.gltf",
+          "root": "Root",
+          "velocity": [0.0, 0.0, 1.5]
+        },
+        "Transform3D": {}
+      }
+    }
+  },
+  "format": 1
+}

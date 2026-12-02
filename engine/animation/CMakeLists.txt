@@ -2,6 +2,7 @@ add_library(slash_animation
     src/animation.cpp
     src/audio_tracks.cpp
     src/internal.cpp
+    src/motion_matching.cpp
     src/player.cpp
     src/tree.cpp
     src/tree_run.cpp

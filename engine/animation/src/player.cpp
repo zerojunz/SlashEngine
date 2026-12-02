@@ -4,6 +4,7 @@
 #include "tree_system.hpp"
 
 #include "slash/animation/animation.hpp"
+#include "slash/animation/motion_matching.hpp"
 #include "slash/animation/tree.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/log.hpp"
@@ -660,51 +661,61 @@ void add_asset_types(asset::Assets& assets) {
 void add_systems(world::World& world, asset::Assets& assets) {
     auto state = std::make_shared<PlayerState>(assets);
     auto trees = std::make_shared<detail::TreePlayer>(assets);
+    auto matching = std::make_shared<MotionMatching>(assets);
     // A tree's animations from models pose the nodes of the model its entity draws,
-    // driving a Skeleton3D's bones; without one, a player's animation does, playing
-    // or paused.
-    scene3d::set_clip_source(world, [state, trees](const world::World& w, entt::entity entity) {
-        if (auto clips = trees->clips(w, entity)) {
-            return std::move(*clips);
-        }
-        std::vector<scene3d::ClipSample> out;
-        const auto* player = w.ecs().try_get<const world::Animator>(entity);
-        if (player == nullptr || player->library.empty() || player->animation.empty()) {
+    // driving a Skeleton3D's bones; without one, a motion matcher's do, and without either, a
+    // player's animation does, playing or paused.
+    scene3d::set_clip_source(
+        world, [state, trees, matching](const world::World& w, entt::entity entity) {
+            if (auto clips = trees->clips(w, entity)) {
+                return std::move(*clips);
+            }
+            if (auto clips = matching->clips(w, entity)) {
+                return std::move(*clips);
+            }
+            std::vector<scene3d::ClipSample> out;
+            const auto* player = w.ecs().try_get<const world::Animator>(entity);
+            if (player == nullptr || player->library.empty() || player->animation.empty()) {
+                return out;
+            }
+            const std::string id(w.id_of(entity));
+            detail::LibraryCache::Entry* cached = state->library(player->library, id);
+            if (cached == nullptr) {
+                return out;
+            }
+            const auto found = cached->library.animations.find(player->animation);
+            if (found == cached->library.animations.end()) {
+                return out;
+            }
+            const Animation& animation = found->second;
+            const double time =
+                std::isfinite(player->time) ? std::clamp(player->time, 0.0, animation.length) : 0.0;
+            if (!animation.from.model.empty()) {
+                out.push_back({.model = animation.from.model,
+                               .animation = animation.from.animation,
+                               .time = time,
+                               .weight = 1.0F,
+                               .source = animation.layered});
+            } else if (cached->nodes != nullptr && has_node_tracks(animation)) {
+                // Its node tracks, as the library's model of them has them.
+                out.push_back({.model = player->library,
+                               .animation = player->animation,
+                               .time = time,
+                               .weight = 1.0F,
+                               .source = cached->nodes});
+            }
             return out;
-        }
-        const std::string id(w.id_of(entity));
-        detail::LibraryCache::Entry* cached = state->library(player->library, id);
-        if (cached == nullptr) {
-            return out;
-        }
-        const auto found = cached->library.animations.find(player->animation);
-        if (found == cached->library.animations.end()) {
-            return out;
-        }
-        const Animation& animation = found->second;
-        const double time =
-            std::isfinite(player->time) ? std::clamp(player->time, 0.0, animation.length) : 0.0;
-        if (!animation.from.model.empty()) {
-            out.push_back({.model = animation.from.model,
-                           .animation = animation.from.animation,
-                           .time = time,
-                           .weight = 1.0F,
-                           .source = animation.layered});
-        } else if (cached->nodes != nullptr && has_node_tracks(animation)) {
-            // Its node tracks, as the library's model of them has them.
-            out.push_back({.model = player->library,
-                           .animation = player->animation,
-                           .time = time,
-                           .weight = 1.0F,
-                           .source = cached->nodes});
-        }
-        return out;
-    });
+        });
     world.add_reset([](world::World& w) { detail::reset_audio(w); });
     world.add_system(
         "animation_player",
         [state](world::World& w, double tick_seconds) { state->run(w, tick_seconds); },
         {.doc = "Plays each Animator's animation on its entity's components.", .priority = 900});
+    world.add_system(
+        "motion_matching",
+        [matching](world::World& w, double tick_seconds) { matching->run(w, tick_seconds); },
+        {.doc = "Picks each MotionMatcher3D's animation frame by motion matching and plays it.",
+         .priority = 905});
     world.add_system(
         "animation_tree",
         [trees](world::World& w, double tick_seconds) { trees->run(w, tick_seconds); },

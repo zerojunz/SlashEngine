@@ -1500,7 +1500,7 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
         - [x] Spline meshes, as Unreal's `SplineMeshComponent`: `SplineMesh3D` and
           `spline_mesh.get`
         - [x] Virtual shadow maps: `directional_shadow_mode` `"virtual"`, a paged clipmap
-        - [ ] Motion matching
+        - [x] Motion matching, as Unreal's: `MotionMatcher3D` and `motion_matching.get`
         - [ ] Sound graphs, as Unreal's MetaSounds
         - [ ] A gameplay ability system, as Unreal's
         - [ ] Crowds of many agents, as Unreal's Mass
