@@ -28,6 +28,7 @@
 #include "slash/l10n/translation.hpp"
 #include "slash/library/library.hpp"
 #include "slash/navigation/navigation.hpp"
+#include "slash/npc/abilities.hpp"
 #include "slash/npc/npc.hpp"
 #include "slash/npc/story.hpp"
 #include "slash/physics2d/ragdoll.hpp"
@@ -223,6 +224,7 @@ enum class DataFile : std::uint8_t {
     Pipeline,
     Fluid,
     Water,
+    Abilities,
     Damage,
     Face,
     MeshLibrary,
@@ -331,6 +333,9 @@ DataFile data_file(std::string_view name) {
     }
     if (world::is_water_path(name)) {
         return DataFile::Water;
+    }
+    if (name.ends_with(npc::kAbilitiesSuffix)) {
+        return DataFile::Abilities;
     }
     if (world::is_damage_path(name)) {
         return DataFile::Damage;
@@ -510,6 +515,8 @@ std::vector<json::ValidationError> check_data_file(DataFile kind, std::string_vi
         return world::validate_fluid(parsed.value());
     case DataFile::Water:
         return world::validate_water(parsed.value());
+    case DataFile::Abilities:
+        return npc::validate_abilities(parsed.value());
     case DataFile::Damage:
         errors = world::validate_damage(parsed.value());
         if (errors.empty()) {

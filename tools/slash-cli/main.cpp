@@ -47,6 +47,7 @@
 #include "slash/library/commands.hpp"
 #include "slash/library/team.hpp"
 #include "slash/navigation/navigation.hpp"
+#include "slash/npc/abilities.hpp"
 #include "slash/npc/npc.hpp"
 #include "slash/npc/story.hpp"
 #include "slash/physics2d/ragdoll.hpp"
@@ -191,7 +192,7 @@ Usage:
                                      (.voxellight.json), model, standard_material, texture,
                                      scatter, pcg, physics_material, ragdoll, foliage, groom,
                                      damage, character, face, creature, vehicle, vfx, fluid,
-                                     water, pipeline, replay, test, score (each its
+                                     water, pipeline, abilities, replay, test, score (each its
                                      .<name>.json file),
                                      storyboard, project (project.json), presets
                                      (export_presets.json), sdk (sdk.json), plugin
@@ -1350,6 +1351,7 @@ int cmd_scene_validate(const std::string& path) {
     const bool fluid = world::is_fluid_path(path);
     const bool water = world::is_water_path(path);
     const bool pipeline = slash::scene3d::is_pipeline_path(path);
+    const bool abilities = path.ends_with(slash::npc::kAbilitiesSuffix);
     json::Value result;
     auto parsed = json::parse(text.value());
     std::vector<json::ValidationError> errors;
@@ -1422,6 +1424,8 @@ int cmd_scene_validate(const std::string& path) {
         errors = world::validate_fluid(parsed.value());
     } else if (water) {
         errors = world::validate_water(parsed.value());
+    } else if (abilities) {
+        errors = slash::npc::validate_abilities(parsed.value());
     } else if (damage) {
         errors = world::validate_damage(parsed.value());
         if (errors.empty()) {
@@ -1482,14 +1486,14 @@ int cmd_scene_validate(const std::string& path) {
         !theme && !stream && !buses && !navmesh && !navpoly && !brain && !quest && !dialogue &&
         !meshlib && !standard && !lightmap && !replay && !test && !score && !texture &&
         !physics_material && !ragdoll && !foliage && !groom && !damage && !face && !vfx && !fluid &&
-        !water && !pipeline) {
+        !water && !pipeline && !abilities) {
         check_story_refs(path, parsed.value(), errors);
     }
     result["valid"] = errors.empty();
     if (!errors.empty()) {
         result["errors"] = errors_to_json(errors);
     } else if (font || stream || process || standard || physics_material || ragdoll || foliage ||
-               groom || damage || face || vfx || fluid || water || pipeline) {
+               groom || damage || face || vfx || fluid || water || pipeline || abilities) {
         print(result);
         return kExitOk;
     } else if (brain) {
@@ -1780,6 +1784,11 @@ int cmd_scene_format(const std::string& path, bool check) {
                                       return world::validate_water(doc);
                                   }));
         }
+        if (path.ends_with(slash::npc::kAbilitiesSuffix)) {
+            return format_checked(text.value(), checked_by([](const json::Value& doc) {
+                                      return slash::npc::validate_abilities(doc);
+                                  }));
+        }
         if (world::is_ragdoll_path(path)) {
             return format_checked(
                 text.value(), [](const json::Value& file) { return world::parse_ragdoll(file); });
@@ -1849,7 +1858,7 @@ int cmd_schema(std::vector<std::string> args) {
     if (args.size() == 1) {
         args[0] = std::string(world::current_param_value("schema.get", "kind", args[0]));
     }
-    constexpr std::array<std::string_view, 48> kKinds = {
+    constexpr std::array<std::string_view, 49> kKinds = {
         "scene",      "prefab",    "frames",   "material",
         "particles",  "animation", "animtree", "tileset",
         "font",       "theme",     "audio",    "bus_layout",
@@ -1861,7 +1870,8 @@ int cmd_schema(std::vector<std::string> args) {
         "texture",    "scatter",   "pcg",      "physics_material",
         "ragdoll",    "foliage",   "groom",    "damage",
         "character",  "face",      "creature", "vehicle",
-        "vfx",        "fluid",     "water",    "pipeline"};
+        "vfx",        "fluid",     "water",    "pipeline",
+        "abilities"};
     if (args.size() != 1 || std::ranges::find(kKinds, args[0]) == kKinds.end()) {
         return usage_error(
             "schema takes one argument: scene, prefab, frames, material, "
@@ -1871,7 +1881,7 @@ int cmd_schema(std::vector<std::string> args) {
             "standard_material, "
             "texture, scatter, pcg, physics_material, ragdoll, foliage, groom, damage, "
             "character, face, creature, "
-            "vehicle, vfx, fluid, water, pipeline, "
+            "vehicle, vfx, fluid, water, pipeline, abilities, "
             "replay, test, score, "
             "storyboard, "
             "project, presets, sdk, plugin, providers or bench");
@@ -1953,6 +1963,8 @@ int cmd_schema(std::vector<std::string> args) {
         schema = world::fluid_schema();
     } else if (args[0] == "water") {
         schema = world::water_schema();
+    } else if (args[0] == "abilities") {
+        schema = slash::npc::abilities_schema();
     } else if (args[0] == "replay") {
         schema = command::replay_schema();
     } else if (args[0] == "test") {

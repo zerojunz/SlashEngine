@@ -2369,6 +2369,49 @@ void register_navigation_components(ComponentRegistry& registry) {
                                      "self.<name>."})
         .describe("said", {.doc = "The lines said so far, in order."})
         .describe("said[]", {.doc = "A line's id."});
+
+    registry.add<AbilitySystem>()
+        .set_doc("Attributes, gameplay tags, effects and abilities, as Unreal's Gameplay Ability "
+                 "System, from a .abilities.json file: abilities cost attributes, cool down, need "
+                 "and are blocked by tags and apply effects, which change attributes at once, for "
+                 "a while or every period and grant tags. ability.activate uses an ability, "
+                 "ability.apply applies an effect and ability.get shows it all. The abilities "
+                 "system emits ability_activated, effect_applied, effect_removed and "
+                 "attribute_emptied.")
+        .describe("set", {.doc = "The .abilities.json file."})
+        .describe("abilities",
+                  {.doc = "The set's abilities it may use; empty: every one in the set."})
+        .describe("abilities[]", {.doc = "An ability's name."})
+        .describe("base", {.doc = "Base values by attribute; missing ones start at the set's. "
+                                  "Instant and periodic effects and costs change them."})
+        .describe("base{}", {.doc = "The attribute's base value."})
+        .describe("tags", {.doc = "Gameplay tags it has of its own, such as \"faction.goblin\"; "
+                                  "a tag also matches the tags under it (\"status\" matches "
+                                  "\"status.burning\")."})
+        .describe("tags[]", {.doc = "A tag."})
+        .describe("effects", {.doc = "The effects working on it, oldest first: those with a "
+                                     "duration until it runs out, infinite ones until removed."})
+        .describe("effects[].set", {.doc = "The .abilities.json file the effect is from."})
+        .describe("effects[].effect", {.doc = "Its name in that file."})
+        .describe("effects[].remaining",
+                  {.doc = "Seconds it has left; below 0, until it is removed."})
+        .describe("effects[].period",
+                  {.doc = "Seconds to its next tick, for a periodic effect.", .min = 0})
+        .describe("effects[].stacks",
+                  {.doc = "How many times it is applied, for a stacking effect.", .min = 1})
+        .describe("effects[].source", {.doc = "Who applied it; null for no one."})
+        .describe("cooldowns", {.doc = "Seconds each ability has left to cool down, by name."})
+        .describe("cooldowns{}", {.doc = "Seconds left.", .min = 0})
+        .describe("attributes",
+                  {.doc = "Each attribute's value now, its base changed by the effects working "
+                          "on it and held within its min and max; set by the system."})
+        .describe("attributes{}", {.doc = "The attribute's value."})
+        .describe("owned", {.doc = "Every tag it has: its own, its effects' and those of "
+                                   "attributes at their min; set by the system."})
+        .describe("owned[]", {.doc = "A tag."})
+        .describe("invalid", {.doc = "Why its set doesn't load, if it doesn't; set by the "
+                                     "system."})
+        .describe("enabled", {.doc = "Whether its effects tick and its abilities can be used."});
 }
 
 } // namespace

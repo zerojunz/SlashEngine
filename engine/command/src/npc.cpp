@@ -2,6 +2,7 @@
 
 #include "slash/command/session.hpp"
 #include "slash/core/text.hpp"
+#include "slash/npc/abilities.hpp"
 #include "slash/npc/npc.hpp"
 #include "slash/npc/perception.hpp"
 #include "slash/npc/story.hpp"
@@ -10,6 +11,7 @@
 #include "slash/world/tree2d.hpp"
 #include "slash/world/tree3d.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <map>
@@ -271,6 +273,207 @@ Reply perception_noise(Session& session, const json::Value& params) {
     npc::make_noise(world, noise);
     json::Value result;
     result["queued"] = static_cast<std::int64_t>(npc::pending_noises(world).size());
+    return Reply::success(std::move(result));
+}
+
+// ---- Abilities.
+
+// An AbilitySystem's attributes now, rounded, and the base values that differ from them.
+void put_attributes(json::Value& out, const world::AbilitySystem& system, std::string_view key) {
+    json::Value values = json::Object{};
+    for (const auto& [name, value] : system.attributes) {
+        values[name] = rounded3(static_cast<double>(value));
+    }
+    out[key] = std::move(values);
+}
+
+// The entity with an AbilitySystem params names at key, or a reply saying why not.
+std::variant<entt::entity, Reply> ability_owner(Session& session, const json::Value& params,
+                                                std::string_view key) {
+    auto entity = entity_at(session, params, key);
+    if (std::holds_alternative<Reply>(entity)) {
+        return entity;
+    }
+    const entt::entity found = std::get<entt::entity>(entity);
+    if (found != entt::null && !session.world().ecs().all_of<world::AbilitySystem>(found)) {
+        return param_error(code::kInvalidParams, "/" + std::string(key),
+                           "the entity has no AbilitySystem");
+    }
+    return entity;
+}
+
+Reply ability_failure(const Error& error, std::string_view path) {
+    return param_error(error.code == ErrorCode::NotFound ? code::kNotFound : code::kInvalidParams,
+                       path, error.message);
+}
+
+// ability.activate: uses an ability, or with check says whether it could.
+Reply ability_activate(Session& session, const json::Value& params) {
+    auto user = ability_owner(session, params, "id");
+    if (auto* reply = std::get_if<Reply>(&user)) {
+        return std::move(*reply);
+    }
+    auto target = entity_at(session, params, "target");
+    if (auto* reply = std::get_if<Reply>(&target)) {
+        return std::move(*reply);
+    }
+    world::World& world = session.world();
+    const entt::entity entity = std::get<entt::entity>(user);
+    const entt::entity other = std::get<entt::entity>(target);
+    const std::string& name = params.find("ability")->as_string();
+    const json::Value* check = params.find("check");
+    const bool only_check = check != nullptr && check->as_bool();
+    auto outcome = only_check ? npc::check_ability(world, entity, name, other)
+                              : npc::activate_ability(world, entity, name, other);
+    if (!outcome) {
+        return ability_failure(outcome.error(), "/ability");
+    }
+    json::Value result;
+    result[only_check ? "ready" : "activated"] = outcome.value().done;
+    if (!outcome.value().done) {
+        result["reason"] = outcome.value().reason;
+    }
+    if (!only_check && outcome.value().done) {
+        json::Array applied;
+        for (const std::string& effect : outcome.value().applied) {
+            applied.emplace_back(effect);
+        }
+        result["applied"] = std::move(applied);
+        put_attributes(result, world.ecs().get<world::AbilitySystem>(entity), "attributes");
+        if (other != entt::null && other != entity &&
+            world.ecs().all_of<world::AbilitySystem>(other)) {
+            put_attributes(result, world.ecs().get<world::AbilitySystem>(other),
+                           "target_attributes");
+        }
+    }
+    return Reply::success(std::move(result));
+}
+
+// ability.apply: applies an effect, or removes effects by name or tag.
+Reply ability_apply(Session& session, const json::Value& params) {
+    auto target = ability_owner(session, params, "id");
+    if (auto* reply = std::get_if<Reply>(&target)) {
+        return std::move(*reply);
+    }
+    auto source = entity_at(session, params, "source");
+    if (auto* reply = std::get_if<Reply>(&source)) {
+        return std::move(*reply);
+    }
+    world::World& world = session.world();
+    const entt::entity entity = std::get<entt::entity>(target);
+    const json::Value* effect = params.find("effect");
+    const json::Value* tag = params.find("remove_tag");
+    const json::Value* remove = params.find("remove");
+    json::Value result;
+    if (tag != nullptr || (remove != nullptr && remove->as_bool())) {
+        if (tag == nullptr && effect == nullptr) {
+            return param_error(code::kInvalidParams, "/remove", "give the effect to remove");
+        }
+        result["removed"] = static_cast<std::int64_t>(npc::remove_effects(
+            world, entity, effect != nullptr ? std::string_view(effect->as_string()) : "",
+            tag != nullptr ? std::string_view(tag->as_string()) : ""));
+    } else {
+        if (effect == nullptr) {
+            return param_error(code::kInvalidParams, "", "give an effect, or a remove_tag");
+        }
+        const json::Value* set = params.find("set");
+        auto outcome =
+            npc::apply_effect(world, entity, effect->as_string(), std::get<entt::entity>(source),
+                              set != nullptr ? set->as_string() : "");
+        if (!outcome) {
+            return ability_failure(outcome.error(), "/effect");
+        }
+        result["applied"] = outcome.value().done;
+        if (!outcome.value().done) {
+            result["reason"] = outcome.value().reason;
+        }
+    }
+    const auto& system = world.ecs().get<world::AbilitySystem>(entity);
+    put_attributes(result, system, "attributes");
+    json::Array tags;
+    for (const std::string& owned : system.owned) {
+        tags.emplace_back(owned);
+    }
+    result["tags"] = std::move(tags);
+    return Reply::success(std::move(result));
+}
+
+// ability.get: an AbilitySystem's attributes, tags, effects, cooldowns and abilities.
+Reply ability_get(Session& session, const json::Value& params) {
+    auto owner = ability_owner(session, params, "id");
+    if (auto* reply = std::get_if<Reply>(&owner)) {
+        return std::move(*reply);
+    }
+    auto target = entity_at(session, params, "target");
+    if (auto* reply = std::get_if<Reply>(&target)) {
+        return std::move(*reply);
+    }
+    world::World& world = session.world();
+    const entt::entity entity = std::get<entt::entity>(owner);
+    auto set = npc::load_ability_set(world, world.ecs().get<world::AbilitySystem>(entity).set);
+    if (!set) {
+        return param_error(code::kInvalidParams, "/id", set.error().message);
+    }
+    // Readiness first: a check works out attributes it hasn't yet.
+    json::Value abilities = json::Object{};
+    const auto& granted = world.ecs().get<world::AbilitySystem>(entity).abilities;
+    for (const auto& [name, def] : set.value()->abilities) {
+        if (!granted.empty() && std::ranges::find(granted, name) == granted.end()) {
+            continue;
+        }
+        auto check = npc::check_ability(world, entity, name, std::get<entt::entity>(target));
+        if (!check) {
+            abilities[name] = check.error().message;
+        } else {
+            abilities[name] = check.value().done ? std::string("ready") : check.value().reason;
+        }
+    }
+    const auto& system = world.ecs().get<world::AbilitySystem>(entity);
+    json::Value result;
+    result["set"] = system.set;
+    put_attributes(result, system, "attributes");
+    json::Value base = json::Object{};
+    for (const auto& [name, value] : system.attributes) {
+        const auto found = system.base.find(name);
+        const float based =
+            found != system.base.end() ? found->second : set.value()->attributes.at(name).base;
+        if (based != value) {
+            base[name] = rounded3(static_cast<double>(based));
+        }
+    }
+    if (base.size() > 0) {
+        result["base"] = std::move(base);
+    }
+    json::Array tags;
+    for (const std::string& owned : system.owned) {
+        tags.emplace_back(owned);
+    }
+    result["tags"] = std::move(tags);
+    json::Array effects;
+    for (const world::ActiveEffect& active : system.effects) {
+        json::Value item;
+        item["effect"] = active.effect;
+        if (!active.set.empty()) {
+            item["set"] = active.set;
+        }
+        item["remaining"] = active.remaining < 0.0F
+                                ? json::Value("infinite")
+                                : json::Value(rounded3(static_cast<double>(active.remaining)));
+        if (active.stacks > 1) {
+            item["stacks"] = active.stacks;
+        }
+        if (active.source != entt::null && world.valid(active.source)) {
+            item["source"] = std::string(world.id_of(active.source));
+        }
+        effects.push_back(std::move(item));
+    }
+    result["effects"] = std::move(effects);
+    json::Value cooldowns = json::Object{};
+    for (const auto& [name, left] : system.cooldowns) {
+        cooldowns[name] = rounded3(static_cast<double>(left));
+    }
+    result["cooldowns"] = std::move(cooldowns);
+    result["abilities"] = std::move(abilities);
     return Reply::success(std::move(result));
 }
 
@@ -738,6 +941,62 @@ void register_npc_commands(Registry& registry) {
              {"group", property("string", "The noise's group, for Perceivers' groups.")}},
             {}),
         .handler = perception_noise,
+    });
+    registry.add({
+        .name = "ability.activate",
+        .description =
+            "Uses an AbilitySystem's ability, as gameplay code's npc::activate_ability does: "
+            "checks its cooldown, cost, tags and range, takes its cost, starts its cooldown and "
+            "applies its effects. Returns whether it was used and if not why (such as \"needs 20 "
+            "mana, has 10\"), the effects applied and the attributes after. check only says "
+            "whether it could be, changing nothing.",
+        .capabilities = {Edit},
+        .effect = Effect::Edit,
+        .params = object_schema(
+            {{"id", id_property("The entity with the AbilitySystem using it.")},
+             {"ability", property("string", "The ability's name in its .abilities.json file.")},
+             {"target", id_property("Whom an ability whose target is \"other\" is used on; "
+                                    "default its user.")},
+             {"check", property("boolean", "Only say whether it could be used. Default "
+                                           "false.")}},
+            json::Array{"id", "ability"}),
+        .handler = ability_activate,
+    });
+    registry.add({
+        .name = "ability.apply",
+        .description =
+            "Applies a gameplay effect to an AbilitySystem, as npc::apply_effect does, or "
+            "removes effects by name (remove) or by a tag they grant (remove_tag). Returns "
+            "whether it applied and if not why, or how many were removed, and its attributes "
+            "and tags after.",
+        .capabilities = {Edit},
+        .effect = Effect::Edit,
+        .params = object_schema(
+            {{"id", id_property("The entity with the AbilitySystem.")},
+             {"effect", property("string", "The effect's name.")},
+             {"source", id_property("Who applies it, whose attributes an effect's by reads.")},
+             {"set", property("string", "The .abilities.json file the effect is from; default "
+                                        "the entity's.")},
+             {"remove", property("boolean", "Remove the effect instead. Default false.")},
+             {"remove_tag", property("string", "Remove the effects granting this tag, or one "
+                                               "under it.")}},
+            json::Array{"id"}),
+        .handler = ability_apply,
+    });
+    registry.add({
+        .name = "ability.get",
+        .description =
+            "An AbilitySystem's attributes now (and base values that differ), its tags, the "
+            "effects working on it with the seconds they have left, its cooldowns, and each "
+            "ability: \"ready\" or why it can't be used (on target when given).",
+        .capabilities = {Read},
+        .effect = Effect::Read,
+        .params = object_schema(
+            {{"id", id_property("The entity with the AbilitySystem.")},
+             {"target", id_property("An entity to check abilities against; default each "
+                                    "ability's user.")}},
+            json::Array{"id"}),
+        .handler = ability_get,
     });
     registry.add({
         .name = "npc.plan",

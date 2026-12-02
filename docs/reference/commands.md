@@ -80,6 +80,7 @@ as `entity.get`, reject it as an unknown param.
 | Wind | [`wind.sample`](#windsample) |
 | Navigation | [`navigation.path`](#navigationpath), [`navigation.closest`](#navigationclosest), [`navigation.random`](#navigationrandom), [`navigation.map`](#navigationmap), [`navigation.agent`](#navigationagent), [`navigation.bake`](#navigationbake) |
 | NPCs | [`npc.plan`](#npcplan), [`npc.draft`](#npcdraft), [`perception.check`](#perceptioncheck), [`perception.noise`](#perceptionnoise) |
+| Abilities | [`ability.activate`](#abilityactivate), [`ability.apply`](#abilityapply), [`ability.get`](#abilityget) |
 | Quests and dialogue | [`quest.start`](#queststart), [`quest.set`](#questset), [`quest.state`](#queststate), [`quest.check`](#questcheck), [`dialogue.start`](#dialoguestart), [`dialogue.choose`](#dialoguechoose), [`dialogue.state`](#dialoguestate) |
 | Visual effects | [`vfx.play`](#vfxplay), [`vfx.state`](#vfxstate), [`vfx.check`](#vfxcheck), [`vfx.preview`](#vfxpreview) |
 | Particles | [`particles.eval`](#particleseval), [`particles.bake_sdf`](#particlesbake_sdf) |
@@ -182,7 +183,7 @@ Returns a JSON Schema: for scene, prefab, [`.frames.json`](scene-format.md#sprit
 [`.test.json`](scene-format.md#tests),
 [`.navmesh.json` or `.navmesh2d.json`](scene-format.md#navigation-meshes-and-polygons),
 [`.npc.json`](scene-format.md#npcs), [`.quest.json`](scene-format.md#quests),
-[`.dialogue.json`](scene-format.md#dialogue),
+[`.dialogue.json`](scene-format.md#dialogue), [`.abilities.json`](scene-format.md#abilities),
 [`.blocks.json`](scene-format.md#mesh-libraries), [`.model.json`](scene-format.md#model-recipes),
 [`.standard_material.json`](scene-format.md#material-files),
 [`.texture.json`](scene-format.md#procedural-textures),
@@ -192,7 +193,7 @@ one component or one command.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `kind` | `"scene"`, `"prefab"`, `"frames"`, `"material"`, `"animation"`, `"animtree"`, `"particles"`, `"tileset"`, `"font"`, `"theme"`, `"audio"`, `"bus_layout"`, `"replay"`, `"test"`, `"navmesh"`, `"navmesh2d"`, `"npc"`, `"quest"`, `"dialogue"`, `"blocks"`, `"lightmap"`, `"voxel_light"`, `"model"`, `"standard_material"`, `"texture"`, `"scatter"`, `"pcg"`, `"physics_material"`, `"ragdoll"`, `"foliage"`, `"groom"`, `"character"`, `"face"`, `"creature"`, `"vehicle"`, `"storyboard"`, `"component"` or `"command"` | required | Which schema |
+| `kind` | `"scene"`, `"prefab"`, `"frames"`, `"material"`, `"animation"`, `"animtree"`, `"particles"`, `"tileset"`, `"font"`, `"theme"`, `"audio"`, `"bus_layout"`, `"replay"`, `"test"`, `"navmesh"`, `"navmesh2d"`, `"npc"`, `"quest"`, `"dialogue"`, `"blocks"`, `"lightmap"`, `"voxel_light"`, `"model"`, `"standard_material"`, `"texture"`, `"scatter"`, `"pcg"`, `"physics_material"`, `"ragdoll"`, `"foliage"`, `"groom"`, `"character"`, `"face"`, `"creature"`, `"vehicle"`, `"abilities"`, `"storyboard"`, `"component"` or `"command"` | required | Which schema |
 | `name` | string | | Component or command name, for `component` and `command` |
 
 Needs: `read`.
@@ -3300,6 +3301,91 @@ Needs: `edit`. Give `position`, `source` or both. A stone landing beside the gua
 An unknown source fails at `/source` with a "did you mean", and so does a source with no
 transform when no `position` is given. [examples/npc-perception](../../examples/npc-perception/)
 throws a stone for a guard to hear.
+
+## Abilities
+
+An [`AbilitySystem`](scene-format.md#abilities)'s attributes, effects and abilities, from its
+`.abilities.json` file. Each fails at `/id` for an entity with no `AbilitySystem`, and with a
+"did you mean" for an unknown ID, ability or effect.
+
+### ability.activate
+
+Uses an ability, as gameplay code's `npc::activate_ability` does: checks its cooldown, its user's
+tags, its cost and, for an ability whose target is `"other"`, the target's tags and range; then
+takes its cost, starts its cooldown and applies its effects. It returns whether it was used and,
+if not, why: `"cooling down for 2 s"`, `"needs the tag \"x\""`, `"blocked by its tag \"x\""`,
+`"needs 20 mana, has 10"`, `"the target has no AbilitySystem"`, `"the target needs the tag
+\"x\""`, `"the target's tag \"x\" blocks it"` or `"the target is 15 away; its range is 10"`. When
+used, it returns the effects `applied` (an effect a tag blocks is left out) and the user's and
+target's `attributes` after.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `id` | string | required | The entity with the `AbilitySystem` using it |
+| `ability` | string | required | The ability's name in its `.abilities.json` file |
+| `target` | string | its user | Whom an ability whose target is `"other"` is used on |
+| `check` | boolean | `false` | Only say whether it could be used (`ready`), changing nothing |
+
+Needs: `edit`. A mage casting a firebolt at a goblin:
+
+```json
+{"id": "mage", "ability": "firebolt", "target": "goblin"}
+```
+
+```json
+{"activated":true,"applied":["bolt","burn"],"attributes":{"health":100.0,"mana":30.0,"max_health":100.0,"power":10.0},"target_attributes":{"health":21.0,"mana":50.0,"max_health":100.0,"power":10.0}}
+```
+
+Again at once: `{"activated":false,"reason":"cooling down for 2 s"}`.
+[examples/abilities](../../examples/abilities/) has the whole fight.
+
+### ability.apply
+
+Applies a gameplay effect to an `AbilitySystem`, as `npc::apply_effect` does, or removes the
+effects working on it by name (`remove`) or by a tag they grant (`remove_tag`, which matches the
+tags under it too). It returns whether the effect `applied` and if not why, or how many were
+`removed`, and the entity's `attributes` and `tags` after.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `id` | string | required | The entity with the `AbilitySystem` |
+| `effect` | string | | The effect's name |
+| `source` | string | | Who applies it: a modifier's `by` reads the source's attributes |
+| `set` | string | the entity's | The `.abilities.json` file the effect is from |
+| `remove` | boolean | `false` | Remove the effect instead |
+| `remove_tag` | string | | Remove the effects granting this tag |
+
+Needs: `edit`. The goblin stuns the mage:
+
+```json
+{"id": "mage", "effect": "stun", "source": "goblin"}
+```
+
+```json
+{"applied":true,"attributes":{"health":100.0,"mana":30.0,"max_health":100.0,"power":10.0},"tags":["status.stunned"]}
+```
+
+### ability.get
+
+Returns an `AbilitySystem`'s `attributes` now, the `base` values that differ from them, its
+`tags` (its own, its effects' and its emptied attributes'), the `effects` working on it with the
+seconds `remaining` (or `"infinite"`), their `stacks` and `source`, its `cooldowns`, and each of
+its `abilities`: `"ready"` or why it can't be used, against `target` when given.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `id` | string | required | The entity with the `AbilitySystem` |
+| `target` | string | each ability's user | An entity to check abilities against |
+
+Needs: `read`. The goblin after the third firebolt:
+
+```json
+{"id": "goblin"}
+```
+
+```json
+{"abilities":{"firebolt":"blocked by its tag \"dead\"","purify":"ready"},"attributes":{"health":0.0,"mana":50.0,"max_health":100.0,"power":10.0},"cooldowns":{},"effects":[{"effect":"burn","remaining":3.0,"source":"mage","stacks":2}],"set":"abilities/magic.abilities.json","tags":["faction.goblin","status.burning","dead"]}
+```
 
 ## Quests and dialogue
 

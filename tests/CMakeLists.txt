@@ -57,6 +57,7 @@ endif()
 
 add_executable(slash_tests
     test_main.cpp
+    test_abilities.cpp
     test_aliases.cpp
     test_ai.cpp
     test_alpha_hash.cpp
