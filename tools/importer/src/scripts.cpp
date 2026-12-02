@@ -1111,7 +1111,8 @@ std::string pascal_case(std::string_view name) {
 }
 
 bool is_engine_system(std::string_view name) {
-    static constexpr std::array<std::string_view, 47> kSystems{"ai",
+    static constexpr std::array<std::string_view, 48> kSystems{"abilities",
+                                                               "ai",
                                                                "animated_sprite_2d",
                                                                "animation_player",
                                                                "animation_tree",

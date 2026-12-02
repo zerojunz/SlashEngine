@@ -9,6 +9,7 @@
 #include "slash/core/jobs.hpp"
 #include "slash/core/log.hpp"
 #include "slash/navigation/navigation.hpp"
+#include "slash/npc/abilities.hpp"
 #include "slash/npc/fauna.hpp"
 #include "slash/npc/perception.hpp"
 #include "slash/npc/story.hpp"
@@ -348,8 +349,9 @@ struct Thought {
     Choice choice;
 };
 
-// A body's health as a share of its profile's full health, in percent, rounded; nullopt
-// without a Destructible3D or Destructible2D, or with a profile that can't be read.
+// Health in percent of full, rounded: an AbilitySystem's health attribute against its max, or a
+// Destructible3D's or Destructible2D's against its profile's; nullopt without one, or with a
+// profile that can't be read.
 std::optional<int> health_percent(world::World& world, entt::entity entity) {
     const auto of = [&](const auto& body) -> std::optional<int> {
         if (body.health < 0.0F) {
@@ -362,6 +364,11 @@ std::optional<int> health_percent(world::World& world, entt::entity entity) {
         const float share = body.health / profile.value()->health * 100.0F;
         return static_cast<int>(std::floor(std::clamp(share, 0.0F, 100.0F) + 0.5F));
     };
+    if (world.ecs().all_of<world::AbilitySystem>(entity)) {
+        if (const std::optional<float> share = attribute_share(world, entity, "health")) {
+            return static_cast<int>(std::floor((*share * 100.0F) + 0.5F));
+        }
+    }
     if (const auto* body = world.ecs().try_get<world::Destructible3D>(entity); body != nullptr) {
         return of(*body);
     }
@@ -669,6 +676,7 @@ void install(world::World& world, asset::Assets& assets, const Settings& setting
     world.ecs().ctx().emplace<std::shared_ptr<State>>(state);
     world.add_reset([state](world::World& /*world*/) { state->warned.clear(); });
     add_fauna(world);
+    install_abilities(world, assets);
     install_perception(world);
     world.add_system(
         "npc", [state](world::World& w, double tick_seconds) { step(w, *state, tick_seconds); },

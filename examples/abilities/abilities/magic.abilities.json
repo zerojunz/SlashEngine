@@ -1,0 +1,40 @@
+{
+  "format": 1,
+  "attributes": {
+    "health": {"base": 100, "min": 0, "max": "max_health", "empty_tag": "dead"},
+    "max_health": {"base": 100},
+    "mana": {"base": 50, "min": 0, "max": 50},
+    "power": {"base": 10}
+  },
+  "effects": {
+    "bolt": {
+      "doc": "Fire damage: 5 and the caster's power.",
+      "modifiers": [{"attribute": "health", "add": -5, "by": {"attribute": "power", "scale": -1}}]
+    },
+    "burn": {
+      "doc": "4 damage at once and every second for 3 seconds; stacks twice.",
+      "duration": 3,
+      "period": 1,
+      "tags": ["status.burning"],
+      "blocked_by": ["immune.fire"],
+      "modifiers": [{"attribute": "health", "add": -4}],
+      "stacking": "stack",
+      "max_stacks": 2
+    },
+    "stun": {"duration": 1.5, "tags": ["status.stunned"]},
+    "cleanse": {"doc": "Ends every status effect.", "removes": ["status"]}
+  },
+  "abilities": {
+    "firebolt": {
+      "doc": "A bolt of fire that sets its target burning.",
+      "cost": {"mana": 20},
+      "cooldown": 2,
+      "target": "other",
+      "range": 250,
+      "effects": ["bolt", "burn"],
+      "blocked_by": ["status.stunned", "dead"],
+      "target_blocked_by": ["dead"]
+    },
+    "purify": {"cost": {"mana": 5}, "self_effects": ["cleanse"]}
+  }
+}

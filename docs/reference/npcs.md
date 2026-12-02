@@ -36,6 +36,15 @@ are emitted. The `npc` system's `feel_senses` gives a brain the `sees` and `hear
 and `perception.noise` makes a noise. `examples/npc-perception` has a guard who hears, looks,
 then sees and chases.
 
+Gameplay abilities (`slash/npc/abilities.hpp`, `src/abilities.cpp`), as Unreal's Gameplay
+Ability System: a `.abilities.json` file's attributes, effects and abilities, which an
+`AbilitySystem` names ([scene-format](scene-format.md#abilities)). The `abilities` system
+(priority 961) ticks effects and cooldowns and works out each one's attribute values and tags
+again; `activate_ability`, `check_ability`, `apply_effect`, `remove_effects` and `set_attribute`
+change it at once and back `ability.activate`, `ability.apply` and `ability.get`. The `npc`
+system's `health_percent` reads an `AbilitySystem`'s `health` against its max for a brain's
+`health` and `dead` facts. `examples/abilities` has a mage casting a firebolt at a goblin.
+
 NPCs have stories of their own (`slash/npc/story.hpp`). A brain `extends` a shared one
 (`resolve_brain` in `src/brain.cpp` merges the chain: facts, `traits` and `routes` by key, goals
 and actions by name field by field, `"remove"` dropping one), `traits` are facts no action

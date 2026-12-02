@@ -1,0 +1,13 @@
+{"jsonrpc":"2.0","id":1,"method":"scene.open","params":{"path":"main.scene.json"}}
+{"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{"kinds":["ability_activated","effect_applied","effect_removed","attribute_emptied"]}}
+{"jsonrpc":"2.0","id":3,"method":"ability.get","params":{"id":"mage","target":"goblin"}}
+{"jsonrpc":"2.0","id":4,"method":"ability.activate","params":{"id":"mage","ability":"firebolt","target":"goblin"}}
+{"jsonrpc":"2.0","id":5,"method":"ability.activate","params":{"id":"mage","ability":"firebolt","target":"goblin"}}
+{"jsonrpc":"2.0","id":6,"method":"ability.get","params":{"id":"goblin"}}
+{"jsonrpc":"2.0","id":7,"method":"step","params":{"ticks":120}}
+{"jsonrpc":"2.0","id":8,"method":"ability.apply","params":{"id":"mage","effect":"stun","source":"goblin"}}
+{"jsonrpc":"2.0","id":9,"method":"ability.activate","params":{"id":"mage","ability":"firebolt","target":"goblin","check":true}}
+{"jsonrpc":"2.0","id":10,"method":"ability.activate","params":{"id":"mage","ability":"purify"}}
+{"jsonrpc":"2.0","id":11,"method":"ability.activate","params":{"id":"mage","ability":"firebolt","target":"goblin"}}
+{"jsonrpc":"2.0","id":12,"method":"ability.get","params":{"id":"goblin"}}
+{"jsonrpc":"2.0","id":13,"method":"events.read","params":{"subscription":"events_1"}}

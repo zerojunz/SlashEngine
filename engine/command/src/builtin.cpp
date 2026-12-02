@@ -54,6 +54,7 @@
 #include "slash/gameplay/host.hpp"
 #include "slash/input/input.hpp"
 #include "slash/navigation/navigation.hpp"
+#include "slash/npc/abilities.hpp"
 #include "slash/npc/npc.hpp"
 #include "slash/npc/story.hpp"
 #include "slash/physics2d/physics2d.hpp"
@@ -518,6 +519,9 @@ Reply schema_get(Session& session, const json::Value& params) {
     }
     if (kind == "dialogue") {
         return Reply::success(npc::dialogue_schema());
+    }
+    if (kind == "abilities") {
+        return Reply::success(npc::abilities_schema());
     }
     if (kind == "blocks") {
         return Reply::success(scene3d::mesh_library_schema());
@@ -7422,7 +7426,8 @@ void register_builtin_commands(Registry& registry) {
                                "texture",    "scatter",   "pcg",       "physics_material",
                                "ragdoll",    "foliage",   "groom",     "damage",
                                "character",  "face",      "creature",  "vehicle",
-                               "vfx",        "fluid",     "water",     "pipeline"};
+                               "vfx",        "fluid",     "water",     "pipeline",
+                               "abilities"};
     registry.add({
         .name = "schema.get",
         .description =
@@ -7435,7 +7440,7 @@ void register_builtin_commands(Registry& registry) {
             ".pcg.json, .physics_material.json, .ragdoll.json, .foliage.json, .groom.json, "
             ".damage.json, "
             ".character.json, .face.json, .creature.json, .vehicle.json, .vfx.json, .fluid.json, "
-            ".water.json, .pipeline.json, "
+            ".water.json, .pipeline.json, .abilities.json, "
             ".replay.json, "
             ".test.json, "
             ".score.json or storyboard "

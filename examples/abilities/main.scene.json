@@ -1,0 +1,21 @@
+{
+  "entities": {
+    "goblin": {
+      "components": {
+        "AbilitySystem": {
+          "base": {"health": 40},
+          "set": "abilities/magic.abilities.json",
+          "tags": ["faction.goblin"]
+        },
+        "Transform2D": {"position": [300.0, 100.0]}
+      }
+    },
+    "mage": {
+      "components": {
+        "AbilitySystem": {"set": "abilities/magic.abilities.json"},
+        "Transform2D": {"position": [100.0, 100.0]}
+      }
+    }
+  },
+  "format": 1
+}

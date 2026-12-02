@@ -4056,6 +4056,44 @@ struct Conversation {
 };
 SLASH_COMPONENT(Conversation, dialogue, line, speaker, said)
 
+// ---- Abilities (slash/npc/abilities.hpp).
+
+// A gameplay effect working on an AbilitySystem: one with a duration or none (infinite) while it
+// lasts, as the .abilities.json file it is from says.
+struct ActiveEffect {
+    std::string set;                  // the .abilities.json file it is from
+    std::string effect;               // its name there
+    float remaining = -1.0F;          // seconds it has left; below 0: until it is removed
+    float period = 0.0F;              // seconds to its next tick, for a periodic effect
+    int stacks = 1;                   // how many times it is applied, for a stacking one
+    entt::entity source = entt::null; // who applied it
+
+    friend bool operator==(const ActiveEffect&, const ActiveEffect&) = default;
+};
+SLASH_REFLECT(ActiveEffect, set, effect, remaining, period, stacks, source)
+
+// Attributes, gameplay tags, effects and abilities, as Unreal's Gameplay Ability System: a
+// .abilities.json file (set) names attributes such as health and mana, effects that change them
+// at once, for a while or every period and grant tags, and abilities that cost attributes, cool
+// down, need and are blocked by tags and apply effects to their user and target. base holds each
+// attribute's base value; effects that last change what attributes reads on top of it.
+struct AbilitySystem {
+    std::string set;                         // the .abilities.json file
+    std::vector<std::string> abilities;      // those it may use; empty: every one in the set
+    std::map<std::string, float> base;       // base values by attribute; missing ones the set's
+    std::vector<std::string> tags;           // tags it has of its own, such as "faction.goblin"
+    std::vector<ActiveEffect> effects;       // the effects working on it, oldest first
+    std::map<std::string, float> cooldowns;  // seconds each ability has left to cool down
+    std::map<std::string, float> attributes; // each attribute's value now; set by the system
+    std::vector<std::string> owned;          // its tags, effects' and emptied attributes' included
+    std::string invalid;                     // why the set doesn't load, if it doesn't
+    bool enabled = true;
+
+    friend bool operator==(const AbilitySystem&, const AbilitySystem&) = default;
+};
+SLASH_COMPONENT(AbilitySystem, set, abilities, base, tags, effects, cooldowns, attributes, owned,
+                invalid, enabled)
+
 // ---- Particles.
 
 // A color at a point of a gradient.

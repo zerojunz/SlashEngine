@@ -1502,7 +1502,8 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
         - [x] Virtual shadow maps: `directional_shadow_mode` `"virtual"`, a paged clipmap
         - [x] Motion matching, as Unreal's: `MotionMatcher3D` and `motion_matching.get`
         - [x] Sound graphs, as Unreal's MetaSounds: a `.audio.json` file's `graph`
-        - [ ] A gameplay ability system, as Unreal's
+        - [x] A gameplay ability system, as Unreal's: `AbilitySystem`, `.abilities.json` and
+          `ability.activate`, `ability.apply` and `ability.get`
         - [ ] Crowds of many agents, as Unreal's Mass
         - [ ] Online lobbies and voice chat through an SDK package (Epic Online Services first)
         - [ ] USD and Alembic import

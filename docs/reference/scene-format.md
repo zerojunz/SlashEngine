@@ -6709,6 +6709,64 @@ why not, and [`perception.noise`](commands.md#perceptionnoise) makes a noise.
 [examples/npc-perception](../../examples/npc-perception/) has a guard who hears a stone, looks,
 then sees and chases the player.
 
+## Abilities
+
+Gameplay abilities, as Unreal's Gameplay Ability System. A `.abilities.json` file
+(`slash-cli schema abilities`) is a set of attributes, effects and abilities, and an
+`AbilitySystem` component names one. The `abilities` system (priority 961, before perception and
+NPCs) ticks each one's effects and cooldowns;
+[`ability.activate`](commands.md#abilityactivate) and `npc::activate_ability` use an ability,
+[`ability.apply`](commands.md#abilityapply) and `npc::apply_effect` apply an effect, and
+[`ability.get`](commands.md#abilityget) shows it all. [examples/abilities](../../examples/abilities/)
+has a mage casting a firebolt at a goblin.
+
+```json
+{"format": 1,
+ "attributes": {"health": {"base": 100, "min": 0, "max": "max_health", "empty_tag": "dead"},
+                "max_health": {"base": 100}, "mana": {"base": 50, "min": 0}, "power": {"base": 10}},
+ "effects": {"bolt": {"modifiers": [{"attribute": "health", "add": -5,
+                                     "by": {"attribute": "power", "scale": -1}}]},
+             "burn": {"duration": 3, "period": 1, "tags": ["status.burning"],
+                      "modifiers": [{"attribute": "health", "add": -4}]}},
+ "abilities": {"firebolt": {"cost": {"mana": 20}, "cooldown": 2, "target": "other",
+                            "range": 10, "effects": ["bolt", "burn"],
+                            "blocked_by": ["status.stunned", "dead"]}}}
+```
+
+- `attributes`: by name, each with its `base` value (0), a `min` and a `max` (numbers, or another
+  attribute's name, such as health's max health) and an `empty_tag` its owner has while it is at
+  its min.
+- `effects`: by name. One without a `duration` is instant: its `modifiers` change base values
+  once. One with a `duration` in seconds, or `"infinite"` until it is removed, changes values
+  while it works and grants its `tags`; with a `period` it changes base values instead, as it is
+  applied and every period. Each modifier names an `attribute` and one of `add`, `multiply` and
+  `override`, plus `by`: `scale` (1) times an `attribute` of the effect's source (`of`
+  `"source"`) or target (`"target"`). `needs` and `blocked_by` are tags the target must have, or
+  mustn't; `removes` removes the effects granting those tags. `stacking` says what applying it
+  again does: `"refresh"` starts its duration over, `"stack"` adds a stack (its modifiers times
+  the stacks, up to `max_stacks`) and starts over, `"separate"` works on its own.
+- `abilities`: by name, each with its `cost` (attributes by name, taken from its user's base
+  values; it can't be used without them), `cooldown` in seconds, `target` (`"self"` or
+  `"other"`, with `range` in meters or pixels, 0 any), the `effects` it applies to its target and
+  `self_effects` to its user, `needs` and `blocked_by` (its user's tags), and `target_needs` and
+  `target_blocked_by`.
+- Values are the base, plus the adds, times the multiplies, or the last override, held within
+  their bounds. Tags are names with dots, and a tag matches the tags under it: `blocked_by`
+  `["status"]` is blocked by `status.stunned`.
+- An NPC brain's `health` and `dead` facts read an `AbilitySystem`'s `health` against its max.
+- `scene validate` and loading check the file: names that are neither an attribute nor an
+  effect, with "did you mean", bounds that read each other round, an instant effect with tags or
+  a period, a modifier with no or more than one change, and an ability with a `range` whose
+  target isn't `"other"`, each at its JSON Pointer.
+
+The system emits, about the entity: `ability_activated` (`ability`, `target`), `effect_applied`
+(`effect`, `source`, `stacks`), `effect_removed` (`effect`, `why`: `expired` or `removed`) and
+`attribute_emptied` (`attribute`) when an attribute comes down to its min.
+
+| Component | Fields (defaults) |
+| --- | --- |
+| `AbilitySystem` | `set` `""` (the `.abilities.json` file), `abilities` `[]` (those it may use; empty: every one), `base` `{}` (base values by attribute; missing ones the set's), `tags` `[]` (its own), `effects` `[]` (each with its `set`, `effect`, `remaining` seconds (below 0: infinite), `period` to its next tick, `stacks` and `source`), `cooldowns` `{}` (seconds left by ability); set by the system: `attributes` (values now), `owned` (every tag it has) and `invalid`; `enabled` `true` |
+
 ## Quests
 
 A `.quest.json` file (`slash-cli schema quest`) is a questline over story facts. A `QuestLog`

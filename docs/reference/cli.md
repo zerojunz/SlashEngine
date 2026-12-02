@@ -395,6 +395,7 @@ slash-cli schema damage
 slash-cli schema vfx
 slash-cli schema fluid
 slash-cli schema water
+slash-cli schema abilities
 slash-cli schema storyboard
 slash-cli schema project
 slash-cli schema presets
