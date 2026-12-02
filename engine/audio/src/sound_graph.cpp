@@ -88,8 +88,12 @@ constexpr std::array<GraphNodeKind, 13> kKinds{{
 }};
 
 const GraphNodeKind* kind_named(std::string_view name) {
-    const auto* const found = std::ranges::find(kKinds, name, &GraphNodeKind::name);
-    return found == kKinds.end() ? nullptr : &*found;
+    for (const GraphNodeKind& kind : kKinds) {
+        if (kind.name == name) {
+            return &kind;
+        }
+    }
+    return nullptr;
 }
 
 bool is_list(GraphNodeType type) {
