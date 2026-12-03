@@ -1510,7 +1510,7 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
           lobbies and voice rooms
         - [ ] USD and Alembic import
         - [ ] Runtime virtual textures
-        - [ ] Audio occlusion
+        - [x] Audio occlusion, as Unreal's: `SoundPlayer3D`'s `occlusion_enabled` and the rest
         - [ ] Hierarchical LODs for far geometry
         - [ ] Crash reports with automatic analysis: games catch crashes, write a report
               (stack, log tail, build and platform), and `crash.analyze` groups reports and

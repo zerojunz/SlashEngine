@@ -30,7 +30,8 @@ components, played by the `audio` system (priority 1200, last), which mixes each
 frames, so the same ticks make the same sound, and hands them to a sink: `audio::SdlOutput` in a
 window, nowhere headless. An `Zone2D` with `bus_override` sends the 2D players inside it whose
 `zone_mask` it matches to its `audio_bus_name`. A 3D player fades by its attenuation model, pans, is
-muffled by a high shelf with distance and outside its emission angle, shifts pitch with the Doppler
+muffled by a high shelf with distance, outside its emission angle and, with occlusion, behind
+physics bodies a ray from the listener hits, shifts pitch with the Doppler
 effect (velocity tracked by ticks) and follows an `Zone3D`'s bus and reverb bus: each playback mixes
 into several buses at once (`Server::set_bus_volumes`) through one high shelf
 (`Server::set_highshelf`). Sound mixes for project.json's `audio.speaker_mode` (speaker modes up to

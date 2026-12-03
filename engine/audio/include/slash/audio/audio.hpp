@@ -739,6 +739,7 @@ struct PlayerInfo {
     std::vector<BusVolume> sends;
     float pitch_scale = 1.0F; // a 3D player's pitch, after doppler
     float filter_db = 0.0F;   // a 3D player's high-shelf filter gain, from distance and angle
+    float occlusion = 0.0F;   // how blocked a 3D player with occlusion_enabled is, 0 to 1
     std::string clip;         // the interactive music clip playing, if any
     std::string error;        // why its stream did not load
     // A generator's frames that can be pushed and mixes that ran out of frames.

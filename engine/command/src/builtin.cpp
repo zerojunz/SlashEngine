@@ -4911,6 +4911,9 @@ Reply audio_state(Session& session, const json::Value& params) {
         if (info.kind == "SoundPlayer3D") {
             item["pitch_scale"] = rounded(info.pitch_scale);
             item["filter_db"] = level(info.filter_db);
+            if (info.occlusion > 0.0F) {
+                item["occlusion"] = rounded(info.occlusion);
+            }
         }
         if (!info.error.empty()) {
             item["error"] = info.error;

@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "graph": {
+    "nodes": {
+      "tone": {"type": "sine", "frequency": 220},
+      "out": {"type": "multiply", "inputs": ["tone", 0.4]}
+    },
+    "output": "out",
+    "length": 4
+  }
+}
