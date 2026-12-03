@@ -1,4 +1,4 @@
-# Services: ads, analytics, purchases, achievements and leaderboards
+# Services: ads, analytics, purchases, achievements, leaderboards and lobbies
 
 A game shows ads, logs analytics events, sells products, signs the player in, unlocks
 achievements and submits scores through one C++ API, `slash/services/services.hpp`, as Unity's
@@ -6,7 +6,7 @@ Ads, Analytics, In-App Purchasing and Social API. The game names its ad placemen
 achievements and leaderboards in [`project.json`](project-format.md#services) and asks for them
 by name; what happens comes back as events at a later tick, as input does. Backends do the work:
 
-Status: current · Updated: 2026-11-20
+Status: current · Updated: 2026-11-27
 
 | Backend | Runs | Used by |
 | --- | --- | --- |
@@ -334,6 +334,70 @@ GOG_GALAXY_SDK=~/gog/galaxy-sdk GOG_GALAXY_CLIENT_ID=... GOG_GALAXY_CLIENT_SECRE
 The backend's name is `gog`. Galaxy calls finish in listeners, which `galaxy::api::ProcessData`
 runs at the start of each tick on the game's thread.
 
+## Lobbies and voice chat
+
+A game's players meet in lobbies and talk in their voice rooms through
+`slash/services/online.hpp`, as Epic Online Services' Lobby and RTC interfaces: the player logs
+in to the online service when the services start, creates a lobby other players find by its
+`bucket` and attributes, or joins one, sees who is in it and who is talking, and leaves. Each
+request fails at once when it can't work (the player isn't logged in, isn't in that lobby, or
+isn't its owner), and otherwise ends in an event at a later tick:
+
+```cpp
+#include "slash/services/online.hpp"
+
+services::LobbySpec spec;
+spec.bucket = "race:eu";
+spec.max_members = 4;
+spec.attributes = {{"track", json::Value("canyon")}};
+if (auto made = services::create_lobby(world, spec); !made) {
+    log::warn("no lobby", {{"error", made.error().message}});
+}
+
+for (const services::OnlineEvent& event : services::online_events(world)) {
+    if (event.kind == "member_joined") {
+        // event.data["name"] joined lobby event.id
+    }
+}
+```
+
+| Call | What it does |
+| --- | --- |
+| `create_lobby(world, spec)` | A lobby the player owns: `bucket`, `max_members` (1 to 64), `access` (`Public`, which searches find, or `InviteOnly`), `voice` (a voice room for its members) and `attributes` |
+| `find_lobbies(world, query)` | Public lobbies in `bucket` with room for the player whose attributes equal `attributes`, at most `max_results` (10) |
+| `join_lobby(world, id)`, `leave_lobby(world, id)` | Joins or leaves a lobby by ID |
+| `set_lobby_attribute(world, id, key, value)` | The owner changes the lobby's attributes; a null value removes one |
+| `set_member_attribute(world, id, key, value)` | The player changes their own attributes in the lobby, such as their car or team |
+| `kick_member(world, id, player)` | The owner removes a member |
+| `set_mic_muted(world, id, muted)`, `set_player_muted(world, id, player, muted)` | Mutes the player's microphone in a lobby's voice room, or another member for the player only |
+| `lobbies(world)`, `lobby(world, id)`, `found_lobbies(world)` | The lobbies the player is in, with their members (each one's `talking` and `muted`), and those the last search found |
+| `online_status(world)`, `online_player_id(world)` | The login: `LoggedOut`, `LoggingIn`, `LoggedIn` or `Failed` |
+
+Attribute keys are names as analytics events' (a letter, then letters, digits and `_`, at most
+40), and values strings of at most 256 bytes, numbers or booleans. Events, also world events of
+the same kind with the lobby or player as their ID: `online_logged_in` (`name`),
+`online_login_failed` (`error`), `lobby_joined` (`owner`, `members`), `member_joined` and
+`member_left` (`player`, `name`), `lobby_updated`, `lobby_left` (`why`: `left`, `kicked`,
+`closed` or the service's error), `lobby_failed` (`error`), `lobbies_found` (`lobbies`, their
+IDs), `lobby_search_failed` (`error`) and `voice_talking` (`player`, `talking`).
+
+The `online` system (priority -799, after `services`) takes what the backend reported since the
+last tick. Sessions run the test online service: it logs the player in at once, with no event,
+as `test-player` (named `player`, "Player"), or refuses them when `accept_login` is off; answers each request after `ticks` (1), hosts
+the `lobbies` other players made (IDs `hosted-1`, `hosted-2` and so on, their first member the
+owner), has the `joiners` join each lobby the player creates, one every `join_ticks` (60), and has
+the `talkers` start talking a tick after they share a voice lobby with the player.
+[`online.test`](commands.md#onlinetest) sets all that and makes the calls a game would;
+[`online.state`](commands.md#onlinestate) shows the login and lobbies. Exported games with no
+online backend fail every request with `no online backend`.
+
+An SDK package's backend implements `OnlineBackend` (`create_lobby`, `find_lobbies`,
+`join_lobby`, `leave_lobby`, `set_lobby_attribute`, `set_member_attribute`, `kick`,
+`set_input_muted`, `set_player_muted`) and reports to the `OnlineReports` its `start` gets:
+`logged_in` or `login_failed`, `lobby_joined`, `lobby_updated` (the whole lobby each time; the
+engine works out who joined and left), `lobby_left`, `lobby_failed`, `lobbies_found`,
+`search_failed` and `talking`. It goes in `Backends::online`, in C++ only.
+
 ## Consent
 
 `ConsentState` holds two answers, each `unknown`, `granted` or `denied`: `analytics` gates
@@ -465,3 +529,9 @@ fetched and pinned by `sdk lock`); CI exports both and checks the backend each g
 `services.state` shows it all. `examples/services` is a shop selling coins for watched ads and
 purchases, `examples/achievements-and-leaderboards` a race with lap achievements and a
 best-lap leaderboard, and `examples/analytics-endpoint` a tutorial funnel sent to a collector.
+
+`src/online.cpp` is lobbies and voice chat (`online.hpp`): `services::install` adds its state and the `online` system
+(priority -799), `set_backends` hands `Backends::online` over and `use_test_backend` runs its
+`TestOnline`, an in-memory lobby service whose players join and talk as `online.test` says; the
+engine keeps the lobbies the player is in and works out `member_joined` and `member_left` from
+each whole lobby a backend reports.

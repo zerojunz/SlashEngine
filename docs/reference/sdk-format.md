@@ -246,7 +246,9 @@ bridges in [`slash/services/bridges.hpp`](../../engine/services/include/slash/se
 Exports write `<build>/sdk_register.cpp`, whose `slash_sdk_register` calls each package's
 `register` function and makes its `backends`, and the game's `main` calls it before the first
 tick. Every package's analytics backends run; a game's ads, purchases and games each run on one,
-so two packages that both give one are an export error. A class that isn't in the game, or doesn't
+so two packages that both give one are an export error. Lobbies and voice chat (`Backends::online`)
+come only from `register` functions, in C++; when two packages add one, the first is kept and
+the game logs an error. A class that isn't in the game, or doesn't
 implement its interface, is logged when the game starts and leaves that service without a
 backend. The exported game's test run reports the backends it started with as
 `test.services`. [examples/sdk-package](../../examples/sdk-package/) glues one analytics

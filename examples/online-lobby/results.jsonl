@@ -1,0 +1,14 @@
+{"id":1,"jsonrpc":"2.0","result":{"entities":0,"path":"main.scene.json"}}
+{"id":2,"jsonrpc":"2.0","result":{"subscription":"events_1"}}
+{"id":3,"jsonrpc":"2.0","result":{"test":{"accept_login":true,"join_ticks":60,"joiners":[],"lobbies":[{"attributes":{"track":"canyon"},"bucket":"race:eu","max_members":4,"members":["Kim","Lee"],"voice":true},{"attributes":{"track":"canyon"},"bucket":"race:eu","max_members":2,"members":["Max","Noa"],"voice":true},{"attributes":{"track":"coast"},"bucket":"race:eu","max_members":4,"members":["Ola"],"voice":true}],"player":"Sam","talkers":["Kim"],"ticks":1},"tick":0}}
+{"id":4,"jsonrpc":"2.0","result":{"tick":0}}
+{"id":5,"jsonrpc":"2.0","result":{"tick":1,"ticks":1}}
+{"id":6,"jsonrpc":"2.0","result":{"tick":1}}
+{"id":7,"jsonrpc":"2.0","result":{"tick":3,"ticks":2}}
+{"id":8,"jsonrpc":"2.0","result":{"tick":3}}
+{"error":{"code":-32003,"data":{"path":"/set/attributes/track"},"message":"/set/attributes/track: only the lobby's owner can change its attributes"},"id":9,"jsonrpc":"2.0"}
+{"id":10,"jsonrpc":"2.0","result":{"tick":4,"ticks":1}}
+{"id":11,"jsonrpc":"2.0","result":{"backend":"test","found":[],"lobbies":[{"access":"public","attributes":{"track":"canyon"},"bucket":"race:eu","id":"hosted-1","max_members":4,"members":[{"id":"test-hosted-1-1","muted":false,"name":"Kim","talking":true},{"id":"test-hosted-1-2","muted":true,"name":"Lee","talking":false},{"attributes":{"car":"red"},"id":"test-player","muted":false,"name":"Sam","talking":false}],"owner":"test-hosted-1-1","voice":true}],"player":{"id":"test-player","name":"Sam","status":"logged_in"},"test":{"accept_login":true,"join_ticks":60,"joiners":[],"lobbies":[{"attributes":{"track":"canyon"},"bucket":"race:eu","max_members":4,"members":["Kim","Lee"],"voice":true},{"attributes":{"track":"canyon"},"bucket":"race:eu","max_members":2,"members":["Max","Noa"],"voice":true},{"attributes":{"track":"coast"},"bucket":"race:eu","max_members":4,"members":["Ola"],"voice":true}],"player":"Sam","talkers":["Kim"],"ticks":1}}}
+{"id":12,"jsonrpc":"2.0","result":{"tick":4}}
+{"id":13,"jsonrpc":"2.0","result":{"tick":5,"ticks":1}}
+{"id":14,"jsonrpc":"2.0","result":{"dropped":0,"events":[{"data":{"lobbies":["hosted-1"]},"kind":"lobbies_found","seq":1,"tick":0},{"data":{"members":3,"owner":"test-hosted-1-1"},"id":"hosted-1","kind":"lobby_joined","seq":2,"tick":1},{"data":{"player":"test-hosted-1-1","talking":true},"id":"hosted-1","kind":"voice_talking","seq":3,"tick":2},{"data":{},"id":"hosted-1","kind":"lobby_updated","seq":4,"tick":3},{"data":{},"id":"hosted-1","kind":"lobby_updated","seq":5,"tick":3},{"data":{"why":"left"},"id":"hosted-1","kind":"lobby_left","seq":6,"tick":4}],"more":false}}

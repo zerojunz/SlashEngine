@@ -3,6 +3,7 @@
 #include "slash/core/json.hpp"
 #include "slash/core/json_schema.hpp"
 #include "slash/core/result.hpp"
+#include "slash/services/online.hpp"
 
 #include <cstdint>
 #include <map>
@@ -483,6 +484,8 @@ struct Backends {
     std::vector<std::unique_ptr<AnalyticsBackend>> analytics;
     std::unique_ptr<PurchasesBackend> purchases;
     std::unique_ptr<GamesBackend> games;
+    // Lobbies and voice chat (online.hpp); C++ only.
+    std::unique_ptr<OnlineBackend> online;
 };
 
 // How the test backend behaves.

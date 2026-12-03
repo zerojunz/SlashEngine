@@ -163,6 +163,7 @@ add_executable(slash_tests
     test_sound_graph.cpp
     test_net.cpp
     test_occlusion.cpp
+    test_online.cpp
     test_openxr.cpp
     test_recipe.cpp
     test_standard_material.cpp

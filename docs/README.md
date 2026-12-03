@@ -29,7 +29,7 @@ Status: current · Updated: 2026-11-27
 | Record a game's characters, story, rules or decisions | [reference/storyboard-format.md](reference/storyboard-format.md) |
 | Set up a game's `project.json` | [reference/project-format.md](reference/project-format.md) |
 | Add a closed vendor SDK (ads, a store, Steamworks) to a game | [reference/sdk-format.md](reference/sdk-format.md) |
-| Show ads, log analytics events, sell in-app purchases, or unlock achievements and submit scores | [reference/services.md](reference/services.md) |
+| Show ads, log analytics events, sell in-app purchases, unlock achievements and submit scores, or meet in online lobbies with voice chat | [reference/services.md](reference/services.md) |
 | Send packets between the machines in a multiplayer game | [reference/networking.md](reference/networking.md) |
 | Build the engine with double-precision positions for worlds far from the origin | [reference/precision.md](reference/precision.md) |
 | Try virtualized geometry (Nanite-style cluster hierarchies), a research feature | [reference/virtualized-geometry.md](reference/virtualized-geometry.md) |
@@ -100,7 +100,7 @@ Every doc in this folder. Each new doc gets a row in the same PR ([DOCS-STANDARD
 | [reference/scenes.md](reference/scenes.md) | Scene files and the commands that edit them (engine notes). | current |
 | [reference/sdfgi.md](reference/sdfgi.md) | Research: SDFGI, fully dynamic global illumination. | current |
 | [reference/sdk-format.md](reference/sdk-format.md) | An SDK package adds a closed vendor SDK (an ad network, a store, analytics, Steamworks, an upscaler) to a game without changing the... | current |
-| [reference/services.md](reference/services.md) | Ads, analytics, purchases, achievements and leaderboards; plus engine notes. | current |
+| [reference/services.md](reference/services.md) | Ads, analytics, purchases, achievements, leaderboards, and online lobbies with voice chat; plus engine notes. | current |
 | [reference/soundtracks.md](reference/soundtracks.md) | Scores, MIDI, stems and cue sheets. | current |
 | [reference/storyboard-format.md](reference/storyboard-format.md) | The storyboard: a game's characters, story, rules and decisions; plus engine notes. | current |
 | [reference/ui-text.md](reference/ui-text.md) | UI controls, themes and text. | current |
