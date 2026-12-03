@@ -1,0 +1,36 @@
+{
+  "entities": {
+    "ears": {
+      "components": {
+        "Listener3D": {
+          "current": true
+        },
+        "Transform3D": {}
+      }
+    },
+    "pillar": {
+      "components": {
+        "Collider3D": {
+          "size": [2.0, 4.0, 2.0]
+        },
+        "StaticBody3D": {},
+        "Transform3D": {
+          "position": [0.0, 0.0, -5.0]
+        }
+      }
+    },
+    "radio": {
+      "components": {
+        "SoundPlayer3D": {
+          "autoplay": true,
+          "occlusion_enabled": true,
+          "stream": "sfx/radio.audio.json"
+        },
+        "Transform3D": {
+          "position": [6.0, 0.0, -10.0]
+        }
+      }
+    }
+  },
+  "format": 1
+}

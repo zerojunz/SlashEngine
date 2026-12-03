@@ -60,6 +60,7 @@ struct PlayerState {
     float pitch = 1.0F;         // its voices' pitch, after doppler
     float highshelf = 0.0F;     // a 3D player's filter gain, linear; 0 for none
     float cutoff_hz = 0.0F;
+    float occlusion = 0.0F; // how blocked a 3D player is, 0 to 1, fading toward each tick's ray
     std::uint32_t plays = 0;
     std::map<std::string, json::Value> parameters; // as last given to its voices
     std::string clip; // the music clip it last said started, until its music stops
@@ -586,6 +587,7 @@ Frame volume_2d(const world::SoundPlayer2D& player, Vec2 global_pos, const Liste
 // Where 3D sounds are heard from: the current Listener3D, else the current Camera3D.
 struct ListenerSpot {
     bool found = false;
+    entt::entity entity = entt::null;
     world::Affine3D transform; // after its parents'
     Vec3 velocity;             // how fast it moves, when it tracks that for doppler
 };
@@ -632,6 +634,7 @@ ListenerSpot find_listener_3d(const State& state, const world::World& world,
         return listener;
     }
     listener.found = true;
+    listener.entity = node;
     listener.transform = tree.global(node);
     if (const auto tracker = state.trackers.find(key_of(world, kind, node));
         tracker != state.trackers.end()) {
@@ -927,6 +930,29 @@ void place(State& state, world::World& world, const Hearing& hearing,
     out.pitch = pitch_of(player.pitch);
 }
 
+// How blocked a 3D player is this tick, from was: a ray from the listener to it that hits a body
+// in occlusion_mask, other than theirs or their parents', blocks it, and the result moves toward
+// that by occlusion_fade_seconds.
+float occlusion_of(world::World& world, const Hearing& hearing, const world::SoundPlayer3D& player,
+                   entt::entity entity, float was) {
+    physics3d::QueryFilter filter;
+    filter.collision_mask = player.occlusion_mask;
+    for (const entt::entity start : {entity, hearing.listener3d.entity}) {
+        for (entt::entity node = start; node != entt::null; node = hearing.tree3d->parent(node)) {
+            filter.exclude.push_back(node);
+        }
+    }
+    const Vec3 from = hearing.listener3d.transform.origin;
+    const Vec3 to = hearing.tree3d->global(entity).origin;
+    const float blocked =
+        player.occlusion_mask != 0 && physics3d::raycast(world, from, to, filter) ? 1.0F : 0.0F;
+    if (player.occlusion_fade_seconds <= 0.0F) {
+        return blocked;
+    }
+    const auto step = static_cast<float>(hearing.tick_seconds / player.occlusion_fade_seconds);
+    return blocked > was ? std::min(blocked, was + step) : std::max(blocked, was - step);
+}
+
 // Panning and volume for one listener.
 void place(State& state, world::World& world, const Hearing& hearing,
            const world::SoundPlayer3D& player, entt::entity entity, PlayerState& out) {
@@ -990,6 +1016,13 @@ void place(State& state, world::World& world, const Hearing& hearing,
         if (angle > player.emission_angle_degrees) {
             db_att -= -player.emission_angle_filter_attenuation_db;
         }
+    }
+    if (player.occlusion_enabled) {
+        out.occlusion = occlusion_of(world, hearing, player, entity, out.occlusion);
+        multiplier *= db_to_linear(out.occlusion * player.occlusion_volume_db);
+        db_att += out.occlusion * player.occlusion_filter_db;
+    } else {
+        out.occlusion = 0.0F;
     }
     out.highshelf = db_to_linear(db_att);
     out.cutoff_hz = player.attenuation_filter_cutoff_hz;
@@ -2208,6 +2241,7 @@ std::vector<PlayerInfo> players(const world::World& world) {
             }
             info.pitch_scale = player.pitch;
             info.filter_db = player.highshelf > 0.0F ? linear_to_db(player.highshelf) : 0.0F;
+            info.occlusion = player.occlusion;
         }
         info.error = player.error;
         out.push_back(std::move(info));

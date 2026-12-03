@@ -4643,6 +4643,12 @@ struct SoundPlayer3D {
     float attenuation_filter_db = -24.0F;
     std::string doppler_tracking = "disabled"; // "disabled", "idle_step" or "physics_step"
     std::map<std::string, json::Value> parameters;
+    // Occlusion: physics bodies between it and the listener make it quieter and muffled.
+    bool occlusion_enabled = false;
+    std::uint32_t occlusion_mask = 1;    // physics layers whose bodies block it
+    float occlusion_volume_db = -6.0F;   // how much quieter while blocked
+    float occlusion_filter_db = -18.0F;  // how much more the high shelf takes off while blocked
+    float occlusion_fade_seconds = 0.1F; // how long it takes to become blocked or clear
 
     friend bool operator==(const SoundPlayer3D&, const SoundPlayer3D&) = default;
 };
@@ -4650,7 +4656,8 @@ SLASH_COMPONENT(SoundPlayer3D, stream, attenuation_model, volume_db, reference_d
                 max_volume_db, pitch, playing, autoplay, stream_paused, max_distance, max_polyphony,
                 panning_strength, bus, zone_mask, emission_angle_enabled, emission_angle_degrees,
                 emission_angle_filter_attenuation_db, attenuation_filter_cutoff_hz,
-                attenuation_filter_db, doppler_tracking, parameters)
+                attenuation_filter_db, doppler_tracking, parameters, occlusion_enabled,
+                occlusion_mask, occlusion_volume_db, occlusion_filter_db, occlusion_fade_seconds)
 
 // Where 3D sounds are heard from, in place of the current Camera3D.
 struct Listener3D {

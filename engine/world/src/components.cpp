@@ -3859,7 +3859,24 @@ void register_audio_components(ComponentRegistry& registry) {
                    .min = -80,
                    .max = 0})
         .describe("doppler_tracking", doppler)
-        .describe("parameters", parameters);
+        .describe("parameters", parameters)
+        .describe("occlusion_enabled",
+                  {.doc = "Makes it quieter and muffled while a physics body is between it and "
+                          "the listener, as each tick's ray from the listener finds."})
+        .describe("occlusion_mask",
+                  {.doc = "Physics layers, as bits, whose bodies block it. The player's and "
+                          "listener's own bodies and their parents' never do."})
+        .describe(
+            "occlusion_volume_db",
+            {.doc = "How much quieter it is while blocked, in decibels.", .min = -80, .max = 0})
+        .describe("occlusion_filter_db",
+                  {.doc = "How much more the high-shelf filter takes off while blocked, in "
+                          "decibels.",
+                   .min = -80,
+                   .max = 0})
+        .describe(
+            "occlusion_fade_seconds",
+            {.doc = "Seconds it takes to go from clear to blocked or back; 0 at once.", .min = 0});
     registry.add<Listener3D>()
         .set_doc("Where SoundPlayer3D sounds are heard from, at its Transform3D and turned with "
                  "it, in place of the current Camera3D. The first current one by ID is used, else "

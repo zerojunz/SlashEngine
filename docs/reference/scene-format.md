@@ -9114,6 +9114,11 @@ An `SoundPlayer3D` plays at its entity's `Transform3D`, heard from the current
 | | `attenuation_filter_cutoff_hz` | `float` | `5000` | Where the high shelf that muffles it starts, 1 to 20500 Hz |
 | | `attenuation_filter_db` | `float` | `-24` | How much the high shelf takes off as distance silences it, -80 to 0 dB |
 | | `doppler_tracking` | `std::string` | `"disabled"` | `idle_step` or `physics_step`: measure how fast it moves, for the Doppler effect |
+| | `occlusion_enabled` | `bool` | `false` | Make it quieter and muffled while a physics body is between it and the listener |
+| | `occlusion_mask` | `int` | `1` | Physics layers, as bits, whose bodies block it |
+| | `occlusion_volume_db` | `float` | `-6` | How much quieter it is while blocked, -80 to 0 dB |
+| | `occlusion_filter_db` | `float` | `-18` | How much more the high shelf takes off while blocked, -80 to 0 dB |
+| | `occlusion_fade_seconds` | `float` | `0.1` | Seconds it takes to go from clear to blocked or back; 0 at once |
 | `Listener3D` | `current` | `bool` | `false` | Hear 3D sounds from this entity's `Transform3D`, facing its -z |
 | | `doppler_tracking` | `std::string` | `"disabled"` | As the player's, for the listener's own speed |
 
@@ -9136,7 +9141,13 @@ An `SoundPlayer3D` plays at its entity's `Transform3D`, heard from the current
   listener's when it tracks too. The pitch is `pitch_scale` times 343 / (343 + *v*), where *v* is
   that speed along the line from the listener, positive going away, so it rises as the sound
   comes and falls as it goes, within 1/8 and 8.
-- `audio.state` shows a 3D player's `pitch_scale` with Doppler, its `filter_db` and any `sends`.
+- With `occlusion_enabled`, each tick a ray from the listener to the player looks for a body
+  on a layer in `occlusion_mask`, leaving out the player's and listener's own bodies and their
+  parents'. While one blocks it, the player is `occlusion_volume_db` quieter and its high shelf
+  takes off `occlusion_filter_db` more; it moves between clear and blocked linearly over
+  `occlusion_fade_seconds`, so a sound passing behind a pillar dips smoothly.
+- `audio.state` shows a 3D player's `pitch_scale` with Doppler, its `filter_db`, any `sends` and,
+  while something blocks it, its `occlusion` from 0 to 1.
 
 A 3D player inside an `Zone3D` that overrides the bus or has a reverb bus, and whose
 `collision_layer` shares a bit with its `zone_mask`, follows the first such area by ID:

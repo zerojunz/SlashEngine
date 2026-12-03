@@ -2228,6 +2228,55 @@ TEST_CASE("an SoundPlayer3D with an emission angle dulls when it faces away") {
     check_frame(sounds.player("hum")->volume[0], ahead(), ahead());
 }
 
+TEST_CASE("an SoundPlayer3D with occlusion is quieter and muffled behind a wall") {
+    Sounds sounds;
+    slash::physics3d::install(sounds.world);
+    const entt::entity ears = listen_3d(sounds);
+    const entt::entity hum = hum_3d(sounds, {0.0F, 0.0F, -10.0F},
+                                    R"("occlusion_enabled": true, "occlusion_fade_seconds": 0)");
+    auto& player = sounds.world.ecs().get<world::SoundPlayer3D>(hum);
+    // The player's and listener's own bodies never block it.
+    for (const entt::entity own : {hum, ears}) {
+        sounds.world.ecs().emplace<world::StaticBody3D>(own);
+        sounds.world.ecs().emplace<world::Collider3D>(own).size = {2.0F, 2.0F, 2.0F};
+    }
+    sounds.step();
+    audio::PlayerInfo info = *sounds.player("hum");
+    CHECK(info.occlusion == 0.0F);
+    CHECK(info.filter_db == doctest::Approx(0.0F).epsilon(0.001));
+    check_frame(info.volume[0], ahead(), ahead());
+
+    // A wall between them takes off occlusion_volume_db and occlusion_filter_db.
+    const entt::entity wall = sounds.add("wall", "StaticBody3D", "{}");
+    sounds.world.ecs().emplace<world::Transform3D>(wall).position = {0.0F, 0.0F, -5.0F};
+    sounds.world.ecs().emplace<world::Collider3D>(wall).size = {4.0F, 4.0F, 0.5F};
+    sounds.step();
+    info = *sounds.player("hum");
+    CHECK(info.occlusion == 1.0F);
+    CHECK(info.filter_db == doctest::Approx(-18.0F).epsilon(0.001));
+    const float quieter = audio::db_to_linear(-6.0F);
+    check_frame(info.volume[0], quieter * ahead(), quieter * ahead());
+
+    // Walls on layers outside occlusion_mask don't count.
+    player.occlusion_mask = 2;
+    sounds.step();
+    CHECK(sounds.player("hum")->occlusion == 0.0F);
+
+    // It fades between clear and blocked over occlusion_fade_seconds.
+    player.occlusion_mask = 1;
+    player.occlusion_fade_seconds = 0.1F;
+    sounds.step(3);
+    CHECK(sounds.player("hum")->occlusion == doctest::Approx(0.5F));
+    sounds.step(3);
+    CHECK(sounds.player("hum")->occlusion == doctest::Approx(1.0F));
+    player.occlusion_mask = 2;
+    sounds.step();
+    CHECK(sounds.player("hum")->occlusion == doctest::Approx(5.0F / 6.0F));
+    player.occlusion_enabled = false;
+    sounds.step();
+    CHECK(sounds.player("hum")->occlusion == 0.0F);
+}
+
 TEST_CASE("an SoundPlayer3D tracking doppler is higher coming and lower going") {
     Sounds sounds;
     const entt::entity ears = listen_3d(sounds);
