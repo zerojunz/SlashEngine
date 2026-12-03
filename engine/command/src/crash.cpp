@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <map>
 #include <optional>
 #include <set>
@@ -331,20 +332,21 @@ std::optional<Report> read_report(const std::string& name, const std::string& te
 // offsets (from where the module was loaded) are added to. ELF, 64-bit Mach-O and PE files; 0
 // for others.
 std::uint64_t link_base(const std::string& path) {
-    std::FILE* file = std::fopen(path.c_str(), "rb"); // NOLINT(cppcoreguidelines-owning-memory)
-    if (file == nullptr) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
         return 0;
     }
-    std::vector<unsigned char> head(std::size_t{64} * 1024);
-    head.resize(std::fread(head.data(), 1, head.size(), file));
-    std::fclose(file); // NOLINT(cppcoreguidelines-owning-memory)
+    std::vector<char> head(std::size_t{64} * 1024);
+    file.read(head.data(), static_cast<std::streamsize>(head.size()));
+    head.resize(static_cast<std::size_t>(file.gcount()));
     const auto read = [&](std::size_t at, std::size_t bytes) -> std::uint64_t {
         if (at + bytes > head.size()) {
             return 0;
         }
         std::uint64_t value = 0;
         for (std::size_t i = 0; i < bytes; ++i) {
-            value |= static_cast<std::uint64_t>(head[at + i]) << (8 * i); // little-endian
+            value |= static_cast<std::uint64_t>(static_cast<unsigned char>(head[at + i]))
+                     << (8 * i); // little-endian
         }
         return value;
     };
