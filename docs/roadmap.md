@@ -1505,7 +1505,9 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
         - [x] A gameplay ability system, as Unreal's: `AbilitySystem`, `.abilities.json` and
           `ability.activate`, `ability.apply` and `ability.get`
         - [x] Crowds of many agents, as Unreal's Mass: `Crowd3D` and `crowd.get`
-        - [ ] Online lobbies and voice chat through an SDK package (Epic Online Services first)
+        - [x] Online lobbies and voice chat through an SDK package (Epic Online Services first):
+          `slash/services/online.hpp`, `online.state` and `online.test`, and the `eos` package's
+          lobbies and voice rooms
         - [ ] USD and Alembic import
         - [ ] Runtime virtual textures
         - [ ] Audio occlusion

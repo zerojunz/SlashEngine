@@ -40,6 +40,7 @@
 #define EOS_LEADERBOARDS_GETLEADERBOARDRECORDCOUNT_API_LATEST 1
 #define EOS_LEADERBOARDS_COPYLEADERBOARDRECORDBYINDEX_API_LATEST 2
 #define EOS_LEADERBOARDS_COPYLEADERBOARDRECORDBYUSERID_API_LATEST 2
+#define EOS_PLATFORM_RTCOPTIONS_API_LATEST 2
 
 using EOS_Bool = std::int32_t;
 
@@ -49,10 +50,13 @@ enum EOS_EResult : std::int32_t {
     EOS_InvalidCredentials = 2,
     EOS_InvalidUser = 3,
     EOS_InvalidAuth = 4,
+    EOS_InvalidParameters = 10,
     EOS_NotFound = 13,
     EOS_AlreadyConfigured = 16,
     EOS_OperationWillRetry = 23,
     EOS_Canceled = 28,
+    EOS_Lobby_NotOwner = 9000,
+    EOS_Lobby_TooManyPlayers = 9004,
 };
 
 inline const char* EOS_EResult_ToString(EOS_EResult result) {
@@ -67,6 +71,12 @@ inline const char* EOS_EResult_ToString(EOS_EResult result) {
         return "EOS_NotFound";
     case EOS_Canceled:
         return "EOS_Canceled";
+    case EOS_InvalidParameters:
+        return "EOS_InvalidParameters";
+    case EOS_Lobby_NotOwner:
+        return "EOS_Lobby_NotOwner";
+    case EOS_Lobby_TooManyPlayers:
+        return "EOS_Lobby_TooManyPlayers";
     default:
         return "EOS_UnexpectedError";
     }
@@ -127,6 +137,15 @@ struct EOS_Platform_ClientCredentials {
     const char* ClientId;
     const char* ClientSecret;
 };
+enum EOS_ERTCBackgroundMode : std::int32_t {
+    EOS_RTCBM_LeaveRooms = 0,
+    EOS_RTCBM_KeepRoomsAlive = 1,
+};
+struct EOS_Platform_RTCOptions {
+    std::int32_t ApiVersion;
+    void* PlatformSpecificOptions;
+    EOS_ERTCBackgroundMode BackgroundMode;
+};
 struct EOS_Platform_Options {
     std::int32_t ApiVersion;
     void* Reserved;
@@ -141,6 +160,7 @@ struct EOS_Platform_Options {
     std::uint64_t Flags;
     const char* CacheDirectory;
     std::uint32_t TickBudgetInMilliseconds;
+    const EOS_Platform_RTCOptions* RTCOptions;
 };
 
 struct EOS_Auth_Credentials {
@@ -345,6 +365,7 @@ struct State {
     // Seen by the tests.
     bool initialized = false;
     bool platform = false;
+    bool rtc = false; // the platform was made with RTCOptions, so lobbies can have voice rooms
     std::string product_id;
     std::vector<std::string> logins;   // each Auth login's type, and the Connect login
     std::vector<std::string> ingested; // "stat amount"
@@ -406,6 +427,7 @@ inline EOS_HPlatform EOS_Platform_Create(const EOS_Platform_Options* options) {
         return nullptr;
     }
     fake_eos::state.platform = true;
+    fake_eos::state.rtc = options->RTCOptions != nullptr;
     fake_eos::state.product_id = options->ProductId;
     return &fake_eos::platform_handle;
 }
@@ -445,6 +467,10 @@ inline EOS_EResult EOS_ProductUserId_ToString(EOS_ProductUserId id, char* out, s
     std::memcpy(out, id->id.c_str(), id->id.size() + 1);
     *size = static_cast<std::int32_t>(id->id.size()) + 1;
     return EOS_Success;
+}
+
+inline EOS_ProductUserId EOS_ProductUserId_FromString(const char* text) {
+    return text != nullptr && text[0] != '\0' ? fake_eos::user(text) : nullptr;
 }
 
 template <typename Callback>
