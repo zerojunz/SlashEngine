@@ -6709,6 +6709,36 @@ why not, and [`perception.noise`](commands.md#perceptionnoise) makes a noise.
 [examples/npc-perception](../../examples/npc-perception/) has a guard who hears a stone, looks,
 then sees and chases the player.
 
+## Crowds
+
+A `Crowd3D` holds a crowd of many agents as numbers rather than entities, as Unreal's Mass, so
+thousands cost little. The `crowds` system (priority 963) makes `count` agents at places in the
+box `extents` either side of the entity (on the navigation map when `use_navigation` is on), gives
+each a goal in the box or one of `goals`, and walks it there at `speed` (each agent's own, up to
+`speed_variation` of it faster or slower), along the map's paths for its `navigation_layers` or
+straight with none. Agents steer apart from neighbours within four times `radius`, by
+`separation`; one within `arrive_distance` of its goal counts in `arrived` and picks another.
+The same `seed` walks the same way on every platform.
+
+How often an agent moves depends on its distance from the viewer (the `viewer` entity, or the
+current camera): within the first of `lod_distances` every tick, within the second every 4th,
+within the third every 16th, without steering, and past it every 16th, not drawn. With no viewer
+every agent moves every tick. A `ModelInstances3D` on the same entity draws one instance per
+agent shown, at its place and facing the way it walks (models face -z); a lower `count` drops the
+last agents, and `enabled` `false` stops them where they are.
+
+```json
+"crowd": {"components": {"Transform3D": {}, "ModelInstances3D": {"mesh": "people/walker.glb"},
+  "Crowd3D": {"count": 500, "extents": [40, 0, 40], "lod_distances": [20, 60, 150]}}}
+```
+
+| Component | Fields (defaults) |
+| --- | --- |
+| `Crowd3D` | `count` `100`, `seed` `0`, `extents` `[10, 0, 10]`, `goals` `[]` (points in the crowd's space; empty: anywhere in the box), `speed` `1.4`, `speed_variation` `0.2`, `radius` `0.3`, `separation` `1`, `arrive_distance` `0.5`, `use_navigation` `true`, `navigation_layers` `1`, `lod_distances` `[20, 60, 150]` (near, far and cull), `viewer` (an entity), `agents` (11 numbers each, written by the system: position, velocity x and z, goal, next corner), `arrived` `0`, `enabled` `true` |
+
+[`crowd.get`](commands.md#crowdget) reports what a crowd is doing.
+[examples/crowd](../../examples/crowd/) walks 120 people round a wall between two rooms.
+
 ## Abilities
 
 Gameplay abilities, as Unreal's Gameplay Ability System. A `.abilities.json` file

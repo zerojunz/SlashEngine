@@ -2339,6 +2339,42 @@ void register_navigation_components(ComponentRegistry& registry) {
         .describe("visible", {.doc = "Whether it can be seen; its noises are heard either way."})
         .describe("height", {.doc = "In 3D, how far above its origin perceivers look at it."});
 
+    registry.add<Crowd3D>()
+        .set_doc("Many lightweight agents walking at once, as Unreal's Mass: numbers the crowds "
+                 "system moves rather than entities, each walking to a goal (one of goals, or a "
+                 "random place in its box) along the navigation map's paths, keeping apart from "
+                 "those near it. Near the viewer they move every tick, farther every 4th or 16th, "
+                 "and past the cull distance they aren't drawn. A ModelInstances3D on the entity "
+                 "draws them. crowd.get reports on them. Places are in the entity's space.")
+        .describe("count", {.doc = "How many agents.", .min = 0, .max = 100000})
+        .describe("seed", {.doc = "Picks where they start, their speeds and their goals."})
+        .describe("extents", {.doc = "Half sizes of the box around the origin they start and "
+                                     "wander in."})
+        .describe("goals", {.doc = "Places they walk between, each picking the next at random "
+                                   "when it arrives; empty: random places in the box."})
+        .describe("speed", {.doc = "Meters a second.", .min = 0})
+        .describe("speed_variation",
+                  {.doc = "The share each agent's speed differs, either way.", .min = 0, .max = 1})
+        .describe("radius", {.doc = "Each agent's radius.", .min = 0})
+        .describe(
+            "separation",
+            {.doc = "How hard they steer apart from those near them; 0 not at all.", .min = 0})
+        .describe("arrive_distance", {.doc = "How near a goal counts as there.", .min = 0})
+        .describe("use_navigation",
+                  {.doc = "Whether they walk the navigation map's paths, where there is one."})
+        .describe("navigation_layers", {.doc = "The navigation layers their paths use."})
+        .describe("lod_distances",
+                  {.doc = "Near, far and cull distances from the viewer: nearer than near they "
+                          "move every tick, then every 4th, past far every 16th, and past cull "
+                          "they aren't drawn."})
+        .describe("viewer", {.doc = "The entity whose distance sets how often each moves; null: "
+                                    "the current Camera3D, and with none every agent is near."})
+        .describe("agents", {.doc = "11 numbers an agent: position x, y, z, velocity x, z, goal "
+                                    "x, y, z and the next corner of its path x, y, z; set by the "
+                                    "system."})
+        .describe("arrived", {.doc = "Goals reached in all; set by the system.", .min = 0})
+        .describe("enabled", {.doc = "Whether they move."});
+
     registry.add<QuestLog>()
         .set_doc("The story's facts and the quests started, usually on the player. Each tick the "
                  "quests system starts waiting .quest.json quests whose start_when holds, meets "

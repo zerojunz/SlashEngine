@@ -1,0 +1,8 @@
+{"id":1,"jsonrpc":"2.0","result":{"entities":3,"path":"main.scene.json"}}
+{"id":2,"jsonrpc":"2.0","result":{"tick":1,"ticks":1}}
+{"id":3,"jsonrpc":"2.0","result":{"agents":[{"goal":[16.777,0.0,6.975],"position":[-15.358,0.0,9.881],"velocity":[1.114,0.0,0.32]},{"goal":[-13.011,0.0,10.233],"position":[-3.741,0.0,-0.908],"velocity":[0.0,0.0,0.0]}],"arrived":0,"average_speed":0.366,"bounds":{"high":[19.875,0.0,19.371],"low":[-19.921,0.0,-19.584]},"count":120,"lod":{"culled":7,"far":27,"middle":76,"near":10},"stopped":89}}
+{"id":4,"jsonrpc":"2.0","result":{"tick":601,"ticks":600}}
+{"id":5,"jsonrpc":"2.0","result":{"agents":[{"goal":[16.777,0.0,6.975],"position":[-4.365,0.0,13.035],"velocity":[1.114,0.0,0.32]},{"goal":[13.688,0.0,-2.531],"position":[-12.552,0.0,10.302],"velocity":[1.499,0.0,0.48]}],"arrived":35,"average_speed":1.388,"bounds":{"high":[19.776,0.0,17.576],"low":[-16.942,0.0,-17.778]},"count":120,"lod":{"culled":2,"far":43,"middle":73,"near":2},"stopped":0}}
+{"id":6,"jsonrpc":"2.0","result":{"changed":{"Crowd3D":{"count":30}},"id":"crowd"}}
+{"id":7,"jsonrpc":"2.0","result":{"tick":602,"ticks":1}}
+{"id":8,"jsonrpc":"2.0","result":{"arrived":35,"average_speed":1.344,"bounds":{"high":[17.527,0.0,15.38],"low":[-16.536,0.0,-17.799]},"count":30,"lod":{"culled":0,"far":12,"middle":17,"near":1},"stopped":0}}

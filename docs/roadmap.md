@@ -1504,7 +1504,7 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
         - [x] Sound graphs, as Unreal's MetaSounds: a `.audio.json` file's `graph`
         - [x] A gameplay ability system, as Unreal's: `AbilitySystem`, `.abilities.json` and
           `ability.activate`, `ability.apply` and `ability.get`
-        - [ ] Crowds of many agents, as Unreal's Mass
+        - [x] Crowds of many agents, as Unreal's Mass: `Crowd3D` and `crowd.get`
         - [ ] Online lobbies and voice chat through an SDK package (Epic Online Services first)
         - [ ] USD and Alembic import
         - [ ] Runtime virtual textures

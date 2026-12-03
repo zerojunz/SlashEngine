@@ -3,6 +3,7 @@
 #include "slash/command/session.hpp"
 #include "slash/core/text.hpp"
 #include "slash/npc/abilities.hpp"
+#include "slash/npc/crowd.hpp"
 #include "slash/npc/npc.hpp"
 #include "slash/npc/perception.hpp"
 #include "slash/npc/story.hpp"
@@ -882,6 +883,64 @@ void register_story_commands(Registry& registry) {
     });
 }
 
+// Rounded, with -0 as 0.
+json::Array rounded_vec3(Vec3 v) {
+    return json::Array{rounded3(static_cast<double>(v.x)) + 0.0,
+                       rounded3(static_cast<double>(v.y)) + 0.0,
+                       rounded3(static_cast<double>(v.z)) + 0.0};
+}
+
+// crowd.get: what a Crowd3D's agents are doing, and some of them.
+Reply crowd_get(Session& session, const json::Value& params) {
+    auto found = entity_at(session, params, "id");
+    if (auto* reply = std::get_if<Reply>(&found)) {
+        return std::move(*reply);
+    }
+    world::World& world = session.world();
+    const entt::entity entity = std::get<entt::entity>(found);
+    const auto* crowd = world.ecs().try_get<world::Crowd3D>(entity);
+    if (crowd == nullptr) {
+        return param_error(code::kInvalidParams, "/id", "the entity has no Crowd3D");
+    }
+    const npc::CrowdStats stats = npc::crowd_stats(world, entity);
+    json::Value result;
+    result["count"] = stats.count;
+    json::Value lod;
+    lod["near"] = stats.lod[0];
+    lod["middle"] = stats.lod[1];
+    lod["far"] = stats.lod[2];
+    lod["culled"] = stats.lod[3];
+    result["lod"] = std::move(lod);
+    result["arrived"] = stats.arrived;
+    result["average_speed"] = rounded3(static_cast<double>(stats.average_speed));
+    result["stopped"] = stats.stopped;
+    if (stats.count > 0) {
+        json::Value bounds;
+        bounds["low"] = rounded_vec3(stats.low);
+        bounds["high"] = rounded_vec3(stats.high);
+        result["bounds"] = std::move(bounds);
+    }
+    std::int64_t sample = 0;
+    if (const json::Value* wanted = params.find("agents"); wanted != nullptr) {
+        sample = std::clamp<std::int64_t>(wanted->as_int(), 0, 1000);
+    }
+    if (sample > 0) {
+        json::Array agents;
+        const auto n = std::min<std::int64_t>(sample, stats.count);
+        for (std::int64_t i = 0; i < n; ++i) {
+            const npc::CrowdAgent agent =
+                npc::crowd_agent(crowd->agents, static_cast<std::size_t>(i));
+            json::Value item;
+            item["position"] = rounded_vec3(agent.position);
+            item["velocity"] = rounded_vec3(agent.velocity);
+            item["goal"] = rounded_vec3(agent.goal);
+            agents.push_back(std::move(item));
+        }
+        result["agents"] = std::move(agents);
+    }
+    return Reply::success(std::move(result));
+}
+
 } // namespace
 
 void register_npc_commands(Registry& registry) {
@@ -997,6 +1056,21 @@ void register_npc_commands(Registry& registry) {
                                     "ability's user.")}},
             json::Array{"id"}),
         .handler = ability_get,
+    });
+    registry.add({
+        .name = "crowd.get",
+        .description =
+            "What a Crowd3D's agents are doing: how many, how many are near, middle, far and "
+            "culled from the viewer, goals reached, their average speed, how many are stopped, "
+            "the box round them, and the first agents (position, velocity, goal) when asked.",
+        .capabilities = {Read},
+        .effect = Effect::Read,
+        .params = object_schema(
+            {{"id", id_property("The entity with the Crowd3D.")},
+             {"agents", property("integer", "How many agents to list, from the first; default "
+                                            "0, at most 1000.")}},
+            json::Array{"id"}),
+        .handler = crowd_get,
     });
     registry.add({
         .name = "npc.plan",

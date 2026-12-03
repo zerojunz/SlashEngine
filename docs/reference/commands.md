@@ -79,7 +79,7 @@ as `entity.get`, reject it as an unknown param.
 | World streaming | [`streaming.state`](#streamingstate) |
 | Wind | [`wind.sample`](#windsample) |
 | Navigation | [`navigation.path`](#navigationpath), [`navigation.closest`](#navigationclosest), [`navigation.random`](#navigationrandom), [`navigation.map`](#navigationmap), [`navigation.agent`](#navigationagent), [`navigation.bake`](#navigationbake) |
-| NPCs | [`npc.plan`](#npcplan), [`npc.draft`](#npcdraft), [`perception.check`](#perceptioncheck), [`perception.noise`](#perceptionnoise) |
+| NPCs | [`npc.plan`](#npcplan), [`npc.draft`](#npcdraft), [`perception.check`](#perceptioncheck), [`perception.noise`](#perceptionnoise), [`crowd.get`](#crowdget) |
 | Abilities | [`ability.activate`](#abilityactivate), [`ability.apply`](#abilityapply), [`ability.get`](#abilityget) |
 | Quests and dialogue | [`quest.start`](#queststart), [`quest.set`](#questset), [`quest.state`](#queststate), [`quest.check`](#questcheck), [`dialogue.start`](#dialoguestart), [`dialogue.choose`](#dialoguechoose), [`dialogue.state`](#dialoguestate) |
 | Visual effects | [`vfx.play`](#vfxplay), [`vfx.state`](#vfxstate), [`vfx.check`](#vfxcheck), [`vfx.preview`](#vfxpreview) |
@@ -3301,6 +3301,32 @@ Needs: `edit`. Give `position`, `source` or both. A stone landing beside the gua
 An unknown source fails at `/source` with a "did you mean", and so does a source with no
 transform when no `position` is given. [examples/npc-perception](../../examples/npc-perception/)
 throws a stone for a guard to hear.
+
+### crowd.get
+
+What a [`Crowd3D`](scene-format.md#crowds)'s agents are doing: how many there are, how many are
+near, middle, far and culled from the viewer, how many goals they have reached, their average
+speed, how many are stopped (moving at under a tenth of their speed), the box round them in the
+crowd's space, and, when asked, the first agents.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `id` | string | | The entity with the Crowd3D |
+| `agents` | integer | `0` | How many agents to list, from the first, each with `position`, `velocity` and `goal`; at most 1000 |
+
+Needs: `read`.
+
+```json
+{"id": "crowd"}
+```
+
+```json
+{"arrived":35,"average_speed":1.388,"bounds":{"high":[19.776,0.0,17.576],"low":[-16.942,0.0,-17.778]},
+ "count":120,"lod":{"culled":2,"far":43,"middle":73,"near":2},"stopped":0}
+```
+
+An entity with no Crowd3D fails at `/id`. [examples/crowd](../../examples/crowd/) walks 120 people
+round a wall between two rooms.
 
 ## Abilities
 
