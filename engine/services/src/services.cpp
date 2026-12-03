@@ -1176,6 +1176,7 @@ void install(world::World& world, Settings settings) {
         tell_consent(in_world, reset->consent);
         start(in_world, *reset);
     });
+    detail::install_online(world);
     world.add_system(
         "services", [](world::World& in_world, double /*tick_seconds*/) { run(in_world); },
         {.doc = "Hands what the ads, analytics, purchases and games backends reported to the "
@@ -1202,6 +1203,7 @@ void merge_backends(Backends& into, Backends from, std::string_view source) {
     keep(into.ads, from.ads, "ads");
     keep(into.purchases, from.purchases, "purchases");
     keep(into.games, from.games, "games");
+    keep(into.online, from.online, "online");
     for (auto& analytics : from.analytics) {
         if (analytics) {
             into.analytics.push_back(std::move(analytics));
@@ -1224,6 +1226,7 @@ void set_backends(world::World& world, Backends backends) {
         state->store_achievements.clear();
         state->store_scores.clear();
     }
+    detail::set_online_backend(world, std::move(backends.online));
     BackendHolder& holder = holder_of(world);
     holder.backends = std::move(backends);
     holder.reports = std::make_shared<Reports>();
@@ -1258,6 +1261,7 @@ void stop(world::World& world) {
     BackendHolder& holder = holder_of(world);
     holder.backends = {};
     holder.reports = std::make_shared<Reports>();
+    detail::set_online_backend(world, nullptr);
 }
 
 void use_test_backend(world::World& world, TestSettings settings) {
@@ -1278,6 +1282,7 @@ void use_test_backend(world::World& world, TestSettings settings) {
     state->next_transaction = 1;
     state->store_achievements.clear();
     state->store_scores.clear();
+    use_test_online(world);
     start(world, *state);
 }
 

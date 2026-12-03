@@ -93,7 +93,7 @@ as `entity.get`, reject it as an unknown param.
 | Soundtrack | [`score.import`](#scoreimport), [`score.export`](#scoreexport), [`soundtrack.render`](#soundtrackrender), [`soundtrack.plan`](#soundtrackplan), [`soundtrack.arrange`](#soundtrackarrange), [`soundtrack.check`](#soundtrackcheck) |
 | Video | [`video.encode`](#videoencode) |
 | Localization | [`l10n.state`](#l10nstate), [`l10n.set_locale`](#l10nset_locale), [`l10n.extract`](#l10nextract), [`l10n.check`](#l10ncheck) |
-| Services | [`services.state`](#servicesstate), [`services.test`](#servicestest) |
+| Services | [`services.state`](#servicesstate), [`services.test`](#servicestest), [`online.state`](#onlinestate), [`online.test`](#onlinetest) |
 | Subtitles | [`subtitles.check`](#subtitlescheck), [`subtitles.get`](#subtitlesget) |
 | Save data | [`save.list`](#savelist), [`save.read`](#saveread), [`save.write`](#savewrite), [`save.delete`](#savedelete) |
 | Network | [`net.host`](#nethost), [`net.join`](#netjoin), [`net.state`](#netstate), [`net.rpc`](#netrpc), [`net.input`](#netinput), [`net.rewind`](#netrewind), [`net.close`](#netclose), [`net.http`](#nethttp), [`net.http_fake`](#nethttp_fake) |
@@ -5780,6 +5780,62 @@ A misspelled name gets the closest one:
 ```
 
 Outside a session, as in an exported game, there is no test backend, and `services.test` fails.
+
+### online.state
+
+The online service: its backend (`test` in sessions, `none` with none), the player's login
+(`status` `logged_out`, `logging_in`, `logged_in` or `failed`, with their `id` and `name` once
+logged in), the lobbies the player is in, and those the last search found, each with its `id`,
+`owner`, `bucket`, `max_members`, `access`, `voice`, `attributes` and `members` (each one's
+`id`, `name`, `attributes`, and in a voice lobby whether they are `talking` and `muted`). In a
+session it also lists the test service's settings under `test`. No params; needs: `read`.
+
+```json
+{"backend":"test","found":[],"lobbies":[{"access":"public","attributes":{"track":"canyon"},"bucket":"race:eu","id":"hosted-1","max_members":4,
+ "members":[{"id":"test-hosted-1-1","muted":false,"name":"Kim","talking":true},{"id":"test-hosted-1-2","muted":true,"name":"Lee","talking":false},
+ {"attributes":{"car":"red"},"id":"test-player","muted":false,"name":"Sam","talking":false}],"owner":"test-hosted-1-1","voice":true}],
+ "player":{"id":"test-player","name":"Sam","status":"logged_in"},"test":{...}}
+```
+
+### online.test
+
+Sets how the test online service behaves, and creates, finds, joins, sets, kicks, mutes and
+leaves as the game's code would ([lobbies and voice chat](services.md#lobbies-and-voice-chat)).
+Changed settings start a new test service, which logs the player in again at once; what happens
+arrives as events at later ticks.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `accept_login` | boolean | `true` | The player logs in; `false` fails the login |
+| `player` | string | `Player` | The player's name; their ID is `test-player` |
+| `ticks` | integer, 1 to 3600 | `1` | Ticks each request takes |
+| `lobbies` | array of `{"bucket", "max_members", "voice", "attributes", "members"}` | | Lobbies other players host, by their members' names (the first owns it), as `hosted-1`, `hosted-2` and so on |
+| `joiners` | array of strings | | Players who join each lobby the player creates, one every `join_ticks` |
+| `join_ticks` | integer, 1 to 3600 | `60` | Ticks between joiners |
+| `talkers` | array of strings | | Players who start talking a tick after they share a voice lobby with the player |
+| `create` | `{"bucket", "max_members", "access", "voice", "attributes"}` | | Creates a lobby the player owns: `max_members` 1 to 64 (default 4), `access` `public` or `invite_only` |
+| `find` | `{"bucket", "attributes", "max_results"}` | | Finds public lobbies with room whose attributes match |
+| `join` | string | | A lobby to join, by ID |
+| `set` | `{"lobby", "member", "attributes"}` | | Sets the lobby's attributes (its owner only), or with `member` the player's own; `null` removes one |
+| `kick` | `{"lobby", "player"}` | | Removes a member (the owner only) |
+| `mute` | `{"lobby", "player", "muted"}` | | Mutes another member for the player, or without `player` the player's microphone; `muted` defaults to `true` |
+| `leave` | string | | A lobby to leave, by ID |
+
+Settings apply first, then `create`, `find`, `join`, `set`, `kick`, `mute` and `leave`, in that
+order. Needs: `run`. It returns the next `tick`, and `test` with every setting when the call
+changed one. A request the game couldn't make fails with the reason the game would get, with
+its JSON Pointer:
+
+```json
+{"set": {"lobby": "hosted-1", "attributes": {"track": "coast"}}}
+```
+
+```
+/set/attributes/track: only the lobby's owner can change its attributes
+```
+
+[examples/online-lobby](../../examples/online-lobby/) finds and joins a lobby other players
+host. Outside a session there is no test online service, and `online.test` fails.
 
 ## Network
 

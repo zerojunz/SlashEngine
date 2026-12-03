@@ -1,0 +1,14 @@
+{"jsonrpc":"2.0","id":1,"method":"scene.open","params":{"path":"main.scene.json"}}
+{"jsonrpc":"2.0","id":2,"method":"events.subscribe","params":{"kinds":["lobby_joined","member_joined","member_left","lobby_updated","lobby_left","lobby_failed","lobbies_found","voice_talking"]}}
+{"jsonrpc":"2.0","id":3,"method":"online.test","params":{"player":"Sam","lobbies":[{"bucket":"race:eu","max_members":4,"attributes":{"track":"canyon"},"members":["Kim","Lee"]},{"bucket":"race:eu","max_members":2,"attributes":{"track":"canyon"},"members":["Max","Noa"]},{"bucket":"race:eu","attributes":{"track":"coast"},"members":["Ola"]}],"talkers":["Kim"]}}
+{"jsonrpc":"2.0","id":4,"method":"online.test","params":{"find":{"bucket":"race:eu","attributes":{"track":"canyon"}}}}
+{"jsonrpc":"2.0","id":5,"method":"step","params":{"ticks":1}}
+{"jsonrpc":"2.0","id":6,"method":"online.test","params":{"join":"hosted-1"}}
+{"jsonrpc":"2.0","id":7,"method":"step","params":{"ticks":2}}
+{"jsonrpc":"2.0","id":8,"method":"online.test","params":{"set":{"lobby":"hosted-1","member":true,"attributes":{"car":"red"}},"mute":{"lobby":"hosted-1","player":"test-hosted-1-2"}}}
+{"jsonrpc":"2.0","id":9,"method":"online.test","params":{"set":{"lobby":"hosted-1","attributes":{"track":"coast"}}}}
+{"jsonrpc":"2.0","id":10,"method":"step","params":{"ticks":1}}
+{"jsonrpc":"2.0","id":11,"method":"online.state","params":{}}
+{"jsonrpc":"2.0","id":12,"method":"online.test","params":{"leave":"hosted-1"}}
+{"jsonrpc":"2.0","id":13,"method":"step","params":{"ticks":1}}
+{"jsonrpc":"2.0","id":14,"method":"events.read","params":{"subscription":"events_1"}}
