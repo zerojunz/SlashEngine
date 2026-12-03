@@ -280,7 +280,8 @@ polled at the start of each tick on the game's thread.
 
 ### Epic Games Store
 
-The engine's `eos` package is a games backend for Windows, macOS and Linux (x86_64) games, sold
+The engine's `eos` package is a games and online backend for Windows, macOS and Linux (x86_64)
+games, sold
 on the Epic Games Store or anywhere else, through Epic Online Services. It links the developer's
 own copy of the [EOS SDK](https://dev.epicgames.com/docs/epic-online-services), downloaded from
 the Epic Developer Portal and found through `EOS_SDK`, the SDK's `SDK` folder, at export time;
@@ -303,9 +304,11 @@ EOS_SDK=~/eos/SDK EOS_PRODUCT_ID=... EOS_SANDBOX_ID=... EOS_DEPLOYMENT_ID=... \
 | Achievements | By their names, which must be their ids in the Portal. `steps` go to the stat named like the achievement (make it with the `LATEST` or `MAX` aggregation, and give the achievement a threshold on it), and all of them unlock it; `achievements_loaded` gives unlocked ones and ones with progress |
 | Leaderboards | By their names, which must be their ids in the Portal, each ranking the stat named like it; a score is ingested into that stat, so the stat's aggregation keeps the best. Scores are 32-bit; `load_scores` loads `all_time` (the time window set in the Portal) `global` ranks, with the player's own entry |
 | Screens | EOS has no achievements or leaderboards screens, so `show_achievements` and `show_leaderboards` report `games_ui_closed` at once; games draw their own |
+| [Lobbies](#lobbies-and-voice-chat) | EOS lobbies, joined by ID, public ones found by `bucket` (a lobby made with none goes in `default`) and attributes. EOS lobbies show no names, so each member's name is their `name` member attribute, which the player sets to their display name on entering. The online service logs in quietly when it starts; when that fails, the game's `sign_in` logs it in too |
+| Voice | A lobby made with `voice` has an EOS RTC room: `voice_talking` follows its participants' speaking, `set_mic_muted` turns the player's sending off and `set_player_muted` their receiving of one member |
 
-The backend's name is `epic`. EOS calls finish in their callbacks, which `EOS_Platform_Tick`
-runs at the start of each tick on the game's thread. Exported without the ids, EOS doesn't start
+Both backends are named `epic` and share one EOS platform and login. EOS calls finish in their
+callbacks, which `EOS_Platform_Tick` runs at the start of each tick on the game's thread. Exported without the ids, EOS doesn't start
 and every call fails, naming the keys to set.
 
 ### GOG
@@ -393,7 +396,8 @@ online backend fail every request with `no online backend`.
 
 An SDK package's backend implements `OnlineBackend` (`create_lobby`, `find_lobbies`,
 `join_lobby`, `leave_lobby`, `set_lobby_attribute`, `set_member_attribute`, `kick`,
-`set_input_muted`, `set_player_muted`) and reports to the `OnlineReports` its `start` gets:
+`set_input_muted`, `set_player_muted`), as the `eos` package's does
+([Epic Games Store](#epic-games-store)), and reports to the `OnlineReports` its `start` gets:
 `logged_in` or `login_failed`, `lobby_joined`, `lobby_updated` (the whole lobby each time; the
 engine works out who joined and left), `lobby_left`, `lobby_failed`, `lobbies_found`,
 `search_failed` and `talking`. It goes in `Backends::online`, in C++ only.

@@ -1,5 +1,5 @@
 {
-  "description": "Epic Online Services as the game's games backend on Windows, macOS and Linux: the Epic player, achievements (with steps kept in stats) and leaderboards ranked by stats. It links the developer's own copy of the EOS SDK, found through EOS_SDK, with the game's ids from the environment.",
+  "description": "Epic Online Services as the game's games and online backends on Windows, macOS and Linux: the Epic player, achievements (with steps kept in stats), leaderboards ranked by stats, and lobbies with voice rooms. It links the developer's own copy of the EOS SDK, found through EOS_SDK, with the game's ids from the environment.",
   "downloads": {
     "eos": {
       "path": "${EOS_SDK}"
