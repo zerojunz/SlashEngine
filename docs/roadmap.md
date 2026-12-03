@@ -1512,7 +1512,7 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
         - [ ] Runtime virtual textures
         - [x] Audio occlusion, as Unreal's: `SoundPlayer3D`'s `occlusion_enabled` and the rest
         - [ ] Hierarchical LODs for far geometry
-        - [ ] Crash reports with automatic analysis: games catch crashes, write a report
+        - [x] Crash reports with automatic analysis: games catch crashes, write a report
               (stack, log tail, build and platform), and `crash.analyze` groups reports and
               names the likely cause in the game's code
         - [ ] Sprite sheets: `sprite.sheet` generates an animation's frames of one character with

@@ -1,5 +1,6 @@
 add_library(slash_platform
     src/certificates.cpp
+    src/crash.cpp
     src/file.cpp
     src/fonts.cpp
     src/library.cpp
@@ -27,6 +28,10 @@ elseif(WIN32)
     target_link_libraries(slash_platform PRIVATE dwrite crypt32)
 elseif(NOT EMSCRIPTEN AND NOT ANDROID)
     target_link_libraries(slash_platform PRIVATE ${CMAKE_DL_LIBS})
+endif()
+# Crash reports (src/crash.cpp) name each frame's module with dladdr.
+if(ANDROID)
+    target_link_libraries(slash_platform PRIVATE dl)
 endif()
 # Save data on the web (src/save_data.cpp) is kept in the browser's IndexedDB through IDBFS.
 if(EMSCRIPTEN)

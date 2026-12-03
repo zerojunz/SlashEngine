@@ -1,0 +1,31 @@
+{
+  "format": 1,
+  "reason": "SIGSEGV",
+  "time": "2026-11-25T12:13:20Z",
+  "game": "Cave Run",
+  "game_version": "1.3.0",
+  "engine": "0.1.0",
+  "platform": "macos",
+  "arch": "arm64",
+  "frames": [
+    {
+      "module": "/Applications/Cave Run.app/Contents/Frameworks/libgame.dylib",
+      "offset": 18432,
+      "symbol": "_ZN4cave3Bat6updateEf"
+    },
+    {
+      "module": "/Applications/Cave Run.app/Contents/Frameworks/libgame.dylib",
+      "offset": 20480,
+      "symbol": "_ZN4cave11update_batsERN5slash5world5WorldE"
+    },
+    {
+      "module": "/Applications/Cave Run.app/Contents/MacOS/Cave Run",
+      "offset": 1052672
+    }
+  ],
+  "log": [
+    "{\"level\":\"info\",\"msg\":\"scene loaded\",\"scene\":\"cave-2.scene.json\"}",
+    "{\"level\":\"info\",\"msg\":\"bat spawned\",\"id\":\"bat-3\"}",
+    "{\"level\":\"info\",\"msg\":\"player hit\",\"damage\":1}"
+  ]
+}

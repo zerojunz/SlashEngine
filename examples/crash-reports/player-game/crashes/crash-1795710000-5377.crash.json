@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "reason": "SIGABRT",
+  "time": "2026-11-25T14:00:00Z",
+  "game": "Cave Run",
+  "game_version": "1.3.0",
+  "engine": "0.1.0",
+  "platform": "macos",
+  "arch": "arm64",
+  "frames": [
+    {
+      "module": "/usr/lib/system/libsystem_kernel.dylib",
+      "offset": 38208,
+      "symbol": "__pthread_kill"
+    },
+    {
+      "module": "/usr/lib/system/libsystem_c.dylib",
+      "offset": 6000,
+      "symbol": "abort"
+    },
+    {
+      "module": "/Applications/Cave Run.app/Contents/MacOS/Cave Run",
+      "offset": 2203648
+    }
+  ],
+  "log": [
+    "{\"level\":\"error\",\"msg\":\"assertion failed\",\"what\":\"health >= 0\"}"
+  ]
+}
