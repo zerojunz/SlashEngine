@@ -61,6 +61,7 @@ as `entity.get`, reject it as an unknown param.
 | Entities | [`entity.create`](#entitycreate), [`entity.destroy`](#entitydestroy), [`entity.get`](#entityget), [`entity.place`](#entityplace) |
 | Prefabs | [`prefab.save`](#prefabsave) |
 | Assets | [`asset.list`](#assetlist), [`aseprite.info`](#asepriteinfo) |
+| Sprite sheets | [`sprite.sheet`](#spritesheet), [`sprite.check`](#spritecheck) |
 | Materials | [`material.eval`](#materialeval) |
 | Textures | [`texture.generate`](#texturegenerate), [`texture.inspect`](#textureinspect), [`texture.edit`](#textureedit), [`texture.check`](#texturecheck), [`texture.from_blender`](#texturefrom_blender), [`paint.edit`](#paintedit), [`paint.bake`](#paintbake), [`paint.preview`](#paintpreview), [`paint.draft`](#paintdraft) |
 | Scatter | [`scatter.run`](#scatterrun) |
@@ -564,6 +565,89 @@ file, each layer's, each slice's) and the `animations` `Flipbook2D` plays from i
 | `path` | string | required | The `.aseprite` or `.ase` file |
 
 Needs: `read`.
+
+## Sprite sheets
+
+One animation's frames, packed into an atlas `.png` of equal cells and named in a `.frames.json`
+for [`Flipbook2D`](scene-format.md#sprite-frames), and measured for how well each frame follows the
+last. In `slash_library_commands` (`engine/library/src/sprites.cpp`); the image work is
+`slash/canvas/sprite_sheet.hpp`.
+
+### sprite.sheet
+
+Makes the frames from one of three sources, packs them into `path` (each frame centered across
+its cell and standing on its bottom, as a character's feet do; cells as big as the biggest
+frame, in columns as square as they can be), and adds the animation to `frames_file`, keeping
+its other animations:
+
+- `frames`: texture paths, one per frame.
+- `sheet`: a sheet sliced by `columns` and `rows` or by `cell_width` and `cell_height`, left to
+  right then down, its empty cells left out.
+- `generate`: frames made with the [asset library](asset-library.md)'s generators. Each frame is
+  an `asset.refine` of the frame before it (the first of `reference`), with that frame's prompt,
+  then held to the reference: every pixel takes the nearest of its `colors` most used colors at
+  full alpha or none, and the edge is redrawn in its outline color when most of its edge has
+  one. Each frame stays in the library as a version of the last, to refine again.
+
+The reply gives the atlas's `columns`, `rows` and `cell`, the `generated` frames' library IDs,
+the reference's `palette` size and `outline`, and the frames' [`sprite.check`](#spritecheck)
+(drift measured from the reference's palette when generated).
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `path` | string | required | The atlas to write, a `.png` |
+| `animation` | string | required | The animation's name |
+| `frames_file` | string | `path` with `.frames.json` | The `.frames.json` to add it to |
+| `fps` | number | `8` | Frames per second |
+| `loop` | boolean | `true` | Whether it loops |
+| `columns` | integer | as square as it can be | Atlas columns |
+| `frames` | array of strings | | Each frame's texture, up to 64 |
+| `sheet` | object | | `path`, `columns` and `rows` or `cell_width` and `cell_height`, `count` (frames kept), `skip_empty` (default `true`) |
+| `generate` | object | | `reference` (a library image's ID), `prompts` (one per frame) or `prompt` and `count` (default 4), `generator`, `colors` (default 32), `outline` (default `true`) |
+
+Give one of `frames`, `sheet` and `generate`. Needs: `read`, `filesystem`; `generate` also
+`network`, as `asset.refine` does.
+
+```json
+{"path": "sprites/slime.png", "animation": "hop", "fps": 6,
+ "generate": {"reference": "5c4bbb724af1", "prompts": ["squash down", "mirror", "stretch up", "darker"]}}
+```
+
+```json
+{"animation":"hop","cell":[16,16],"check":{"colors":19,"consistent":true,"issues":[],"max_jump":0.0,"max_palette_drift":0.0,"max_size_change":0.0,"mean_iou":1.0,"min_iou":1.0},"columns":2,"frames":4,"frames_file":"sprites/slime.frames.json","generated":["dd4a82d38eca","aab602f2b0ff","a211896073a6","fc5f385d210d"],"outline":"#0f2d12","palette":19,"path":"sprites/slime.png","rows":2}
+```
+
+### sprite.check
+
+Measures each animation of a `.frames.json` or Aseprite file, every frame against the one before
+it (and the first against the last when it loops), each placed in a cell as `sprite.sheet`
+places it: the silhouettes' overlap (`min_iou`, `mean_iou`: intersection over union of the
+pixels at half alpha or more), how far the shape's center moves (`max_jump`, pixels), how much
+its width or height changes (`max_size_change`), the `colors` in all frames and the share of a
+frame's pixels in colors the first frame, or the `reference`'s palette, lacks
+(`max_palette_drift`). Each frame past a limit is an issue with its `frame`, `kind`, `value` and
+`message`: `empty`, `silhouette` (overlap under 0.5), `jump` (over 15% of the cell's bigger
+side), `size` (over 25%) and `palette` (over 10%). `consistent` is true when there are none.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `path` | string | required | A `.frames.json` or Aseprite file |
+| `animation` | string | every one | Only this animation |
+| `reference` | string | | A library image whose palette drift is measured from |
+| `colors` | integer | `32` | With `reference`: its most used colors kept |
+
+Needs: `read`.
+
+```json
+{"path": "sprites/slime.frames.json", "animation": "hop", "reference": "5c4bbb724af1"}
+```
+
+```json
+{"animations":{"hop":{"cell":[16,16],"colors":19,"consistent":true,"frames":4,"issues":[],"max_jump":0.0,"max_palette_drift":0.0,"max_size_change":0.0,"mean_iou":1.0,"min_iou":1.0}},"path":"sprites/slime.frames.json"}
+```
+
+Without `reference`, the same frames drift from the first one's colors, which use only some of
+the palette: `{"frame":3,"kind":"palette","message":"frame 3 has 47% of its pixels in colors frame 0 lacks","value":0.469}`.
 
 ## Materials
 

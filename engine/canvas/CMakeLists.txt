@@ -11,6 +11,7 @@ add_library(slash_canvas
     src/process_material.cpp
     src/renderer.cpp
     src/sprite_frames.cpp
+    src/sprite_sheet.cpp
     src/summary.cpp
     src/tilemap.cpp)
 add_library(slash::canvas ALIAS slash_canvas)

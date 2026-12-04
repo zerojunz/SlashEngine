@@ -1,0 +1,18 @@
+asset.generate {"generator":"test","prompt":"green slime","width":16}
+{"height":16,"id":"5c4bbb724af1","width":16}
+sprite.sheet {"animation":"hop","fps":6,"generate":{"prompts":["squash down","mirror","stretch up","darker"],"reference":"5c4bbb724af1"},"path":"sprites/slime.png"}
+{"animation":"hop","cell":[16,16],"check":{"colors":19,"consistent":true,"issues":[],"max_jump":0.0,"max_palette_drift":0.0,"max_size_change":0.0,"mean_iou":1.0,"min_iou":1.0},"columns":2,"frames":4,"frames_file":"sprites/slime.frames.json","generated":["dd4a82d38eca","aab602f2b0ff","a211896073a6","fc5f385d210d"],"outline":"#0f2d12","palette":19,"path":"sprites/slime.png","rows":2}
+sprite.sheet {"animation":"walk","path":"sprites/hero.png","sheet":{"columns":4,"path":"art/hero_walk.png","rows":1}}
+{"animation":"walk","cell":[12,16],"check":{"colors":2,"consistent":false,"issues":[{"frame":2,"kind":"silhouette","message":"frame 2 after frame 1: the shapes overlap by 33%; a new pose or a new figure","value":0.333},{"frame":2,"kind":"jump","message":"frame 2 after frame 1: the shape's center moved 3 px","value":3.0},{"frame":3,"kind":"silhouette","message":"frame 3 after frame 2: the shapes overlap by 33%; a new pose or a new figure","value":0.333},{"frame":3,"kind":"jump","message":"frame 3 after frame 2: the shape's center moved 3 px","value":3.0}],"max_jump":3.0,"max_palette_drift":0.0,"max_size_change":0.0,"mean_iou":0.556,"min_iou":0.333},"columns":2,"frames":4,"frames_file":"sprites/hero.frames.json","path":"sprites/hero.png","rows":2}
+sprite.sheet {"animation":"walk","path":"sprites/hero.png","sheet":{"columns":4,"path":"art/hero_walk_v2.png","rows":1}}
+{"animation":"walk","cell":[12,16],"check":{"colors":2,"consistent":true,"issues":[],"max_jump":0.0,"max_palette_drift":0.0,"max_size_change":0.0,"mean_iou":0.778,"min_iou":0.778},"columns":2,"frames":4,"frames_file":"sprites/hero.frames.json","path":"sprites/hero.png","rows":2}
+sprite.check {"animation":"hop","path":"sprites/slime.frames.json"}
+{"animations":{"hop":{"cell":[16,16],"colors":19,"consistent":false,"frames":4,"issues":[{"frame":2,"kind":"palette","message":"frame 2 has 12% of its pixels in colors frame 0 lacks","value":0.117},{"frame":3,"kind":"palette","message":"frame 3 has 47% of its pixels in colors frame 0 lacks","value":0.469}],"max_jump":0.0,"max_palette_drift":0.469,"max_size_change":0.0,"mean_iou":1.0,"min_iou":1.0}},"path":"sprites/slime.frames.json"}
+sprite.check {"animation":"hop","path":"sprites/slime.frames.json","reference":"5c4bbb724af1"}
+{"animations":{"hop":{"cell":[16,16],"colors":19,"consistent":true,"frames":4,"issues":[],"max_jump":0.0,"max_palette_drift":0.0,"max_size_change":0.0,"mean_iou":1.0,"min_iou":1.0}},"path":"sprites/slime.frames.json"}
+game/sprites/hero.frames.json {"animations":{"walk":{"fps":8,"hframes":2,"texture":"sprites/hero.png","vframes":2}},"format":1}
+scene.open {"path":"main.scene.json"}
+{"entities":2,"path":"main.scene.json"}
+step {"ticks":25}
+{"tick":25,"ticks":25}
+the slime shows hop frame 2 after 25 ticks

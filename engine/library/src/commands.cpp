@@ -1,6 +1,7 @@
 #include "slash/library/commands.hpp"
 
 #include "review.hpp"
+#include "sprites.hpp"
 
 #include "slash/ai/config.hpp"
 #include "slash/asset/assets.hpp"
@@ -3826,6 +3827,18 @@ json::Object shared_properties() {
 
 } // namespace
 
+Result<std::string> asset_bytes(Session& session, std::string_view id) {
+    auto libs = open_libraries(session);
+    if (!libs) {
+        return libs.error();
+    }
+    auto record = find_asset(session, libs.value(), id);
+    if (!record) {
+        return record.error();
+    }
+    return libs.value().local().read(record.value());
+}
+
 void register_commands(command::Registry& registry) {
     json::Value limit = integer("Most results; default 10.", 1, 50);
     registry.add({
@@ -4075,6 +4088,7 @@ void register_commands(command::Registry& registry) {
             {"path"}),
         .handler = asset_add,
     });
+    register_sprite_commands(registry);
 }
 
 } // namespace slash::library

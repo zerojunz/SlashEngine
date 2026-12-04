@@ -1,0 +1,27 @@
+{
+  "entities": {
+    "hero": {
+      "components": {
+        "Flipbook2D": {
+          "animation": "walk",
+          "sprite_frames": "sprites/hero.frames.json"
+        },
+        "Transform2D": {
+          "position": [100.0, 45.0]
+        }
+      }
+    },
+    "slime": {
+      "components": {
+        "Flipbook2D": {
+          "animation": "hop",
+          "sprite_frames": "sprites/slime.frames.json"
+        },
+        "Transform2D": {
+          "position": [50.0, 45.0]
+        }
+      }
+    }
+  },
+  "format": 1
+}
