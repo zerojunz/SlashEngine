@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 
 namespace slash::canvas {
 namespace {
@@ -63,6 +64,11 @@ json::Value sprite_frames_schema() {
     properties["fps"]["minimum"] = 0;
     properties["fps"]["default"] = Animation{}.fps;
     properties["fps"]["description"] = "Frames per second.";
+    properties["durations"]["type"] = "array";
+    properties["durations"]["items"]["type"] = "number";
+    properties["durations"]["items"]["exclusiveMinimum"] = 0;
+    properties["durations"]["description"] =
+        "How long each frame shows, in frames at fps (default 1 each): one per frame, in order.";
     properties["loop"]["type"] = "boolean";
     properties["loop"]["default"] = true;
     properties["loop"]["description"] = "Start again after the last frame.";
@@ -104,9 +110,19 @@ std::vector<json::ValidationError> validate_sprite_frames(const json::Value& doc
             if (texture == nullptr) {
                 errors.push_back({at, R"(needs "frames", or a "texture" sheet to play)"});
             }
+            if (const json::Value* durations = animation.find("durations");
+                durations != nullptr && std::cmp_not_equal(durations->as_array().size(), count)) {
+                errors.push_back(
+                    {at + "/durations", "needs one duration per frame, " + std::to_string(count)});
+            }
             continue;
         }
         const json::Array& list = frames->as_array();
+        if (const json::Value* durations = animation.find("durations");
+            durations != nullptr && durations->as_array().size() != list.size()) {
+            errors.push_back({at + "/durations",
+                              "needs one duration per frame, " + std::to_string(list.size())});
+        }
         for (std::size_t i = 0; i < list.size(); ++i) {
             const std::string item = at + "/frames/" + std::to_string(i);
             if (list[i].is_string()) {
@@ -153,8 +169,9 @@ Result<SpriteFrames> parse_sprite_frames(const json::Value& doc) {
         if (const json::Value* frames = json_animation.find("frames"); frames != nullptr) {
             for (const json::Value& item : frames->as_array()) {
                 if (item.is_string()) {
-                    animation.frames.push_back(
-                        {.texture = item.as_string(), .hframes = 1, .vframes = 1, .frame = 0});
+                    SpriteFrame whole;
+                    whole.texture = item.as_string();
+                    animation.frames.push_back(std::move(whole));
                 } else {
                     SpriteFrame frame = sheet;
                     frame.frame = static_cast<int>(item.as_int());
@@ -166,6 +183,12 @@ Result<SpriteFrames> parse_sprite_frames(const json::Value& doc) {
                 SpriteFrame frame = sheet;
                 frame.frame = i;
                 animation.frames.push_back(frame);
+            }
+        }
+        if (const json::Value* durations = json_animation.find("durations"); durations != nullptr) {
+            const json::Array& list = durations->as_array();
+            for (std::size_t i = 0; i < list.size() && i < animation.frames.size(); ++i) {
+                animation.frames[i].duration = list[i].as_double();
             }
         }
         out.animations.emplace(name, std::move(animation));

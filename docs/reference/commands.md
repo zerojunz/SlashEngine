@@ -60,7 +60,7 @@ as `entity.get`, reject it as an unknown param.
 | Scene | [`scene.get`](#sceneget), [`scene.new`](#scenenew), [`scene.open`](#sceneopen), [`scene.save`](#scenesave) |
 | Entities | [`entity.create`](#entitycreate), [`entity.destroy`](#entitydestroy), [`entity.get`](#entityget), [`entity.place`](#entityplace) |
 | Prefabs | [`prefab.save`](#prefabsave) |
-| Assets | [`asset.list`](#assetlist) |
+| Assets | [`asset.list`](#assetlist), [`aseprite.info`](#asepriteinfo) |
 | Materials | [`material.eval`](#materialeval) |
 | Textures | [`texture.generate`](#texturegenerate), [`texture.inspect`](#textureinspect), [`texture.edit`](#textureedit), [`texture.check`](#texturecheck), [`texture.from_blender`](#texturefrom_blender), [`paint.edit`](#paintedit), [`paint.bake`](#paintbake), [`paint.preview`](#paintpreview), [`paint.draft`](#paintdraft) |
 | Scatter | [`scatter.run`](#scatterrun) |
@@ -547,6 +547,23 @@ Needs: `read`.
 ```json
 {"assets":[{"bytes":120,"path":"data/tuning.json","refs":1,"type":"json","version":2},{"path":"prefabs/enemy.prefab.json","refs":3,"type":"prefab","version":1}]}
 ```
+
+
+### aseprite.info
+
+Says what an [Aseprite file](assets.md#aseprite-files) in the project holds, so an agent can name
+its parts without opening Aseprite: the canvas `width`, `height` and `color_depth`, the number of
+`frames` and their `durations_ms`, the `sheet`'s columns and rows, the `layers` (`group`,
+`visible: false`, `parent` and `opacity` where they apply), `tags` (`from`, `to`, `direction`,
+`repeat`), `slices` (`rect` of the first key, nine-patch `center`, `pivot`, and `keys` when more
+than one), `notes` on what is read as something simpler, and the paths to name: `textures` (the
+file, each layer's, each slice's) and the `animations` `Flipbook2D` plays from it.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `path` | string | required | The `.aseprite` or `.ase` file |
+
+Needs: `read`.
 
 ## Materials
 

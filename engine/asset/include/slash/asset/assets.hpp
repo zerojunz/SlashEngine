@@ -153,7 +153,8 @@ public:
     }
 
     // The asset at a project path, loaded on first use and shared by every handle after that.
-    // T must be the type its suffix loads as. A path can name one form of its file after "::",
+    // T must be a type its suffix loads as (a file can load as several, such as an Aseprite
+    // file as a texture and as animations). A path can name one form of its file after "::",
     // as a file's sub-resources are named ("props/crate.model.json::damaged"): the file is read
     // and watched as itself, and the loader gets the whole path.
     template <typename T>
@@ -228,7 +229,8 @@ private:
 
     void add_loader(std::string name, entt::id_type id, std::vector<std::string> suffixes,
                     detail::Loader load);
-    [[nodiscard]] const Type* type_for(std::string_view path) const;
+    [[nodiscard]] const Type* type_for(std::string_view path, entt::id_type id) const;
+    [[nodiscard]] const Type* type_named(std::string_view name) const;
     Result<std::shared_ptr<detail::Record>> load_record(std::string_view path, entt::id_type id);
     Result<void> put_record(std::string_view path, entt::id_type id, detail::Value value,
                             std::size_t bytes);
@@ -241,6 +243,7 @@ private:
 
     FileSource source_;
     std::vector<Type> types_;
+    // By path and type name (loaded_key), as a file can load as more than one type.
     std::map<std::string, std::weak_ptr<detail::Record>, std::less<>> loaded_;
     std::map<std::string, Watched, std::less<>> watched_;
     std::map<std::string, Made, std::less<>> made_;

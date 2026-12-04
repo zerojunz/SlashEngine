@@ -74,6 +74,10 @@ struct Gray16 {
 // Encodes the values as a 16-bit gray PNG file, the same bytes on every machine.
 [[nodiscard]] Result<std::string> encode_gray16_png(const Gray16& image);
 
+// A zlib stream (RFC 1950) inflated, as files such as Aseprite's store their pixels; expected is
+// the size it should come to, a guess for the first buffer.
+[[nodiscard]] Result<std::string> inflate_zlib(std::string_view bytes, std::size_t expected = 0);
+
 // An image of linear light beyond 1, three floats a pixel (red, green, blue), rows from the top,
 // as a baked lightmap holds it.
 struct HdrImage {

@@ -136,6 +136,24 @@ Result<std::string> encode_jpeg(const Image& image, int quality) {
     return out;
 }
 
+Result<std::string> inflate_zlib(std::string_view bytes, std::size_t expected) {
+    constexpr std::size_t kMaxBytes = std::size_t{1} << 30;
+    if (bytes.size() > kMaxBytes || expected > kMaxBytes) {
+        return make_error(ErrorCode::InvalidArgument, "the zlib stream is too large");
+    }
+    int size = 0;
+    unsigned char* out =
+        slash_zlib_inflate(reinterpret_cast<const unsigned char*>(bytes.data()),
+                           static_cast<int>(bytes.size()), static_cast<int>(expected), &size);
+    if (out == nullptr) {
+        return make_error(ErrorCode::InvalidArgument,
+                          std::string("the zlib stream could not be read: ") + slash_image_error());
+    }
+    std::string text(reinterpret_cast<const char*>(out), static_cast<std::size_t>(size));
+    slash_free_image(out);
+    return text;
+}
+
 Result<std::string> encode_png(const Image& image) {
     if (image.width == 0 || image.height == 0 ||
         image.pixels.size() != std::size_t{image.width} * image.height * 4) {

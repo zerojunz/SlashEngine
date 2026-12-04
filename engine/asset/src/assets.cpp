@@ -66,20 +66,46 @@ void Assets::add_loader(std::string name, entt::id_type id, std::vector<std::str
     }
 }
 
-const Assets::Type* Assets::type_for(std::string_view path) const {
+const Assets::Type* Assets::type_for(std::string_view path, entt::id_type id) const {
+    // The longest suffix wins; where types of two C++ types share it (an .aseprite file is a
+    // texture and its animations), the one asked for.
     const Type* best = nullptr;
     std::size_t best_length = 0;
+    bool best_asked = false;
     for (const Type& type : types_) {
         for (const std::string& suffix : type.suffixes) {
-            if (path.ends_with(suffix) && path.size() > suffix.size() &&
-                suffix.size() > best_length) {
+            if (!path.ends_with(suffix) || path.size() <= suffix.size()) {
+                continue;
+            }
+            const bool asked = type.id == id;
+            if (suffix.size() > best_length ||
+                (suffix.size() == best_length && asked && !best_asked)) {
                 best = &type;
                 best_length = suffix.size();
+                best_asked = asked;
             }
         }
     }
     return best;
 }
+
+const Assets::Type* Assets::type_named(std::string_view name) const {
+    const auto found = std::ranges::find(types_, name, &Type::name);
+    return found == types_.end() ? nullptr : &*found;
+}
+
+namespace {
+
+// A loaded asset's key: its path, and the type it loaded as, since a file can load as more than
+// one.
+std::string loaded_key(std::string_view path, std::string_view type) {
+    std::string key(path);
+    key += '\n';
+    key += type;
+    return key;
+}
+
+} // namespace
 
 Result<detail::Loaded> Assets::run_loader(const Type& type, std::string_view text,
                                           std::string_view path) {
@@ -163,7 +189,7 @@ Result<std::shared_ptr<detail::Record>> Assets::load_record(std::string_view pat
     if (file.size() != path.size() && subresource_of(path).empty()) {
         return make_error(ErrorCode::InvalidArgument, quoted(path) + " names nothing after \"::\"");
     }
-    const Type* type = type_for(file);
+    const Type* type = type_for(file, id);
     if (type == nullptr) {
         std::string known;
         for (const Type& candidate : types_) {
@@ -178,7 +204,7 @@ Result<std::shared_ptr<detail::Record>> Assets::load_record(std::string_view pat
         return make_error(ErrorCode::InvalidArgument,
                           quoted(path) + " is a " + type->name + " asset, not the type asked for");
     }
-    if (const auto it = loaded_.find(path); it != loaded_.end()) {
+    if (const auto it = loaded_.find(loaded_key(path, type->name)); it != loaded_.end()) {
         if (auto record = it->second.lock(); record != nullptr) {
             return record;
         }
@@ -203,7 +229,7 @@ Result<std::shared_ptr<detail::Record>> Assets::load_record(std::string_view pat
         .stamp = stamp,
         .bytes = loaded.value().bytes,
     });
-    loaded_[std::string(path)] = record;
+    loaded_[loaded_key(path, type->name)] = record;
     return record;
 }
 
@@ -268,7 +294,9 @@ std::vector<Assets::Change> Assets::poll() {
             change.error = "the file is missing";
         } else if (auto text = source_.read(file); !text) {
             change.error = text.error().message;
-        } else if (auto loaded = run_loader(*type_for(file), text.value(), record->path); !loaded) {
+        } else if (const Type* type = type_named(record->type); type == nullptr) {
+            change.error = "no asset type " + record->type + " loads it any more";
+        } else if (auto loaded = run_loader(*type, text.value(), record->path); !loaded) {
             change.error = loaded.error().message;
         } else {
             record->value = std::move(loaded.value().value);
@@ -283,11 +311,9 @@ std::vector<Assets::Change> Assets::poll() {
 
 void Assets::mark_changed(std::string_view path) {
     // The file's assets, and the forms of it others name after "::".
-    for (const auto& [loaded_path, weak] : loaded_) {
-        if (loaded_path != path && file_of(loaded_path) != path) {
-            continue;
-        }
-        if (const std::shared_ptr<detail::Record> record = weak.lock(); record != nullptr) {
+    for (const auto& [key, weak] : loaded_) {
+        const std::shared_ptr<detail::Record> record = weak.lock();
+        if (record != nullptr && (record->path == path || file_of(record->path) == path)) {
             record->changed = true;
         }
     }
@@ -298,11 +324,12 @@ void Assets::mark_changed(std::string_view path) {
 
 std::vector<Assets::Info> Assets::list() const {
     std::vector<Info> infos;
-    for (const auto& [path, weak] : loaded_) {
+    for (const auto& [key, weak] : loaded_) {
         if (const std::shared_ptr<detail::Record> record = weak.lock(); record != nullptr) {
             // The lock above holds one reference of its own.
-            infos.push_back({path, record->type, static_cast<std::size_t>(record.use_count() - 1),
-                             record->version, record->bytes});
+            infos.push_back({record->path, record->type,
+                             static_cast<std::size_t>(record.use_count() - 1), record->version,
+                             record->bytes});
         }
     }
     for (const auto& [path, watched] : watched_) {

@@ -1,6 +1,7 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/canvas/canvas.hpp"
 
+#include "slash/canvas/aseprite.hpp"
 #include "slash/canvas/material.hpp"
 #include "slash/canvas/particles.hpp"
 #include "slash/canvas/sprite_frames.hpp"
@@ -128,8 +129,8 @@ struct AnimationState {
         std::erase_if(cache, [](const auto& entry) { return !entry.second.used; });
     }
 
-    // Moves the animation on by one tick: frames change each 1 / (fps * speed_scale) seconds, and
-    // an animation that doesn't loop stops on its last frame.
+    // Moves the animation on by one tick: a frame shows for duration / (fps * speed_scale)
+    // seconds, and an animation that doesn't loop stops on its last frame.
     static void advance(world::World& world, std::string_view id, world::Flipbook2D& player,
                         const Animation& animation, double tick_seconds) {
         const auto count = static_cast<std::int64_t>(animation.frames.size());
@@ -139,32 +140,50 @@ struct AnimationState {
         if (!player.playing || rate == 0.0 || !std::isfinite(rate)) {
             return;
         }
-        double progress = player.frame_progress + (tick_seconds * rate);
-        if (progress >= 0.0 && progress < 1.0) {
-            player.frame_progress = static_cast<float>(progress);
-            return;
-        }
-        const double steps = std::floor(progress);
-        progress -= steps;
-        const double next = static_cast<double>(player.frame) + steps;
-        bool finished = false;
+        const auto length = [&](std::int64_t frame) {
+            const double duration = animation.frames[static_cast<std::size_t>(frame)].duration;
+            return duration > 0.0 && std::isfinite(duration) ? duration : 1.0;
+        };
+        std::int64_t frame = player.frame;
+        // How far into the frame, in frames at the animation's rate.
+        double into = (player.frame_progress * length(frame)) + (tick_seconds * rate);
         if (animation.loop) {
-            const double wrapped =
-                std::fmod(std::fmod(next, static_cast<double>(count)) + static_cast<double>(count),
-                          static_cast<double>(count));
-            player.frame = static_cast<int>(wrapped);
-        } else if (next >= static_cast<double>(count)) {
-            player.frame = static_cast<int>(count - 1);
-            progress = 1.0;
-            finished = true;
-        } else if (next < 0.0) {
-            player.frame = 0;
-            progress = 0.0;
-            finished = true;
-        } else {
-            player.frame = static_cast<int>(next);
+            // Whole loops change nothing; skip them.
+            double total = 0.0;
+            for (std::int64_t i = 0; i < count; ++i) {
+                total += length(i);
+            }
+            if (std::abs(into) > total) {
+                into = std::fmod(into, total);
+            }
         }
-        player.frame_progress = static_cast<float>(progress);
+        bool finished = false;
+        while (into >= length(frame)) {
+            into -= length(frame);
+            if (++frame == count) {
+                if (!animation.loop) {
+                    frame = count - 1;
+                    into = length(frame);
+                    finished = true;
+                    break;
+                }
+                frame = 0;
+            }
+        }
+        while (!finished && into < 0.0) {
+            if (--frame < 0) {
+                if (!animation.loop) {
+                    frame = 0;
+                    into = 0.0;
+                    finished = true;
+                    break;
+                }
+                frame = count - 1;
+            }
+            into += length(frame);
+        }
+        player.frame = static_cast<int>(frame);
+        player.frame_progress = static_cast<float>(std::clamp(into / length(frame), 0.0, 1.0));
         if (finished) {
             player.playing = false;
             json::Value data;
@@ -233,6 +252,29 @@ void add_asset_types(asset::Assets& assets) {
             return procedural::load_texture(assets, path, text);
         },
         [](const render::Image& image) { return sizeof(render::Image) + image.pixels.capacity(); });
+    // An Aseprite file is both: a texture (the sheet of its frames, a layer's after "::", or a
+    // slice's after "::slice/") and the animations its tags make over that sheet.
+    const std::vector<std::string> aseprite{std::string(kAsepriteSuffix), std::string(kAseSuffix)};
+    assets.add_type<render::Image>(
+        "aseprite_texture", aseprite,
+        [](std::string_view bytes, std::string_view path) -> Result<render::Image> {
+            auto file = parse_aseprite(bytes);
+            if (!file) {
+                return file.error();
+            }
+            return aseprite_texture(file.value(), asset::subresource_of(path));
+        },
+        [](const render::Image& image) { return sizeof(render::Image) + image.pixels.capacity(); });
+    assets.add_type<SpriteFrames>(
+        "aseprite_frames", aseprite,
+        [](std::string_view bytes, std::string_view path) -> Result<SpriteFrames> {
+            auto file = parse_aseprite(bytes);
+            if (!file) {
+                return file.error();
+            }
+            return aseprite_animations(file.value(), asset::subresource_of(path),
+                                       std::string(path));
+        });
     assets.add_type<SpriteFrames>(
         "sprite_frames", {std::string(kSpriteFramesSuffix)},
         [](std::string_view text, std::string_view /*path*/) -> Result<SpriteFrames> {

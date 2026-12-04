@@ -121,6 +121,7 @@ add_executable(slash_tests
     test_json_schema.cpp
     test_l10n.cpp
     test_latency.cpp
+    test_aseprite.cpp
     test_crash.cpp
     test_save_data.cpp
     test_subtitles.cpp
