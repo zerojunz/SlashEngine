@@ -1515,7 +1515,7 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
         - [x] Crash reports with automatic analysis: games catch crashes, write a report
               (stack, log tail, build and platform), and `crash.analyze` groups reports and
               names the likely cause in the game's code
-        - [ ] Sprite sheets: `sprite.sheet` generates an animation's frames of one character with
+        - [x] Sprite sheets: `sprite.sheet` generates an animation's frames of one character with
               the asset library's generators (each frame from the last and a reference, held to
               the same palette and outline), or slices a sheet, packs them into an atlas and writes
               the `.frames.json`, with `sprite.check` measuring frame-to-frame consistency

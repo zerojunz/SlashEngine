@@ -15,7 +15,7 @@ as models are `ai::Provider`s: `openai-image`, `gemini-image`, `automatic1111`, 
 to the size asked for by `fit_image`), and the built-in `test` generator, which draws
 placeholders with integer math only, so they are the same bytes everywhere. `asset.search`, `asset.generate` (an exact repeat
 calls no generator, close matches come back as candidates), `asset.refine`, `asset.info`,
-`asset.use`, `asset.add`, `asset.feedback`, `asset.check`, `asset.style` and `asset.sync` are in `slash_library_commands`, registered by
+`asset.use`, `asset.add`, `asset.feedback`, `asset.check`, `asset.style`, `asset.sync`, [`sprite.sheet`](commands.md#spritesheet) and [`sprite.check`](commands.md#spritecheck) are in `slash_library_commands`, registered by
 slash-cli and slash-mcp; using an asset copies it into the project, records its source and
 license in the project's `library.json` and checks an image or model against the storyboard's
 palettes and budgets. Feedback (accepted or rejected, and why) ranks search results, keeps

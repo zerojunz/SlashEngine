@@ -3452,7 +3452,9 @@ A `.frames.json` file holds named flipbook animations. An entity with `Flipbook2
 them on its `Sprite2D`, adding a `Sprite2D` if it has none: each tick the `animated_sprite_2d`
 system moves the animation on and sets the sprite's `texture`, `hframes`, `vframes` and `frame`.
 `slash-cli schema frames` prints the schema, and `slash-cli scene validate` and `scene format`
-accept `.frames.json` files.
+accept `.frames.json` files. [`sprite.sheet`](commands.md#spritesheet) writes one animation's
+atlas and entry, from listed frames, a sliced sheet or frames generated from a reference, and
+[`sprite.check`](commands.md#spritecheck) measures how well each frame follows the last.
 
 ```json
 {
