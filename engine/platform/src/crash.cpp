@@ -37,7 +37,11 @@
 #include <sys/stat.h>
 #include <sys/ucontext.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <execinfo.h>
+#else
 #include <unwind.h>
+#endif
 #define SLASH_CRASH_POSIX 1
 #endif
 
@@ -223,6 +227,7 @@ struct Unwind {
     std::size_t count = 0;
 };
 
+#if !defined(__APPLE__)
 _Unwind_Reason_Code collect(_Unwind_Context* context, void* data) {
     auto* unwind = static_cast<Unwind*>(data);
     const auto ip = static_cast<std::uintptr_t>(_Unwind_GetIP(context));
@@ -232,13 +237,24 @@ _Unwind_Reason_Code collect(_Unwind_Context* context, void* data) {
     unwind->addresses[unwind->count++] = ip;
     return _URC_NO_REASON;
 }
+#endif
 
 // The stack from the frame at start on (or the whole stack, when start isn't on it), each frame
 // looked up in the modules loaded.
 std::size_t capture(std::uintptr_t start) {
     static Unwind unwind;
     unwind.count = 0;
+#if defined(__APPLE__)
+    // Apple's _Unwind_Backtrace finds no frames here; backtrace() walks the frame pointers
+    // Apple's ABIs keep, and takes no lock or memory.
+    static std::array<void*, kMaxFrames> taken{};
+    const int n = backtrace(taken.data(), static_cast<int>(taken.size()));
+    for (int i = 0; i < n; ++i) {
+        unwind.addresses[unwind.count++] = reinterpret_cast<std::uintptr_t>(taken[i]);
+    }
+#else
     _Unwind_Backtrace(collect, &unwind);
+#endif
     std::size_t first = 0;
     if (start != 0) {
         for (std::size_t i = 0; i < unwind.count; ++i) {
