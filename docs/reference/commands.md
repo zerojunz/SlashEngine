@@ -88,6 +88,7 @@ as `entity.get`, reject it as an unknown param.
 | Lights | [`light.sample`](#lightsample), [`light.tune`](#lighttune), [`lighting.check`](#lightingcheck) |
 | Global illumination | [`lightmap.bake`](#lightmapbake), [`voxel_lighting.bake`](#voxel_gibake) |
 | Occlusion culling | [`occluder.bake`](#occluderbake) |
+| HLODs | [`hlod.build`](#hlodbuild) |
 | UI and text | [`ui.layout`](#uilayout), [`ui.theme`](#uitheme), [`ui.press`](#uipress), [`ui.popup`](#uipopup), [`ui.select`](#uiselect), [`ui.drag`](#uidrag), [`ui.tooltip`](#uitooltip), [`ui.focus`](#uifocus), [`ui.accessibility`](#uiaccessibility), [`ui.accessibility_action`](#uiaccessibility_action), [`ui.search`](#uisearch), [`ui.clipboard`](#uiclipboard), [`text.measure`](#textmeasure) |
 | Input | [`input.inject`](#inputinject), [`input.state`](#inputstate), [`input.actions`](#inputactions) |
 | Audio | [`audio.state`](#audiostate), [`audio.capture`](#audiocapture), [`audio.analyze`](#audioanalyze), [`audio.play`](#audioplay), [`audio.stop`](#audiostop), [`audio.set_bus`](#audioset_bus), [`audio.spectrum`](#audiospectrum), [`audio.record`](#audiorecord), [`audio.input`](#audioinput) |
@@ -4191,6 +4192,46 @@ An unknown ID fails at `/id` with a "did you mean"; an entity with no `Occluder3
 `/id`. With nothing to bake (no visible, opaque mesh on a `bake_mask` layer) it fails with
 `-32002` and changes nothing.
 
+## HLODs
+
+### hlod.build
+
+Merges a group's models into one coarse stand-in, a hierarchical LOD that draws in their place
+further away (see [visibility ranges and HLODs](scene-format.md#visibility-ranges-and-hlods)).
+Each surface of each `Model3D` model goes in at the finest of its LODs with at most `detail` times
+its triangles, or its coarsest, placed where its entity is in the world; surfaces that share a
+material merge into one, and parts a skin deforms are left out. It writes the stand-in as a `.glb`
+and makes its entity (or updates it, when `id` exists) at the middle of the group's bounds, in
+world space, with a `Model3D` drawing the file and a `VisibilityRange3D` whose `begin` is
+`distance`. Each model's `VisibilityRange3D` `parent` is set to it, so it draws only while the
+camera is nearer. Returns the stand-in's `id` and `file`, the `sources` merged, their
+`source_triangles`, the stand-in's `triangles` and `materials`, and the `distance`. Undo takes
+back the entities and the file.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `root` | string | | An entity: the models of it and every entity under it |
+| `ids` | string array | | The entities whose models it merges, instead of `root` |
+| `id` | string | `root` + `"_hlod"`, else `"hlod"` | The stand-in's entity |
+| `file` | string | beside the scene, `<scene>.<id>.glb` | The `.glb` file to write |
+| `distance` | number | four times the group's radius, in whole meters | Where the stand-in takes over |
+| `detail` | number | `0.25` | The share of each surface's triangles kept at most: `1` all, `0` the coarsest LOD |
+
+Needs: `edit`, `filesystem`. Takes `dry_run`. The village of
+[examples/hlod](../../examples/hlod/):
+
+```json
+{"root": "village", "distance": 30}
+```
+
+```json
+{"distance":30.0,"file":"main.village_hlod.glb","id":"village_hlod","materials":2,"source_triangles":792,"sources":["house_1","house_2","house_3","house_4","house_5","house_6"],"triangles":252}
+```
+
+Give `root` or `ids`, not both. An unknown ID fails with a "did you mean"; an entity in `ids`
+with no `Model3D` drawing a model file fails at its `/ids/<n>`, and a `root` with none under it
+at `/root`. A `file` that isn't a `.glb` fails at `/file`.
+
 ## UI and text
 
 ### ui.layout
@@ -7551,7 +7592,8 @@ Needs: `read`, and `filesystem` with `path`. A HUD with a health bar at 75%:
 `lods`: the meshes drawn at a coarser [LOD](scene-format.md#mesh-lods)), `clusters`, the
 clusters [virtualized](virtualized-geometry.md) meshes were cut into and drawn, `culled`, the
 clusters of those cuts the camera [culled](virtualized-geometry.md#culling), `occluded`, the 3D
-meshes [occluders](scene-format.md#occlusion-culling) hid, and with
+meshes [occluders](scene-format.md#occlusion-culling) hid, `out_of_range`, those their
+[`VisibilityRange3D`](scene-format.md#visibility-ranges-and-hlods) hid, and with
 [streaming](virtualized-geometry.md#streaming), `pages`, the cluster pages loaded, and
 `pending_pages`, those the cuts asked for that haven't loaded yet, and `distortions`, the
 [screen distortions](scene-format.md#screen-distortion) that bent the world's picture, leaving

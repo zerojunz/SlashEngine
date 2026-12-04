@@ -400,6 +400,8 @@ public:
     [[nodiscard]] std::size_t cluster_pages_pending() const noexcept {
         return cluster_pages_pending_;
     }
+    // How many of the last prepare's meshes their VisibilityRange3D hid at the camera's distance.
+    [[nodiscard]] std::size_t out_of_range() const noexcept { return out_of_range_; }
     // How many of the last prepare's meshes the occluders hid from the camera.
     [[nodiscard]] std::size_t occluded() const noexcept { return occluded_; }
     // The occlusion buffer the last prepare cast, empty with occlusion off.
@@ -506,6 +508,10 @@ private:
     // Leaves out of a cut draw's camera draw the clusters the camera can't see.
     void cull_clusters(Draw& draw, Cut& cut, const ClusterView& cluster_view,
                        const CameraView& camera);
+    // Leaves out the draws of entities whose VisibilityRange3D hides them at camera_position,
+    // where origin places an entity's origin in the frame (render origin and all).
+    void hide_out_of_range(const world::World& world, const Vec3& camera_position,
+                           const std::function<Vec3(entt::entity)>& origin);
     // Casts the occlusion buffer for the camera from the world's occluders and leaves the meshes
     // it hides out of the camera's list, drawn only into shadow maps when they cast shadows.
     void cull_occluded(const world::World& world, const world::Tree3D& tree, const CameraView& view,
@@ -917,6 +923,7 @@ private:
     OcclusionBuffer occlusion_buffer_;
     std::map<std::pair<entt::entity, std::size_t>, std::uint64_t> occlusion_timeouts_;
     std::size_t occluded_ = 0;
+    std::size_t out_of_range_ = 0;
     // Where each entity's draws were drawn in the last frame with TAA, by the entity and the
     // draw's place among its draws.
     std::map<std::pair<entt::entity, std::size_t>, std::array<float, 16>> drawn_;

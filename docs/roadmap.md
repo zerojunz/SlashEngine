@@ -1512,7 +1512,9 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
               converted through the artist's own Blender as `.blend` files are
         - [ ] Runtime virtual textures
         - [x] Audio occlusion, as Unreal's: `SoundPlayer3D`'s `occlusion_enabled` and the rest
-        - [ ] Hierarchical LODs for far geometry
+        - [x] Hierarchical LODs for far geometry: `VisibilityRange3D` draws meshes within a range
+              of distances, and `hlod.build` merges a group's models into one coarse stand-in
+              that takes their place further away
         - [x] Crash reports with automatic analysis: games catch crashes, write a report
               (stack, log tail, build and platform), and `crash.analyze` groups reports and
               names the likely cause in the game's code

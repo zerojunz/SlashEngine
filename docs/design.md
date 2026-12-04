@@ -112,7 +112,7 @@ SlashEngine covers the feature areas of a full 2D and 3D engine at launch and ad
 | Networking | Replication | ENet transport, replication driven by reflection, WebSocket for web | Launch |
 | Terrain | Landscape | Heightmap terrain with splat materials and LOD | Launch |
 | Level geometry | Brushes, modeling tools | CSG and grid-based tile placement | Launch |
-| LOD and culling | Nanite, HLOD | Generated LODs with meshoptimizer, occlusion culling | Launch |
+| LOD and culling | Nanite, HLOD | Generated LODs with meshoptimizer, occlusion culling, HLODs (`hlod.build`) | Launch |
 | XR | OpenXR | OpenXR | Launch |
 | Localization | Localization dashboard | CSV and `.po` translation tables, any source language, a runtime language setting, and commands to extract, draft and check translations | Launch |
 | Video playback | Media Framework | AV1 through dav1d | Launch |

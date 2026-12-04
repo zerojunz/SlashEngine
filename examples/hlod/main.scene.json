@@ -1,0 +1,205 @@
+{
+  "entities": {
+    "camera": {
+      "components": {
+        "Camera3D": {
+          "fov": 60.0
+        },
+        "Transform3D": {
+          "position": [
+            0.0,
+            3.0,
+            12.0
+          ],
+          "rotation": [
+            -0.15,
+            0.0,
+            0.0
+          ]
+        }
+      }
+    },
+    "environment": {
+      "components": {
+        "Environment3D": {
+          "ambient_light_color": [
+            0.55,
+            0.62,
+            0.75,
+            1.0
+          ],
+          "ambient_light_energy": 0.4,
+          "ambient_light_source": "color",
+          "background_color": [
+            0.6,
+            0.75,
+            0.9,
+            1.0
+          ],
+          "background_mode": "color"
+        }
+      }
+    },
+    "sun": {
+      "components": {
+        "SunLight3D": {},
+        "Transform3D": {
+          "rotation": [
+            -0.8,
+            -0.5,
+            0.0
+          ]
+        }
+      }
+    },
+    "ground": {
+      "components": {
+        "Model3D": {},
+        "PlaneGeometry": {
+          "size": [
+            200.0,
+            200.0
+          ]
+        },
+        "Surface3D": {
+          "albedo_color": [
+            0.45,
+            0.5,
+            0.4,
+            1.0
+          ]
+        },
+        "Transform3D": {}
+      }
+    },
+    "house_1": {
+      "components": {
+        "Model3D": {
+          "mesh": "models/house.model.json"
+        },
+        "Transform3D": {
+          "position": [
+            -5.0,
+            0.0,
+            -2.0
+          ],
+          "rotation": [
+            0.0,
+            0.3,
+            0.0
+          ]
+        }
+      }
+    },
+    "house_2": {
+      "components": {
+        "Model3D": {
+          "mesh": "models/house.model.json"
+        },
+        "Transform3D": {
+          "position": [
+            0.0,
+            0.0,
+            -3.0
+          ],
+          "rotation": [
+            0.0,
+            0.6,
+            0.0
+          ]
+        }
+      }
+    },
+    "house_3": {
+      "components": {
+        "Model3D": {
+          "mesh": "models/house.model.json"
+        },
+        "Transform3D": {
+          "position": [
+            5.0,
+            0.0,
+            -2.0
+          ],
+          "rotation": [
+            0.0,
+            0.8999999999999999,
+            0.0
+          ]
+        }
+      }
+    },
+    "house_4": {
+      "components": {
+        "Model3D": {
+          "mesh": "models/house.model.json"
+        },
+        "Transform3D": {
+          "position": [
+            -5.0,
+            0.0,
+            3.0
+          ],
+          "rotation": [
+            0.0,
+            1.2,
+            0.0
+          ]
+        }
+      }
+    },
+    "house_5": {
+      "components": {
+        "Model3D": {
+          "mesh": "models/house.model.json"
+        },
+        "Transform3D": {
+          "position": [
+            0.0,
+            0.0,
+            2.0
+          ],
+          "rotation": [
+            0.0,
+            1.5,
+            0.0
+          ]
+        }
+      }
+    },
+    "house_6": {
+      "components": {
+        "Model3D": {
+          "mesh": "models/house.model.json"
+        },
+        "Transform3D": {
+          "position": [
+            5.0,
+            0.0,
+            3.0
+          ],
+          "rotation": [
+            0.0,
+            1.7999999999999998,
+            0.0
+          ]
+        }
+      }
+    },
+    "village": {
+      "components": {
+        "Transform3D": {
+          "children": [
+            "house_1",
+            "house_2",
+            "house_3",
+            "house_4",
+            "house_5",
+            "house_6"
+          ]
+        }
+      }
+    }
+  },
+  "format": 1
+}

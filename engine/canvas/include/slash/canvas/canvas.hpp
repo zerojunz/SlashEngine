@@ -295,6 +295,8 @@ public:
     }
     // 3D meshes the OccluderInstance3Ds hid from the camera in the last frame.
     [[nodiscard]] std::size_t meshes_occluded() const noexcept { return meshes_occluded_; }
+    // 3D meshes their VisibilityRange3D hid at the camera's distance in the last frame.
+    [[nodiscard]] std::size_t meshes_out_of_range() const noexcept { return meshes_out_of_range_; }
     [[nodiscard]] std::size_t lights_3d_drawn() const noexcept { return lights_3d_drawn_; }
     [[nodiscard]] std::size_t meshes_kept() const noexcept { return scene3d_.meshes_kept(); }
     // The upscaler the last frame scaled the world with (render/upscaler.hpp), and its sizes;
@@ -521,6 +523,7 @@ private:
     std::size_t lods_drawn_ = 0;
     std::size_t clusters_drawn_ = 0;
     std::size_t meshes_occluded_ = 0;
+    std::size_t meshes_out_of_range_ = 0;
     std::size_t lights_3d_drawn_ = 0;
     // The 3D world's meshes on the device; its textures and models are this renderer's.
     scene3d::Renderer scene3d_;
@@ -658,6 +661,7 @@ struct Capture {
     std::size_t clusters = 0;      // clusters virtualized meshes were cut into, drawn
     std::size_t culled = 0;        // clusters of those cuts the camera culled
     std::size_t occluded = 0;      // 3D meshes occluders hid from the camera
+    std::size_t out_of_range = 0;  // 3D meshes their VisibilityRange3D hid
     std::size_t pages = 0;         // cluster pages loaded, with streaming
     std::size_t pending_pages = 0; // cluster pages asked for and not loaded yet
     std::size_t distortions = 0;   // ScreenDistortion3D and 2D that bent the world's picture

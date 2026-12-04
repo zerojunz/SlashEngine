@@ -4544,6 +4544,7 @@ std::optional<Frame3D> Renderer::prepare(
     problems_.clear();
     lights_ = 0;
     occluded_ = 0;
+    out_of_range_ = 0;
     clusters_culled_ = 0;
     const auto& ecs = world.ecs();
     const world::Tree3D tree(world);
@@ -5018,6 +5019,8 @@ std::optional<Frame3D> Renderer::prepare(
     std::erase_if(captured_, [&](const auto& entry) { return entry.second.used != frame_; });
     std::erase_if(model_centers_, [&](const auto& entry) { return entry.second.second != frame_; });
     std::erase_if(bent_, [&](const auto& entry) { return entry.second.used != frame_; });
+    hide_out_of_range(world, camera_global.origin,
+                      [&](entt::entity entity) { return global(entity).origin; });
     if (auto reflected = reflect(world, frame, clear, reflection_atlas, method); !reflected) {
         problems_.push_back(
             {.entity = camera, .path = "ReflectionProbe", .message = reflected.error().message});
@@ -5756,6 +5759,41 @@ std::unordered_map<render::MeshId, Bounds> Renderer::mesh_boxes() const {
         }
     }
     return out;
+}
+
+void Renderer::hide_out_of_range(const world::World& world, const Vec3& camera_position,
+                                 const std::function<Vec3(entt::entity)>& origin) {
+    out_of_range_ = 0;
+    const auto& ecs = world.ecs();
+    if (ecs.view<const world::VisibilityRange3D>().empty()) {
+        return;
+    }
+    const auto distance = [&](entt::entity entity) {
+        const Vec3 d = origin(entity) - camera_position;
+        return std::sqrt((d.x * d.x) + (d.y * d.y) + (d.z * d.z));
+    };
+    // A child is drawn only while its parent (its stand-in) is hidden for being too near.
+    std::unordered_map<entt::entity, bool> shown;
+    const auto in_range = [&](entt::entity entity) {
+        if (const auto found = shown.find(entity); found != shown.end()) {
+            return found->second;
+        }
+        bool in = true;
+        if (const auto* range = ecs.try_get<const world::VisibilityRange3D>(entity);
+            range != nullptr) {
+            const real_t d = distance(entity);
+            in = d >= range->begin && (range->end <= 0.0F || d < range->end);
+            if (in && range->parent != entt::null && ecs.valid(range->parent)) {
+                if (const auto* parent = ecs.try_get<const world::VisibilityRange3D>(range->parent);
+                    parent != nullptr) {
+                    in = distance(range->parent) < parent->begin;
+                }
+            }
+        }
+        shown.emplace(entity, in);
+        return in;
+    };
+    out_of_range_ = std::erase_if(draws_, [&](const Draw& draw) { return !in_range(draw.entity); });
 }
 
 void Renderer::cull_occluded(const world::World& world, const world::Tree3D& tree,
