@@ -41,6 +41,7 @@ void default_sink([[maybe_unused]] Level level, std::string_view line) {
 struct State {
     std::mutex mutex;
     Sink sink = default_sink;
+    Tap tap = nullptr;
     Level min_level = Level::Info;
 };
 
@@ -88,6 +89,11 @@ std::string_view to_string(Level level) noexcept {
 void set_sink(Sink sink) {
     const std::scoped_lock lock(state().mutex);
     state().sink = sink ? std::move(sink) : Sink(default_sink);
+}
+
+void set_tap(Tap tap) {
+    const std::scoped_lock lock(state().mutex);
+    state().tap = tap;
 }
 
 void reset_sink() {
@@ -166,7 +172,11 @@ void write(Level level, std::string_view message, std::initializer_list<Field> f
     if (level < state().min_level) {
         return;
     }
-    state().sink(level, format_line(level, message, fields));
+    const std::string line = format_line(level, message, fields);
+    if (state().tap != nullptr) {
+        state().tap(line);
+    }
+    state().sink(level, line);
 }
 
 } // namespace slash::log

@@ -22,6 +22,7 @@
 #include "slash/canvas/sprite_frames.hpp"
 #include "slash/canvas/tilemap.hpp"
 #include "slash/command/character.hpp"
+#include "slash/command/crash.hpp"
 #include "slash/command/creature.hpp"
 #include "slash/command/face.hpp"
 #include "slash/command/l10n.hpp"
@@ -9219,6 +9220,7 @@ void register_builtin_commands(Registry& registry) {
     register_model_cleanup_commands(registry);
     register_services_commands(registry);
     register_save_commands(registry);
+    register_crash_commands(registry);
     register_subtitle_commands(registry);
     register_l10n_commands(registry);
     register_net_commands(registry);

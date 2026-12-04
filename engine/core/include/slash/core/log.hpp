@@ -50,6 +50,10 @@ void reset_sink();
 // The sink lines go to now. Code that watches lines for a while sets a sink that passes each
 // line on to this one, then puts it back.
 [[nodiscard]] Sink sink();
+// Also receives each line, whatever the sink: crash reports (slash/platform/crash.hpp) keep the
+// last lines this way. It runs under the log's lock, so it must not log. nullptr stops it.
+using Tap = void (*)(std::string_view line);
+void set_tap(Tap tap);
 void set_min_level(Level level);
 [[nodiscard]] Level min_level();
 

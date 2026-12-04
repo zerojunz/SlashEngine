@@ -96,6 +96,7 @@ as `entity.get`, reject it as an unknown param.
 | Services | [`services.state`](#servicesstate), [`services.test`](#servicestest), [`online.state`](#onlinestate), [`online.test`](#onlinetest) |
 | Subtitles | [`subtitles.check`](#subtitlescheck), [`subtitles.get`](#subtitlesget) |
 | Save data | [`save.list`](#savelist), [`save.read`](#saveread), [`save.write`](#savewrite), [`save.delete`](#savedelete) |
+| Crash reports | [`crash.analyze`](#crashanalyze) |
 | Network | [`net.host`](#nethost), [`net.join`](#netjoin), [`net.state`](#netstate), [`net.rpc`](#netrpc), [`net.input`](#netinput), [`net.rewind`](#netrewind), [`net.close`](#netclose), [`net.http`](#nethttp), [`net.http_fake`](#nethttp_fake) |
 | XR | [`xr.state`](#xrstate), [`xr.set`](#xrset) |
 | Storyboard | [`storyboard.query`](#storyboardquery), [`storyboard.brief`](#storyboardbrief), [`storyboard.check`](#storyboardcheck), [`storyboard.review`](#storyboardreview), [`storyboard.edit`](#storyboardedit), [`style.mark`](#stylemark), [`style.check`](#stylecheck) |
@@ -5645,6 +5646,42 @@ Empties a slot; `deleted` says whether it held a save.
 | `slot` | string | required | The slot |
 
 Needs: `filesystem`.
+
+## Crash reports
+
+Games catch their own crashes and write a report each (see
+[game-projects.md](game-projects.md#crash-reports)): a running game's in the player's folder for
+the game, a headless run's or a test's in the project's `.slash/crashes/`. The examples here are
+from [examples/crash-reports](../../examples/crash-reports/).
+
+### crash.analyze
+
+Reads the reports (`*.crash.json`) in a folder of the project and groups them by cause: the
+reason (`SIGSEGV`, `SIGABRT`, `EXCEPTION_ACCESS_VIOLATION`, ...) and the top three frames of the
+stack. Groups come most reports first, then most recent. Each gives its `count`, when it `first`
+and `last` happened (UTC), the `game_versions` and `platforms` it happened on, the newest
+report's first 8 `frames` (`module`, `offset` from the module's start, the demangled `function`
+where the report named one, and `source` once symbolized), the last 5 `log` lines, up to 5
+report `files`, and the likely `cause`: the first frame in the game's code, with the file and
+line. With `symbols`, that is the first frame the binary's debug information places in one of
+the game's sources (`"from": "debug info"`, the crashing line); otherwise the first frame whose
+function the game's sources (project.json's `gameplay.sources`) define (`"from": "definition"`,
+the line the function starts on). `group_count` counts every group, `unreadable` names files that
+aren't reports or are in a later format.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `folder` | string | `.slash/crashes/` | The folder in the project, such as one a player's reports were copied to |
+| `symbols` | string | none | A build of the game with debug information, as a project path, such as its game library or executable. Frames in a module of that file name are named, with file and line, by `llvm-symbolizer`, `llvm-addr2line` or `addr2line` (or the program `SLASH_SYMBOLIZER` names), at the report's offset plus the address the binary is linked at (ELF, 64-bit Mach-O, PE) |
+| `limit` | integer | 10 | The most groups listed |
+
+Needs: `read`, and `build` with `symbols`.
+
+`{"folder": "crashes", "limit": 1}` in examples/crash-reports/player-game:
+
+```json
+{"folder":"crashes/","group_count":2,"groups":[{"cause":{"file":"src/enemy.cpp","frame":0,"from":"definition","function":"cave::Bat::update","line":7},"count":2,"files":["crash-1795600000-4121.crash.json","crash-1795700000-5310.crash.json"],"first":"2026-11-24T08:26:40Z","frames":[{"function":"cave::Bat::update(float)","module":"libgame.dylib","offset":18432},{"function":"cave::update_bats(slash::world::World&)","module":"libgame.dylib","offset":20480},{"module":"Cave Run","offset":1052672}],"game_versions":["1.3.0"],"last":"2026-11-25T12:13:20Z","log":["{\"level\":\"info\",\"msg\":\"scene loaded\",\"scene\":\"cave-2.scene.json\"}","{\"level\":\"info\",\"msg\":\"bat spawned\",\"id\":\"bat-3\"}","{\"level\":\"info\",\"msg\":\"player hit\",\"damage\":1}"],"platforms":["macos"],"reason":"SIGSEGV"}],"reports":3}
+```
 
 ## Services
 

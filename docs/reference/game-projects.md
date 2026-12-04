@@ -126,3 +126,27 @@ an app bundle, run as `<binary>.app/Contents/MacOS/<binary>`. Game code asks
 `world::is_dedicated_server(world)` (`slash/world/server.hpp`) to host instead of join and to skip
 what only players see, and the summary a server prints when it stops has `"server": true`. Save
 data goes in the user's folder, as a player's does.
+
+## Crash reports
+
+Every game catches its own crashes (`slash/platform/crash.hpp`): `runtime::Game::start` installs
+the handler, and the game's end takes it off. A fatal signal (`SIGSEGV`, `SIGABRT`, `SIGBUS`,
+`SIGFPE`, `SIGILL`, `SIGTRAP`) or, on Windows, an unhandled exception or an abort writes a report,
+then the process dies as it would have, so the system's own crash reporter still sees it. The
+handler runs on its own stack, so a stack overflow on the game's main thread is caught too, and
+writes with the system's calls from fixed buffers, allocating nothing.
+
+A report is `crash-<time>-<process>.crash.json`:
+`{"format": 1, "reason", "time", "game", "game_version", "engine", "platform", "arch", "frames",
+"log"}`. `frames` is the stack from the faulting instruction down, each frame's `module` (the
+library or executable), its `offset` from the module's start and, where the module exports one,
+its `symbol` (as the linker names it). `log` holds the last 32 log lines. A running game writes
+to the player's folder for the game (`user_crash_folder`: `SDL_GetPrefPath` by the project's
+name, then `crashes/`); a headless run or a test to the project's `.slash/crashes/`
+(`project_crash_folder`). Nothing is sent anywhere: a player sends the files, and they are copied
+into the project for [`crash.analyze`](commands.md#crashanalyze), which groups them and names the
+likely cause in the game's code. Game code can write a report itself with
+`platform::write_crash_report(reason)`, such as for a state it can't go on from. Web games write
+none. `tests/test_crash.cpp` checks a report written on demand, a real fault's in a child
+process, the game's folder and the command; `examples/crash-reports` writes a report and
+analyzes it and a player's.

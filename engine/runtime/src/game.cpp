@@ -9,6 +9,7 @@
 #include "slash/l10n/l10n.hpp"
 #include "slash/net/multiplayer.hpp"
 #include "slash/npc/npc.hpp"
+#include "slash/platform/crash.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/platform/save_data.hpp"
 #include "slash/runtime/icon.hpp"
@@ -143,6 +144,16 @@ Result<std::unique_ptr<Game>> Game::start(const GameOptions& options) {
         saves = platform::project_save_folder(data_dir);
     }
     platform::set_save_folder(std::move(saves), game->project_.version);
+    // Crash reports (slash/platform/crash.hpp) go the same way: the player's folder for the game,
+    // or the project's for headless runs, for crash.analyze to read.
+    std::string crashes =
+        options.headless ? std::string() : platform::user_crash_folder(game->project_.name);
+    if (crashes.empty()) {
+        crashes = platform::project_crash_folder(data_dir);
+    }
+    platform::install_crash_handler({.folder = std::move(crashes),
+                                     .game = game->project_.name,
+                                     .game_version = game->project_.version});
     if (options.gameplay != nullptr) {
         game->gameplay_ = std::make_unique<gameplay::Host>(game->components_, options.gameplay);
     } else if (!game->project_.gameplay_sources.empty()) {
@@ -413,6 +424,7 @@ Game::~Game() {
     services::stop(world_);
     audio::set_sink(world_, nullptr);
     audio::set_input_device(world_, nullptr);
+    platform::uninstall_crash_handler();
 }
 
 bool Game::frame() {
