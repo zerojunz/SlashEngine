@@ -81,10 +81,11 @@ scene3d::ModelReader project_files(Session& session) {
 Reply model_cleanup(Session& session, const json::Value& params) {
     const std::string& path = params.find("path")->as_string();
     if (!scene3d::is_model_path(path) || path.find("::") != std::string::npos) {
-        return param_error(code::kInvalidParams, "/path",
-                           quoted(path) +
-                               " isn't a model file: give a .gltf, .glb, .obj, .fbx, .blend or "
-                               ".model.json file");
+        return param_error(
+            code::kInvalidParams, "/path",
+            quoted(path) +
+                " isn't a model file: give a .gltf, .glb, .obj, .fbx, .blend, USD, Alembic or "
+                ".model.json file");
     }
     const json::Value* out_param = params.find("out");
     const std::string out = out_param != nullptr ? out_param->as_string() : glb_path(path);

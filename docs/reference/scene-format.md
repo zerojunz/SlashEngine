@@ -884,7 +884,8 @@ Every primitive also has `flip_faces` (`false`), which turns it inside out, as f
 `Model3D`'s `mesh` (default `""`) names a model by project path: a glTF 2.0 `.gltf` file, with
 its buffers and images in files beside it or in data URIs, a `.glb` file holding everything, a
 Wavefront [`.obj` file](#obj-models), an [`.fbx` file](#fbx-models), a [Blender `.blend`
-file](#blender-models) or a [`.model.json` recipe](#model-recipes). The entity draws the model's
+file](#blender-models), a [USD or Alembic file](#usd-and-alembic-models) or a [`.model.json`
+recipe](#model-recipes). The entity draws the model's
 meshes in place of a primitive mesh, read:
 
 ```json
@@ -1085,6 +1086,23 @@ with a game.
   `slash-cli scene validate` converts the files it checks.
 - Textures packed into the `.blend` file, or found where it names them, are carried inside the
   `.glb` file.
+
+#### USD and Alembic models
+
+USD files (`.usd`, `.usda`, `.usdc`, and `.usdz` with its textures zipped in) and Alembic files
+(`.abc`) convert as [`.blend` files](#blender-models) do, through the artist's own Blender and kept
+in `.slash/imported/`, except that Blender starts from an empty scene and imports the file with its
+own USD or Alembic importer (`bpy.ops.wm.usd_import`, `bpy.ops.wm.alembic_import`) instead of
+opening it. Blender's import defaults apply: a USD stage's up axis and meters per unit, its
+`UsdPreviewSurface` materials and, from Blender 3.6, its skeletons; an Alembic file's meshes and
+transforms, and the scene's frame range from its time samples. Blender plays Alembic motion
+through cache modifiers and constraints, which the glTF export doesn't sample, so an Alembic file
+comes in as it is at its first frame. No USD or Alembic code is linked into the engine or shipped
+with a game.
+
+```json
+"kitchen": {"components": {"Model3D": {"mesh": "sets/kitchen.usdz"}, "Transform3D": {}}}
+```
 
 #### Model recipes
 

@@ -379,3 +379,61 @@ TEST_CASE("sessions read .blend files as glTF, running Blender only with the bui
     CHECK_MESSAGE(reply.ok, reply.message);
     fs::remove_all(root);
 }
+
+TEST_CASE("USD and Alembic files import into an empty scene in Blender and read as glTF") {
+    CHECK(scene3d::converts_with_blender("models/house.blend"));
+    CHECK(scene3d::converts_with_blender("models/kitchen.usda"));
+    CHECK(scene3d::converts_with_blender("models/kitchen.usdz"));
+    CHECK(scene3d::converts_with_blender("fx/smoke.abc"));
+    CHECK_FALSE(scene3d::converts_with_blender("models/kitchen.glb"));
+    CHECK(scene3d::is_model_path("models/kitchen.usdc"));
+    CHECK(scene3d::is_model_path("fx/smoke.abc"));
+
+    const scene3d::Blender blender{.program = "blender", .major = 4, .minor = 2};
+    std::string script = scene3d::blend_export_script(blender, "models/kitchen.usd", "a.glb");
+    CHECK(contains(script, "bpy.ops.wm.read_factory_settings(use_empty=True)\n"
+                           "bpy.ops.wm.usd_import(filepath=source)\n"));
+    CHECK_FALSE(contains(script, "open_mainfile"));
+    script = scene3d::blend_export_script(blender, "fx/smoke.abc", "a.glb");
+    CHECK(
+        contains(script, "bpy.ops.wm.alembic_import(filepath=source, as_background_job=False)\n"));
+
+    const fs::path root = "usd_test_project";
+    fs::remove_all(root);
+    write(root / "models/kitchen.usda", stand_in("Tile"));
+    write(root / "fx/smoke.abc", stand_in("Smoke"));
+    Variable fail("FAKE_BLENDER_FAIL", "");
+    Variable version("FAKE_BLENDER_VERSION", "");
+    Variable log("FAKE_BLENDER_LOG", "");
+    const scene3d::BlendOptions options{.project_root = root.string(),
+                                        .run_blender = true,
+                                        .why_not = {},
+                                        .blender = SLASH_FAKE_BLENDER,
+                                        .timeout_seconds = 60};
+    const auto model_reader = [&](std::string_view path) {
+        return slash::platform::read_file_in(root.string(), path);
+    };
+    for (const auto& [path, material] :
+         {std::pair<std::string, std::string>{"models/kitchen.usda", "Tile"},
+          std::pair<std::string, std::string>{"fx/smoke.abc", "Smoke"}}) {
+        const std::string bytes = read(root / path);
+        auto refused = scene3d::load_model(bytes, path, model_reader);
+        REQUIRE_FALSE(refused.ok());
+        CHECK(contains(refused.error().message, path.ends_with(".abc")
+                                                    ? "an Alembic file that hasn't been converted"
+                                                    : "a USD file that hasn't been converted"));
+        auto converted = scene3d::convert_blend(path, bytes, options);
+        REQUIRE_MESSAGE(converted.ok(), error_of(converted));
+        CHECK(scene3d::blend_import_path(path, bytes).starts_with(".slash/imported/" + path + "-"));
+        auto model = scene3d::load_model(converted.value(), path, model_reader);
+        REQUIRE_MESSAGE(model.ok(), error_of(model));
+        CHECK(model.value().materials[0].name == material);
+    }
+
+    // Read through with_blender, as sessions and exports read them.
+    const scene3d::FileRead read_file = scene3d::with_blender(model_reader, options);
+    auto through = read_file("models/kitchen.usda");
+    REQUIRE_MESSAGE(through.ok(), error_of(through));
+    CHECK(scene3d::is_converted_blend(through.value()));
+    fs::remove_all(root);
+}

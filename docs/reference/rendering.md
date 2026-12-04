@@ -830,7 +830,9 @@ a windmill from an `.fbx` file.
 Blender in the background to export a `.glb` file with default options and reads that, so no Blender
 code is linked (Blender is GPL). `find_blender` looks in the usual install places, after
 `SLASH_BLENDER_PATH`, and needs 3.0 or later. The glTF is kept in `.slash/imported/` under the
-file's name and a hash of its bytes, with Blender's log beside it. `scene3d::with_blender` wraps a
+file's name and a hash of its bytes, with Blender's log beside it. USD (`.usd`, `.usda`, `.usdc`,
+`.usdz`) and Alembic (`.abc`) files go the same way (`converts_with_blender`), imported into an
+empty scene by Blender's own importers rather than opened. `scene3d::with_blender` wraps a
 file source so `.blend` files read as their glTF: sessions run Blender only with the `build`
 capability, and exports and `slash-cli scene validate` always may; exports ship the glTF under the
 `.blend` file's name. `tests/fake_blender.cpp` is Blender's stand-in for tests and

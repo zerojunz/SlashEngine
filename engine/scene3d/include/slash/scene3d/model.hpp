@@ -240,8 +240,9 @@ void generate_lods(ModelSurface& surface, std::span<const world::Affine3D> bones
 [[nodiscard]] std::uint32_t pick_lod(std::span<const SurfaceLod> lods, float model_scale,
                                      float distance, float threshold);
 
-// Whether a path names a model file: ".gltf", ".glb", ".obj", ".fbx", ".blend" or ".model.json",
-// or a recipe's variant ("crate.model.json::damaged").
+// Whether a path names a model file: ".gltf", ".glb", ".obj", ".fbx", ".blend", USD (".usd",
+// ".usda", ".usdc", ".usdz"), Alembic (".abc") or ".model.json", or a recipe's variant
+// ("crate.model.json::damaged").
 [[nodiscard]] bool is_model_path(std::string_view path);
 
 // Reads a model from its file's bytes; path is its project path, which the files it names are

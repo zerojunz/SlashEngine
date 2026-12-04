@@ -100,7 +100,7 @@ SlashEngine covers the feature areas of a full 2D and 3D engine at launch and ad
 | UI | UMG | Retained UI with flexbox layout and themes, defined in text | Launch |
 | Text and fonts | Slate fonts, IME | FreeType, HarfBuzz, MSDF fonts, BiDi, IME input, fallback fonts | Launch |
 | Navigation | Nav mesh, AI controllers | A navigation server, meshes baked on Recast, 2D and 3D, avoidance | Launch |
-| Asset import | FBX, glTF, USD | glTF 2.0, FBX, OBJ, PNG, JPG, KTX2, WAV, OGG, MP3, and `.blend` through the artist's own Blender | Launch |
+| Asset import | FBX, glTF, USD | glTF 2.0, FBX, OBJ, PNG, JPG, KTX2, WAV, OGG, MP3, and `.blend`, USD and Alembic through the artist's own Blender | Launch |
 | Profiling | Unreal Insights | Tracy, plus perf.stats over the command API | Launch |
 | Asset generation and library | Fab, shared Derived Data Cache | Generated assets saved once by content hash and shared by every project and teammate; agents search before generating, and agent feedback ranks results; 3D models as parametric recipes, cleaned-up generated meshes or imported files, combined into complex assets with variants and reviewed automatically | Launch |
 | Global illumination | Lumen | Baked lightmaps and probe-based GI | Launch |

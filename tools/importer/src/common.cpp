@@ -153,7 +153,7 @@ std::string unsupported_asset(std::string_view extension) {
     }
     if (extension == ".dae" || extension == ".3ds" || extension == ".max" || extension == ".ma" ||
         extension == ".mb") {
-        return "models are glTF, OBJ, FBX or .blend files; export it as glTF";
+        return "models are glTF, OBJ, FBX, .blend, USD or Alembic files; export it as glTF";
     }
     if (extension == ".ogv" || extension == ".mp4" || extension == ".mov" || extension == ".webm" ||
         extension == ".avi") {
@@ -172,7 +172,9 @@ std::string unsupported_asset(std::string_view extension) {
 
 bool is_model_file(std::string_view extension) {
     return extension == ".glb" || extension == ".gltf" || extension == ".obj" ||
-           extension == ".fbx" || extension == ".blend";
+           extension == ".fbx" || extension == ".blend" || extension == ".usd" ||
+           extension == ".usda" || extension == ".usdc" || extension == ".usdz" ||
+           extension == ".abc";
 }
 
 std::optional<std::pair<int, int>> png_size(std::string_view bytes) {

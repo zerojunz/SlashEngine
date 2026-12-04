@@ -4,6 +4,7 @@
 #include "slash/platform/file.hpp"
 #include "slash/platform/process.hpp"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -287,8 +288,36 @@ Result<Blender> find_blender(std::string_view program) {
 // A default import, writing one .glb file rather than a
 // .gltf file and the textures it unpacks beside the .blend file, so a conversion is one file in
 // .slash/imported/ and leaves the project's own folders alone.
+bool converts_with_blender(std::string_view path) {
+    if (path.ends_with(kBlendSuffix) || path.ends_with(kAlembicSuffix)) {
+        return true;
+    }
+    return std::ranges::any_of(kUsdSuffixes,
+                               [path](std::string_view suffix) { return path.ends_with(suffix); });
+}
+
+std::string_view blender_file_kind(std::string_view path) {
+    if (path.ends_with(kAlembicSuffix)) {
+        return "an Alembic file";
+    }
+    if (path.ends_with(kBlendSuffix)) {
+        return "a Blender file";
+    }
+    return "a USD file";
+}
+
 std::string blend_export_script(const Blender& blender, std::string_view source,
                                 std::string_view destination) {
+    // A .blend file opens; USD and Alembic files import into an empty scene, with Blender's
+    // defaults: USD's up axis and meters per unit, and Alembic's frame range set on the scene.
+    std::string open = "bpy.ops.wm.open_mainfile(filepath=source)\n";
+    if (source.ends_with(kAlembicSuffix)) {
+        open = "bpy.ops.wm.read_factory_settings(use_empty=True)\n"
+               "bpy.ops.wm.alembic_import(filepath=source, as_background_job=False)\n";
+    } else if (!source.ends_with(kBlendSuffix)) {
+        open = "bpy.ops.wm.read_factory_settings(use_empty=True)\n"
+               "bpy.ops.wm.usd_import(filepath=source)\n";
+    }
     // Paths are relative to the project folder, which Blender starts in.
     return "import bpy, os, sys\n"
            "opts = {'path': " +
@@ -298,9 +327,8 @@ std::string blend_export_script(const Blender& blender, std::string_view source,
            "  print('Blender 3.0 or higher is required.', file=sys.stderr)\n"
            "source = os.path.abspath(opts['path'])\n"
            "opts['gltf_options']['filepath'] = "
-           "os.path.abspath(opts['gltf_options']['filepath'])\n"
-           "bpy.ops.wm.open_mainfile(filepath=source)\n"
-           "bpy.ops.export_scene.gltf(**opts['gltf_options'])\n";
+           "os.path.abspath(opts['gltf_options']['filepath'])\n" +
+           open + "bpy.ops.export_scene.gltf(**opts['gltf_options'])\n";
 }
 
 std::string blend_build_script(const Blender& blender, std::string_view script,
@@ -533,7 +561,7 @@ FileRead with_blender(FileRead read, BlendOptions options) {
     return [read = std::move(read),
             options = std::move(options)](std::string_view path) -> Result<std::string> {
         auto bytes = read(path);
-        if (!bytes || !path.ends_with(kBlendSuffix)) {
+        if (!bytes || !converts_with_blender(path)) {
             return bytes;
         }
         return convert_blend(path, bytes.value(), options);

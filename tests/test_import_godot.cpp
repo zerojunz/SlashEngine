@@ -2334,7 +2334,8 @@ TEST_CASE("importing a Godot 3D scene keeps its nodes, meshes, materials, lights
     CHECK(why("node type Skeleton3D") ==
           "a skeleton a scene builds itself doesn't convert yet; one "
           "an instance of a model file brings does");
-    CHECK(why("file type .dae") == "models are glTF, OBJ, FBX or .blend files; export it as glTF");
+    CHECK(why("file type .dae") ==
+          "models are glTF, OBJ, FBX, .blend, USD or Alembic files; export it as glTF");
     CHECK(unsupported(report, "file type .jpg").is_null());
     CHECK(unsupported(report, "Sky.process_mode").is_null());
     fs::remove_all(project);

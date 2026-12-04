@@ -3,19 +3,29 @@
 #include "slash/asset/assets.hpp"
 #include "slash/core/result.hpp"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <string>
 #include <string_view>
 
-// Blender .blend files: the engine never reads one. It runs the
-// artist's own Blender in the background, which exports the file as glTF, and reads that, so no
-// Blender code is linked or shipped. A converted file is kept in the project's .slash/imported/
-// folder until the .blend file changes, and exports ship it in place of the .blend file, so games
-// never need Blender.
+// Blender .blend files, and USD and Alembic files: the engine never reads one. It runs the
+// artist's own Blender in the background, which opens the file (or imports a USD or Alembic file
+// into an empty scene with Blender's own importers) and exports it as glTF, and reads that, so no
+// Blender, USD or Alembic code is linked or shipped. A converted file is kept in the project's
+// .slash/imported/ folder until the file changes, and exports ship it in place of the file, so
+// games never need Blender.
 namespace slash::scene3d {
 
 inline constexpr std::string_view kBlendSuffix = ".blend";
+// USD: text (.usda), binary (.usdc), either (.usd), or zipped with its textures (.usdz).
+inline constexpr std::array<std::string_view, 4> kUsdSuffixes{".usd", ".usda", ".usdc", ".usdz"};
+inline constexpr std::string_view kAlembicSuffix = ".abc";
+
+// Whether a path names a file Blender converts: a .blend, USD or Alembic file.
+[[nodiscard]] bool converts_with_blender(std::string_view path);
+// "a Blender file", "a USD file" or "an Alembic file", for messages.
+[[nodiscard]] std::string_view blender_file_kind(std::string_view path);
 
 // A Blender program and its version.
 struct Blender {
@@ -29,8 +39,9 @@ struct Blender {
 // It must print "Blender <major>.<minor>" for --version, and be 3.0 or later.
 [[nodiscard]] Result<Blender> find_blender(std::string_view program = {});
 
-// The Python Blender runs to open source (a .blend file) and export it to destination (a .glb
-// file), with the default import options for that version of Blender.
+// The Python Blender runs to open source (a .blend file, or a USD or Alembic file it imports into
+// an empty scene) and export it to destination (a .glb file), with the default import options for
+// that version of Blender.
 [[nodiscard]] std::string blend_export_script(const Blender& blender, std::string_view source,
                                               std::string_view destination);
 

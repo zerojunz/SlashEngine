@@ -183,10 +183,11 @@ Result<Prepared> prepare(Session& session, const json::Value& doc, bool write) {
     }
     out.model = model->as_string();
     if (!scene3d::is_model_path(out.model)) {
-        return make_error(ErrorCode::InvalidArgument,
-                          "/model: " + quoted(out.model) +
-                              " isn't a model file: give a .gltf, .glb, .obj, .fbx, .blend or "
-                              ".model.json file");
+        return make_error(
+            ErrorCode::InvalidArgument,
+            "/model: " + quoted(out.model) +
+                " isn't a model file: give a .gltf, .glb, .obj, .fbx, .blend, USD, Alembic or "
+                ".model.json file");
     }
     auto loaded = session.assets().load<scene3d::Model>(out.model);
     if (!loaded) {

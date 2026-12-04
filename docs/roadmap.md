@@ -1508,7 +1508,8 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
         - [x] Online lobbies and voice chat through an SDK package (Epic Online Services first):
           `slash/services/online.hpp`, `online.state` and `online.test`, and the `eos` package's
           lobbies and voice rooms
-        - [ ] USD and Alembic import
+        - [x] USD and Alembic import: `.usd`, `.usda`, `.usdc`, `.usdz` and `.abc` models,
+              converted through the artist's own Blender as `.blend` files are
         - [ ] Runtime virtual textures
         - [x] Audio occlusion, as Unreal's: `SoundPlayer3D`'s `occlusion_enabled` and the rest
         - [ ] Hierarchical LODs for far geometry

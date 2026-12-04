@@ -1276,7 +1276,7 @@ int validate_model(const std::string& path, std::string_view file) {
     const auto read = prefab_reader(path);
     std::string bytes(file);
     json::Value result;
-    if (path.ends_with(slash::scene3d::kBlendSuffix)) {
+    if (slash::scene3d::converts_with_blender(path)) {
         auto converted = slash::scene3d::convert_blend(in_project, file, blend_options(path));
         if (!converted) {
             result["valid"] = false;
