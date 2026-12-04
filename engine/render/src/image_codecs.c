@@ -16,9 +16,8 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #define STB_IMAGE_WRITE_STATIC
 #define STBI_WRITE_NO_STDIO
-#include "stb_image_write.h"
-
 #include "image_codecs.h"
+#include "stb_image_write.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -28,8 +27,7 @@ unsigned char* slash_decode_jpeg(const unsigned char* bytes, int size, int* widt
     return stbi_load_from_memory(bytes, size, width, height, &channels, 4);
 }
 
-unsigned short* slash_decode_gray16(const unsigned char* bytes, int size, int* width,
-                                    int* height) {
+unsigned short* slash_decode_gray16(const unsigned char* bytes, int size, int* width, int* height) {
     int channels = 0;
     return stbi_load_16_from_memory(bytes, size, width, height, &channels, 1);
 }
@@ -124,11 +122,20 @@ unsigned char* slash_encode_gray16_png(const unsigned short* pixels, int width, 
                 const int c = x >= 2 && up != NULL ? up[x - 2] : 0;
                 int predicted = 0;
                 switch (filter) {
-                case 1: predicted = a; break;
-                case 2: predicted = b; break;
-                case 3: predicted = (a + b) / 2; break;
-                case 4: predicted = paeth(a, b, c); break;
-                default: break;
+                case 1:
+                    predicted = a;
+                    break;
+                case 2:
+                    predicted = b;
+                    break;
+                case 3:
+                    predicted = (a + b) / 2;
+                    break;
+                case 4:
+                    predicted = paeth(a, b, c);
+                    break;
+                default:
+                    break;
                 }
                 line[x] = (unsigned char)(now[x] - predicted);
                 sum += labs((long)(signed char)line[x]);
@@ -208,4 +215,10 @@ unsigned char* slash_encode_jpeg(const unsigned char* pixels, int width, int hei
     }
     *size = (int)buffer.size;
     return buffer.data;
+}
+
+unsigned char* slash_zlib_inflate(const unsigned char* bytes, int size, int expected,
+                                  int* out_size) {
+    return (unsigned char*)stbi_zlib_decode_malloc_guesssize_headerflag(
+        (const char*)bytes, size, expected > 0 ? expected : 1024, out_size, 1);
 }

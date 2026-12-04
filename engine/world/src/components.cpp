@@ -5484,7 +5484,9 @@ void register_builtin_components(ComponentRegistry& registry) {
         .set_doc("Plays an animation from a .frames.json file on the entity's Sprite2D, which it "
                  "adds if missing. Emits animation_finished when an animation that doesn't loop "
                  "ends.")
-        .describe("sprite_frames", {.doc = "Project path of a .frames.json file."})
+        .describe("sprite_frames",
+                  {.doc = "Project path of a .frames.json file, or of an Aseprite file (.aseprite, "
+                          ".ase), whose tags are its animations."})
         .describe("animation", {.doc = "Name of the animation to play."})
         .describe("playing", {.doc = "Advance the animation each tick."})
         .describe("speed_scale", {.doc = "Multiplies the animation's frames per second; "

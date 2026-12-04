@@ -93,7 +93,7 @@ A reference must name an entity that exists in the same scene.
 | | `top_level` | `bool` | `false` | Placed in the world rather than its parent's space; a hidden parent still hides it |
 | | `children` | Array of entity references | `[]` | Entities with a `Transform3D` placed in its space; each has one parent |
 | `StoryRef` | `ids` | `std::vector<std::string>` | `[]` | The [storyboard](storyboard-format.md) entries this entity stands for, e.g. `["character/mira"]` |
-| `Sprite2D` | `texture` | `std::string` | `""` | Project path of a PNG, BMP or KTX2 file; `""` draws nothing |
+| `Sprite2D` | `texture` | `std::string` | `""` | Project path of a PNG, BMP or KTX2 file, or of an [Aseprite file](assets.md#aseprite-files) (its sheet, a layer's or a slice); `""` draws nothing |
 | | `centered` | `bool` | `true` | Center the texture on the position; `false` puts its top left corner there |
 | | `offset` | `Vec2` | `[0, 0]` | Moves the texture from the position, in pixels |
 | | `flip_h`, `flip_v` | `bool` | `false` | Mirror the texture left to right, or top to bottom, in place |
@@ -112,7 +112,7 @@ A reference must name an entity that exists in the same scene.
 | | `specular_texture` | `std::string` | `""` | Project path of a specular map laid out as the texture: highlight color and, in alpha, shininess. Needs a `normal_texture` |
 | | `specular_color` | `Vec4` | `[1, 1, 1, 1]` | Multiplies the specular map's color |
 | | `specular_shininess` | `float` | `1` | Multiplies the specular map's shininess, 0 to 1 |
-| `Flipbook2D` | `sprite_frames` | `std::string` | `""` | Project path of a [`.frames.json`](#sprite-frames) file |
+| `Flipbook2D` | `sprite_frames` | `std::string` | `""` | Project path of a [`.frames.json`](#sprite-frames) file, or of an [Aseprite file](assets.md#aseprite-files), whose tags are its animations |
 | | `animation` | `std::string` | `"default"` | Name of the animation to play |
 | | `playing` | `bool` | `true` | Advance the animation each tick |
 | | `speed_scale` | `float` | `1` | Multiplies the animation's frames per second; negative plays backwards |
@@ -3486,6 +3486,7 @@ accept `.frames.json` files.
 | `animations/<name>/texture` | No | The sprite sheet that frame numbers pick from |
 | `animations/<name>/hframes`, `vframes` | No | Columns and rows of frames in the sheet, 1 to 16384 (default 1) |
 | `animations/<name>/fps` | No | Frames per second, 0 or more (default 5) |
+| `animations/<name>/durations` | No | How long each frame shows, in frames at `fps` (each `1` by default, more than 0): one per frame, in order |
 | `animations/<name>/loop` | No | Start again after the last frame (default `true`) |
 
 - A frame changes every `1 / (fps * speed_scale)` seconds of game time, so animations play at

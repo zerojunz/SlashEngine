@@ -1,0 +1,26 @@
+{
+  "entities": {
+    "hat": {
+      "components": {
+        "Sprite2D": {
+          "texture": "slime.aseprite::slice/Hat"
+        },
+        "Transform2D": {
+          "position": [100.0, 30.0]
+        }
+      }
+    },
+    "slime": {
+      "components": {
+        "Flipbook2D": {
+          "animation": "squish",
+          "sprite_frames": "slime.aseprite"
+        },
+        "Transform2D": {
+          "position": [40.0, 48.0]
+        }
+      }
+    }
+  },
+  "format": 1
+}

@@ -31,6 +31,7 @@ add_library(slash_command
     src/reference.cpp
     src/replay.cpp
     src/rpc.cpp
+    src/aseprite.cpp
     src/crash.cpp
     src/save.cpp
     src/subtitles.cpp

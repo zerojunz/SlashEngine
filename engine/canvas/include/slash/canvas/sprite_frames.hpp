@@ -21,7 +21,8 @@
 //
 // A frame is a texture path (the whole image) or a frame number in the animation's sprite sheet
 // ("texture", "hframes", "vframes"). Left out, "frames" is every frame of the sheet in order.
-// Animations play at "fps" frames per second (default 5) and loop unless "loop" is false.
+// Animations play at "fps" frames per second (default 5) and loop unless "loop" is false;
+// "durations" holds each frame for that many frames' time.
 namespace slash::canvas {
 
 inline constexpr std::string_view kSpriteFramesSuffix = ".frames.json";
@@ -31,6 +32,8 @@ struct SpriteFrame {
     int hframes = 1;
     int vframes = 1;
     int frame = 0;
+    // How long it shows, in frames at the animation's fps: 2 shows it twice as long.
+    double duration = 1.0;
 };
 
 struct Animation {

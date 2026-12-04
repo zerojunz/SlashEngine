@@ -1,0 +1,10 @@
+{"jsonrpc":"2.0","id":1,"method":"aseprite.info","params":{"path":"slime.aseprite"}}
+{"jsonrpc":"2.0","id":2,"method":"scene.open","params":{"path":"main.scene.json"}}
+{"jsonrpc":"2.0","id":3,"method":"step","params":{"ticks":8}}
+{"jsonrpc":"2.0","id":4,"method":"entity.get","params":{"id":"slime","components":["Sprite2D","Flipbook2D"]}}
+{"jsonrpc":"2.0","id":5,"method":"step","params":{"ticks":22}}
+{"jsonrpc":"2.0","id":6,"method":"entity.get","params":{"id":"slime","components":["Flipbook2D"]}}
+{"jsonrpc":"2.0","id":7,"method":"component.set","params":{"id":"slime","components":{"Flipbook2D":{"animation":"land","frame":0,"frame_progress":0}}}}
+{"jsonrpc":"2.0","id":8,"method":"step","params":{"ticks":40}}
+{"jsonrpc":"2.0","id":9,"method":"entity.get","params":{"id":"slime","components":["Flipbook2D"]}}
+{"jsonrpc":"2.0","id":10,"method":"asset.list","params":{}}

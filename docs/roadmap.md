@@ -1519,7 +1519,7 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
               the asset library's generators (each frame from the last and a reference, held to
               the same palette and outline), or slices a sheet, packs them into an atlas and writes
               the `.frames.json`, with `sprite.check` measuring frame-to-frame consistency
-        - [ ] Aseprite import: `.aseprite` and `.ase` files' layers, frames, tags (as animations
+        - [x] Aseprite import: `.aseprite` and `.ase` files' layers, frames, tags (as animations
               with their directions) and slices read as textures and `.frames.json` files, and
               reloaded when the file changes
 28. [ ] Grains (2026-11-22): sand, mud, snow, rubble and flesh that stretches and tears, as
