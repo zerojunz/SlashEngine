@@ -911,7 +911,7 @@ bool loops_by_name(std::string_view name) {
 bool is_model_path(std::string_view path) {
     path = asset::file_of(path);
     return path.ends_with(".gltf") || path.ends_with(".glb") || path.ends_with(".obj") ||
-           path.ends_with(".fbx") || path.ends_with(kBlendSuffix) ||
+           path.ends_with(".fbx") || converts_with_blender(path) ||
            path.ends_with(kModelRecipeSuffix) || world::is_character_path(path) ||
            world::is_creature_path(path) || world::is_vehicle_path(path);
 }
@@ -920,11 +920,12 @@ namespace {
 
 // A glTF model, or a .blend file's.
 Result<Model> read_gltf(std::string_view bytes, std::string_view path, const ModelReader& read) {
-    // A .blend file is read as the glTF Blender made of it (blend.hpp).
-    if (path.ends_with(kBlendSuffix) && !is_converted_blend(bytes)) {
+    // A .blend, USD or Alembic file is read as the glTF Blender made of it (blend.hpp).
+    if (converts_with_blender(path) && !is_converted_blend(bytes)) {
         return make_error(ErrorCode::InvalidArgument,
-                          "it is a Blender file that hasn't been converted to glTF: it converts "
-                          "where a session can run Blender, and exports ship it converted");
+                          "it is " + std::string(blender_file_kind(path)) +
+                              " that hasn't been converted to glTF: it converts "
+                              "where a session can run Blender, and exports ship it converted");
     }
     Files files{.read = &read, .error = {}};
     cgltf_options options{};
@@ -1487,9 +1488,11 @@ std::size_t model_bytes(const Model& model) {
 void add_asset_types(asset::Assets& assets) {
     assets.add_type<Model>(
         "model",
-        {".gltf", ".glb", ".obj", ".fbx", std::string(kBlendSuffix),
-         std::string(kModelRecipeSuffix), std::string(world::kCharacterSuffix),
-         std::string(world::kCreatureSuffix), std::string(world::kVehicleSuffix)},
+        {".gltf", ".glb", ".obj", ".fbx", std::string(kBlendSuffix), std::string(kUsdSuffixes[0]),
+         std::string(kUsdSuffixes[1]), std::string(kUsdSuffixes[2]), std::string(kUsdSuffixes[3]),
+         std::string(kAlembicSuffix), std::string(kModelRecipeSuffix),
+         std::string(world::kCharacterSuffix), std::string(world::kCreatureSuffix),
+         std::string(world::kVehicleSuffix)},
         [&assets](std::string_view bytes, std::string_view path) {
             return load_model(bytes, path, [&assets](std::string_view file) {
                 return assets.read(file, "model_file");

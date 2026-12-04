@@ -187,11 +187,11 @@ groom, a [`.character.json`](scene-format.md#characters) recipe (and that its mo
 [`.damage.json`](scene-format.md#damage-profiles) profile, a
 [`.vfx.json`](scene-format.md#visual-effects) recipe, a [`.fluid.json`](scene-format.md#fluids)
 recipe, a [`.water.json`](scene-format.md#water) recipe, or a
-[model](scene-format.md#models) (`.gltf`, `.glb`, `.obj`, `.fbx`, `.blend` or a `.model.json`
+[model](scene-format.md#models) (`.gltf`, `.glb`, `.obj`, `.fbx`, `.blend`, USD, Alembic or a `.model.json`
 recipe), and lists every error, each with its JSON Pointer path. Exit code 1 if the file is invalid. The [prefabs](scene-format.md#prefabs) and
 [scenes](scene-format.md#instanced-scenes) a file extends, the tile sets its layers use, the animation libraries and trees its players and trees use, the navigation meshes and polygons its regions place, the brains its NPC agents name, the mesh libraries its grid maps use, the maps its terrains read and the project's window size and theme are read from its
-project: the nearest folder above it with a `project.json`, else the current folder. A `.blend`
-file, and one a scene's `Model3D` names, is converted with the artist's own Blender first
+project: the nearest folder above it with a `project.json`, else the current folder. A `.blend`,
+USD or Alembic file, and one a scene's `Model3D` names, is converted with the artist's own Blender first
 if it hasn't been (`SLASH_BLENDER_PATH`; see [Blender models](scene-format.md#blender-models)).
 
 ```bash

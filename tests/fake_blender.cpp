@@ -1,9 +1,11 @@
-// A stand-in for Blender, for the .blend tests and the blend-models example. --version prints a
-// version as Blender does: FAKE_BLENDER_VERSION's, else 4.2.1 LTS. Run as SlashEngine converts a
-// .blend file (--background --python-exit-code 1 --python-expr <script>), it reads the file and
-// the glTF to write from the script, and "exports" a stand-in .blend file: one whose first line is
-// "BLENDER-fake" and whose rest is a glTF document, written as a .glb file's JSON chunk. Each run
-// is appended to the file FAKE_BLENDER_LOG names. FAKE_BLENDER_FAIL=crash makes it fail as Blender
+// A stand-in for Blender, for the .blend, USD and Alembic tests and the blend-models and
+// usd-alembic-import examples. --version prints a version as Blender does: FAKE_BLENDER_VERSION's,
+// else 4.2.1 LTS. Run as SlashEngine converts a .blend file (--background --python-exit-code 1
+// --python-expr <script>), it reads the file and the glTF to write from the script, and "exports"
+// a stand-in .blend file: one whose first line is "BLENDER-fake" and whose rest is a glTF
+// document, written as a .glb file's JSON chunk. A USD or Alembic stand-in is the same, and its
+// script must import it with Blender's USD or Alembic importer rather than open it. Each run is
+// appended to the file FAKE_BLENDER_LOG names. FAKE_BLENDER_FAIL=crash makes it fail as Blender
 // does when the script raises, =nothing exit without writing and =hang wait a minute first.
 //
 // Run as SlashEngine runs an agent's build script (blend_build_script), it can't run the Python,
@@ -212,6 +214,21 @@ int main(int argc, char** argv) {
     }
     const std::string blend = read(source);
     const std::string header = "BLENDER-fake\n";
+    // A USD or Alembic file is imported with Blender's importer for it, not opened.
+    const auto ends = [&source](const std::string& suffix) {
+        return source.size() >= suffix.size() &&
+               source.compare(source.size() - suffix.size(), suffix.size(), suffix) == 0;
+    };
+    const bool usd = ends(".usd") || ends(".usda") || ends(".usdc") || ends(".usdz");
+    const bool alembic = ends(".abc");
+    const char* importer = usd ? "bpy.ops.wm.usd_import(" : "bpy.ops.wm.alembic_import(";
+    if ((usd || alembic) && (script.find(importer) == std::string::npos ||
+                             script.find("bpy.ops.wm.open_mainfile(") != std::string::npos)) {
+        std::puts("Traceback (most recent call last):\n"
+                  "  File \"<string>\", line 7, in <module>\n"
+                  "RuntimeError: Error: Cannot read file, not a blend file");
+        return 1;
+    }
     if (fail == "crash" || blend.compare(0, header.size(), header) != 0) {
         std::puts("Traceback (most recent call last):\n"
                   "  File \"<string>\", line 7, in <module>\n"

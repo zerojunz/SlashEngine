@@ -818,8 +818,8 @@ bool stage_data(const fs::path& project_dir, const runtime::Project& project, co
     for (auto& [file, message] : plugins.load_project(project_dir.string(), checked)) {
         plugin_errors.emplace_back(file, std::move(message));
     }
-    // .blend files are checked and shipped as the glTF the artist's Blender makes of them, so
-    // games never need Blender.
+    // .blend, USD and Alembic files are checked and shipped as the glTF the artist's Blender makes
+    // of them, so games never need Blender.
     const scene3d::BlendOptions blend_options{.project_root = project_dir.string(),
                                               .run_blender = true,
                                               .why_not = {},
@@ -862,7 +862,7 @@ bool stage_data(const fs::path& project_dir, const runtime::Project& project, co
         }
         found_main = found_main || file == project.main_scene;
         auto text = platform::read_file(entry.path().string());
-        const bool blend = kind == DataFile::Model && file.ends_with(scene3d::kBlendSuffix);
+        const bool blend = kind == DataFile::Model && scene3d::converts_with_blender(file);
         if (blend && text) {
             text = scene3d::convert_blend(file, text.value(), blend_options);
         }

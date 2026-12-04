@@ -1,0 +1,69 @@
+{
+  "entities": {
+    "camera": {
+      "components": {
+        "Camera3D": {
+          "current": true,
+          "fov": 60.0
+        },
+        "Transform3D": {
+          "position": [0.0, 0.55, 2.2]
+        }
+      }
+    },
+    "environment": {
+      "components": {
+        "Environment3D": {
+          "ambient_light_color": [0.6, 0.7, 0.9, 1.0],
+          "ambient_light_energy": 0.5,
+          "ambient_light_source": "color",
+          "background_color": [0.45, 0.65, 0.9, 1.0],
+          "background_mode": "color"
+        }
+      }
+    },
+    "from_alembic": {
+      "components": {
+        "Model3D": {
+          "mesh": "models/toadstool.abc"
+        },
+        "Transform3D": {
+          "position": [0.6, 0.0, 0.0]
+        }
+      }
+    },
+    "from_usd": {
+      "components": {
+        "Model3D": {
+          "mesh": "models/toadstool.usda"
+        },
+        "Transform3D": {
+          "position": [-0.6, 0.0, 0.0]
+        }
+      }
+    },
+    "ground": {
+      "components": {
+        "Model3D": {},
+        "PlaneGeometry": {
+          "size": [20.0, 20.0]
+        },
+        "Surface3D": {
+          "albedo_color": [0.3, 0.45, 0.2, 1.0]
+        },
+        "Transform3D": {}
+      }
+    },
+    "sun": {
+      "components": {
+        "SunLight3D": {
+          "light_color": [1.0, 0.95, 0.85, 1.0]
+        },
+        "Transform3D": {
+          "rotation": [-0.7, 0.5, 0.0]
+        }
+      }
+    }
+  },
+  "format": 1
+}

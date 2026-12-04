@@ -50,7 +50,7 @@ template <typename Range, typename T>
 // it: other image, font, 3D and video formats. "" for any other extension.
 [[nodiscard]] std::string unsupported_asset(std::string_view extension);
 
-// A 3D model file a MeshInstance3D draws: glTF, OBJ, FBX or .blend.
+// A 3D model file a MeshInstance3D draws: glTF, OBJ, FBX, .blend, USD or Alembic.
 [[nodiscard]] bool is_model_file(std::string_view extension);
 
 // The pixel size of a PNG file, from its IHDR chunk.
