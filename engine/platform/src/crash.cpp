@@ -248,8 +248,8 @@ std::size_t capture(std::uintptr_t start) {
     // Apple's _Unwind_Backtrace finds no frames here; backtrace() walks the frame pointers
     // Apple's ABIs keep, and takes no lock or memory.
     static std::array<void*, kMaxFrames> taken{};
-    const int n = backtrace(taken.data(), static_cast<int>(taken.size()));
-    for (int i = 0; i < n; ++i) {
+    const int depth = backtrace(taken.data(), static_cast<int>(taken.size()));
+    for (std::size_t i = 0; i < static_cast<std::size_t>(std::max(depth, 0)); ++i) {
         unwind.addresses[unwind.count++] = reinterpret_cast<std::uintptr_t>(taken[i]);
     }
 #else
