@@ -556,6 +556,22 @@ TerrainTexel terrain_texel(const detail::MeshSurfaceUniforms& surface,
                            const std::array<Float4, detail::kMeshTextures>& texels) {
     const std::uint32_t flags = surface.options[3];
     const Float3 tint = xyz(texels[0]);
+    const Float4& mapped = texels[2];
+    if ((flags & detail::kMeshTerrainVirtual) != 0) {
+        // A virtual texture's tile: the ground baked, tint and decals and all.
+        const Float4& ground = texels[3];
+        const Float4& nr = texels[7];
+        TerrainTexel out;
+        out.albedo = detail::srgb_to_linear(xyz(ground));
+        out.roughness = ground[3];
+        const Float3 unpacked{(nr[0] * 2.0F) - 1.0F, (nr[2] * 2.0F) - 1.0F,
+                              -((nr[1] * 2.0F) - 1.0F)};
+        out.shape = normalize(
+            {(mapped[0] * 2.0F) - 1.0F, (mapped[1] * 2.0F) - 1.0F, (mapped[2] * 2.0F) - 1.0F});
+        out.normal =
+            normalize({out.shape[0] + unpacked[0], out.shape[1], out.shape[2] + unpacked[2]});
+        return out;
+    }
     const Float4& splat = texels[1];
     std::array<Float3, 4> colors{};
     std::array<Float3, 4> normals{};
@@ -590,7 +606,6 @@ TerrainTexel terrain_texel(const detail::MeshSurfaceUniforms& surface,
         out.roughness += roughness.at(i) * share;
         ground = add(ground, scale(normals.at(i), share));
     }
-    const Float4& mapped = texels[2];
     out.shape = normalize(
         {(mapped[0] * 2.0F) - 1.0F, (mapped[1] * 2.0F) - 1.0F, (mapped[2] * 2.0F) - 1.0F});
     out.normal = normalize({out.shape[0] + ground[0], out.shape[1], out.shape[2] + ground[2]});
@@ -869,6 +884,11 @@ std::array<MaterialTexture, kMeshTextures> mesh_texture_slots(const Material3D& 
     slots[0] = terrain.colormap;
     slots[1] = terrain.splatmap;
     slots[2] = terrain.normalmap;
+    if (terrain.virtual_ground.texture != TextureId::None) {
+        slots[3] = terrain.virtual_ground;
+        slots[7] = terrain.virtual_normal;
+        return slots;
+    }
     for (std::size_t i = 0; i < 4; ++i) {
         slots.at(3 + i) = terrain.layers.at(i).albedo_bump;
         slots.at(7 + i) = terrain.layers.at(i).normal_roughness;
@@ -880,6 +900,13 @@ std::array<float, 2> mesh_texture_uv(const MeshSurfaceUniforms& surface, std::si
                                      std::array<float, 2> uv) {
     if (slot < 3 || (surface.options[3] & kMeshTerrain) == 0) {
         return uv;
+    }
+    if ((surface.options[3] & kMeshTerrainVirtual) != 0) {
+        if (slot != 3 && slot != 7) {
+            return uv;
+        }
+        return {(uv[0] * surface.terrain_uv[0]) + surface.terrain_uv[2],
+                (uv[1] * surface.terrain_uv[1]) + surface.terrain_uv[3]};
     }
     const float tiles = surface.terrain_uv.at((slot - 3) % 4);
     return {uv[0] * tiles, uv[1] * tiles};
@@ -1016,6 +1043,14 @@ MeshSurfaceUniforms mesh_surface_uniforms(const Material3D& material, std::uint3
             terrain |= kMeshTerrainDepthBlending;
         }
         const auto resolution = static_cast<float>(material.terrain.resolution);
+        if (material.terrain.virtual_ground.texture != TextureId::None) {
+            terrain |= kMeshTerrainVirtual;
+            terrain &= ~kMeshTerrainDepthBlending;
+            const std::array<float, 4>& rect = material.terrain.virtual_rect;
+            out.terrain_uv = {rect[0], rect[1], rect[2], rect[3]};
+            out.options = {flags, same_bits<std::uint32_t>(threshold), layers, terrain};
+            return out;
+        }
         for (std::size_t i = 0; i < 4; ++i) {
             const TerrainLayer& layer = material.terrain.layers.at(i);
             if (layer.normal_roughness.texture != TextureId::None) {

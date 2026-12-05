@@ -7593,7 +7593,8 @@ Needs: `read`, and `filesystem` with `path`. A HUD with a health bar at 75%:
 clusters [virtualized](virtualized-geometry.md) meshes were cut into and drawn, `culled`, the
 clusters of those cuts the camera [culled](virtualized-geometry.md#culling), `occluded`, the 3D
 meshes [occluders](scene-format.md#occlusion-culling) hid, `out_of_range`, those their
-[`VisibilityRange3D`](scene-format.md#visibility-ranges-and-hlods) hid, and with
+[`VisibilityRange3D`](scene-format.md#visibility-ranges-and-hlods) hid, `virtual_tiles`, the
+[virtual texture](scene-format.md#runtime-virtual-textures) tiles terrains drew from, and with
 [streaming](virtualized-geometry.md#streaming), `pages`, the cluster pages loaded, and
 `pending_pages`, those the cuts asked for that haven't loaded yet, and `distortions`, the
 [screen distortions](scene-format.md#screen-distortion) that bent the world's picture, leaving

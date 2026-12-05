@@ -46,6 +46,8 @@
 #include <bit>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <map>
@@ -98,6 +100,45 @@ std::vector<entt::entity> made(const world::World& world) {
     std::ranges::sort(out, {}, [](entt::entity entity) { return entt::to_entity(entity); });
     return out;
 }
+
+// Whether an entity is under a VirtualTexture3D, as decals drawn only into its tiles are.
+bool under_virtual_texture(const world::World& world, const world::Tree3D& tree,
+                           entt::entity entity) {
+    for (entt::entity above = tree.parent(entity); above != entt::null;
+         above = tree.parent(above)) {
+        if (world.ecs().all_of<world::VirtualTexture3D>(above)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// FNV-1a over a value's bytes, for telling when what tiles were baked from changes.
+class Hash {
+public:
+    template <typename T>
+    void add(const T& value) {
+        std::array<unsigned char, sizeof(T)> bytes{};
+        std::memcpy(bytes.data(), &value, sizeof(T));
+        for (const unsigned char byte : bytes) {
+            mix(byte);
+        }
+    }
+    void add(const std::string& text) {
+        for (const char c : text) {
+            mix(static_cast<unsigned char>(c));
+        }
+        mix(0);
+    }
+    [[nodiscard]] std::uint64_t value() const { return value_; }
+
+private:
+    void mix(unsigned char byte) {
+        value_ ^= byte;
+        value_ *= 1099511628211ULL;
+    }
+    std::uint64_t value_ = 14695981039346656037ULL;
+};
 
 // A surface's LODs' indices, as create_mesh takes them.
 std::vector<std::span<const std::uint32_t>> lod_spans(const std::vector<SurfaceLod>& lods) {
@@ -4046,6 +4087,122 @@ void Renderer::add_terrain(const world::World& world, entt::entity entity,
     const std::array<float, 16> transform = cells.matrix();
     const std::string prefix =
         "terrain:" + std::to_string(data->version) + "/" + std::to_string(chunk_size) + "/";
+    // The first virtual texture on its layers, for a terrain not turned about y.
+    FrameVirtualTexture* virtual_frame = nullptr;
+    const bool unturned = cells.x.x != 0 && cells.z.z != 0 && cells.x.y == 0 && cells.x.z == 0 &&
+                          cells.z.x == 0 && cells.z.y == 0;
+    for (FrameVirtualTexture& frame : frame_virtual_textures_) {
+        if (unturned && (frame.settings.layers & terrain.render_layers) != 0) {
+            virtual_frame = &frame;
+            break;
+        }
+    }
+    VirtualGround ground;
+    VirtualTextureTiles* tiles = nullptr;
+    std::string tile_prefix;
+    if (virtual_frame != nullptr) {
+        ground.data = data.get();
+        ground.terrain = &terrain;
+        ground.cells = cells;
+        ground.decals = virtual_frame->decals;
+        Hash hash;
+        hash.add(data->version);
+        hash.add(terrain.depth_blending);
+        const Vec2 corner = virtual_frame->layout.min;
+        hash.add(cells.origin.x - corner.x);
+        hash.add(cells.origin.y);
+        hash.add(cells.origin.z - corner.y);
+        hash.add(cells.x.x);
+        hash.add(cells.y.y);
+        hash.add(cells.z.z);
+        hash.add(virtual_frame->layout.size.x);
+        hash.add(virtual_frame->layout.size.y);
+        hash.add(virtual_frame->layout.levels);
+        hash.add(virtual_frame->layout.tile_size);
+        for (std::size_t i = 0; i < terrain.textures.size() && i < 4; ++i) {
+            const world::TerrainTexture& texture = terrain.textures[i];
+            const auto image =
+                [&](const std::string& path) -> std::shared_ptr<const render::Image> {
+                if (path.empty() || !images_) {
+                    return nullptr;
+                }
+                auto read = images_(path);
+                return read ? read.value() : nullptr;
+            };
+            ground.albedo_bump.at(i) = image(texture.albedo_bump);
+            ground.normal_roughness.at(i) = image(texture.normal_roughness);
+            hash.add(texture.uv_scale);
+            hash.add(texture.colormap_opacity);
+            hash.add(reinterpret_cast<std::uintptr_t>(ground.albedo_bump.at(i).get()));
+            hash.add(reinterpret_cast<std::uintptr_t>(ground.normal_roughness.at(i).get()));
+        }
+        for (const VirtualDecal& decal : ground.decals) {
+            const world::Affine3D& at = decal.place;
+            for (const Vec3& axis : {at.x, at.y, at.z}) {
+                hash.add(axis.x);
+                hash.add(axis.y);
+                hash.add(axis.z);
+            }
+            hash.add(at.origin.x - corner.x);
+            hash.add(at.origin.y);
+            hash.add(at.origin.z - corner.y);
+            const world::Decal& d = decal.decal;
+            for (const float value :
+                 {static_cast<float>(d.size.x), static_cast<float>(d.size.y),
+                  static_cast<float>(d.size.z), static_cast<float>(d.tint.x),
+                  static_cast<float>(d.tint.y), static_cast<float>(d.tint.z),
+                  static_cast<float>(d.tint.w), d.albedo_mix, d.upper_fade, d.lower_fade}) {
+                hash.add(value);
+            }
+            hash.add(reinterpret_cast<std::uintptr_t>(decal.albedo.get()));
+            hash.add(reinterpret_cast<std::uintptr_t>(decal.normal.get()));
+            hash.add(reinterpret_cast<std::uintptr_t>(decal.orm.get()));
+        }
+        tiles = &virtual_texture_tiles_[{virtual_frame->entity, entity}];
+        tiles->seen = frame_;
+        if (tiles->content != hash.value() || tiles->generation == 0) {
+            tiles->tiles.clear();
+            tiles->content = hash.value();
+            ++tiles->generation;
+        }
+        tile_prefix = "virtual:" + std::to_string(entt::to_integral(virtual_frame->entity)) + "/" +
+                      std::to_string(entt::to_integral(entity)) + "/" +
+                      std::to_string(tiles->generation) + "/";
+    }
+    // A chunk inside the virtual texture's area draws from the finest tile as big as it is, or
+    // the nearest one baked.
+    const auto r = static_cast<real_t>(data->resolution);
+    const auto draw_from_tile = [&](const TerrainChunk& chunk, render::Material3D& drawn) {
+        const VirtualTextureLayout& layout = virtual_frame->layout;
+        const int span = chunk_size << chunk.lod;
+        const Vec3 a = cells.apply(
+            {static_cast<real_t>(chunk.x * span), 0.0F, static_cast<real_t>(chunk.z * span)});
+        const Vec3 b = cells.apply({static_cast<real_t>((chunk.x + 1) * span), 0.0F,
+                                    static_cast<real_t>((chunk.z + 1) * span)});
+        const Vec2 lo{std::min(a.x, b.x), std::min(a.z, b.z)};
+        const Vec2 hi{std::max(a.x, b.x), std::max(a.z, b.z)};
+        const int level =
+            virtual_level_for(layout, static_cast<float>(std::max(hi.x - lo.x, hi.y - lo.y)));
+        const std::optional<VirtualTile> want = virtual_tile_for(layout, lo, hi, level);
+        if (!want) {
+            return;
+        }
+        const VirtualTile tile = resident_tile(*virtual_frame, *tiles, *want, ground);
+        const VirtualTileImages& images = tiles->tiles.at(tile).images;
+        const std::string key = tile_prefix + std::to_string(tile.level) + "/" +
+                                std::to_string(tile.x) + "," + std::to_string(tile.z);
+        drawn.terrain.virtual_ground = kept_texture(key + "/ground", images.albedo);
+        drawn.terrain.virtual_normal = kept_texture(key + "/normal", images.normal);
+        // The maps' coordinate u is cell u * r - 0.5, which cells places in the world.
+        const Vec2 corner = layout.corner(tile);
+        const Vec2 extent = layout.extent(tile.level);
+        drawn.terrain.virtual_rect = {
+            static_cast<float>(cells.x.x * r / extent.x),
+            static_cast<float>(cells.z.z * r / extent.y),
+            static_cast<float>((cells.origin.x - (0.5F * cells.x.x) - corner.x) / extent.x),
+            static_cast<float>((cells.origin.z - (0.5F * cells.z.z) - corner.y) / extent.y)};
+        drawn_tiles_.emplace(virtual_frame->entity, entity, tile);
+    };
     for (const TerrainChunk& chunk : terrain_chunks(*data, chunk_size, terrain.lod_scale, viewer)) {
         const std::string key = prefix + std::to_string(chunk.x) + "," + std::to_string(chunk.z) +
                                 "," + std::to_string(chunk.lod) + "," + std::to_string(chunk.seams);
@@ -4063,10 +4220,125 @@ void Renderer::add_terrain(const world::World& world, entt::entity entity,
         draw.entity = entity;
         draw.transform = transform;
         draw.material = material;
+        if (virtual_frame != nullptr) {
+            draw_from_tile(chunk, draw.material);
+        }
         draw.layers = terrain.render_layers;
         draw.shadows = casting;
         draws_.push_back(draw);
     }
+}
+
+void Renderer::prepare_virtual_textures(
+    const world::World& world, const world::Tree3D& tree,
+    const std::function<world::Affine3D(entt::entity)>& global) {
+    frame_virtual_textures_.clear();
+    std::erase_if(virtual_texture_tiles_,
+                  [&](const auto& entry) { return entry.second.seen + 1 < frame_; });
+    const auto& ecs = world.ecs();
+    for (const entt::entity entity : made<world::VirtualTexture3D>(world)) {
+        if (!tree.visible(entity)) {
+            continue;
+        }
+        const auto& settings = ecs.get<const world::VirtualTexture3D>(entity);
+        auto layout = virtual_texture_layout(settings, global(entity).origin);
+        if (!layout) {
+            problems_.push_back({entity, "/components/VirtualTexture3D", layout.error().message});
+            continue;
+        }
+        FrameVirtualTexture frame{
+            .entity = entity, .settings = settings, .layout = layout.value(), .decals = {}};
+        for (const entt::entity decal : made<world::Decal>(world)) {
+            if (!tree.visible(decal)) {
+                continue;
+            }
+            bool under = false;
+            for (entt::entity above = tree.parent(decal); above != entt::null;
+                 above = tree.parent(above)) {
+                if (above == entity) {
+                    under = true;
+                    break;
+                }
+            }
+            if (!under) {
+                continue;
+            }
+            VirtualDecal drawn{.place = global(decal),
+                               .decal = ecs.get<const world::Decal>(decal),
+                               .albedo = nullptr,
+                               .normal = nullptr,
+                               .orm = nullptr};
+            const auto image = [&](const std::string& path,
+                                   const char* field) -> std::shared_ptr<const render::Image> {
+                if (path.empty() || !images_) {
+                    return nullptr;
+                }
+                auto read = images_(path);
+                if (!read) {
+                    problems_.push_back(
+                        {decal, std::string("/components/Decal/") + field, read.error().message});
+                    return nullptr;
+                }
+                return read.value();
+            };
+            drawn.albedo = image(drawn.decal.texture_albedo, "texture_albedo");
+            drawn.normal = image(drawn.decal.texture_normal, "texture_normal");
+            drawn.orm = image(drawn.decal.texture_orm, "texture_orm");
+            frame.decals.push_back(std::move(drawn));
+        }
+        frame_virtual_textures_.push_back(std::move(frame));
+    }
+}
+
+VirtualTile Renderer::resident_tile(FrameVirtualTexture& frame, VirtualTextureTiles& tiles,
+                                    VirtualTile want, const VirtualGround& ground) {
+    // The deepest baked tile on the way from the root to want; the root is baked whatever the
+    // budget, then tiles toward want one level at a time while it lasts, so the ground sharpens
+    // from coarse to fine as frames go by.
+    std::vector<VirtualTile> chain{want};
+    while (chain.back().level > 0) {
+        const VirtualTile& finer = chain.back();
+        chain.push_back({.level = finer.level - 1, .x = finer.x / 2, .z = finer.z / 2});
+    }
+    std::size_t at = chain.size() - 1;
+    for (std::size_t i = 0; i < chain.size(); ++i) {
+        if (tiles.tiles.contains(chain[i])) {
+            at = i;
+            break;
+        }
+    }
+    const auto bake = [&](const VirtualTile& tile) {
+        VirtualTextureTiles::Tile& baked = tiles.tiles[tile];
+        baked.images = bake_virtual_tile(frame.layout, tile, ground);
+        baked.used = frame_;
+        ++frame.baked;
+        ++virtual_tiles_baked_;
+    };
+    if (!tiles.tiles.contains(chain[at])) {
+        bake(chain[at]);
+    }
+    const int budget = frame.settings.tiles_per_frame;
+    while (at > 0 && (budget <= 0 || frame.baked < budget)) {
+        --at;
+        bake(chain[at]);
+    }
+    const VirtualTile tile = chain[at];
+    tiles.tiles.at(tile).used = frame_;
+    // Past max_tiles, the least recently drawn go, never one drawn this frame.
+    while (std::cmp_greater(tiles.tiles.size(), std::max(frame.settings.max_tiles, 1))) {
+        auto oldest = tiles.tiles.end();
+        for (auto it = tiles.tiles.begin(); it != tiles.tiles.end(); ++it) {
+            if (it->second.used != frame_ &&
+                (oldest == tiles.tiles.end() || it->second.used < oldest->second.used)) {
+                oldest = it;
+            }
+        }
+        if (oldest == tiles.tiles.end()) {
+            break;
+        }
+        tiles.tiles.erase(oldest);
+    }
+    return tile;
 }
 
 namespace {
@@ -4545,6 +4817,9 @@ std::optional<Frame3D> Renderer::prepare(
     lights_ = 0;
     occluded_ = 0;
     out_of_range_ = 0;
+    virtual_tiles_ = 0;
+    virtual_tiles_baked_ = 0;
+    drawn_tiles_.clear();
     clusters_culled_ = 0;
     const auto& ecs = world.ecs();
     const world::Tree3D tree(world);
@@ -4900,12 +5175,15 @@ std::optional<Frame3D> Renderer::prepare(
             add_gpu_particles(world, entity, global(entity), view, lens.layer_filter, t);
         }
     }
-    // Terrains draw the chunks their quad trees settle on for the camera.
+    // Terrains draw the chunks their quad trees settle on for the camera, from virtual textures'
+    // tiles where they have them.
+    prepare_virtual_textures(world, tree, global);
     for (const entt::entity entity : made<world::Terrain3D>(world)) {
         if (tree.visible(entity)) {
             add_terrain(world, entity, global(entity), camera_global, lens);
         }
     }
+    virtual_tiles_ = drawn_tiles_.size();
     if (method == render::RenderMethod::ForwardPlus) {
         trace_voxel_gis(world, tree, global, env, frame.scene.volumetric_fog);
     } else {
@@ -5151,7 +5429,8 @@ void Renderer::add_decals(const world::World& world, const world::Tree3D& tree,
     std::vector<entt::entity> entities;
     for (const entt::entity entity : made<world::Decal>(world)) {
         const auto& decal = world.ecs().get<const world::Decal>(entity);
-        if (!tree.visible(entity) || (decal.layers & cull_mask) == 0) {
+        if (!tree.visible(entity) || (decal.layers & cull_mask) == 0 ||
+            under_virtual_texture(world, tree, entity)) {
             continue;
         }
         bool loaded = true;

@@ -190,6 +190,7 @@ add_executable(slash_tests
     test_animation_layers.cpp
     test_hair.cpp
     test_hlod.cpp
+    test_virtual_texture.cpp
     test_character.cpp
     test_flesh.cpp
     test_face.cpp

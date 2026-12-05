@@ -4354,6 +4354,24 @@ void register_3d_components(ComponentRegistry& registry) {
         .describe("parent", {.doc = "The stand-in drawn in its place: it draws only while the "
                                     "camera is nearer the parent than the parent's begin; null: "
                                     "none."});
+    registry.add<VirtualTexture3D>()
+        .set_doc("A runtime virtual texture: caches the ground of an area drawn from above in "
+                 "tiles, finer near the camera, which terrains on its layers draw from in place "
+                 "of blending their layers. Decals under it draw into its tiles, and only there.")
+        .describe("size", {.doc = "Meters along x and z, centered on its origin; never turned.",
+                           .min = 0.01})
+        .describe(
+            "resolution",
+            {.doc = "Texels across its finest level: a power of two.", .min = 256, .max = 65536})
+        .describe("tile_size", {.doc = "Texels across a tile.", .choices = {"64", "128", "256"}})
+        .describe(
+            "max_tiles",
+            {.doc = "Tiles kept baked; the least recently drawn go first.", .min = 1, .max = 4096})
+        .describe("tiles_per_frame",
+                  {.doc = "The most tiles it bakes in a frame, coarser ones drawing meanwhile; 0 "
+                          "bakes all it needs.",
+                   .min = 0})
+        .describe("layers", {.doc = "Terrains whose render_layers share a bit draw from it."});
     registry.add<ModelInstances3D>()
         .set_doc("Draws a model once per instance, each placed by its own transform in the "
                  "entity's space; scatter.run makes them.")

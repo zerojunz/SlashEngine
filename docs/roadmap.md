@@ -1510,7 +1510,9 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
           lobbies and voice rooms
         - [x] USD and Alembic import: `.usd`, `.usda`, `.usdc`, `.usdz` and `.abc` models,
               converted through the artist's own Blender as `.blend` files are
-        - [ ] Runtime virtual textures
+        - [x] Runtime virtual textures: `VirtualTexture3D` caches the ground of an area in a quad
+              tree of tiles, baked from the terrain's layers and the decals under it, which
+              terrains draw from in place of blending their layers
         - [x] Audio occlusion, as Unreal's: `SoundPlayer3D`'s `occlusion_enabled` and the rest
         - [x] Hierarchical LODs for far geometry: `VisibilityRange3D` draws meshes within a range
               of distances, and `hlod.build` merges a group's models into one coarse stand-in

@@ -62,6 +62,9 @@ inline constexpr std::uint32_t kMeshAlphaHash = 1024;
 // and from kMeshTerrainNormals up, which layers have a normal_roughness texture.
 inline constexpr std::uint32_t kMeshTerrain = 1;
 inline constexpr std::uint32_t kMeshTerrainDepthBlending = 2;
+// The ground comes from a virtual texture's tile (TerrainShading::virtual_ground), in the first
+// layer's slots, its coordinate at terrain_uv's xy times the maps' plus its zw.
+inline constexpr std::uint32_t kMeshTerrainVirtual = 4;
 inline constexpr std::uint32_t kMeshTerrainNormals = 16;
 
 // The vertex stage's uniforms: b0 and b1 in space1. A frame with TAA draws with its camera

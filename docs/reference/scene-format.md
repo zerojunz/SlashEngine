@@ -1903,6 +1903,52 @@ Each texture is Terrain3D's Classic4 ground layer:
 
 [examples/terrain](../../examples/terrain/) makes an island, paints its slopes and cuts a hole.
 
+#### Runtime virtual textures
+
+A `VirtualTexture3D` caches the ground of an area drawn from above in tiles, so terrains draw
+one texture lookup a pixel in place of blending four layers, and roads and paths painted with
+decals cost nothing more once baked:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `size` | `[256, 256]` | Meters along x and z, centered on the entity's global origin; never turned |
+| `resolution` | `4096` | Texels across its finest level: a power of two from 256 to 65536 |
+| `tile_size` | `128` | Texels across a tile: 64, 128 or 256 |
+| `max_tiles` | `256` | Tiles kept baked; the least recently drawn go first |
+| `tiles_per_frame` | `16` | The most tiles baked in a frame; `0` bakes all a frame needs |
+| `layers` | `1` | Terrains whose `render_layers` share a bit draw from it |
+
+Its tiles form a quad tree: one tile over the whole area, then four times as many at each
+level, down to `resolution / tile_size` across. Each terrain chunk inside the area draws from the
+finest tile at least as big as it is, so near chunks get fine tiles and far ones coarse. A tile is
+baked on the CPU the first time a chunk needs it: the terrain's layers blended as they draw
+(splat map, depth blending, color map tint), then every `Decal` under the
+`VirtualTexture3D`'s entity drawn over them from above, its albedo mixed in by its alpha and
+`albedo_mix`, its ORM texture's roughness and its normal map with it. Those decals draw only
+into the tiles. Until a tile is baked, its chunk draws from the finest baked tile above it: the
+whole area's tile is always baked first, and up to `tiles_per_frame` finer ones each frame, so
+the ground sharpens over a few frames. The terrain's normal map, holes and lighting stay as they
+were.
+
+Tiles are baked again when what they were baked from changes: the terrain's maps or settings,
+its layers' images, or a decal under the `VirtualTexture3D`. A terrain turned about y, and chunks
+outside the area, blend their layers as before.
+
+```json
+"ground_cache": {"components": {
+  "Transform3D": {"position": [64, 0, 64], "children": ["road"]},
+  "VirtualTexture3D": {"size": [128, 128], "resolution": 2048}
+}},
+"road": {"components": {
+  "Transform3D": {"rotation": [0, 0.4, 0]},
+  "Decal": {"size": [6, 4, 120], "texture_albedo": "textures/road.png"}
+}}
+```
+
+[`frame.capture`](commands.md#framecapture)'s `drawn` counts the tiles terrains drew from as
+`virtual_tiles`. [examples/virtual-textures](../../examples/virtual-textures/) paints a road on a
+meadow.
+
 ### Surface3D
 
 `Surface3D` is the surface material of a mesh. Colors are sRGB; textures are
