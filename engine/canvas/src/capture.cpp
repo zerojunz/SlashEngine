@@ -113,6 +113,7 @@ Result<Capture> capture(world::World& world, asset::Assets& assets, const Captur
                    .clusters = renderer.clusters_drawn(),
                    .culled = renderer.clusters_culled(),
                    .occluded = renderer.meshes_occluded(),
+                   .out_of_range = renderer.meshes_out_of_range(),
                    .pages = renderer.cluster_pages(),
                    .pending_pages = renderer.cluster_pages_pending(),
                    .distortions = renderer.distortions_drawn(),

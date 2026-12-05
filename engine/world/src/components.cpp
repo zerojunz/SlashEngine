@@ -4344,6 +4344,16 @@ void register_3d_components(ComponentRegistry& registry) {
                           "{\"smile\": 0.5}: a name moves that shape in every mesh of the model, "
                           "and shapes not named keep their mesh's weight; 0 leaves a shape out and "
                           "1 applies it whole. Animations blend from these."});
+    registry.add<VisibilityRange3D>()
+        .set_doc("Draws the entity's meshes only within a range of distances from the camera to "
+                 "its origin; with a parent, only while the camera is nearer the parent than the "
+                 "parent's begin, so a coarse stand-in that hlod.build makes takes its place "
+                 "further away.")
+        .describe("begin", {.doc = "Hidden while the camera is nearer than this.", .min = 0})
+        .describe("end", {.doc = "Hidden from this distance on; 0: no far end.", .min = 0})
+        .describe("parent", {.doc = "The stand-in drawn in its place: it draws only while the "
+                                    "camera is nearer the parent than the parent's begin; null: "
+                                    "none."});
     registry.add<ModelInstances3D>()
         .set_doc("Draws a model once per instance, each placed by its own transform in the "
                  "entity's space; scatter.run makes them.")

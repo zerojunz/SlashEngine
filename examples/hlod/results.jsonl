@@ -1,0 +1,6 @@
+{"id":1,"jsonrpc":"2.0","result":{"entities":11,"path":"main.scene.json"}}
+{"id":2,"jsonrpc":"2.0","result":{"distance":30.0,"file":"main.village_hlod.glb","id":"village_hlod","materials":2,"source_triangles":792,"sources":["house_1","house_2","house_3","house_4","house_5","house_6"],"triangles":252}}
+{"id":3,"jsonrpc":"2.0","result":{"drawn":{"meshes":13,"out_of_range":2},"height":90,"path":"shots/near.png","width":160}}
+{"id":4,"jsonrpc":"2.0","result":{"changed":{"Transform3D":{"position":[0.0,10.0,60.0]}},"id":"camera"}}
+{"id":5,"jsonrpc":"2.0","result":{"drawn":{"meshes":3,"out_of_range":12},"height":90,"path":"shots/far.png","width":160}}
+{"id":6,"jsonrpc":"2.0","result":{"components":{"VisibilityRange3D":{"begin":0.0,"end":0.0,"parent":"village_hlod"}},"id":"house_1"}}

@@ -92,6 +92,7 @@ engine. Copy from them.
 | [models-3d](models-3d/) | A glTF house on a meadow, imported from a glTF 2.0 model: `Model3D`'s `mesh`, the model's materials, nodes and corner colors, `model.inspect`, and a `Surface3D` taking the place of the model's materials |
 | [obj-models](obj-models/) | A street lamp from an OBJ file and its MTL library: objects as meshes, `usemtl` surfaces, smoothing groups, `Kd`, `Ks` and `d` as `Surface3D` fields, `model.inspect`, and a missing model in `frame.summary` |
 | [mesh-lods](mesh-lods/) | Boulders near and far, with mesh LODs generated and picked by distance: `model.inspect`'s triangles at each LOD, `frame.capture`'s `lods` count, `Model3D.lod_bias` and project.json's `rendering.mesh_lod` threshold |
+| [hlod](hlod/) | A village of six houses that hands over to one merged stand-in far away: `hlod.build`, `VisibilityRange3D` and `frame.capture`'s `out_of_range` count |
 | [occlusion-culling](occlusion-culling/) | Houses hidden behind a wall, culled by an `Occluder3D`: `frame.capture`'s `occluded` count, `skip_occlusion`, `occluder.bake` and project.json's `rendering.occlusion_culling` |
 | [virtualized-geometry](virtualized-geometry/) | Cratered moons near and far drawn as Nanite-style cluster hierarchies (research): `Model3D.virtualized` and `frame.capture`'s `clusters` count |
 | [cluster-streaming](cluster-streaming/) | A virtualized moon whose cluster pages stream in as the camera nears it (research): `rendering.virtual_geometry`'s pool and `frame.capture`'s `pages` and `pending_pages` |

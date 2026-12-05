@@ -93,6 +93,19 @@ struct Model3D {
 SLASH_COMPONENT(Model3D, mesh, layers, cast_shadow, lighting_mode, lightmap_texel_scale, lod_bias,
                 virtualized, skip_occlusion, material, material_params, blend_shapes)
 
+// Draws the entity's meshes only within a range of distances from the camera, measured to its
+// global origin: hidden nearer than begin and from end on (0: no far end). With a parent, it is
+// drawn only while the camera is nearer the parent than the parent's begin, so a coarse stand-in
+// (the parent, which hlod.build makes) takes its place further away.
+struct VisibilityRange3D {
+    float begin = 0.0F;
+    float end = 0.0F;
+    entt::entity parent = entt::null;
+
+    friend bool operator==(const VisibilityRange3D&, const VisibilityRange3D&) = default;
+};
+SLASH_COMPONENT(VisibilityRange3D, begin, end, parent)
+
 // One instance of a ModelInstances3D's mesh: where it is in the entity's space, as a Transform3D's
 // position, rotation (radians, YXZ order) and scale.
 struct MultiMeshInstance {

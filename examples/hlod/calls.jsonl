@@ -1,0 +1,6 @@
+{"jsonrpc":"2.0","id":1,"method":"scene.open","params":{"path":"main.scene.json"}}
+{"jsonrpc":"2.0","id":2,"method":"hlod.build","params":{"root":"village","distance":30}}
+{"jsonrpc":"2.0","id":3,"method":"frame.capture","params":{"path":"shots/near.png"}}
+{"jsonrpc":"2.0","id":4,"method":"component.set","params":{"id":"camera","components":{"Transform3D":{"position":[0.0,10.0,60.0],"rotation":[-0.15,0.0,0.0]}}}}
+{"jsonrpc":"2.0","id":5,"method":"frame.capture","params":{"path":"shots/far.png"}}
+{"jsonrpc":"2.0","id":6,"method":"entity.get","params":{"id":"house_1","components":["VisibilityRange3D"]}}

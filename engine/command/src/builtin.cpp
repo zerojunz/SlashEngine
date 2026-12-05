@@ -26,6 +26,7 @@
 #include "slash/command/crash.hpp"
 #include "slash/command/creature.hpp"
 #include "slash/command/face.hpp"
+#include "slash/command/hlod.hpp"
 #include "slash/command/l10n.hpp"
 #include "slash/command/lighting.hpp"
 #include "slash/command/lightmap.hpp"
@@ -5843,8 +5844,8 @@ Reply frame_capture(Session& session, const json::Value& params) {
           std::pair{"controls", capture.controls}, std::pair{"shapes", capture.shapes},
           std::pair{"meshes", capture.meshes}, std::pair{"lods", capture.lods},
           std::pair{"clusters", capture.clusters}, std::pair{"culled", capture.culled},
-          std::pair{"occluded", capture.occluded}, std::pair{"pages", capture.pages},
-          std::pair{"pending_pages", capture.pending_pages},
+          std::pair{"occluded", capture.occluded}, std::pair{"out_of_range", capture.out_of_range},
+          std::pair{"pages", capture.pages}, std::pair{"pending_pages", capture.pending_pages},
           std::pair{"distortions", capture.distortions}}) {
         if (count > 0) {
             drawn[name] = count;
@@ -9224,6 +9225,7 @@ void register_builtin_commands(Registry& registry) {
     register_save_commands(registry);
     register_crash_commands(registry);
     register_aseprite_commands(registry);
+    register_hlod_commands(registry);
     register_subtitle_commands(registry);
     register_l10n_commands(registry);
     register_net_commands(registry);

@@ -964,6 +964,40 @@ their cube is drawn, by their `mesh_lod_threshold` over the atlas's cube size. `
 [`frame.capture`](commands.md#framecapture)'s `drawn` counts the meshes drawn at a coarser one
 as `lods`. Primitive meshes, CSG shapes, `BlockMap3D`s and terrains have no LODs.
 
+#### Visibility ranges and HLODs
+
+`VisibilityRange3D` draws an entity's meshes only within a range of distances from the camera,
+measured to the entity's global origin:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `begin` | `0` | Hidden while the camera is nearer than this |
+| `end` | `0` | Hidden from this distance on; `0` for no far end |
+| `parent` | `null` | A stand-in entity: this one draws only while the camera is nearer the stand-in than the stand-in's `begin` |
+
+A hidden entity casts no shadow either. With `parent`, a group of models hands over to one coarse
+stand-in further away (a hierarchical LOD): the stand-in's `begin` is where it takes over, and
+each model's `parent` names it. A `parent` without its own `VisibilityRange3D` is ignored.
+
+[`hlod.build`](commands.md#hlodbuild) makes the stand-in: it merges the group's models into one
+`.glb` at a coarser LOD, one surface per material, and sets up both sides.
+
+```json
+"village_hlod": {"components": {
+  "Transform3D": {"position": [0, 1.75, 0]},
+  "Model3D": {"mesh": "main.village_hlod.glb"},
+  "VisibilityRange3D": {"begin": 30}
+}},
+"house_1": {"components": {
+  "Transform3D": {"position": [-5, 0, -2]},
+  "Model3D": {"mesh": "models/house.model.json"},
+  "VisibilityRange3D": {"parent": "village_hlod"}
+}}
+```
+
+[`frame.capture`](commands.md#framecapture)'s `drawn` counts the meshes a range hid as
+`out_of_range`.
+
 #### Model collision
 
 A model says what it collides as with import hints on its nodes' names (an OBJ file's
