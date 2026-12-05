@@ -267,16 +267,16 @@ TEST_CASE("hlod.build writes a stand-in for a group and swaps it in far away") {
     CHECK(built["sources"] == parse(R"(["house_1", "house_2", "house_3"])"));
     CHECK(built["materials"] == 2);
     CHECK(built["triangles"].as_int() < built["source_triangles"].as_int());
-    // Four times the radius of a group about 10.6 wide, 3.5 high and 2.6 deep, the round roofs a
-    // little smaller than their radius.
-    CHECK(built["distance"] == 22);
+    // Four times the radius of a group 10.6 wide, 3.5 high and 2.6 deep, measured at full detail
+    // so it does not move with the coarse surfaces' rounding.
+    CHECK(built["distance"] == 23);
     CHECK(fs::exists(root / "main.village_hlod.glb"));
 
     world::World& world = session.world();
     const entt::entity hlod = world.find("village_hlod");
     REQUIRE((hlod != entt::null));
     CHECK(world.ecs().get<world::Model3D>(hlod).mesh == "main.village_hlod.glb");
-    CHECK(world.ecs().get<world::VisibilityRange3D>(hlod).begin == doctest::Approx(22.0F));
+    CHECK(world.ecs().get<world::VisibilityRange3D>(hlod).begin == doctest::Approx(23.0F));
     const Vec3 center = world.ecs().get<world::Transform3D>(hlod).position;
     CHECK(center.x == doctest::Approx(0.0));
     CHECK(center.z == doctest::Approx(-40.0));
@@ -293,7 +293,7 @@ TEST_CASE("hlod.build writes a stand-in for a group and swaps it in far away") {
     CHECK(world.ecs().get<world::VisibilityRange3D>(hlod).begin == doctest::Approx(60.0F));
     call("undo", "{}");
     CHECK(world.ecs().get<world::VisibilityRange3D>(world.find("village_hlod")).begin ==
-          doctest::Approx(22.0F));
+          doctest::Approx(23.0F));
     call("undo", "{}");
     CHECK((world.find("village_hlod") == entt::null));
     CHECK_FALSE(world.ecs().all_of<world::VisibilityRange3D>(world.find("house_1")));

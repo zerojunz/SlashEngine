@@ -131,6 +131,15 @@ Result<Hlod> build_hlod(std::span<const HlodSource> sources, float detail) {
             // Normals turn by the inverse transpose of the basis.
             const world::Affine3D inverse = place.inverse();
             for (const ModelSurface& surface : model.meshes[part.mesh].surfaces) {
+                // The bounds hold the full surface, not the coarse one: a simplified surface's
+                // corners shift with rounding, and the group is as big as its finest look.
+                for (const render::Vertex3D& vertex : surface.vertices) {
+                    const Vec3 position = place.apply(vec(vertex.position));
+                    box.min = {std::min(box.min.x, position.x), std::min(box.min.y, position.y),
+                               std::min(box.min.z, position.z)};
+                    box.max = {std::max(box.max.x, position.x), std::max(box.max.y, position.y),
+                               std::max(box.max.z, position.z)};
+                }
                 const std::vector<std::uint32_t>& indices = pick_indices(surface, detail);
                 hlod.source_triangles += surface.indices.size() / 3;
                 const int material = materials.add(model, surface.material);
@@ -151,14 +160,7 @@ Result<Hlod> build_hlod(std::span<const HlodSource> sources, float detail) {
                         }
                         if (remap[corner] == std::numeric_limits<std::uint32_t>::max()) {
                             render::Vertex3D vertex = surface.vertices[corner];
-                            const Vec3 position = place.apply(vec(vertex.position));
-                            box.min = {std::min(box.min.x, position.x),
-                                       std::min(box.min.y, position.y),
-                                       std::min(box.min.z, position.z)};
-                            box.max = {std::max(box.max.x, position.x),
-                                       std::max(box.max.y, position.y),
-                                       std::max(box.max.z, position.z)};
-                            placed.push_back(position);
+                            placed.push_back(place.apply(vec(vertex.position)));
                             const Vec3 normal = vec(vertex.normal);
                             vertex.normal =
                                 floats(normalized({dot(inverse.x, normal), dot(inverse.y, normal),
