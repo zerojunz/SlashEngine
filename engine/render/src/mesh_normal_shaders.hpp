@@ -1513,8 +1513,7 @@ struct Light
     highp vec4 shadow;
 };
 
-vec2 _2073;
-vec3 _2090;
+vec3 _2065;
 
 layout(std140) uniform Surface
 {
@@ -1555,7 +1554,7 @@ layout(std140) uniform Scene
     highp vec4 volumetric_fog;
     highp vec4 fog_volume;
     Light lights[64];
-} _871;
+} _860;
 
 uniform highp sampler2D albedo_texture;
 uniform highp sampler2D metallic_texture;
@@ -1579,144 +1578,143 @@ layout(location = 0) out highp vec4 _entryPointOutput;
 
 void main()
 {
-    bool _1061 = (_390.options.w & 1u) != 0u;
-    highp vec2 _1077 = v_uv * _390.terrain_uv.x;
-    highp vec2 _1079 = vec2(_1077.x, _1077.y);
-    highp vec4 _1083 = texture(albedo_texture, v_uv);
-    highp vec4 _1087 = texture(metallic_texture, v_uv);
-    highp vec4 _1091 = texture(roughness_texture, v_uv);
-    bvec2 _1097 = bvec2(_1061);
-    highp vec4 _1099 = texture(emission_texture, vec2(_1097.x ? _1079.x : v_uv.x, _1097.y ? _1079.y : v_uv.y));
-    highp vec2 _1106 = v_uv * _390.terrain_uv.y;
-    bvec2 _1109 = bvec2(_1061);
-    highp vec4 _1111 = texture(normal_texture, vec2(_1109.x ? _1106.x : v_uv.x, _1109.y ? _1106.y : v_uv.y));
-    highp vec4 _1118 = texture(ground_texture_2, v_uv * _390.terrain_uv.z);
-    highp vec4 _1125 = texture(ground_texture_3, v_uv * _390.terrain_uv.w);
-    highp vec4 _1128 = texture(ground_normal_0, _1079);
-    highp vec4 _1135 = texture(ground_normal_1, v_uv * _390.terrain_uv.y);
-    highp vec4 _1142 = texture(ground_normal_2, v_uv * _390.terrain_uv.z);
-    highp vec4 _1149 = texture(ground_normal_3, v_uv * _390.terrain_uv.w);
-    highp vec4 _1155 = _390.albedo * _1083;
-    highp vec4 _2075;
+    bool _1049 = (_390.options.w & 1u) != 0u;
+    highp vec4 _1053 = texture(albedo_texture, v_uv);
+    highp vec4 _1057 = texture(metallic_texture, v_uv);
+    highp vec4 _1061 = texture(roughness_texture, v_uv);
+    highp vec2 _1068 = v_uv * _390.terrain_uv.x;
+    bvec2 _1071 = bvec2(_1049);
+    highp vec4 _1073 = texture(emission_texture, vec2(_1071.x ? _1068.x : v_uv.x, _1071.y ? _1068.y : v_uv.y));
+    highp vec2 _1080 = v_uv * _390.terrain_uv.y;
+    bvec2 _1083 = bvec2(_1049);
+    highp vec4 _1085 = texture(normal_texture, vec2(_1083.x ? _1080.x : v_uv.x, _1083.y ? _1080.y : v_uv.y));
+    highp vec4 _1092 = texture(ground_texture_2, v_uv * _390.terrain_uv.z);
+    highp vec4 _1099 = texture(ground_texture_3, v_uv * _390.terrain_uv.w);
+    highp vec4 _1106 = texture(ground_normal_0, v_uv * _390.terrain_uv.x);
+    highp vec4 _1113 = texture(ground_normal_1, v_uv * _390.terrain_uv.y);
+    highp vec4 _1120 = texture(ground_normal_2, v_uv * _390.terrain_uv.z);
+    highp vec4 _1127 = texture(ground_normal_3, v_uv * _390.terrain_uv.w);
+    highp vec4 _1133 = _390.albedo * _1053;
+    highp vec4 _2050;
     if ((_390.options.x & 2u) != 0u)
     {
-        _2075 = _1155 * v_color;
+        _2050 = _1133 * v_color;
     }
     else
     {
-        _2075 = _1155;
+        _2050 = _1133;
     }
     if ((_390.options.x & 4u) != 0u)
     {
-        highp float _1177 = uintBitsToFloat(_390.options.y);
-        highp float _2079;
+        highp float _1155 = uintBitsToFloat(_390.options.y);
+        highp float _2054;
         if ((_390.options.x & 1024u) != 0u)
         {
-            highp vec3 _1184 = dFdx(v_object);
-            highp vec3 _1187 = dFdy(v_object);
-            highp float _1496 = clamp(log2(1.0 / (_1177 * max(length(_1184), length(_1187)))), -64.0, 64.0);
-            highp float _1498 = floor(_1496);
-            highp float _1501 = _1496 - _1498;
-            uvec3 _1583 = (uvec3(ivec3(clamp(floor(v_object * exp2(_1498)), vec3(-1073741824.0), vec3(1073741824.0)))) * uvec3(1664525u)) + uvec3(1013904223u);
-            uint _1591 = _1583.x + (_1583.y * _1583.z);
-            uint _1600 = _1583.y + (_1583.z * _1591);
-            uvec3 _2059 = uvec3(_1591, _1600, _1583.z + (_1591 * _1600));
-            uvec3 _1615 = _2059 ^ (_2059 >> uvec3(16u));
-            uvec3 _1658 = (uvec3(ivec3(clamp(floor(v_object * exp2((_1501 > 0.0) ? (_1498 + 1.0) : _1498)), vec3(-1073741824.0), vec3(1073741824.0)))) * uvec3(1664525u)) + uvec3(1013904223u);
-            uint _1666 = _1658.x + (_1658.y * _1658.z);
-            uint _1675 = _1658.y + (_1658.z * _1666);
-            uvec3 _2062 = uvec3(_1666, _1675, _1658.z + (_1666 * _1675));
-            uvec3 _1690 = _2062 ^ (_2062 >> uvec3(16u));
-            highp float _1527 = ((1.0 - _1501) * (float((_1615.x + (_1615.y * _1615.z)) >> 8u) * 5.9604644775390625e-08)) + (_1501 * (float((_1690.x + (_1690.y * _1690.z)) >> 8u) * 5.9604644775390625e-08));
-            highp float _1531 = min(_1501, 1.0 - _1501);
-            highp float _2076;
-            if (_1527 < (1.0 - _1531))
+            highp vec3 _1162 = dFdx(v_object);
+            highp vec3 _1165 = dFdy(v_object);
+            highp float _1474 = clamp(log2(1.0 / (_1155 * max(length(_1162), length(_1165)))), -64.0, 64.0);
+            highp float _1476 = floor(_1474);
+            highp float _1479 = _1474 - _1476;
+            uvec3 _1561 = (uvec3(ivec3(clamp(floor(v_object * exp2(_1476)), vec3(-1073741824.0), vec3(1073741824.0)))) * uvec3(1664525u)) + uvec3(1013904223u);
+            uint _1569 = _1561.x + (_1561.y * _1561.z);
+            uint _1578 = _1561.y + (_1561.z * _1569);
+            uvec3 _2036 = uvec3(_1569, _1578, _1561.z + (_1569 * _1578));
+            uvec3 _1593 = _2036 ^ (_2036 >> uvec3(16u));
+            uvec3 _1636 = (uvec3(ivec3(clamp(floor(v_object * exp2((_1479 > 0.0) ? (_1476 + 1.0) : _1476)), vec3(-1073741824.0), vec3(1073741824.0)))) * uvec3(1664525u)) + uvec3(1013904223u);
+            uint _1644 = _1636.x + (_1636.y * _1636.z);
+            uint _1653 = _1636.y + (_1636.z * _1644);
+            uvec3 _2039 = uvec3(_1644, _1653, _1636.z + (_1644 * _1653));
+            uvec3 _1668 = _2039 ^ (_2039 >> uvec3(16u));
+            highp float _1505 = ((1.0 - _1479) * (float((_1593.x + (_1593.y * _1593.z)) >> 8u) * 5.9604644775390625e-08)) + (_1479 * (float((_1668.x + (_1668.y * _1668.z)) >> 8u) * 5.9604644775390625e-08));
+            highp float _1509 = min(_1479, 1.0 - _1479);
+            highp float _2051;
+            if (_1505 < (1.0 - _1509))
             {
-                _2076 = (_1527 < _1531) ? ((_1527 * _1527) / ((2.0 * _1531) * (1.0 - _1531))) : ((_1527 - (0.5 * _1531)) / (1.0 - _1531));
+                _2051 = (_1505 < _1509) ? ((_1505 * _1505) / ((2.0 * _1509) * (1.0 - _1509))) : ((_1505 - (0.5 * _1509)) / (1.0 - _1509));
             }
             else
             {
-                _2076 = 1.0 - (((1.0 - _1527) * (1.0 - _1527)) / ((2.0 * _1531) * (1.0 - _1531)));
+                _2051 = 1.0 - (((1.0 - _1505) * (1.0 - _1505)) / ((2.0 * _1509) * (1.0 - _1509)));
             }
-            _2079 = clamp(_2076, 9.9999997473787516355514526367188e-06, 1.0);
+            _2054 = clamp(_2051, 9.9999997473787516355514526367188e-06, 1.0);
         }
         else
         {
-            _2079 = _1177;
+            _2054 = _1155;
         }
-        if ((((_390.options.x & 64u) != 0u) ? _2075.w : 1.0) < _2079)
+        if ((((_390.options.x & 64u) != 0u) ? _2050.w : 1.0) < _2054)
         {
             discard;
         }
     }
-    highp vec3 _2082;
-    highp vec3 _2083;
-    highp float _2089;
-    if (_1061)
+    highp vec3 _2057;
+    highp vec3 _2058;
+    highp float _2064;
+    if (_1049)
     {
-        highp vec4 _1034[4] = vec4[](_1128, _1135, _1142, _1149);
-        highp vec4 _1035[4] = vec4[](_1099, _1111, _1118, _1125);
-        highp vec4 _1771 = (vec4(_1035[0].w, _1035[1].w, _1035[2].w, _1035[3].w) + _1087) * smoothstep(vec4(0.0), vec4(0.0500000007450580596923828125), _1087);
-        highp vec4 _1775 = _1771 + vec4(0.20000000298023223876953125);
-        highp vec4 _1827 = clamp(vec4(_1775.x - max(_1771.y, max(_1771.z, _1771.w)), _1775.y - max(_1771.x, max(_1771.z, _1771.w)), _1775.z - max(_1771.y, max(_1771.x, _1771.w)), _1775.w - max(_1771.y, max(_1771.z, _1771.x))), vec4(0.0), vec4(1.0));
-        bvec4 _1257 = bvec4((_390.options.w & 2u) != 0u);
-        highp vec4 _1037 = vec4(_1257.x ? _1827.x : _1087.x, _1257.y ? _1827.y : _1087.y, _1257.z ? _1827.z : _1087.z, _1257.w ? _1827.w : _1087.w);
-        highp float _1270 = max(((_1037.x + _1037.y) + _1037.z) + _1037.w, 9.9999999747524270787835121154785e-07);
-        highp float _2081;
-        highp vec3 _2084;
-        _2084 = vec3(0.0);
-        _2081 = 0.0;
-        for (uint _2080 = 0u; _2080 < 4u; )
+        highp vec4 _1022[4] = vec4[](_1106, _1113, _1120, _1127);
+        highp vec4 _1023[4] = vec4[](_1073, _1085, _1092, _1099);
+        highp vec4 _1749 = (vec4(_1023[0].w, _1023[1].w, _1023[2].w, _1023[3].w) + _1057) * smoothstep(vec4(0.0), vec4(0.0500000007450580596923828125), _1057);
+        highp vec4 _1753 = _1749 + vec4(0.20000000298023223876953125);
+        highp vec4 _1805 = clamp(vec4(_1753.x - max(_1749.y, max(_1749.z, _1749.w)), _1753.y - max(_1749.x, max(_1749.z, _1749.w)), _1753.z - max(_1749.y, max(_1749.x, _1749.w)), _1753.w - max(_1749.y, max(_1749.z, _1749.x))), vec4(0.0), vec4(1.0));
+        bvec4 _1235 = bvec4((_390.options.w & 2u) != 0u);
+        highp vec4 _1025 = vec4(_1235.x ? _1805.x : _1057.x, _1235.y ? _1805.y : _1057.y, _1235.z ? _1805.z : _1057.z, _1235.w ? _1805.w : _1057.w);
+        highp float _1248 = max(((_1025.x + _1025.y) + _1025.z) + _1025.w, 9.9999999747524270787835121154785e-07);
+        highp float _2056;
+        highp vec3 _2059;
+        _2059 = vec3(0.0);
+        _2056 = 0.0;
+        for (uint _2055 = 0u; _2055 < 4u; )
         {
-            bvec4 _1284 = bvec4((_390.options.w & (16u << _2080)) != 0u);
-            highp vec4 _1285 = vec4(_1284.x ? _1034[_2080].x : vec4(0.5, 0.5, 1.0, 1.0).x, _1284.y ? _1034[_2080].y : vec4(0.5, 0.5, 1.0, 1.0).y, _1284.z ? _1034[_2080].z : vec4(0.5, 0.5, 1.0, 1.0).z, _1284.w ? _1034[_2080].w : vec4(0.5, 0.5, 1.0, 1.0).w);
-            highp float _1290 = _1037[_2080] / _1270;
-            highp vec3 _1847 = (_1285.xzy * 2.0) - vec3(1.0);
-            _1847.z = -_1847.z;
-            _2084 += (_1847 * _1290);
-            _2081 += (_1285.w * _1290);
-            _2080++;
+            bvec4 _1262 = bvec4((_390.options.w & (16u << _2055)) != 0u);
+            highp vec4 _1263 = vec4(_1262.x ? _1022[_2055].x : vec4(0.5, 0.5, 1.0, 1.0).x, _1262.y ? _1022[_2055].y : vec4(0.5, 0.5, 1.0, 1.0).y, _1262.z ? _1022[_2055].z : vec4(0.5, 0.5, 1.0, 1.0).z, _1262.w ? _1022[_2055].w : vec4(0.5, 0.5, 1.0, 1.0).w);
+            highp float _1268 = _1025[_2055] / _1248;
+            highp vec3 _1825 = (_1263.xzy * 2.0) - vec3(1.0);
+            _1825.z = -_1825.z;
+            _2059 += (_1825 * _1268);
+            _2056 += (_1263.w * _1268);
+            _2055++;
             continue;
         }
-        _2089 = _390.surface.y * _2081;
-        _2083 = _2084;
-        _2082 = normalize((_1091.xyz * 2.0) - vec3(1.0));
+        _2064 = _390.surface.y * _2056;
+        _2058 = _2059;
+        _2057 = normalize((_1061.xyz * 2.0) - vec3(1.0));
     }
     else
     {
-        _2089 = _390.surface.y * dot(_1091, _390.roughness_channel);
-        _2083 = vec3(0.0);
-        _2082 = vec3(0.0);
+        _2064 = _390.surface.y * dot(_1061, _390.roughness_channel);
+        _2058 = vec3(0.0);
+        _2057 = vec3(0.0);
     }
-    highp vec3 _1376 = normalize(vec3(_2082.x + _2083.x, _2082.y, _2082.z + _2083.z));
-    highp vec3 _1896 = normalize(((v_tangent * _1376.x) + (v_normal * _1376.y)) - (v_binormal * _1376.z));
-    bvec3 _1381 = bvec3(_1061);
-    highp vec3 _1382 = vec3(_1381.x ? _1896.x : v_normal.x, _1381.y ? _1896.y : v_normal.y, _1381.z ? _1896.z : v_normal.z);
-    highp vec3 _2085;
+    highp vec3 _1354 = normalize(vec3(_2057.x + _2058.x, _2057.y, _2057.z + _2058.z));
+    highp vec3 _1874 = normalize(((v_tangent * _1354.x) + (v_normal * _1354.y)) - (v_binormal * _1354.z));
+    bvec3 _1359 = bvec3(_1049);
+    highp vec3 _1360 = vec3(_1359.x ? _1874.x : v_normal.x, _1359.y ? _1874.y : v_normal.y, _1359.z ? _1874.z : v_normal.z);
+    highp vec3 _2060;
     if (((_390.options.x & 32u) != 0u) && (!gl_FrontFacing))
     {
-        _2085 = -_1382;
+        _2060 = -_1360;
     }
     else
     {
-        _2085 = _1382;
+        _2060 = _1360;
     }
-    highp vec3 _2086;
+    highp vec3 _2061;
     if ((_390.options.x & 16u) != 0u)
     {
-        highp vec2 _1403 = (_1111.xy * 2.0) - vec2(1.0);
-        highp float _1405 = _1403.x;
-        highp vec3 _2048;
-        _2048.x = _1405;
-        highp float _1407 = _1403.y;
-        _2048.y = _1407;
-        _2086 = normalize(mix(_2085, ((v_tangent * _1405) + (v_binormal * _1407)) + (_2085 * sqrt(max(0.0, 1.0 - dot(_2048.xy, _2048.xy)))), vec3(_390.surface.w)));
+        highp vec2 _1381 = (_1085.xy * 2.0) - vec2(1.0);
+        highp float _1383 = _1381.x;
+        highp vec3 _2026;
+        _2026.x = _1383;
+        highp float _1385 = _1381.y;
+        _2026.y = _1385;
+        _2061 = normalize(mix(_2060, ((v_tangent * _1383) + (v_binormal * _1385)) + (_2060 * sqrt(max(0.0, 1.0 - dot(_2026.xy, _2026.xy)))), vec3(_390.surface.w)));
     }
     else
     {
-        _2086 = normalize(_2085);
+        _2061 = normalize(_2060);
     }
-    _entryPointOutput = vec4((normalize(vec3(dot(_871.view_rows[0].xyz, _2086), dot(_871.view_rows[1].xyz, _2086), dot(_871.view_rows[2].xyz, _2086))) * 0.5) + vec3(0.5), _2089 * 0.4980392158031463623046875);
+    _entryPointOutput = vec4((normalize(vec3(dot(_860.view_rows[0].xyz, _2061), dot(_860.view_rows[1].xyz, _2061), dot(_860.view_rows[2].xyz, _2061))) * 0.5) + vec3(0.5), _2064 * 0.4980392158031463623046875);
 }
 
 )glsl"};
@@ -4131,23 +4129,27 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     bool terrain = (options.w & kTerrain) != 0u;
 #ifdef SLASH_GLSL
     // The OpenGL devices draw terrains from their layers: Apple's software renderer stalls on
-    // the mesh shader with a virtual texture's ground in it too.
+    // the mesh shader with a virtual texture's ground in it too, and even with the first layer's
+    // coordinate held from here to its samples.
     bool virtual_ground = false;
+#define FIRST_UV (input.uv * terrain_uv.x)
 #else
     bool virtual_ground = (options.w & kTerrainVirtual) != 0u;
-#endif
     float2 first_uv = virtual_ground ? input.uv * terrain_uv.xy + terrain_uv.zw
                                      : input.uv * terrain_uv.x;
+#define FIRST_UV first_uv
+#endif
     float4 texel = albedo_texture.Sample(albedo_sampler, input.uv);
     float4 metallic_texel = metallic_texture.Sample(metallic_sampler, input.uv);
     float4 roughness_texel = roughness_texture.Sample(roughness_sampler, input.uv);
     float4 emission_texel =
-        emission_texture.Sample(emission_sampler, terrain ? first_uv : input.uv);
+        emission_texture.Sample(emission_sampler, terrain ? FIRST_UV : input.uv);
     float4 mapped_texel =
         normal_texture.Sample(normal_sampler, terrain ? input.uv * terrain_uv.y : input.uv);
     float4 ground_2 = ground_texture_2.Sample(ground_sampler_2, input.uv * terrain_uv.z);
     float4 ground_3 = ground_texture_3.Sample(ground_sampler_3, input.uv * terrain_uv.w);
-    float4 normal_0 = ground_normal_0.Sample(ground_normal_sampler_0, first_uv);
+    float4 normal_0 = ground_normal_0.Sample(ground_normal_sampler_0, FIRST_UV);
+#undef FIRST_UV
     float4 normal_1 = ground_normal_1.Sample(ground_normal_sampler_1, input.uv * terrain_uv.y);
     float4 normal_2 = ground_normal_2.Sample(ground_normal_sampler_2, input.uv * terrain_uv.z);
     float4 normal_3 = ground_normal_3.Sample(ground_normal_sampler_3, input.uv * terrain_uv.w);
@@ -4300,11 +4302,11 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     }
     bool opaque = (flags & kHasAlpha) == 0u || (flags & kAlphaScissor) != 0u;
     if (ssao.x != 0.0 && opaque) {
-        ao = min(ao, screen_texture.Load(int4((int2)input.position.xy, 0, 0)).r);
+)hlsl",
+R"hlsl(        ao = min(ao, screen_texture.Load(int4((int2)input.position.xy, 0, 0)).r);
         ao_light_affect = lerp(ao_light_affect, max(ao_light_affect, ssao.y), ssao.z);
     }
-)hlsl",
-R"hlsl(    if (ssao.w != 0.0 && opaque) {
+    if (ssao.w != 0.0 && opaque) {
         ssr = screen_texture.Load(int4((int2)input.position.xy, 1, 0));
     }
     if (screen.z != 0.0 && opaque) {

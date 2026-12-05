@@ -16951,23 +16951,27 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     bool terrain = (options.w & kTerrain) != 0u;
 #ifdef SLASH_GLSL
     // The OpenGL devices draw terrains from their layers: Apple's software renderer stalls on
-    // the mesh shader with a virtual texture's ground in it too.
+    // the mesh shader with a virtual texture's ground in it too, and even with the first layer's
+    // coordinate held from here to its samples.
     bool virtual_ground = false;
+#define FIRST_UV (input.uv * terrain_uv.x)
 #else
     bool virtual_ground = (options.w & kTerrainVirtual) != 0u;
-#endif
     float2 first_uv = virtual_ground ? input.uv * terrain_uv.xy + terrain_uv.zw
                                      : input.uv * terrain_uv.x;
+#define FIRST_UV first_uv
+#endif
     float4 texel = albedo_texture.Sample(albedo_sampler, input.uv);
     float4 metallic_texel = metallic_texture.Sample(metallic_sampler, input.uv);
     float4 roughness_texel = roughness_texture.Sample(roughness_sampler, input.uv);
     float4 emission_texel =
-        emission_texture.Sample(emission_sampler, terrain ? first_uv : input.uv);
+        emission_texture.Sample(emission_sampler, terrain ? FIRST_UV : input.uv);
     float4 mapped_texel =
         normal_texture.Sample(normal_sampler, terrain ? input.uv * terrain_uv.y : input.uv);
     float4 ground_2 = ground_texture_2.Sample(ground_sampler_2, input.uv * terrain_uv.z);
     float4 ground_3 = ground_texture_3.Sample(ground_sampler_3, input.uv * terrain_uv.w);
-    float4 normal_0 = ground_normal_0.Sample(ground_normal_sampler_0, first_uv);
+    float4 normal_0 = ground_normal_0.Sample(ground_normal_sampler_0, FIRST_UV);
+#undef FIRST_UV
     float4 normal_1 = ground_normal_1.Sample(ground_normal_sampler_1, input.uv * terrain_uv.y);
     float4 normal_2 = ground_normal_2.Sample(ground_normal_sampler_2, input.uv * terrain_uv.z);
     float4 normal_3 = ground_normal_3.Sample(ground_normal_sampler_3, input.uv * terrain_uv.w);
@@ -17115,11 +17119,11 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     if (decal_info.x > 0.0) {
         // The clustered renderer's decals change the surface before it is lit.
         bool flipped = (flags & kSideCheck) != 0u && !front;
-        apply_decals(input, flipped ? -geometry : geometry, base, normal, ao, roughness, metallic,
+)hlsl",
+R"hlsl(        apply_decals(input, flipped ? -geometry : geometry, base, normal, ao, roughness, metallic,
                      emitted);
     }
-)hlsl",
-R"hlsl(    bool opaque = (flags & kHasAlpha) == 0u || (flags & kAlphaScissor) != 0u;
+    bool opaque = (flags & kHasAlpha) == 0u || (flags & kAlphaScissor) != 0u;
     if (ssao.x != 0.0 && opaque) {
         ao = min(ao, screen_texture.Load(int4((int2)input.position.xy, 0, 0)).r);
         ao_light_affect = lerp(ao_light_affect, max(ao_light_affect, ssao.y), ssao.z);
