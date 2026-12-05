@@ -1932,7 +1932,9 @@ were.
 
 Tiles are baked again when what they were baked from changes: the terrain's maps or settings,
 its layers' images, or a decal under the `VirtualTexture3D`. A terrain turned about y, and chunks
-outside the area, blend their layers as before.
+outside the area, blend their layers as before, as every terrain does on the OpenGL devices: their
+GLSL ES (`SLASH_GLSL`) leaves the tiles out of `mesh.hlsl`, since Apple's software OpenGL renderer
+stalls on the mesh shader with them in it. Decals baked into the tiles don't show there.
 
 ```json
 "ground_cache": {"components": {

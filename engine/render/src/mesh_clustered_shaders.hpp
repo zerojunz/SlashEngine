@@ -16703,7 +16703,8 @@ R"hlsl(// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY
 // and may change ALPHA. mesh_plain.hlsl defines NO_ALPHA_HASH, which leaves alpha hash out, for the
 // OpenGL devices' draws that don't use it. SLASH_GLSL, which the OpenGL devices' GLSL ES is
 // compiled with, leaves virtual shadow maps out: those devices draw them as four cascades, and
-// Apple's software OpenGL renderer doesn't finish compiling the mesh shader with them in it.
+// Apple's software OpenGL renderer doesn't finish compiling the mesh shader with them in it. It
+// leaves a runtime virtual texture's ground out too: those devices blend a terrain's layers.
 
 cbuffer Camera : register(b0, space1) {
     float4x4 view_projection;          // world to clip space, with TAA's jitter
@@ -16907,12 +16908,12 @@ static const uint kTerrainNormals = 16u; // shifted left by the layer
 // Olano's PCG3D, not sines, so the CPU (alpha_hash_value in src/mesh.cpp) makes the same bits.
 float alpha_hash_value(float3 cell) {
     uint3 v = uint3(int3(clamp(cell, -1073741824.0, 1073741824.0))) * 1664525u + 1013904223u;
-    v.x += v.y * v.z;
+)hlsl",
+R"hlsl(    v.x += v.y * v.z;
     v.y += v.z * v.x;
     v.z += v.x * v.y;
     v ^= v >> 16u;
-)hlsl",
-R"hlsl(    v.x += v.y * v.z;
+    v.x += v.y * v.z;
     v.y += v.z * v.x;
     v.z += v.x * v.y;
     return float(v.x >> 8u) * (1.0 / 16777216.0);
@@ -17130,10 +17131,10 @@ StructuredBuffer<uint> clusters : register(t1, space0);
 StructuredBuffer<Probe> probes : register(t2, space0);
 StructuredBuffer<Decal> decals : register(t3, space0);
 StructuredBuffer<uint> decal_atlas : register(t4, space0);
-StructuredBuffer<float4> fog_froxels : register(t5, space0);
-#else
 )hlsl",
-R"hlsl(StructuredBuffer<Light> clustered_lights : register(t16, space2);
+R"hlsl(StructuredBuffer<float4> fog_froxels : register(t5, space0);
+#else
+StructuredBuffer<Light> clustered_lights : register(t16, space2);
 StructuredBuffer<uint> clusters : register(t17, space2);
 StructuredBuffer<Probe> probes : register(t18, space2);
 StructuredBuffer<Decal> decals : register(t19, space2);
@@ -17416,9 +17417,9 @@ struct Layers {
 void light_compute(float3 n, float3 l, float3 v, float3 light_color, float attenuation, float3 f0,
                    float roughness, float metallic, float specular_amount, Layers layers,
                    float transmittance_z, inout float3 diffuse_light,
-                   inout float3 specular_light) {
 )hlsl",
-R"hlsl(    float n_dot_l = min(dot(n, l), 1.0);
+R"hlsl(                   inout float3 specular_light) {
+    float n_dot_l = min(dot(n, l), 1.0);
     float c_n_dot_l = max(n_dot_l, 0.0);
     float c_n_dot_v = max(dot(n, v), 1e-4);
     [branch] if (layers.transmittance) {
@@ -17672,10 +17673,10 @@ float light_shadow(bool directional, uint slot, float3 world, float3 normal, flo
             }
             taps = 1.0; // an omni light's cube is sampled once
         }
-    }
-    float shadow = 1.0;
 )hlsl",
-R"hlsl(    float next = 1.0;
+R"hlsl(    }
+    float shadow = 1.0;
+    float next = 1.0;
     [loop] for (uint k = 0u; k < lookups; ++k) {
         float2 uv;
         float reference;
@@ -17952,9 +17953,9 @@ float4 decal_sample(float2 uv, float2 dx, float2 dy, bool srgb) {
 
 // What a light's projector lets through to a point in the world: its texture, from the decal atlas,
 // by the light's record after the frame's decals. A spot light projects it through its cone, an
-// omni light through a dual paraboloid, the texture's top half facing its -Z and the bottom half
 )hlsl",
-R"hlsl(// its +Z. Level 0 between the four texels around the point, written out rather than in a loop, as
+R"hlsl(// omni light through a dual paraboloid, the texture's top half facing its -Z and the bottom half
+// its +Z. Level 0 between the four texels around the point, written out rather than in a loop, as
 // loops in the light loop lose Direct3D 12's WARP device.
 float3 projector_light(uint projector, bool spot, float3 world) {
     Decal record = decals[(uint)decal_info.x + projector - 1u];
@@ -18213,12 +18214,12 @@ void apply_decals(VertexOutput input, float3 geometry, inout float3 base, inout 
 // A probe's cube read along a direction in its space: the cube holds it mirrored along z.
 float3 sample_probe(Probe probe, float3 direction, float level) {
     return probe_atlas
-        .SampleLevel(probe_sampler, float4(direction.xy, -direction.z, probe.options.y), level)
+)hlsl",
+R"hlsl(        .SampleLevel(probe_sampler, float4(direction.xy, -direction.z, probe.options.y), level)
         .rgb;
 }
 
-)hlsl",
-R"hlsl(// The reflection of each probe, walked as the clustered scene shader does: each word of 32 from its
+// The reflection of each probe, walked as the clustered scene shader does: each word of 32 from its
 // highest bit, the frame's probes being largest first. reflect_probes in src/reflection.cpp is its
 // CPU twin.
 void reflect_probes(float3 world, float3 ray, float3 normal, float roughness,
@@ -18461,10 +18462,10 @@ void trace_voxel_gis(float3 world, float3 normal, float3 view, float roughness,
 }
 #endif
 
-// A cubic B-spline over the 4x4 texels around uv, as four bilinear taps. w0 to w3 are its basis
-// functions, g0 and g1 the taps' amplitudes and h0 and h1 their offsets.
 )hlsl",
-R"hlsl(float bicubic_w0(float a) {
+R"hlsl(// A cubic B-spline over the 4x4 texels around uv, as four bilinear taps. w0 to w3 are its basis
+// functions, g0 and g1 the taps' amplitudes and h0 and h1 their offsets.
+float bicubic_w0(float a) {
     return (1.0 / 6.0) * (a * (a * (-a + 3.0) - 3.0) + 1.0);
 }
 float bicubic_w1(float a) {
@@ -18706,11 +18707,11 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
         float4 ambient_accum = (float4)0.0;
         float3 ray = normalize(reflect(-view, normal));
         ray = lerp(ray, normal, roughness * roughness * roughness * roughness);
-        reflect_probes(input.world, ray, normal, roughness, reflection_accum, ambient_accum);
+)hlsl",
+R"hlsl(        reflect_probes(input.world, ray, normal, roughness, reflection_accum, ambient_accum);
         if (reflection_accum.a > 0.0) {
             reflected = reflection_accum.a < 1.0
-)hlsl",
-R"hlsl(                            ? reflected * (1.0 - reflection_accum.a) + reflection_accum.rgb
+                            ? reflected * (1.0 - reflection_accum.a) + reflection_accum.rgb
                             : reflection_accum.rgb;
         }
         if (ambient_accum.a > 0.0 && !lightmapped && !captured) {
@@ -18791,7 +18792,13 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     // Every texture is sampled first, while control flow is uniform, as WGSL requires. A
     // terrain's ground layers tile across its maps.
     bool terrain = (options.w & kTerrain) != 0u;
+#ifdef SLASH_GLSL
+    // The OpenGL devices draw terrains from their layers: Apple's software renderer stalls on
+    // the mesh shader with a virtual texture's ground in it too.
+    bool virtual_ground = false;
+#else
     bool virtual_ground = (options.w & kTerrainVirtual) != 0u;
+#endif
     float2 first_uv = virtual_ground ? input.uv * terrain_uv.xy + terrain_uv.zw
                                      : input.uv * terrain_uv.x;
     float4 texel = albedo_texture.Sample(albedo_sampler, input.uv);
@@ -18954,7 +18961,8 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
         apply_decals(input, flipped ? -geometry : geometry, base, normal, ao, roughness, metallic,
                      emitted);
     }
-    bool opaque = (flags & kHasAlpha) == 0u || (flags & kAlphaScissor) != 0u;
+)hlsl",
+R"hlsl(    bool opaque = (flags & kHasAlpha) == 0u || (flags & kAlphaScissor) != 0u;
     if (ssao.x != 0.0 && opaque) {
         ao = min(ao, screen_texture.Load(int4((int2)input.position.xy, 0, 0)).r);
         ao_light_affect = lerp(ao_light_affect, max(ao_light_affect, ssao.y), ssao.z);
@@ -18963,8 +18971,7 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
         ssr = screen_texture.Load(int4((int2)input.position.xy, 1, 0));
     }
     if (screen.z != 0.0 && opaque) {
-)hlsl",
-R"hlsl(        rays.on = true;
+        rays.on = true;
         rays.low = screen_texture.Load(int4((int2)input.position.xy, 2, 0));
         rays.high = screen_texture.Load(int4((int2)input.position.xy, 3, 0));
     }

@@ -1,3 +1,5 @@
+#include "../engine/render/src/mesh_shading.hpp"
+
 #include "slash/asset/assets.hpp"
 #include "slash/canvas/canvas.hpp"
 #include "slash/core/json.hpp"
@@ -214,4 +216,27 @@ TEST_CASE("terrains on a VirtualTexture3D's layers draw from its tiles, decals u
     scene.world.ecs().get<world::VirtualTexture3D>(vt).layers = 2;
     captured = scene.capture();
     CHECK(captured.virtual_tiles == 0);
+}
+
+TEST_CASE("devices whose mesh shader leaves virtual ground out draw a tile's terrain from layers") {
+    render::Material3D material;
+    material.terrain.enabled = true;
+    material.terrain.layers[0].albedo_bump.texture = static_cast<render::TextureId>(7);
+    material.terrain.virtual_ground.texture = static_cast<render::TextureId>(8);
+    material.terrain.virtual_normal.texture = static_cast<render::TextureId>(9);
+    material.terrain.virtual_rect = {0.5F, 0.5F, 0.25F, 0.25F};
+    namespace detail = slash::render::detail;
+    const std::uint32_t tiled = detail::mesh_surface_uniforms(material, 1).options[3];
+    CHECK((tiled & detail::kMeshTerrainVirtual) != 0);
+    CHECK(detail::mesh_texture_slots(material)[3].texture == static_cast<render::TextureId>(8));
+
+    // The OpenGL devices' GLSL ES has no virtual ground: the same draw blends the layers.
+    const render::Material3D layered = detail::without_virtual_ground(material);
+    const std::uint32_t blended = detail::mesh_surface_uniforms(layered, 1).options[3];
+    CHECK((blended & detail::kMeshTerrain) != 0);
+    CHECK((blended & detail::kMeshTerrainVirtual) == 0);
+    CHECK(detail::mesh_texture_slots(layered)[3].texture == static_cast<render::TextureId>(7));
+    CHECK(layered.terrain.virtual_rect == render::TerrainShading{}.virtual_rect);
+    // Anything but terrain shading's tile stays.
+    CHECK(detail::without_virtual_ground(layered) == layered);
 }

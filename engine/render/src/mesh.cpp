@@ -862,6 +862,14 @@ MeshVoxelGIUniforms voxel_gi_uniforms(const VoxelGIProbe& probe) {
     return out;
 }
 
+Material3D without_virtual_ground(const Material3D& material) {
+    Material3D layered = material;
+    layered.terrain.virtual_ground = {};
+    layered.terrain.virtual_normal = {};
+    layered.terrain.virtual_rect = TerrainShading{}.virtual_rect;
+    return layered;
+}
+
 std::array<MaterialTexture, kMeshTextures> mesh_texture_slots(const Material3D& material) {
     std::array<MaterialTexture, kMeshTextures> slots{};
     if (material.shader != ShaderId::None) {

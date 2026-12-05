@@ -121,6 +121,9 @@ struct MeshSurfaceUniforms {
 // normal_roughness.
 [[nodiscard]] std::array<MaterialTexture, kMeshTextures>
 mesh_texture_slots(const Material3D& material);
+// material for a device whose mesh shader leaves a runtime virtual texture's ground out (the
+// OpenGL devices'): a terrain drawn from a tile blends its layers instead.
+[[nodiscard]] Material3D without_virtual_ground(const Material3D& material);
 // Where slot samples for a pixel at uv: the ground layers' slots tile by terrain_uv, the rest
 // sample at uv.
 [[nodiscard]] std::array<float, 2> mesh_texture_uv(const MeshSurfaceUniforms& surface,
