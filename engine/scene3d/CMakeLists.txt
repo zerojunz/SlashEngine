@@ -101,6 +101,7 @@ add_library(slash_scene3d
     src/vehicle.cpp
     src/cluster_streaming.cpp
     src/virtual_geometry.cpp
+    src/virtual_texture.cpp
     src/voxel_gi.cpp)
 add_library(slash::scene3d ALIAS slash_scene3d)
 

@@ -943,12 +943,15 @@ public:
         meshes_.erase(it);
     }
 
-    Result<void> draw_mesh(MeshId mesh, const Mat4& transform, const Material3D& material,
+    Result<void> draw_mesh(MeshId mesh, const Mat4& transform, const Material3D& given,
                            std::uint32_t layers, ShadowCasting shadows,
                            const std::optional<Mat4>& previous, std::uint32_t lod) override {
         if (!in_frame_) {
             return no_frame("draw_mesh");
         }
+        // The mesh shader's GLSL ES leaves a virtual texture's ground out (SLASH_GLSL in
+        // mesh.hlsl), so a terrain blends its layers here.
+        const Material3D material = without_virtual_ground(given);
         const auto it = meshes_.find(mesh);
         if (auto checked = check_mesh_draw(frame_.scene.has_value(), it != meshes_.end(), mesh,
                                            transform, material, frame_.target,

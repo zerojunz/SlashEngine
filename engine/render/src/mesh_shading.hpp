@@ -62,6 +62,9 @@ inline constexpr std::uint32_t kMeshAlphaHash = 1024;
 // and from kMeshTerrainNormals up, which layers have a normal_roughness texture.
 inline constexpr std::uint32_t kMeshTerrain = 1;
 inline constexpr std::uint32_t kMeshTerrainDepthBlending = 2;
+// The ground comes from a virtual texture's tile (TerrainShading::virtual_ground), in the first
+// layer's slots, its coordinate at terrain_uv's xy times the maps' plus its zw.
+inline constexpr std::uint32_t kMeshTerrainVirtual = 4;
 inline constexpr std::uint32_t kMeshTerrainNormals = 16;
 
 // The vertex stage's uniforms: b0 and b1 in space1. A frame with TAA draws with its camera
@@ -118,6 +121,9 @@ struct MeshSurfaceUniforms {
 // normal_roughness.
 [[nodiscard]] std::array<MaterialTexture, kMeshTextures>
 mesh_texture_slots(const Material3D& material);
+// material for a device whose mesh shader leaves a runtime virtual texture's ground out (the
+// OpenGL devices'): a terrain drawn from a tile blends its layers instead.
+[[nodiscard]] Material3D without_virtual_ground(const Material3D& material);
 // Where slot samples for a pixel at uv: the ground layers' slots tile by terrain_uv, the rest
 // sample at uv.
 [[nodiscard]] std::array<float, 2> mesh_texture_uv(const MeshSurfaceUniforms& surface,

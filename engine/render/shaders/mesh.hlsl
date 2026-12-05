@@ -22,7 +22,8 @@
 // and may change ALPHA. mesh_plain.hlsl defines NO_ALPHA_HASH, which leaves alpha hash out, for the
 // OpenGL devices' draws that don't use it. SLASH_GLSL, which the OpenGL devices' GLSL ES is
 // compiled with, leaves virtual shadow maps out: those devices draw them as four cascades, and
-// Apple's software OpenGL renderer doesn't finish compiling the mesh shader with them in it.
+// Apple's software OpenGL renderer doesn't finish compiling the mesh shader with them in it. It
+// leaves a runtime virtual texture's ground out too: those devices blend a terrain's layers.
 
 cbuffer Camera : register(b0, space1) {
     float4x4 view_projection;          // world to clip space, with TAA's jitter
@@ -216,6 +217,9 @@ static const uint kAlphaHash = 1024u;
 // Terrain flags, in options.w.
 static const uint kTerrain = 1u;
 static const uint kTerrainDepthBlending = 2u;
+// The ground comes from a virtual texture's tile in the first layer's slots, at terrain_uv.xy times
+// the maps' coordinate plus terrain_uv.zw.
+static const uint kTerrainVirtual = 4u;
 static const uint kTerrainNormals = 16u; // shifted left by the layer
 
 #ifndef NO_ALPHA_HASH
@@ -1988,16 +1992,29 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     // Every texture is sampled first, while control flow is uniform, as WGSL requires. A
     // terrain's ground layers tile across its maps.
     bool terrain = (options.w & kTerrain) != 0u;
+#ifdef SLASH_GLSL
+    // The OpenGL devices draw terrains from their layers: Apple's software renderer stalls on
+    // the mesh shader with a virtual texture's ground in it too, and even with the first layer's
+    // coordinate held from here to its samples.
+    bool virtual_ground = false;
+#define FIRST_UV (input.uv * terrain_uv.x)
+#else
+    bool virtual_ground = (options.w & kTerrainVirtual) != 0u;
+    float2 first_uv = virtual_ground ? input.uv * terrain_uv.xy + terrain_uv.zw
+                                     : input.uv * terrain_uv.x;
+#define FIRST_UV first_uv
+#endif
     float4 texel = albedo_texture.Sample(albedo_sampler, input.uv);
     float4 metallic_texel = metallic_texture.Sample(metallic_sampler, input.uv);
     float4 roughness_texel = roughness_texture.Sample(roughness_sampler, input.uv);
     float4 emission_texel =
-        emission_texture.Sample(emission_sampler, terrain ? input.uv * terrain_uv.x : input.uv);
+        emission_texture.Sample(emission_sampler, terrain ? FIRST_UV : input.uv);
     float4 mapped_texel =
         normal_texture.Sample(normal_sampler, terrain ? input.uv * terrain_uv.y : input.uv);
     float4 ground_2 = ground_texture_2.Sample(ground_sampler_2, input.uv * terrain_uv.z);
     float4 ground_3 = ground_texture_3.Sample(ground_sampler_3, input.uv * terrain_uv.w);
-    float4 normal_0 = ground_normal_0.Sample(ground_normal_sampler_0, input.uv * terrain_uv.x);
+    float4 normal_0 = ground_normal_0.Sample(ground_normal_sampler_0, FIRST_UV);
+#undef FIRST_UV
     float4 normal_1 = ground_normal_1.Sample(ground_normal_sampler_1, input.uv * terrain_uv.y);
     float4 normal_2 = ground_normal_2.Sample(ground_normal_sampler_2, input.uv * terrain_uv.z);
     float4 normal_3 = ground_normal_3.Sample(ground_normal_sampler_3, input.uv * terrain_uv.w);
@@ -2029,7 +2046,14 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     float roughness;
     float3 shape = (float3)0.0;
     float3 ground = (float3)0.0;
-    if (terrain) {
+    if (terrain && virtual_ground) {
+        // A virtual texture's tile: the ground baked, tint and decals and all.
+        base = srgb_to_linear(albedo.rgb) * srgb_to_linear(emission_texel.rgb);
+        metallic = surface.x;
+        roughness = surface.y * emission_texel.a;
+        ground = unpack_ground_normal(normal_0);
+        shape = normalize(roughness_texel.xyz * 2.0 - 1.0);
+    } else if (terrain) {
         // Terrain3D's Classic4 shader: each layer tinted by the color map, weighed by the splat
         // map (depth-blended by the bumps), its normal added to the terrain's.
         uint terrain_flags = options.w;

@@ -1702,6 +1702,23 @@ SLASH_COMPONENT(Terrain3D, heightmap, resolution, height_range, splatmap, colorm
                 collision_enabled, collision_layer, collision_mask, friction, bounce, render_layers,
                 cast_shadow, craters)
 
+// A runtime virtual texture: caches the ground of an area drawn from above in tiles, finer near
+// the camera, which terrains on its layers then draw from in place of blending their layers each
+// pixel. The area is size meters along x and z, centered on the entity's global origin and never
+// turned. Decals under the entity are drawn into its tiles, and only there, as roads and paths
+// painted on the ground.
+struct VirtualTexture3D {
+    Vec2 size{256.0F, 256.0F};
+    int resolution = 4096;    // texels across its finest level: a power of two, 256 to 65536
+    int tile_size = 128;      // texels across a tile: 64, 128 or 256
+    int max_tiles = 256;      // tiles kept baked; the least recently drawn go first
+    int tiles_per_frame = 16; // the most it bakes in a frame; 0 bakes all it needs
+    std::uint32_t layers = 1; // terrains whose render_layers share a bit draw from it
+
+    friend bool operator==(const VirtualTexture3D&, const VirtualTexture3D&) = default;
+};
+SLASH_COMPONENT(VirtualTexture3D, size, resolution, tile_size, max_tiles, tiles_per_frame, layers)
+
 // Ties an entity to the storyboard entries it stands for, such as the character it plays or the
 // place it is, so a brief for the scene includes them and checks catch a misspelled ID.
 struct StoryRef {

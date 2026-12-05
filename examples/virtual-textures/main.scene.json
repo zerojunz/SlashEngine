@@ -1,0 +1,109 @@
+{
+  "entities": {
+    "camera": {
+      "components": {
+        "Camera3D": {
+          "fov": 60.0,
+          "far": 500.0
+        },
+        "Transform3D": {
+          "position": [
+            64.0,
+            40.0,
+            120.0
+          ],
+          "rotation": [
+            -0.6,
+            0.0,
+            0.0
+          ]
+        }
+      }
+    },
+    "sun": {
+      "components": {
+        "SunLight3D": {},
+        "Transform3D": {
+          "rotation": [
+            -0.9,
+            -0.5,
+            0.0
+          ]
+        }
+      }
+    },
+    "environment": {
+      "components": {
+        "Environment3D": {
+          "ambient_light_color": [
+            0.6,
+            0.65,
+            0.75,
+            1.0
+          ],
+          "ambient_light_energy": 0.5,
+          "ambient_light_source": "color",
+          "background_color": [
+            0.6,
+            0.75,
+            0.9,
+            1.0
+          ],
+          "background_mode": "color"
+        }
+      }
+    },
+    "meadow": {
+      "components": {
+        "Terrain3D": {
+          "chunk_size": 32,
+          "colormap": "textures/meadow.color.png",
+          "resolution": 129
+        },
+        "Transform3D": {}
+      }
+    },
+    "ground_cache": {
+      "components": {
+        "Transform3D": {
+          "position": [
+            64.0,
+            0.0,
+            64.0
+          ],
+          "children": [
+            "road"
+          ]
+        },
+        "VirtualTexture3D": {
+          "resolution": 2048,
+          "size": [
+            128.0,
+            128.0
+          ],
+          "tiles_per_frame": 4
+        }
+      }
+    },
+    "road": {
+      "components": {
+        "Decal": {
+          "size": [
+            6.0,
+            4.0,
+            140.0
+          ],
+          "texture_albedo": "textures/road.png"
+        },
+        "Transform3D": {
+          "rotation": [
+            0.0,
+            0.4,
+            0.0
+          ]
+        }
+      }
+    }
+  },
+  "format": 1
+}
