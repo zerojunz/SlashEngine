@@ -16,6 +16,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using namespace slash;
@@ -120,8 +121,9 @@ int main() {
     post_to(host, to_guest, host_candidates);
     post_to(guest, to_host, guest_candidates);
     std::shared_ptr<net::WebRtcDataChannel> announced;
-    guest.set_on_data_channel(
-        [&announced](std::shared_ptr<net::WebRtcDataChannel> channel) { announced = channel; });
+    guest.set_on_data_channel([&announced](std::shared_ptr<net::WebRtcDataChannel> channel) {
+        announced = std::move(channel);
+    });
 
     net::DataChannelOptions chat_options;
     chat_options.protocol = "chat";
