@@ -1478,7 +1478,8 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
         queue:
         - [x] Exports ship the engine's third-party notices (`licenses/slashengine/`)
         - [x] Save data for game code
-        - [ ] WebRTC peers
+        - [x] WebRTC peers: `WebRtcPeerConnection`, data channels and `WebRtcMultiplayerPeer`,
+          natively over ICE, DTLS and SCTP and on the web through the browser
         - [x] Gamepad rumble, gyro and controller button glyphs
         - [x] HTTP requests from game code
         - [x] 2D skeletons: `Skeleton2D`, `Bone2D` and skinned `Polygon2D`; `skeleton.bind` rests

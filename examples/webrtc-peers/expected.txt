@@ -1,0 +1,20 @@
+Two connections signal through a mailbox:
+  the guest takes the offer
+  the host takes the answer
+  both sides sent candidates: yes
+  host: connected, guest: connected
+  the guest was handed the host's channel "lobby", protocol "chat", ordered
+
+Text and bytes, each kept as what it was:
+  guest: "hello", as text
+  host: "hi", as binary
+  host: "x=4,y=2" on "positions", stream 5
+
+The host closes its channel, then the connection:
+  guest's "lobby": closed
+  host: closed; the guest's "positions": closed
+
+Three worlds play over WebRTC; alice's call reaches bob through the server:
+  alice and bob each know 2 peers: the server and the other client
+  bob heard "hi, bob" from a client
+  the server heard "hi, bob" from a client

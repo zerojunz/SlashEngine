@@ -4,7 +4,7 @@ Games talk over the network. A peer is one machine's end of the game's network: 
 1, and each client joins it with an ID of its own. Transports are kinds of peer, so code written
 against `net::Peer` runs over any of them.
 
-Status: current · Updated: 2026-11-27
+Status: current · Updated: 2026-11-28
 
 Parts of this area are ported from [Godot Engine](https://godotengine.org) (MIT); see [THIRD_PARTY.md](../../THIRD_PARTY.md).
 
@@ -12,6 +12,7 @@ Parts of this area are ported from [Godot Engine](https://godotengine.org) (MIT)
 | --- | --- | --- |
 | `net::ENetPeer` | `slash/net/enet.hpp` | Reliable UDP over [ENet](https://github.com/lsalzman/enet): macOS, Windows, Linux, iOS and Android. Not on the web, whose browsers have no UDP sockets. IPv4 only |
 | `net::WebSocketMultiplayerPeer` | `slash/net/websocket.hpp` | Messages over WebSocket, reliable and in order: servers and clients on every platform but the web, where games join as clients through the browser's WebSocket |
+| `net::WebRtcMultiplayerPeer` | `slash/net/webrtc.hpp` | Peer-to-peer [WebRTC](#webrtc) data channels that the game signals itself: natively (ICE with STUN, DTLS by Mbed TLS, SCTP by [usrsctp](https://github.com/sctplab/usrsctp)) and on the web through the browser's RTCPeerConnection. As a server and clients, or a mesh |
 | `net::OfflinePeer` | `slash/net/peer.hpp` | A server with no one else, always connected: a game played alone runs the same code it runs online |
 | `net::LocalPeer` | `slash/net/local.hpp` | A [local network](#local-networks) in one program, with emulated lag and loss: tests, examples and sessions in one process |
 
@@ -161,6 +162,72 @@ A client checks its `CN` against the host it connects to.
 
 [`examples/websocket-peers`](../../examples/websocket-peers/) runs a server and two clients over
 WebSocket, and a world's remote calls through them over `wss://`.
+
+## WebRTC
+
+WebRTC connects two games directly, through NATs, with data channels between them. A
+`net::WebRtcPeerConnection` is one connection; games pass its offer, answer and ICE candidates
+to the other side over a signaling channel of their own (a WebSocket server, a lobby service),
+which the engine leaves to them:
+
+```cpp
+#include "slash/net/webrtc.hpp"
+
+net::WebRtcConfiguration config;
+config.ice_servers.push_back({.urls = {"stun:stun.example.com:3478"}});
+auto connection = std::make_shared<net::WebRtcPeerConnection>();
+(void)connection->initialize(config);
+connection->set_on_session_description([&](const std::string& type, const std::string& sdp) {
+    (void)connection->set_local_description(type, sdp);
+    signaling.send(type, sdp); // the game's own
+});
+connection->set_on_ice_candidate([&](const std::string& media, int index, const std::string& name) {
+    signaling.send_candidate(media, index, name);
+});
+auto chat = connection->create_data_channel("chat").value();
+(void)connection->create_offer();
+// The other side: set_remote_description("offer", sdp) answers by itself, through its own
+// session description callback; each side passes what it hears to add_ice_candidate.
+// Once a frame: connection->poll();
+```
+
+| Call | Does |
+| --- | --- |
+| `initialize(config)` | Starts with STUN and TURN servers (`IceServer`: URLs, user name, credential); a connection starts with none when first used. Native connections use STUN servers and skip TURN ones |
+| `create_data_channel(label, options)` | A channel, made before the offer (or, negotiated, on both sides before answering). `DataChannelOptions`: `ordered` (true), `max_packet_life_time` in milliseconds or `max_retransmits` (not both; -1: resend until it arrives), `protocol`, and `negotiated` with an `id` from 0 to 65534 for a channel both sides make themselves instead of announcing it |
+| `create_offer()` | Makes an offer, which the next `poll()` hands to the session description callback |
+| `set_local_description(type, sdp)` | Takes what this side made (`"offer"` or `"answer"`) and starts gathering candidates |
+| `set_remote_description(type, sdp)` | Takes the other side's offer, and answers it through the callback, or its answer |
+| `add_ice_candidate(media, index, name)` | Takes one of the other side's candidates (`"candidate:..."`; `""` ends them) |
+| `poll()` | Sends, receives and calls the callbacks: session descriptions, ICE candidates and data channels the other side announced |
+| `connection_state()` | `New`, `Connecting`, `Connected`, `Disconnected` (nothing heard for 10 seconds), `Failed` (30) or `Closed` |
+| `gathering_state()`, `signaling_state()` | As RTCPeerConnection's `iceGatheringState` and `signalingState` |
+
+A `net::WebRtcDataChannel` is open once `ready_state()` says so. `put_packet` sends text or
+bytes as `set_write_mode` says (bytes by default), messages up to 262,144 bytes wait in
+`get_packet()` with `was_string_packet()` telling them apart, `buffered_amount()` counts what
+waits to be sent, and `close()` closes the channel on both sides.
+
+`net::WebRtcMultiplayerPeer` is a [peer](#peers) over WebRTC connections that the game signals:
+`create_server()`, `create_client(id)` (an ID above 1) or `create_mesh(id)`, then
+`add_peer(connection, id)` for each other peer before its connection offers or answers. Each
+peer gets three negotiated channels (reliable, unreliable in order, unreliable, giving up on a
+message after `unreliable_lifetime` milliseconds, 1 by default) and one more for each transfer
+mode in the list given at creation, which carry transfer channels 1 and up; a peer counts as
+connected once they open. As a server and clients, clients add only the server and reach each
+other through its relay; in a mesh every peer connects to every other. `remove_peer(id)`,
+`has_peer(id)`, `peer_connection(id)` and `connected_peers()` manage them.
+
+Natively, a connection uses one UDP socket (IPv4) with host candidates (the machine's address on
+its default route and loopback) and server-reflexive ones from STUN servers, learns peer-reflexive
+ones from the other side's checks, and nominates as RFC 8445 does; browsers that hide their
+addresses behind `.local` names are reached that way too. DTLS 1.2 keys each side to the
+certificate its description's fingerprint names, and SCTP carries the channels with the data
+channel establishment protocol (RFC 8832). On the web the browser does all of it, and the calls
+are the same. `net::webrtc_supported()` is true on every platform.
+
+[`examples/webrtc-peers`](../../examples/webrtc-peers/) signals two connections through a
+mailbox and plays three worlds over `WebRtcMultiplayerPeer`.
 
 ## A world's multiplayer
 
