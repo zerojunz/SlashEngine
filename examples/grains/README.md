@@ -17,6 +17,9 @@ Glued grains on XPBD ([docs/reference/scene-format.md](../../docs/reference/scen
   draws each grain as three smaller points (`upres` 3, `world::grain_draw_points`).
 - **Rot** (`infection` 3) spreads through a dormant log from one woken grain: a quarter of the
   log a third of a second later, all of it two seconds after that.
+- **Clay** (`shape` `"model"`, look `surface`) fills the volume of a `.model.json` box 0.6 by
+  0.4 by 0.4 m with 96 dormant grains, and draws as one smooth surface over them
+  (`scene3d::grain_surface`) instead of a disc each.
 
 The events the grains system emits are counted at the end: `grains_woke` for the blast and for
 each tick the rot spread, and `grains_detached` for each tick flesh tore off the bone.

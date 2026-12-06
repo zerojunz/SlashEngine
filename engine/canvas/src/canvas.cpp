@@ -17,6 +17,7 @@
 #include "slash/scene3d/csg.hpp"
 #include "slash/scene3d/flesh.hpp"
 #include "slash/scene3d/foliage.hpp"
+#include "slash/scene3d/grains.hpp"
 #include "slash/scene3d/gridmap.hpp"
 #include "slash/scene3d/particles.hpp"
 #include "slash/scene3d/streaming.hpp"
@@ -599,6 +600,8 @@ void add_systems(world::World& world, asset::Assets& assets) {
     scene3d::add_gpu_particles_system(world, images, sdfs, models);
     scene3d::install_csg(world, models);
     scene3d::install_flesh(world, models);
+    // Grains3Ds with shape model fill their models' volumes.
+    scene3d::install_grains_models(world, models);
     scene3d::install_model_collision(world, models);
     scene3d::install_foliage_collision(world);
     scene3d::install_gridmap(

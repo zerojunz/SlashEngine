@@ -7285,7 +7285,7 @@ velocities back from how far they went. A `.grains.json` recipe (`slash-cli sche
 | `clumping` | `0` | How hard loose grains near each other pull together (wet sand, snow) |
 | `attachment` | | `start` (`"free"`; `"dormant"`: grains move with their entity as one piece until woken; `"attached"`: held to their place on it by a spring), `stiffness` (`0.2`) and `break` (`0`, never: the distance from its place that frees an attached grain) |
 | `infection` | `0` | The share of a woken grain's dormant neighbors it wakes a second, so waking spreads through a body |
-| `look` | | `color` (sand), `color_jitter` (`0.08`: how much each grain's shade varies), `wound` and `wound_mix` (`0`: how far grains whose glue tore turn toward the wound color), `upres` (`1` to `8`, default `1`: points each grain draws as), `strands` (`false`: stretched glue draws as strands) and `strand_width` (`0.3` of a grain's width) |
+| `look` | | `color` (sand), `color_jitter` (`0.08`: how much each grain's shade varies), `wound` and `wound_mix` (`0`: how far grains whose glue tore turn toward the wound color), `upres` (`1` to `8`, default `1`: points each grain draws as), `strands` (`false`: stretched glue draws as strands), `strand_width` (`0.3` of a grain's width) and `surface` (`false`; 3D: one smooth surface instead of discs) |
 | `budget` | | `grains` and `work` (neighbor visits a tick) |
 
 Each pass, every grain gathers its own corrections (Jacobi, averaged over its constraints): it
@@ -7301,7 +7301,7 @@ break past their distance. Neighbors are found with the fluids' `world::Neighbor
 
 | Component | Fields |
 | --- | --- |
-| `Grains3D`, `Grains2D` | `recipe`, `enabled`, `overrides` (a merge patch), `shape` (`"box"` or `"sphere"`, a disc in 2D), `fill_size` (the shape centered on the entity, filled once; a sphere is `fill_size`'s x across), `fill_velocity`, `bounds_size` (a box at the entity they stay in), `attach_to` (the entity dormant and attached grains hold to, such as a bone's or a body's; empty for its own); 3D: `visible`, `layers`, `cast_shadow`; 2D: `visible`, `sort_order`, `sort_order_relative`, `tint`, `light_layers` |
+| `Grains3D`, `Grains2D` | `recipe`, `enabled`, `overrides` (a merge patch), `shape` (`"box"`, `"sphere"` (a disc in 2D), `"model"` in 3D or `"polygon"` in 2D), `fill_size` (the box or sphere centered on the entity, filled once; a sphere is `fill_size`'s x across), `fill_velocity`, `bounds_size` (a box at the entity they stay in), `attach_to` (the entity dormant and attached grains hold to, such as a bone's or a body's; empty for its own); 3D: `model` (with shape `"model"`, the model whose volume it fills), `visible`, `layers`, `cast_shadow`; 2D: `polygon` (with shape `"polygon"`, the outline it fills, in pixels from the entity), `visible`, `sort_order`, `sort_order_relative`, `tint`, `light_layers` |
 | `GrainsActivator3D`, `GrainsActivator2D` | `grains` (the body to wake; empty for every one), `shape` (`"sphere"` of `radius`, or `"box"` of `size`), `phase` (`"free"` or `"attached"`), `push` (the speed woken grains are pushed from its middle at), `enabled`: wakes the grains inside it each tick |
 
 The `grains` system (priority 958, after the fluids; added by `canvas::install`) fills each body
@@ -7324,6 +7324,19 @@ the grains still glued to it (round a loose grain), so a body looks finer than t
 steps and its torn edges stay rough (`world::grain_draw_points`). With `strands` on, glue
 stretched a tenth past its rest so its grains no longer touch draws as a strip between them,
 `strand_width` of a grain wide, as flesh pulls apart in strings (`world::grain_strands`).
+
+With shape `"model"` a `Grains3D` fills the closed volume of `model` (any model a `Model3D`'s
+`mesh` names, every part where its node puts it at rest, in the entity's space;
+`world::fill_grains_volume`): a lattice point is inside when a line from it along x crosses the
+model's triangles an odd number of times. Each grain keeps the texture coordinates of the point
+on the model's surface nearest it. With the look's `surface` on, a `Grains3D` draws as one
+smooth surface instead of discs (`scene3d::grain_surface`): surface nets over the sum of a soft
+bump round each grain, a lone grain's surface 1.3 radii out, each corner colored by and taking
+the texture coordinates of the grain nearest it, textured with the albedo image of the model's
+first material when it filled a model (set the look's `color` to white to see it as is). Pieces
+that drift apart get surfaces of their own, so a torn body shows its insides. A `Grains2D` with
+shape `"polygon"` fills its outline (even-odd). A model that doesn't load is reported once in the
+log and the body stays empty.
 
 ## Water
 

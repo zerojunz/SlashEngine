@@ -2,7 +2,9 @@
 
 #include "slash/core/math.hpp"
 #include "slash/render/mesh.hpp"
+#include "slash/scene3d/skeleton.hpp"
 #include "slash/world/grains.hpp"
+#include "slash/world/world.hpp"
 
 #include <cstdint>
 #include <vector>
@@ -18,5 +20,20 @@ namespace slash::scene3d {
 void grain_quads(const world::GrainsRecipe& recipe, const world::Grains& grains, Vec3f right,
                  Vec3f up, Vec3f shift, std::vector<render::Vertex3D>& vertices,
                  std::vector<std::uint32_t>& indices);
+
+// A body of grains as one smooth surface: surface nets over the sum of a soft bump round each
+// grain (a lone grain's surface 1.3 radii out), each corner colored by the grain nearest it and
+// taking its texture coordinates (world::Grains::uv), normals down the sum's slope; moved by
+// shift. Grains that drift apart make surfaces of their own, so torn pieces show their insides.
+void grain_surface(const world::GrainsRecipe& recipe, const world::Grains& grains, Vec3f shift,
+                   std::vector<render::Vertex3D>& vertices, std::vector<std::uint32_t>& indices);
+
+// A model's volume as grains fill it: every part's triangles where its node puts them at rest,
+// with their texture coordinates.
+[[nodiscard]] world::GrainsVolume grains_volume(const Model& model);
+
+// Sets the world's grains model reader (world::set_grains_model_reader) to read models with
+// load; canvas::install calls it.
+void install_grains_models(world::World& world, ModelLoader load);
 
 } // namespace slash::scene3d
