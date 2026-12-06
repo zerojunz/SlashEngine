@@ -9,6 +9,7 @@ Bricks:
 Flesh:
   81 grains on the bone, 81 attached
   yanked 1.5 m up, the bone tears 81 grains loose
+  it draws as 243 points, three a grain
 
 Rot:
   one grain of 48 woken: 12 have caught it a third of a second later, 48 two seconds after that

@@ -19,6 +19,7 @@
 #include "slash/scene3d/fluid.hpp"
 #include "slash/scene3d/fracture.hpp"
 #include "slash/scene3d/gpu_particles.hpp"
+#include "slash/scene3d/grains.hpp"
 #include "slash/scene3d/gridmap.hpp"
 #include "slash/scene3d/hair.hpp"
 #include "slash/scene3d/ik.hpp"
@@ -3540,6 +3541,47 @@ void Renderer::add_fluid(const world::World& world, entt::entity entity, std::ui
     hair_mesh(key, entity, vertices, indices, made, fluid.layers, casting, "/components/Fluid3D");
 }
 
+void Renderer::add_grains(const world::World& world, entt::entity entity, std::uint32_t cull_mask) {
+    const auto& body = world.ecs().get<const world::Grains3D>(entity);
+    if (!body.visible || (body.layers & cull_mask) == 0) {
+        return;
+    }
+    const world::Grains* grains = world::grains_of(world, entity);
+    if (grains == nullptr || grains->size() == 0) {
+        return;
+    }
+    auto loaded = world::load_grains(world, body.recipe, body.overrides);
+    if (!loaded) {
+        return; // the grains system warns
+    }
+    if (asset::Assets* assets = asset::assets_of(world.ecs());
+        assets != nullptr && !assets->load<render::Image>(kFluidDisc)) {
+        render::Image image = fluid_disc_image();
+        const std::size_t bytes = image.pixels.size();
+        (void)assets->put(kFluidDisc, std::move(image), bytes);
+    }
+    const auto unit = [](Vec3f v) {
+        const float n = std::sqrt((v.x * v.x) + (v.y * v.y) + (v.z * v.z));
+        return n > 1e-9F ? v * (1.0F / n) : v;
+    };
+    std::vector<render::Vertex3D> vertices;
+    std::vector<std::uint32_t> indices;
+    grain_quads(*loaded.value(), *grains, unit(to_float(camera_place_.x)),
+                unit(to_float(camera_place_.y)), to_float(Vec3{} - render_origin_), vertices,
+                indices);
+    world::Surface3D look;
+    look.vertex_color_use_as_albedo = true;
+    look.albedo_texture = std::string(kFluidDisc);
+    look.cull_mode = "disabled";
+    look.transparency = "alpha_scissor";
+    look.alpha_scissor_threshold = 0.5F;
+    look.roughness = 0.85F;
+    look.metallic_specular = 0.3F;
+    const render::Material3D made = material(look, textures_, problems_, entity);
+    hair_mesh("grains:" + std::to_string(entt::to_integral(entity)), entity, vertices, indices,
+              made, body.layers, casting_of(body.cast_shadow), "/components/Grains3D");
+}
+
 void Renderer::add_water(const world::WaterBody& body, std::uint32_t cull_mask, double time) {
     if (!body.visible || (body.layers & cull_mask) == 0 || body.recipe == nullptr) {
         return;
@@ -5158,6 +5200,12 @@ std::optional<Frame3D> Renderer::prepare(
     for (const entt::entity entity : made<world::Fluid3D>(world)) {
         if (tree.visible(entity)) {
             add_fluid(world, entity, lens.layer_filter, frame.scene);
+        }
+    }
+    // Grains3Ds draw their grains.
+    for (const entt::entity entity : made<world::Grains3D>(world)) {
+        if (tree.visible(entity)) {
+            add_grains(world, entity, lens.layer_filter);
         }
     }
     // Water3Ds draw their surfaces, moved by their waves between ticks.

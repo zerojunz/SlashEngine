@@ -1,12 +1,19 @@
 // Grains (slash/world/grains.hpp): recipes, sand that piles with friction, glue that holds,
 // tears and gives, dormant bodies that ride their entity and wake by activators, damage and
-// infection, attachments that break, 2D grains, and steps that repeat on any number of threads.
+// infection, attachments that break, 2D grains, steps that repeat on any number of threads, and
+// drawing: discs, upres points between glued grains and strands of stretched glue.
 
 #include "slash/asset/assets.hpp"
 #include "slash/canvas/canvas.hpp"
+#include "slash/command/builtin.hpp"
+#include "slash/command/command.hpp"
+#include "slash/command/session.hpp"
 #include "slash/core/jobs.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/math.hpp"
+#include "slash/platform/file.hpp"
+#include "slash/render/mesh.hpp"
+#include "slash/scene3d/grains.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
 #include "slash/world/grains.hpp"
@@ -16,8 +23,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -26,7 +36,9 @@
 
 namespace asset = slash::asset;
 namespace canvas = slash::canvas;
+namespace command = slash::command;
 namespace json = slash::json;
+namespace scene3d = slash::scene3d;
 namespace world = slash::world;
 using slash::Vec3f;
 
@@ -126,6 +138,52 @@ float closest_pair(const world::Grains& grains) {
     }
     return best;
 }
+
+// A project on disk opened in a command session, for drawing through frame.capture.
+struct Project {
+    std::string root;
+    world::ComponentRegistry components;
+    command::Registry commands;
+    std::unique_ptr<command::Session> session;
+
+    Project(std::string name, std::string_view entities) : root(std::move(name)) {
+        std::filesystem::remove_all(root);
+        REQUIRE(slash::platform::create_directories(root).ok());
+        REQUIRE(slash::platform::write_file(root + "/sand.grains.json", kSand).ok());
+        REQUIRE(slash::platform::write_file(root + "/sand2d.grains.json", kSand2D).ok());
+        REQUIRE(slash::platform::write_file(root + "/main.scene.json",
+                                            R"({"format": 1, "entities": {)" +
+                                                std::string(entities) + "}}")
+                    .ok());
+        world::register_builtin_components(components);
+        command::register_builtin_commands(commands);
+        command::SessionOptions options;
+        options.project_root = root;
+        options.capture_logs = false;
+        session = std::make_unique<command::Session>(components, commands, std::move(options));
+        ok("scene.open", R"({"path": "main.scene.json"})");
+    }
+    Project(const Project&) = delete;
+    Project& operator=(const Project&) = delete;
+    Project(Project&&) = delete;
+    Project& operator=(Project&&) = delete;
+    ~Project() {
+        session.reset();
+        std::filesystem::remove_all(root);
+    }
+
+    json::Value ok(std::string_view name, std::string_view params = "{}") {
+        command::Reply reply = session->call(name, parse(params));
+        REQUIRE_MESSAGE(reply.ok, reply.message);
+        return std::move(reply.value);
+    }
+
+    void steps(int ticks) const {
+        for (int i = 0; i < ticks; ++i) {
+            session->world().step(1.0 / 60.0);
+        }
+    }
+};
 
 } // namespace
 
@@ -414,4 +472,98 @@ TEST_CASE("grains: steps come out the same on any number of threads") {
     REQUIRE(one.size() == many.size());
     REQUIRE(one.size() > 256); // enough to split over the pool
     CHECK(std::memcmp(one.data(), many.data(), one.size() * sizeof(Vec3f)) == 0);
+}
+
+TEST_CASE("grains: upres draws more, smaller points between glued grains; strands show stretched "
+          "glue") {
+    auto parsed = world::parse_grains(parse(R"({"format": 1, "grain_radius": 0.05,
+        "glue": {"reach": 1.5}, "look": {"upres": 4, "strands": true, "strand_width": 0.5}})"));
+    REQUIRE(parsed.ok());
+    const world::GrainsRecipe& recipe = parsed.value();
+    CHECK(recipe.upres == 4);
+    CHECK(recipe.strands);
+    CHECK(world::validate_grains(parse(R"({"format": 1, "look": {"upres": 9}})")).size() == 1);
+    world::Grains grains;
+    world::fill_grains(recipe, grains, world::GrainsShape::Box, {0.4F, 0.4F, 0.4F}, {}, 1);
+    REQUIRE(grains.size() == 64);
+    std::vector<world::GrainDrawPoint> points;
+    world::grain_draw_points(recipe, grains, points);
+    CHECK(points.size() == 256);
+    // Each point is smaller, so the four keep a grain's bulk: 2.3 radii across over cbrt(4).
+    CHECK(points[0].size == doctest::Approx(0.115F / std::cbrt(4.0F)));
+    // The extra points lie between a grain and its glued neighbors, inside the body.
+    for (const world::GrainDrawPoint& point : points) {
+        const Vec3f d = point.position - grains.position[point.grain];
+        CHECK(std::sqrt((d.x * d.x) + (d.y * d.y) + (d.z * d.z)) < 0.075F);
+        CHECK(std::abs(point.position.x) < 0.2F);
+    }
+    // At rest nothing is stretched: no strands.
+    std::vector<world::GrainStrand> strands;
+    world::grain_strands(recipe, grains, strands);
+    CHECK(strands.empty());
+    // Pull the top layer up 5 cm: the glue to the layer below stretches into strands.
+    const float top = extent(grains, 1, true);
+    for (Vec3f& p : grains.position) {
+        if (p.y > top - 0.01F) {
+            p.y += 0.05F;
+        }
+    }
+    world::grain_strands(recipe, grains, strands);
+    CHECK(strands.size() >= 16);
+    CHECK(strands[0].width == doctest::Approx(0.05F));
+    // Torn glue draws no strand and no points along it.
+    for (world::GrainLink& link : grains.links) {
+        link.broken = true;
+    }
+    world::grain_strands(recipe, grains, strands);
+    CHECK(strands.empty());
+
+    // As quads facing the camera down -z: one per point and strand, every normal toward it.
+    for (world::GrainLink& link : grains.links) {
+        link.broken = false;
+    }
+    std::vector<slash::render::Vertex3D> vertices;
+    std::vector<std::uint32_t> indices;
+    scene3d::grain_quads(recipe, grains, {1.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F}, {}, vertices,
+                         indices);
+    world::grain_strands(recipe, grains, strands);
+    CHECK(vertices.size() == (256 + strands.size()) * 4);
+    CHECK(indices.size() == (256 + strands.size()) * 6);
+    CHECK(std::ranges::all_of(vertices,
+                              [](const slash::render::Vertex3D& v) { return v.normal[2] > 0.5F; }));
+    // Sand's color, shaded a little each.
+    CHECK(vertices[0].rgba[0] > 170);
+    CHECK(vertices[0].rgba[2] < 130);
+}
+
+TEST_CASE("grains: a Grains3D draws as one mesh and a Grains2D in its colors") {
+    const auto meshes = [](Project& project) {
+        // A count of none is left out.
+        json::Value captured = project.ok("frame.capture", R"({"points": [[0, 0]]})");
+        const json::Value* found = captured["drawn"].find("meshes");
+        return found != nullptr ? found->as_int() : std::int64_t{0};
+    };
+    Project bare("grains_bare_project", R"("camera": {"components": {
+        "Transform3D": {"position": [0, 0, 3]}, "Camera3D": {"current": true}}})");
+    const std::int64_t alone = meshes(bare);
+    Project sandy("grains_3d_project", R"("camera": {"components": {
+        "Transform3D": {"position": [0, 0, 3]}, "Camera3D": {"current": true}}},
+      "pit": {"components": {"Transform3D": {}, "Grains3D": {"recipe": "sand.grains.json",
+        "fill_size": [0.4, 0.4, 0.4], "bounds_size": [1, 1, 1]}}})");
+    sandy.steps(1);
+    CHECK(meshes(sandy) == alone + 1);
+    // Hidden, it draws nothing.
+    sandy.ok("component.set", R"({"id": "pit", "components": {"Grains3D": {"visible": false}}})");
+    CHECK(meshes(sandy) == alone);
+
+    Project flat("grains_2d_project", R"("pit": {"components": {
+        "Transform2D": {"position": [80, 40]}, "Grains2D": {"recipe": "sand2d.grains.json",
+        "fill_size": [40, 40], "bounds_size": [80, 80]}}})");
+    flat.steps(1);
+    json::Value captured = flat.ok("frame.capture", R"({"points": [[80, 40], [10, 10]]})");
+    const json::Value& sand = captured["colors"].as_array()[0];
+    CHECK(sand.as_array()[0].as_double() > 0.6);
+    CHECK(sand.as_array()[2].as_double() < 0.55);
+    // Away from the pile, the clear color.
+    CHECK(captured["colors"].as_array()[1].as_array()[0].as_double() < 0.4);
 }

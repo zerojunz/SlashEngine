@@ -17,6 +17,7 @@
 #include "slash/world/cloth2d.hpp"
 #include "slash/world/flesh.hpp"
 #include "slash/world/fluid.hpp"
+#include "slash/world/grains.hpp"
 #include "slash/world/hair.hpp"
 #include "slash/world/skeleton2d.hpp"
 #include "slash/world/water.hpp"
@@ -1751,6 +1752,131 @@ void CanvasRenderer::gather_fluids(DrawState& state) {
     }
 }
 
+// Grains2D: each grain (and its upres points) as a round disc, stretched glue as strips.
+void CanvasRenderer::gather_grains(DrawState& state) {
+    const world::World& world = state.world;
+    const CanvasOptions& options = state.options;
+    const world::Tree2D& tree = state.tree;
+    const world::Canvases& canvases = state.canvases;
+    const std::vector<world::Canvas>& canvas_list = canvases.all();
+    std::vector<Item>& items = state.items;
+    std::vector<render::Vertex2D>& vertices = state.vertices;
+    std::vector<world::GrainDrawPoint> points;
+    std::vector<world::GrainStrand> strands;
+    for (const auto [entity, body] : world.ecs().view<const world::Grains2D>().each()) {
+        const Inherited from_parents = inherited(world, tree, entity);
+        const std::size_t canvas = canvases.of(entity);
+        if (!body.visible || !from_parents.visible || !canvas_list[canvas].visible) {
+            continue;
+        }
+        const world::Grains* grains = world::grains_of(world, entity);
+        if (grains == nullptr || grains->size() == 0) {
+            continue;
+        }
+        auto loaded = world::load_grains(world, body.recipe, body.overrides);
+        if (!loaded) {
+            state.problem(entity, "/components/Grains2D/recipe", loaded.error().message);
+            continue;
+        }
+        const world::GrainsRecipe& recipe = *loaded.value();
+        if (!assets_->load<render::Image>(scene3d::kFluidDisc)) {
+            render::Image image = scene3d::fluid_disc_image();
+            const std::size_t bytes = image.pixels.size();
+            (void)assets_->put(scene3d::kFluidDisc, std::move(image), bytes);
+        }
+        auto texture = this->texture(std::string(scene3d::kFluidDisc),
+                                     resolve_filter("linear", options.texture_filter));
+        if (!texture) {
+            state.problem(entity, "/components/Grains2D", texture.error().message);
+            continue;
+        }
+        const int z = z_index(body.sort_order, body.sort_order_relative, from_parents);
+        render::Material material;
+        material.shading =
+            state.shading_for(render::LightMode::Normal, body.light_layers, z, canvas);
+        const Vec4 tint{
+            body.tint.x * from_parents.modulate.x, body.tint.y * from_parents.modulate.y,
+            body.tint.z * from_parents.modulate.z, body.tint.w * from_parents.modulate.w};
+        std::vector<std::array<std::uint8_t, 4>> colors(grains->size());
+        for (std::size_t i = 0; i < grains->size(); ++i) {
+            const Vec4 color = world::grain_color(recipe, *grains, i);
+            colors[i] = {to_byte(static_cast<float>(color.x * tint.x)),
+                         to_byte(static_cast<float>(color.y * tint.y)),
+                         to_byte(static_cast<float>(color.z * tint.z)),
+                         to_byte(static_cast<float>(color.w * tint.w))};
+        }
+        const std::size_t first = vertices.size();
+        std::size_t drawn = 0;
+        world::grain_draw_points(recipe, *grains, points);
+        for (const world::GrainDrawPoint& point : points) {
+            const std::array<std::uint8_t, 4>& rgba = colors[point.grain];
+            if (rgba[3] == 0) {
+                continue;
+            }
+            const float half = point.size * 0.5F;
+            const Vec3f p = point.position;
+            const auto corner = [&](float cx, float cy) {
+                return render::Vertex2D{.x = p.x + (cx * half),
+                                        .y = p.y + (cy * half),
+                                        .u = (cx + 1.0F) * 0.5F,
+                                        .v = (cy + 1.0F) * 0.5F,
+                                        .rgba = rgba};
+            };
+            const render::Vertex2D a = corner(-1.0F, -1.0F);
+            const render::Vertex2D b = corner(1.0F, -1.0F);
+            const render::Vertex2D c = corner(1.0F, 1.0F);
+            const render::Vertex2D d = corner(-1.0F, 1.0F);
+            vertices.insert(vertices.end(), {a, b, c, a, c, d});
+            ++drawn;
+        }
+        world::grain_strands(recipe, *grains, strands);
+        for (const world::GrainStrand& strand : strands) {
+            const std::array<std::uint8_t, 4>& rgba = colors[strand.grain];
+            const float dx = strand.b.x - strand.a.x;
+            const float dy = strand.b.y - strand.a.y;
+            const float len = std::sqrt((dx * dx) + (dy * dy));
+            if (rgba[3] == 0 || len < 1e-6F) {
+                continue;
+            }
+            const float sx = -dy / len * strand.width * 0.5F;
+            const float sy = dx / len * strand.width * 0.5F;
+            // The disc's solid middle, so the whole strip is opaque.
+            const auto corner = [&](Vec3f at, float side) {
+                return render::Vertex2D{.x = at.x + (sx * side),
+                                        .y = at.y + (sy * side),
+                                        .u = 0.5F,
+                                        .v = 0.5F,
+                                        .rgba = rgba};
+            };
+            const render::Vertex2D a = corner(strand.a, -1.0F);
+            const render::Vertex2D b = corner(strand.a, 1.0F);
+            const render::Vertex2D c = corner(strand.b, 1.0F);
+            const render::Vertex2D d = corner(strand.b, -1.0F);
+            vertices.insert(vertices.end(), {a, b, c, a, c, d});
+            ++drawn;
+        }
+        if (drawn == 0) {
+            continue;
+        }
+        state.repeat(entity, first);
+        items.push_back({.canvas = canvas,
+                         .z_index = z,
+                         .order = tree.draw_key(entity),
+                         .part = 0,
+                         .texture = texture.value()->id,
+                         .first = first,
+                         .count = vertices.size() - first,
+                         .material = std::move(material),
+                         .entity = entity,
+                         .kind = FrameItem::Kind::Sprite,
+                         .image = &texture.value()->pixels(),
+                         .path = texture.value()->path,
+                         .drawn = drawn,
+                         .particles = render::ParticlesId::None,
+                         .look = {}});
+    }
+}
+
 // Water2D: its body seen from the side, the surface moved by its waves and ripples with foam
 // along it, deeper water darker below.
 void CanvasRenderer::gather_water(DrawState& state) {
@@ -2696,6 +2822,7 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
     gather_cloths(state);
     gather_hair(state);
     gather_fluids(state);
+    gather_grains(state);
     gather_water(state);
     gather_polygons(state);
 

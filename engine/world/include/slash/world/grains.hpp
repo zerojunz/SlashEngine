@@ -76,6 +76,10 @@ struct GrainsRecipe {
     float color_jitter = 0.08F;            // how much each grain's shade varies
     Vec4 wound{0.55F, 0.08F, 0.06F, 1.0F}; // grains whose glue tore, faded in by wound_mix
     float wound_mix = 0.0F;
+    int upres = 1;             // points each grain draws as (1 to 8), the rest between it and
+                               // the grains glued to it
+    bool strands = false;      // stretched glue draws as strands between grains
+    float strand_width = 0.3F; // a strand's width, a share of a grain's
     // Budget: the most grains and neighbor visits a tick; grains.check reports what goes past.
     std::size_t budget_grains = 0;
     std::size_t budget_work = 0;
@@ -174,6 +178,29 @@ std::size_t wake_grains_box(Grains& grains, const Affine3D& place, Vec3f half, G
 // The color grain i draws with: the recipe's, shaded by the grain's jitter and toward the wound
 // color where its glue tore.
 [[nodiscard]] Vec4 grain_color(const GrainsRecipe& recipe, const Grains& grains, std::size_t i);
+
+// One point a body of grains draws: where, how wide (meters, pixels in 2D) and whose color.
+struct GrainDrawPoint {
+    Vec3f position;
+    float size = 0.0F;
+    std::uint32_t grain = 0;
+};
+// The points grains draw as: each grain, and with the look's upres above 1, that many points a
+// grain, the extra ones between it and the grains still glued to it (a loose grain's round it),
+// each smaller so the body keeps its bulk and its torn edges stay rough.
+void grain_draw_points(const GrainsRecipe& recipe, const Grains& grains,
+                       std::vector<GrainDrawPoint>& points);
+// One strand of stretched glue: its ends, its width and the grain whose color it takes.
+struct GrainStrand {
+    Vec3f a;
+    Vec3f b;
+    float width = 0.0F;
+    std::uint32_t grain = 0;
+};
+// With the look's strands on, each intact glue link stretched a tenth past its rest so its grains
+// no longer touch, as a strand between them (none between dormant grains).
+void grain_strands(const GrainsRecipe& recipe, const Grains& grains,
+                   std::vector<GrainStrand>& strands);
 
 // The grains of a Grains3D or Grains2D, in worlds install_grains readied; null when none.
 [[nodiscard]] const Grains* grains_of(const World& world, entt::entity entity);
