@@ -3338,6 +3338,7 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
         clusters_drawn_ = scene3d_.clusters_drawn();
         meshes_occluded_ = scene3d_.occluded();
         meshes_out_of_range_ = scene3d_.out_of_range();
+        virtual_tiles_ = scene3d_.virtual_tiles();
         lights_3d_drawn_ = scene ? scene3d_.lights() : 0;
         return {};
     }
@@ -3796,6 +3797,7 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
     clusters_drawn_ = began.value() ? scene3d_.clusters_drawn() : 0;
     meshes_occluded_ = began.value() ? scene3d_.occluded() : 0;
     meshes_out_of_range_ = began.value() ? scene3d_.out_of_range() : 0;
+    virtual_tiles_ = began.value() ? scene3d_.virtual_tiles() : 0;
     lights_3d_drawn_ = began.value() && submission.scene ? scene3d_.lights() : 0;
     return {};
 }

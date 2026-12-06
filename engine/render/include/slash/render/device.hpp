@@ -265,6 +265,15 @@ struct TerrainShading {
     std::array<TerrainLayer, 4> layers{};
     std::uint32_t resolution = 1; // the maps' texels across, 1 to 16384
     bool depth_blending = true;
+    // A runtime virtual texture's tile (VirtualTexture3D) in place of the layers: its ground color
+    // (sRGB, roughness in alpha) and ground normal (as a layer's normal_roughness), sampled where
+    // the maps' coordinate times virtual_rect's xy plus its zw falls. The color map's alpha still
+    // cuts holes, and its normal map still shapes the ground.
+    // NOLINTBEGIN(readability-redundant-member-init)
+    MaterialTexture virtual_ground{}; // None: the layers
+    MaterialTexture virtual_normal{};
+    // NOLINTEND(readability-redundant-member-init)
+    std::array<float, 4> virtual_rect{1.0F, 1.0F, 0.0F, 0.0F};
 
     bool operator==(const TerrainShading&) const = default;
 };

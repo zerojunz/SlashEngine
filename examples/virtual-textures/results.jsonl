@@ -1,0 +1,6 @@
+{"id":1,"jsonrpc":"2.0","result":{"entities":6,"path":"main.scene.json"}}
+{"id":2,"jsonrpc":"2.0","result":{"colors":[[0.282,0.286,0.318,1],[0.604,0.784,0.529,1]],"drawn":{"meshes":16,"virtual_tiles":4},"height":90,"width":160}}
+{"id":3,"jsonrpc":"2.0","result":{"colors":[[0.282,0.286,0.318,1],[0.604,0.784,0.529,1]],"drawn":{"meshes":16,"virtual_tiles":7},"height":90,"width":160}}
+{"id":4,"jsonrpc":"2.0","result":{"colors":[[0.282,0.286,0.318,1],[0.604,0.784,0.529,1]],"drawn":{"meshes":16,"virtual_tiles":10},"height":90,"path":"shots/road.png","width":160}}
+{"id":5,"jsonrpc":"2.0","result":{"changed":{"Transform3D":{"rotation":[0.0,-0.4,0.0]}},"id":"road"}}
+{"id":6,"jsonrpc":"2.0","result":{"colors":[[0.627,0.804,0.545,1],[0.604,0.784,0.529,1]],"drawn":{"meshes":16,"virtual_tiles":4},"height":90,"width":160}}

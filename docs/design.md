@@ -110,7 +110,7 @@ SlashEngine covers the feature areas of a full 2D and 3D engine at launch and ad
 | Sky and volumetrics | Sky atmosphere, volumetric clouds | Physical sky, volumetric fog | Launch |
 | Decals | Deferred decals | Clustered decals | Launch |
 | Networking | Replication | ENet transport, replication driven by reflection, WebSocket for web | Launch |
-| Terrain | Landscape | Heightmap terrain with splat materials and LOD | Launch |
+| Terrain | Landscape, Runtime Virtual Texturing | Heightmap terrain with splat materials and LOD, and runtime virtual textures (`VirtualTexture3D`) that bake its ground and decals into tiles | Launch |
 | Level geometry | Brushes, modeling tools | CSG and grid-based tile placement | Launch |
 | LOD and culling | Nanite, HLOD | Generated LODs with meshoptimizer, occlusion culling, HLODs (`hlod.build`) | Launch |
 | XR | OpenXR | OpenXR | Launch |

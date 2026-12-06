@@ -18,6 +18,7 @@
 #include "slash/scene3d/spline_mesh.hpp"
 #include "slash/scene3d/surface.hpp"
 #include "slash/scene3d/virtual_geometry.hpp"
+#include "slash/scene3d/virtual_texture.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
 #include "slash/world/foliage.hpp"
@@ -33,7 +34,9 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -400,6 +403,10 @@ public:
     [[nodiscard]] std::size_t cluster_pages_pending() const noexcept {
         return cluster_pages_pending_;
     }
+    // The runtime virtual texture tiles (VirtualTexture3D) the last prepare's terrains drew from,
+    // and how many it baked.
+    [[nodiscard]] std::size_t virtual_tiles() const noexcept { return virtual_tiles_; }
+    [[nodiscard]] std::size_t virtual_tiles_baked() const noexcept { return virtual_tiles_baked_; }
     // How many of the last prepare's meshes their VisibilityRange3D hid at the camera's distance.
     [[nodiscard]] std::size_t out_of_range() const noexcept { return out_of_range_; }
     // How many of the last prepare's meshes the occluders hid from the camera.
@@ -685,6 +692,32 @@ private:
     // An Terrain3D's chunks for a camera at camera, as Terrain3D draws them.
     void add_terrain(const world::World& world, entt::entity entity, const world::Affine3D& place,
                      const world::Affine3D& camera, const world::Camera3D& lens);
+    // The frame's VirtualTexture3Ds: their layouts around their entities and the decals under
+    // them, which draw into their tiles only.
+    void prepare_virtual_textures(const world::World& world, const world::Tree3D& tree,
+                                  const std::function<world::Affine3D(entt::entity)>& global);
+    struct FrameVirtualTexture {
+        entt::entity entity = entt::null;
+        world::VirtualTexture3D settings;
+        VirtualTextureLayout layout;
+        std::vector<VirtualDecal> decals;
+        int baked = 0; // tiles baked this frame
+    };
+    // A virtual texture's tiles for one terrain, baked from it.
+    struct VirtualTextureTiles {
+        std::uint64_t content = 0; // a hash of what they were baked from
+        std::uint64_t generation = 0;
+        std::uint64_t seen = 0; // the frame that last drew from them
+        struct Tile {
+            VirtualTileImages images;
+            std::uint64_t used = 0;
+        };
+        std::map<VirtualTile, Tile> tiles;
+    };
+    // The tile to draw in place of want: its deepest baked ancestor (or want), after baking the
+    // root if it isn't and tiles toward want while the frame's budget lasts.
+    VirtualTile resident_tile(FrameVirtualTexture& frame, VirtualTextureTiles& tiles,
+                              VirtualTile want, const VirtualGround& ground);
     // An image the renderer makes, such as a terrain's normal map, as a texture on the device,
     // made once per key.
     render::MaterialTexture kept_texture(const std::string& key, const render::Image& image);
@@ -924,6 +957,11 @@ private:
     std::map<std::pair<entt::entity, std::size_t>, std::uint64_t> occlusion_timeouts_;
     std::size_t occluded_ = 0;
     std::size_t out_of_range_ = 0;
+    std::vector<FrameVirtualTexture> frame_virtual_textures_;
+    std::map<std::pair<entt::entity, entt::entity>, VirtualTextureTiles> virtual_texture_tiles_;
+    std::set<std::tuple<entt::entity, entt::entity, VirtualTile>> drawn_tiles_;
+    std::size_t virtual_tiles_ = 0;
+    std::size_t virtual_tiles_baked_ = 0;
     // Where each entity's draws were drawn in the last frame with TAA, by the entity and the
     // draw's place among its draws.
     std::map<std::pair<entt::entity, std::size_t>, std::array<float, 16>> drawn_;

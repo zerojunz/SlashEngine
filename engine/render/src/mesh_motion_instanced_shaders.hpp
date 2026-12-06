@@ -783,7 +783,8 @@ R"hlsl(// mesh_motion.hlsl's vertex stage for runs of draws drawn as instances, 
 // and may change ALPHA. mesh_plain.hlsl defines NO_ALPHA_HASH, which leaves alpha hash out, for the
 // OpenGL devices' draws that don't use it. SLASH_GLSL, which the OpenGL devices' GLSL ES is
 // compiled with, leaves virtual shadow maps out: those devices draw them as four cascades, and
-// Apple's software OpenGL renderer doesn't finish compiling the mesh shader with them in it.
+// Apple's software OpenGL renderer doesn't finish compiling the mesh shader with them in it. It
+// leaves a runtime virtual texture's ground out too: those devices blend a terrain's layers.
 
 cbuffer Camera : register(b0, space1) {
     float4x4 view_projection;          // world to clip space, with TAA's jitter
@@ -977,6 +978,9 @@ static const uint kAlphaHash = 1024u;
 // Terrain flags, in options.w.
 static const uint kTerrain = 1u;
 static const uint kTerrainDepthBlending = 2u;
+// The ground comes from a virtual texture's tile in the first layer's slots, at terrain_uv.xy times
+// the maps' coordinate plus terrain_uv.zw.
+static const uint kTerrainVirtual = 4u;
 static const uint kTerrainNormals = 16u; // shifted left by the layer
 
 #ifndef NO_ALPHA_HASH
@@ -994,11 +998,11 @@ float alpha_hash_value(float3 cell) {
     return float(v.x >> 8u) * (1.0 / 16777216.0);
 }
 
-// The alpha a pixel at pos on the mesh must reach, its neighbors across and down being dx and dy
+)hlsl",
+R"hlsl(// The alpha a pixel at pos on the mesh must reach, its neighbors across and down being dx and dy
 // further on, from noise on cells about a pixel wide at two scales, blended so the dither holds
 // still as the mesh moves.
-)hlsl",
-R"hlsl(float alpha_hash_threshold(float3 pos, float3 dx, float3 dy, float hash_scale) {
+float alpha_hash_threshold(float3 pos, float3 dx, float3 dy, float hash_scale) {
     float delta_max = max(length(dx), length(dy));
     float level = clamp(log2(1.0 / (hash_scale * delta_max)), -64.0, 64.0);
     float low = floor(level);
@@ -1211,13 +1215,13 @@ StructuredBuffer<float4> fog_froxels : register(t5, space0);
 #else
 StructuredBuffer<Light> clustered_lights : register(t16, space2);
 StructuredBuffer<uint> clusters : register(t17, space2);
-StructuredBuffer<Probe> probes : register(t18, space2);
+)hlsl",
+R"hlsl(StructuredBuffer<Probe> probes : register(t18, space2);
 StructuredBuffer<Decal> decals : register(t19, space2);
 StructuredBuffer<uint> decal_atlas : register(t20, space2);
 StructuredBuffer<float4> fog_froxels : register(t21, space2);
 #endif
-)hlsl",
-R"hlsl(static const uint kClusterSize = 32u;
+static const uint kClusterSize = 32u;
 static const uint kClusterSlices = 32u;
 #endif
 
@@ -1497,13 +1501,13 @@ void light_compute(float3 n, float3 l, float3 v, float3 light_color, float atten
     float n_dot_l = min(dot(n, l), 1.0);
     float c_n_dot_l = max(n_dot_l, 0.0);
     float c_n_dot_v = max(dot(n, v), 1e-4);
-    [branch] if (layers.transmittance) {
+)hlsl",
+R"hlsl(    [branch] if (layers.transmittance) {
         // Light through the mesh, by how deep the pixel is, onto its side facing away.
         float d = 8.25 / layers.transmittance_depth * abs(transmittance_z);
         float dd = -d * d;
         float3 through;
-)hlsl",
-R"hlsl(        [branch] if (layers.skin) {
+        [branch] if (layers.skin) {
             through = float3(0.233, 0.455, 0.649) * exp(dd / 0.0064) +
                       float3(0.1, 0.336, 0.344) * exp(dd / 0.0484) +
                       float3(0.118, 0.198, 0.0) * exp(dd / 0.187) +
@@ -1756,15 +1760,15 @@ float light_shadow(bool directional, uint slot, float3 world, float3 normal, flo
         float2 uv;
         float reference;
         float texel;
-        float4 clamp_rect;
+)hlsl",
+R"hlsl(        float4 clamp_rect;
         if (virtual_light) {
             uv = virtual_hit.xy;
             reference = virtual_hit.z;
             texel = directional_shadows[slot].options.y;
             clamp_rect = virtual_rect;
         } else {
-)hlsl",
-R"hlsl(            float4x4 to_atlas;
+            float4x4 to_atlas;
             float3 at;
             if (directional) {
                 uint i = cascade + k;
@@ -2032,11 +2036,11 @@ float4 decal_sample(float2 uv, float2 dx, float2 dy, bool srgb) {
 // omni light through a dual paraboloid, the texture's top half facing its -Z and the bottom half
 // its +Z. Level 0 between the four texels around the point, written out rather than in a loop, as
 // loops in the light loop lose Direct3D 12's WARP device.
-float3 projector_light(uint projector, bool spot, float3 world) {
+)hlsl",
+R"hlsl(float3 projector_light(uint projector, bool spot, float3 world) {
     Decal record = decals[(uint)decal_info.x + projector - 1u];
     float3 local = float3(dot(record.rows[0], float4(world, 1.0)),
-)hlsl",
-R"hlsl(                          dot(record.rows[1], float4(world, 1.0)),
+                          dot(record.rows[1], float4(world, 1.0)),
                           dot(record.rows[2], float4(world, 1.0)));
     float4 rect = record.rects[0];
     float2 uv;
@@ -2297,11 +2301,11 @@ float3 sample_probe(Probe probe, float3 direction, float level) {
 // The reflection of each probe, walked as the clustered scene shader does: each word of 32 from its
 // highest bit, the frame's probes being largest first. reflect_probes in src/reflection.cpp is its
 // CPU twin.
-void reflect_probes(float3 world, float3 ray, float3 normal, float roughness,
+)hlsl",
+R"hlsl(void reflect_probes(float3 world, float3 ray, float3 normal, float roughness,
                     inout float4 reflection_accum, inout float4 ambient_accum) {
     uint count = (uint)reflections.x;
-)hlsl",
-R"hlsl(    for (uint index = 0u; index < ((count + 31u) / 32u) * 32u; ++index) {
+    for (uint index = 0u; index < ((count + 31u) / 32u) * 32u; ++index) {
         uint at = (index / 32u) * 32u + (31u - index % 32u);
         if (at >= count) {
             continue;
@@ -2547,15 +2551,15 @@ float bicubic_w1(float a) {
     return (1.0 / 6.0) * (a * a * (3.0 * a - 6.0) + 4.0);
 }
 float bicubic_w2(float a) {
-    return (1.0 / 6.0) * (a * (a * (-3.0 * a + 3.0) + 3.0) + 1.0);
+)hlsl",
+R"hlsl(    return (1.0 / 6.0) * (a * (a * (-3.0 * a + 3.0) + 3.0) + 1.0);
 }
 float bicubic_w3(float a) {
     return (1.0 / 6.0) * (a * a * a);
 }
 
 // The lightmap's light at uv, linear, times its exposure: bicubic or bilinear.
-)hlsl",
-R"hlsl(float3 lightmap_light(float2 uv) {
+float3 lightmap_light(float2 uv) {
     float3 light;
     if (lightmap.y != 0.0) {
         uint width;
@@ -2789,14 +2793,14 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
                             ? reflected * (1.0 - reflection_accum.a) + reflection_accum.rgb
                             : reflection_accum.rgb;
         }
-        if (ambient_accum.a > 0.0 && !lightmapped && !captured) {
+)hlsl",
+R"hlsl(        if (ambient_accum.a > 0.0 && !lightmapped && !captured) {
             ambient_light = ambient_accum.a < 1.0
                                 ? ambient_light * (1.0 - ambient_accum.a) + ambient_accum.rgb
                                 : ambient_accum.rgb;
         }
     }
-)hlsl",
-R"hlsl(    if (screen.w != 0.0 && !lightmapped &&
+    if (screen.w != 0.0 && !lightmapped &&
         ((options.x & kHasAlpha) == 0u || (options.x & kAlphaScissor) != 0u)) {
         // Its ray-traced ambient light stands in for all of those but a lightmap's.
         ambient_light = screen_texture.Load(int4((int2)input.position.xy, 4, 0)).rgb;
@@ -2868,16 +2872,29 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     // Every texture is sampled first, while control flow is uniform, as WGSL requires. A
     // terrain's ground layers tile across its maps.
     bool terrain = (options.w & kTerrain) != 0u;
+#ifdef SLASH_GLSL
+    // The OpenGL devices draw terrains from their layers: Apple's software renderer stalls on
+    // the mesh shader with a virtual texture's ground in it too, and even with the first layer's
+    // coordinate held from here to its samples.
+    bool virtual_ground = false;
+#define FIRST_UV (input.uv * terrain_uv.x)
+#else
+    bool virtual_ground = (options.w & kTerrainVirtual) != 0u;
+    float2 first_uv = virtual_ground ? input.uv * terrain_uv.xy + terrain_uv.zw
+                                     : input.uv * terrain_uv.x;
+#define FIRST_UV first_uv
+#endif
     float4 texel = albedo_texture.Sample(albedo_sampler, input.uv);
     float4 metallic_texel = metallic_texture.Sample(metallic_sampler, input.uv);
     float4 roughness_texel = roughness_texture.Sample(roughness_sampler, input.uv);
     float4 emission_texel =
-        emission_texture.Sample(emission_sampler, terrain ? input.uv * terrain_uv.x : input.uv);
+        emission_texture.Sample(emission_sampler, terrain ? FIRST_UV : input.uv);
     float4 mapped_texel =
         normal_texture.Sample(normal_sampler, terrain ? input.uv * terrain_uv.y : input.uv);
     float4 ground_2 = ground_texture_2.Sample(ground_sampler_2, input.uv * terrain_uv.z);
     float4 ground_3 = ground_texture_3.Sample(ground_sampler_3, input.uv * terrain_uv.w);
-    float4 normal_0 = ground_normal_0.Sample(ground_normal_sampler_0, input.uv * terrain_uv.x);
+    float4 normal_0 = ground_normal_0.Sample(ground_normal_sampler_0, FIRST_UV);
+#undef FIRST_UV
     float4 normal_1 = ground_normal_1.Sample(ground_normal_sampler_1, input.uv * terrain_uv.y);
     float4 normal_2 = ground_normal_2.Sample(ground_normal_sampler_2, input.uv * terrain_uv.z);
     float4 normal_3 = ground_normal_3.Sample(ground_normal_sampler_3, input.uv * terrain_uv.w);
@@ -2909,7 +2926,14 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     float roughness;
     float3 shape = (float3)0.0;
     float3 ground = (float3)0.0;
-    if (terrain) {
+    if (terrain && virtual_ground) {
+        // A virtual texture's tile: the ground baked, tint and decals and all.
+        base = srgb_to_linear(albedo.rgb) * srgb_to_linear(emission_texel.rgb);
+        metallic = surface.x;
+        roughness = surface.y * emission_texel.a;
+        ground = unpack_ground_normal(normal_0);
+        shape = normalize(roughness_texel.xyz * 2.0 - 1.0);
+    } else if (terrain) {
         // Terrain3D's Classic4 shader: each layer tinted by the color map, weighed by the splat
         // map (depth-blended by the bumps), its normal added to the terrain's.
         uint terrain_flags = options.w;
@@ -3024,7 +3048,8 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     bool opaque = (flags & kHasAlpha) == 0u || (flags & kAlphaScissor) != 0u;
     if (ssao.x != 0.0 && opaque) {
         ao = min(ao, screen_texture.Load(int4((int2)input.position.xy, 0, 0)).r);
-        ao_light_affect = lerp(ao_light_affect, max(ao_light_affect, ssao.y), ssao.z);
+)hlsl",
+R"hlsl(        ao_light_affect = lerp(ao_light_affect, max(ao_light_affect, ssao.y), ssao.z);
     }
     if (ssao.w != 0.0 && opaque) {
         ssr = screen_texture.Load(int4((int2)input.position.xy, 1, 0));
@@ -3054,8 +3079,7 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
                   sss_params.x);
 #else
     // One call, so the tonemappers are inlined once and the shader stays small.
-)hlsl",
-R"hlsl(    return finish(lit, alpha, input.world, input.position.xy);
+    return finish(lit, alpha, input.world, input.position.xy);
 #endif
 #endif
 }
