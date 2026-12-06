@@ -81,7 +81,10 @@ constexpr std::string_view kSchema = R"({
         "color": {"$ref": "#/$defs/color", "description": "Its color. Default sand, [0.76, 0.66, 0.45, 1]."},
         "color_jitter": {"type": "number", "minimum": 0, "maximum": 1, "description": "How much each grain's shade varies. Default 0.08."},
         "wound": {"$ref": "#/$defs/color", "description": "The color grains whose glue tore turn toward. Default [0.55, 0.08, 0.06, 1]."},
-        "wound_mix": {"type": "number", "minimum": 0, "maximum": 1, "description": "How far torn grains turn toward the wound color. Default 0."}
+        "wound_mix": {"type": "number", "minimum": 0, "maximum": 1, "description": "How far torn grains turn toward the wound color. Default 0."},
+        "upres": {"type": "integer", "minimum": 1, "maximum": 8, "description": "Points each grain draws as: the grain and the rest between it and the grains glued to it, each smaller, for finer detail than the solver steps. Default 1."},
+        "strands": {"type": "boolean", "description": "Whether glue stretched so its grains no longer touch draws as strands between them, as flesh and cheese do. Default false."},
+        "strand_width": {"type": "number", "exclusiveMinimum": 0, "maximum": 1, "description": "A strand's width, a share of a grain's. Default 0.3."}
       }
     },
     "budget": {
@@ -863,6 +866,11 @@ Result<GrainsRecipe> parse_grains(const json::Value& doc) {
         out.color_jitter = number(look->find("color_jitter"), out.color_jitter);
         out.wound = color_of(look->find("wound"), out.wound);
         out.wound_mix = number(look->find("wound_mix"), out.wound_mix);
+        out.upres = std::clamp(static_cast<int>(number(look->find("upres"), 1.0F)), 1, 8);
+        if (const json::Value* strands = look->find("strands"); strands != nullptr) {
+            out.strands = strands->as_bool();
+        }
+        out.strand_width = number(look->find("strand_width"), out.strand_width);
     }
     if (const json::Value* budget = doc.find("budget"); budget != nullptr) {
         out.budget_grains = static_cast<std::size_t>(number(budget->find("grains"), 0.0F));
@@ -1154,6 +1162,89 @@ Vec4 grain_color(const GrainsRecipe& recipe, const Grains& grains, std::size_t i
     }
     return Vec4{std::clamp(c.x, 0.0F, 1.0F), std::clamp(c.y, 0.0F, 1.0F),
                 std::clamp(c.z, 0.0F, 1.0F), std::clamp(c.w, 0.0F, 1.0F)};
+}
+
+void grain_draw_points(const GrainsRecipe& recipe, const Grains& grains,
+                       std::vector<GrainDrawPoint>& points) {
+    points.clear();
+    const int upres = std::clamp(recipe.upres, 1, 8);
+    const auto n = static_cast<float>(upres);
+    // A touch wider than the grain so a packed body reads as solid.
+    const float width = recipe.radius * 2.3F;
+    const float size = width / (recipe.flat ? std::sqrt(n) : std::cbrt(n));
+    points.reserve(grains.size() * static_cast<std::size_t>(upres));
+    const bool indexed = grains.link_start.size() == grains.size() + 1;
+    for (std::size_t i = 0; i < grains.size(); ++i) {
+        const auto grain = static_cast<std::uint32_t>(i);
+        const Vec3f p = grains.position[i];
+        points.push_back({.position = p, .size = size, .grain = grain});
+        if (upres == 1) {
+            continue;
+        }
+        // The links still holding, to grains not pulled far away.
+        std::array<std::uint32_t, 32> near{};
+        std::size_t count = 0;
+        if (indexed) {
+            for (std::uint32_t k = grains.link_start[i]; k < grains.link_start[i + 1]; ++k) {
+                const GrainLink& link = grains.links[grains.links_of[k]];
+                const std::uint32_t other = link.a == grain ? link.b : link.a;
+                const Vec3f d = grains.position[other] - p;
+                if (!link.broken && dot(d, d) < (link.rest * link.rest * 4.0F) &&
+                    count < near.size()) {
+                    near[count++] = other;
+                }
+            }
+        }
+        for (int c = 1; c < upres; ++c) {
+            const std::uint32_t h = mix((grain * 0x9E3779B9U) ^ static_cast<std::uint32_t>(c));
+            const Vec3f shake{(unit(h ^ 1U) - 0.5F) * recipe.radius * 0.3F,
+                              (unit(h ^ 2U) - 0.5F) * recipe.radius * 0.3F,
+                              recipe.flat ? 0.0F : (unit(h ^ 3U) - 0.5F) * recipe.radius * 0.3F};
+            Vec3f at;
+            if (count > 0) {
+                // Toward a glued neighbor, no farther than a third of the way: the neighbor
+                // fills its own side.
+                const auto which = static_cast<std::size_t>(c - 1);
+                const std::size_t pass = which / count; // the second time round, half as far
+                const float t = 0.35F / static_cast<float>(pass + 1);
+                at = p + ((grains.position[near[which % count]] - p) * t) + shake;
+            } else {
+                // A loose grain's points lie round it.
+                Vec3f out{unit(h ^ 4U) - 0.5F, unit(h ^ 5U) - 0.5F,
+                          recipe.flat ? 0.0F : unit(h ^ 6U) - 0.5F};
+                const float len = std::sqrt(dot(out, out));
+                out = len > 1e-6F ? out * (recipe.radius * 0.5F / len) : Vec3f{};
+                at = p + out;
+            }
+            points.push_back({.position = at, .size = size, .grain = grain});
+        }
+    }
+}
+
+void grain_strands(const GrainsRecipe& recipe, const Grains& grains,
+                   std::vector<GrainStrand>& strands) {
+    strands.clear();
+    if (!recipe.strands) {
+        return;
+    }
+    const float touching = recipe.radius * 2.2F;
+    const float width = recipe.radius * 2.0F * recipe.strand_width;
+    for (const GrainLink& link : grains.links) {
+        if (link.broken || (grains.phase[link.a] == GrainPhase::Dormant &&
+                            grains.phase[link.b] == GrainPhase::Dormant)) {
+            continue;
+        }
+        // Stretched past its rest and its grains apart.
+        const Vec3f d = grains.position[link.b] - grains.position[link.a];
+        const float reach = std::max(touching, link.rest * 1.1F);
+        if (dot(d, d) <= reach * reach) {
+            continue;
+        }
+        strands.push_back({.a = grains.position[link.a],
+                           .b = grains.position[link.b],
+                           .width = width,
+                           .grain = link.a});
+    }
 }
 
 const Grains* grains_of(const World& world, entt::entity entity) {

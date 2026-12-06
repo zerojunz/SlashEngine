@@ -678,6 +678,9 @@ private:
     // (world::fluid_transmittance). Meshes on the device, made again each frame.
     void add_fluid(const world::World& world, entt::entity entity, std::uint32_t cull_mask,
                    const render::Scene3D& scene);
+    // A Grains3D: each grain (and its upres points) as a round disc facing the camera, with
+    // its stretched glue as strands (grain_quads). A mesh on the device, made again each frame.
+    void add_grains(const world::World& world, entt::entity entity, std::uint32_t cull_mask);
     // A body of water: its surface as a grid over its area (round the camera on an ocean) or a
     // strip along its river, each corner moved by its waves and ripples at time.
     void add_water(const world::WaterBody& body, std::uint32_t cull_mask, double time);

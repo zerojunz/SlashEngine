@@ -15,6 +15,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 using namespace slash;
 
@@ -29,7 +30,7 @@ const std::map<std::string, std::string, std::less<>> kFiles = {
     {"flesh.grains.json", R"({"format": 1, "name": "Flesh", "grain_radius": 0.05,
         "glue": {"reach": 1.5, "stiffness": 0.4, "break": 0.4, "plasticity": 1},
         "attachment": {"start": "attached", "stiffness": 0.4, "break": 0.25},
-        "look": {"color": [0.85, 0.55, 0.5, 1], "wound_mix": 0.8}})"},
+        "look": {"color": [0.85, 0.55, 0.5, 1], "wound_mix": 0.8, "upres": 3}})"},
     {"rot.grains.json", R"({"format": 1, "name": "Rotting log", "grain_radius": 0.05,
         "glue": {"reach": 1.5}, "attachment": {"start": "dormant"}, "infection": 3,
         "gravity_scale": 0})"},
@@ -143,6 +144,11 @@ int main() {
     step(30);
     std::printf("  yanked 1.5 m up, the bone tears %zu grains loose\n",
                 lump.count(world::GrainPhase::Free));
+    // It draws as three smaller points a grain, for detail finer than the grains it steps.
+    const world::GrainsRecipe& meat_look = *world::load_grains(w, "flesh.grains.json").value();
+    std::vector<world::GrainDrawPoint> points;
+    world::grain_draw_points(meat_look, lump, points);
+    std::printf("  it draws as %zu points, three a grain\n", points.size());
 
     world::Grains& wood = *world::grains_of_mut(w, log);
     (void)world::wake_grains(wood, wood.position.front(), 0.01F, world::GrainPhase::Free, 0.0F,

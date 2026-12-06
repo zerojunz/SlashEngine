@@ -13,7 +13,8 @@ Glued grains on XPBD ([docs/reference/scene-format.md](../../docs/reference/scen
   stands.
 - **Flesh** (`attachment` start `attached`, breaking at 0.25 m; soft, plastic glue that tears
   at 40% stretch) is a sphere held to a bone entity by `attach_to`. Yanking the bone 1.5 m up
-  pulls every grain past its attachment's break, so the lump tears loose and falls.
+  pulls every grain past its attachment's break, so the lump tears loose and falls. Its `look`
+  draws each grain as three smaller points (`upres` 3, `world::grain_draw_points`).
 - **Rot** (`infection` 3) spreads through a dormant log from one woken grain: a quarter of the
   log a third of a second later, all of it two seconds after that.
 

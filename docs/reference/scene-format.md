@@ -7285,7 +7285,7 @@ velocities back from how far they went. A `.grains.json` recipe (`slash-cli sche
 | `clumping` | `0` | How hard loose grains near each other pull together (wet sand, snow) |
 | `attachment` | | `start` (`"free"`; `"dormant"`: grains move with their entity as one piece until woken; `"attached"`: held to their place on it by a spring), `stiffness` (`0.2`) and `break` (`0`, never: the distance from its place that frees an attached grain) |
 | `infection` | `0` | The share of a woken grain's dormant neighbors it wakes a second, so waking spreads through a body |
-| `look` | | `color` (sand), `color_jitter` (`0.08`: how much each grain's shade varies), `wound` and `wound_mix` (`0`: how far grains whose glue tore turn toward the wound color) |
+| `look` | | `color` (sand), `color_jitter` (`0.08`: how much each grain's shade varies), `wound` and `wound_mix` (`0`: how far grains whose glue tore turn toward the wound color), `upres` (`1` to `8`, default `1`: points each grain draws as), `strands` (`false`: stretched glue draws as strands) and `strand_width` (`0.3` of a grain's width) |
 | `budget` | | `grains` and `work` (neighbor visits a tick) |
 
 Each pass, every grain gathers its own corrections (Jacobi, averaged over its constraints): it
@@ -7315,6 +7315,15 @@ entity ID (`world::grains_of`), so saving and undo leave them alone. The system 
 `grains_torn` (`count`, `at`: the middle of the glue that tore), `grains_detached` (`count`),
 `grains_woke` (`count`) and `grains_failed` (`error`: a recipe that doesn't load or a space that
 doesn't match).
+
+Grains draw as round discs facing the camera, with the fluids' disc image (`made:fluid/disc`),
+each grain in its color, its normals bulging so light rounds it; a `Grains3D` as one mesh
+(`scene3d::grain_quads`, shadows by `cast_shadow`), a `Grains2D` as sprites. With `upres` above 1
+each grain draws as that many smaller points, the extra ones a third of the way or less toward
+the grains still glued to it (round a loose grain), so a body looks finer than the grains it
+steps and its torn edges stay rough (`world::grain_draw_points`). With `strands` on, glue
+stretched a tenth past its rest so its grains no longer touch draws as a strip between them,
+`strand_width` of a grain wide, as flesh pulls apart in strings (`world::grain_strands`).
 
 ## Water
 
