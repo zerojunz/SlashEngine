@@ -98,6 +98,7 @@
 #include "slash/world/damage.hpp"
 #include "slash/world/fluid.hpp"
 #include "slash/world/foliage.hpp"
+#include "slash/world/grains.hpp"
 #include "slash/world/hair.hpp"
 #include "slash/world/path.hpp"
 #include "slash/world/physics_material.hpp"
@@ -582,6 +583,9 @@ Reply schema_get(Session& session, const json::Value& params) {
     }
     if (kind == "fluid") {
         return Reply::success(world::fluid_schema());
+    }
+    if (kind == "grains") {
+        return Reply::success(world::grains_schema());
     }
     if (kind == "water") {
         return Reply::success(world::water_schema());
@@ -7434,8 +7438,8 @@ void register_builtin_commands(Registry& registry) {
                                "texture",    "scatter",   "pcg",       "physics_material",
                                "ragdoll",    "foliage",   "groom",     "damage",
                                "character",  "face",      "creature",  "vehicle",
-                               "vfx",        "fluid",     "water",     "pipeline",
-                               "abilities"};
+                               "vfx",        "fluid",     "grains",    "water",
+                               "pipeline",   "abilities"};
     registry.add({
         .name = "schema.get",
         .description =
@@ -7448,7 +7452,7 @@ void register_builtin_commands(Registry& registry) {
             ".pcg.json, .physics_material.json, .ragdoll.json, .foliage.json, .groom.json, "
             ".damage.json, "
             ".character.json, .face.json, .creature.json, .vehicle.json, .vfx.json, .fluid.json, "
-            ".water.json, .pipeline.json, .abilities.json, "
+            ".grains.json, .water.json, .pipeline.json, .abilities.json, "
             ".replay.json, "
             ".test.json, "
             ".score.json or storyboard "

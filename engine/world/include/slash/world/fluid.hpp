@@ -136,6 +136,8 @@ struct FluidHost {
 };
 void set_fluid_host_3d(World& world, FluidHost host);
 void set_fluid_host_2d(World& world, FluidHost host);
+// The host set_fluid_host_3d (flat false) or _2d gave the world, or null; grains share it.
+[[nodiscard]] const FluidHost* fluid_host(const World& world, bool flat);
 
 // What one step of a fluid takes, beside its recipe.
 struct FluidStepInputs {

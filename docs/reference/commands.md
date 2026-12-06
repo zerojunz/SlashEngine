@@ -3,7 +3,7 @@
 Every command the engine registers, with its params, the capabilities it needs and a real example.
 The same commands are available everywhere:
 
-Status: current · Updated: 2026-11-27
+Status: current · Updated: 2026-11-28
 
 | Front end | How to call `entity.create` |
 | --- | --- |
@@ -2817,8 +2817,11 @@ profile, damage at least the body's `damage_threshold` breaks it. A hit at a poi
 profile's hit effects (debris, dust, a decal, a sound) and a break its break effects. Someone or
 something living dies at no health instead of breaking, and a vehicle is wrecked. Cuts, shots
 and blasts tear a `Cloth2D`, `Cloth3D` or `SoftBody3D` that `id` names, or every one within
-`radius` of `at`. It is a `damaged` event (and `broken`, `collapsed`, `killed`, `wrecked` and
-`torn` where it breaks, kills, wrecks or tears), and `undo` takes it back.
+`radius` of `at`. Damage at a point with no `id` also wakes the [grains](scene-format.md#grains)
+of every `Grains3D` or `Grains2D` within `radius`, pushed from the hit at `push`, breaking them
+off the dormant grains they were glued to. It is a `damaged` event (and `broken`, `collapsed`,
+`killed`, `wrecked`, `torn` and `grains_woke` where it breaks, kills, wrecks, tears or wakes),
+and `undo` takes it back.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -2835,7 +2838,8 @@ and blasts tear a `Cloth2D`, `Cloth3D` or `SoftBody3D` that `id` names, or every
 Needs: `edit`. Returns each body `hurt`: its `id`, the health `dealt` and left, its `state` once
 it has one, `deformed` (`dent`, `hole`, `carve` or `crater`) when its shape changed, `broke`
 with its `pieces` or `fell`, `killed` or `wrecked`, `queued` when a break waits for a later
-tick's budget, and the `effects` it left; and the cloth `torn`, with how many edges (2D) or triangles (3D). The wall in
+tick's budget, and the `effects` it left; and the cloth `torn`, with how many edges (2D) or triangles (3D); and the grains `woke`, each
+body's `id` and how many `grains`. The wall in
 [examples/destruction-profiles](../../examples/destruction-profiles/):
 
 ```json

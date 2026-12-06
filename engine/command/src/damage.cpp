@@ -11,6 +11,7 @@
 #include "slash/physics2d/physics2d.hpp"
 #include "slash/physics3d/physics3d.hpp"
 #include "slash/platform/file.hpp"
+#include "slash/world/grains.hpp"
 #include "slash/world/tree2d.hpp"
 #include "slash/world/tree3d.hpp"
 
@@ -184,6 +185,7 @@ Reply damage_apply(Session& session, const json::Value& params) {
     const json::Value* radius_value = params.find("radius");
     json::Array hurt;
     json::Array torn;
+    json::Array woke;
     if (const json::Value* id_value = params.find("id"); id_value != nullptr) {
         const std::string& id = id_value->as_string();
         const entt::entity entity = world.find(id);
@@ -288,11 +290,22 @@ Reply damage_apply(Session& session, const json::Value& params) {
                 }
             }
         }
+        // Grains in reach wake and fly from the hit: a wall turns to rubble where it is struck.
+        for (const auto& [entity, count] :
+             world::wake_grains_area(world, *at, radius, flat_at, push)) {
+            json::Value item;
+            item["id"] = world.id_of(entity);
+            item["grains"] = static_cast<std::int64_t>(count);
+            woke.emplace_back(std::move(item));
+        }
     }
     json::Value result;
     result["hurt"] = std::move(hurt);
     if (!torn.empty()) {
         result["torn"] = std::move(torn);
+    }
+    if (!woke.empty()) {
+        result["woke"] = std::move(woke);
     }
     return Reply::success(std::move(result));
 }
@@ -618,11 +631,13 @@ void register_damage_commands(Registry& registry) {
                                      "events: creatures flee or turn on them.");
         registry.add({
             .name = "damage.apply",
-            .description = "Damages a Destructible3D or Destructible2D by its .damage.json "
-                           "profile, or all within a radius: damage states, dents, holes and "
-                           "craters, breaking where hit with debris, dust, decals and sound, "
-                           "linked pieces collapsing; the living die and vehicles wreck; cuts, "
-                           "shots and blasts tear cloth. Returns each one hurt and torn.",
+            .description =
+                "Damages a Destructible3D or Destructible2D by its .damage.json "
+                "profile, or all within a radius: damage states, dents, holes and "
+                "craters, breaking where hit with debris, dust, decals and sound, "
+                "linked pieces collapsing; the living die and vehicles wreck; cuts, "
+                "shots and blasts tear cloth; at a point, grains in reach wake. Returns each one "
+                "hurt, torn and woken.",
             .capabilities = {Capability::Edit},
             .effect = Effect::Edit,
             .params = std::move(schema),

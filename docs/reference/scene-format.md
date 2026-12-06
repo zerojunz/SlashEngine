@@ -6,7 +6,7 @@ version 1. The authoritative schemas are generated from the registered component
 `{"kind": "scene"}`, or the MCP resource `slash://schema/scene`), so they always match the engine
 you are running.
 
-Status: current · Updated: 2026-11-27
+Status: current · Updated: 2026-11-28
 
 Parts of this area are ported from [Godot Engine](https://godotengine.org) (MIT); see [THIRD_PARTY.md](../../THIRD_PARTY.md).
 
@@ -7256,6 +7256,65 @@ discs facing the camera, a liquid's lit and whiter as foam where it runs faster 
 radii a second, a gas's blended by its smoke and glowing toward the fire color from four fifths
 of ignition; a `Fluid2D` draws the same discs in its canvas (`world::fluid_color`,
 `scene3d::fluid_quads`).
+
+## Grains
+
+Sand, mud, snow, rubble and flesh as round grains (SlashEngine's own), stepped by XPBD: each
+substep moves grains by gravity, then moves them to meet their constraints and reads their
+velocities back from how far they went. A `.grains.json` recipe (`slash-cli schema grains`;
+`slash/world/grains.hpp`) says what they are, and `extends` another as a JSON Merge Patch:
+
+```json
+{"format": 1, "name": "Brick", "grain_radius": 0.05, "packing": "hex", "friction": 0.7,
+ "glue": {"reach": 1.5, "break": 0.3}, "attachment": {"start": "dormant"},
+ "look": {"color": [0.62, 0.3, 0.22, 1]}}
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `space` | `"3d"` | `"3d"` (meters) or `"2d"` (pixels, seen from the side, y down) |
+| `grain_radius` | `0.05`, `4` in 2D | Grains sit twice this apart at rest |
+| `packing` | `"cubic"` | `"cubic"` rows, or `"hex"`: every other row shifted half a grain and rows closer, so more grains fill a shape |
+| `density` | `1600` | Mass a cubic meter (a square meter in 2D, at 100 px a meter), for what grains push bodies with |
+| `iterations`, `substeps` | `4`, `2` | Solver passes a substep, substeps a tick |
+| `friction` | `0.5` | How much grains grip each other and colliders (0.2 snow, 0.6 sand) |
+| `bounce` | `0` | The share of speed into a collider sent back |
+| `gravity_scale`, `drag` | `1`, `0` | How much gravity pulls; velocity lost a second |
+| `max_grains` | `8192` | The most it holds (up to 65536) |
+| `glue` | | `reach` (`0`: grains within this many spacings when filled are glued; 1.5 takes the diagonals too), `stiffness` (`1`: the share of a link's error fixed a pass), `break` (`0`, never: the stretch, a share of the rest length, that tears a link), `plasticity` (`0`: the share of stretch past `yield` a link keeps as its new rest length a second, so dents stay) and `yield` (`0.1`) |
+| `clumping` | `0` | How hard loose grains near each other pull together (wet sand, snow) |
+| `attachment` | | `start` (`"free"`; `"dormant"`: grains move with their entity as one piece until woken; `"attached"`: held to their place on it by a spring), `stiffness` (`0.2`) and `break` (`0`, never: the distance from its place that frees an attached grain) |
+| `infection` | `0` | The share of a woken grain's dormant neighbors it wakes a second, so waking spreads through a body |
+| `look` | | `color` (sand), `color_jitter` (`0.08`: how much each grain's shade varies), `wound` and `wound_mix` (`0`: how far grains whose glue tore turn toward the wound color) |
+| `budget` | | `grains` and `work` (neighbor visits a tick) |
+
+Each pass, every grain gathers its own corrections (Jacobi, averaged over its constraints): it
+moves out of the grains it overlaps by its share of their inverse masses, with friction taking
+back their sliding past each other up to its grip; clumping pulls loose touching grains
+together; glue pulls linked grains to their rest length by `stiffness`; and an attached grain is
+pulled toward its place. Dormant grains weigh nothing to the solver: they don't move for their
+neighbors. After the passes grains collide with physics bodies and the bounds, then glue tears
+past `break` (marking both grains wounded), gives past `yield` by `plasticity`, and attachments
+break past their distance. Neighbors are found with the fluids' `world::NeighborIndex`, at most
+32 each, the work is split over the job pool by grain and the module builds with
+`-ffp-contract=off`, so grains step the same bits on any number of threads.
+
+| Component | Fields |
+| --- | --- |
+| `Grains3D`, `Grains2D` | `recipe`, `enabled`, `overrides` (a merge patch), `shape` (`"box"` or `"sphere"`, a disc in 2D), `fill_size` (the shape centered on the entity, filled once; a sphere is `fill_size`'s x across), `fill_velocity`, `bounds_size` (a box at the entity they stay in), `attach_to` (the entity dormant and attached grains hold to, such as a bone's or a body's; empty for its own); 3D: `visible`, `layers`, `cast_shadow`; 2D: `visible`, `sort_order`, `sort_order_relative`, `tint`, `light_layers` |
+| `GrainsActivator3D`, `GrainsActivator2D` | `grains` (the body to wake; empty for every one), `shape` (`"sphere"` of `radius`, or `"box"` of `size`), `phase` (`"free"` or `"attached"`), `push` (the speed woken grains are pushed from its middle at), `enabled`: wakes the grains inside it each tick |
+
+The `grains` system (priority 958, after the fluids; added by `canvas::install`) fills each body
+once, wakes grains by activators and infection, and steps it. Grains woken free by an activator
+or by damage break off the dormant grains they were glued to; grains woken by infection keep
+their glue. `damage.apply` at a point with a radius and no `id` wakes every body's grains within
+the radius, pushed away at its `push` (`world::wake_grains_area`). Grains collide with 3D and 2D
+physics bodies through the fluids' host, push the bodies they hit, and take
+`PhysicsField3D`/`PhysicsField2D` forces as particles do. Grains live beside the components by
+entity ID (`world::grains_of`), so saving and undo leave them alone. The system emits
+`grains_torn` (`count`, `at`: the middle of the glue that tore), `grains_detached` (`count`),
+`grains_woke` (`count`) and `grains_failed` (`error`: a recipe that doesn't load or a space that
+doesn't match).
 
 ## Water
 

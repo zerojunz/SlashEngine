@@ -1,0 +1,16 @@
+Sand:
+  256 grains poured from 1.6 m up settle into a heap 0.4 m high
+
+Bricks:
+  240 grains, 1388 glued, 240 dormant: the wall stands as one piece
+  a blast in front of it wakes 68 grains, which break off and fly out the back; 40 lie on the ground
+  172 grains still stand dormant
+
+Flesh:
+  81 grains on the bone, 81 attached
+  yanked 1.5 m up, the bone tears 81 grains loose
+
+Rot:
+  one grain of 48 woken: 12 have caught it a third of a second later, 48 two seconds after that
+
+Events: grains_woke 32 (the blast and each tick the rot spread), grains_detached 1

@@ -1578,6 +1578,69 @@ void register_physics_3d_components(ComponentRegistry& registry) {
             .describe("light_layers", {.doc = "Which 2D lights light it, as "
                                               "Sprite2D's."}),
         true);
+    const auto describe_grains = [&](ComponentType& type, bool flat) {
+        const std::string unit = flat ? "pixels" : "meters";
+        type.describe("recipe", {.doc = "The .grains.json recipe it is made of."})
+            .describe("enabled", {.doc = "Whether it steps; grains turned off stay where they "
+                                         "are."})
+            .describe("overrides", {.doc = "A JSON Merge Patch over the recipe's fields."})
+            .describe("shape", {.doc = "What it fills once: a box of fill_size, or a sphere "
+                                       "(a disc in 2D) fill_size's x across.",
+                                .choices = {"box", "sphere"}})
+            .describe("fill_size", {.doc = "The shape's size centered on the entity, in " + unit +
+                                           "; zero for none."})
+            .describe("fill_velocity", {.doc = "The velocity free grains start with."})
+            .describe("bounds_size", {.doc = "A box centered on the entity, in " + unit +
+                                             ", the grains stay in; zero for none."})
+            .describe("attach_to", {.doc = "The entity dormant and attached grains hold to (a "
+                                           "bone's or a body's); empty for this one."});
+    };
+    describe_grains(
+        registry.add<Grains3D>()
+            .set_doc("A body of grains from a .grains.json recipe: sand, mud, snow, rubble or "
+                     "flesh that touches with friction, holds by glue that tears, dents and "
+                     "clumps, and wakes where it is hit.")
+            .describe("visible", {.doc = "Drawn when on."})
+            .describe("layers", {.doc = "The render layers it draws in, as Model3D's."})
+            .describe("cast_shadow", {.doc = "As Model3D's.",
+                                      .choices = {"off", "on", "double_sided", "shadows_only"}}),
+        false);
+    describe_grains(
+        registry.add<Grains2D>()
+            .set_doc("A body of grains from a 2D .grains.json recipe, seen from the side in "
+                     "pixels with y down.")
+            .describe("visible", {.doc = "Drawn when on."})
+            .describe("sort_order", {.doc = "Drawn after lower values."})
+            .describe("sort_order_relative", {.doc = "sort_order adds to its parents'; off "
+                                                     "makes it the whole of it."})
+            .describe("tint", {.doc = "Multiplies its grains' colors, as [r, g, b, a]."})
+            .describe("light_layers", {.doc = "Which 2D lights light it, as Sprite2D's."}),
+        true);
+    const auto describe_activator = [&](ComponentType& type, bool flat) {
+        const std::string unit = flat ? "pixels" : "meters";
+        type.describe("grains", {.doc = std::string("The ") + (flat ? "Grains2D" : "Grains3D") +
+                                        " entity it wakes; every one when empty."})
+            .describe("shape", {.doc = "Where it wakes grains: a sphere (a disc in 2D) of "
+                                       "radius, or a box of size.",
+                                .choices = {"sphere", "box"}})
+            .describe("radius", {.doc = "The sphere's radius, in " + unit + ".", .min = 0})
+            .describe("size", {.doc = "The box's size, in " + unit + "."})
+            .describe("phase", {.doc = "What the grains it reaches become: attached (held to "
+                                       "their place by a spring that breaks) or free.",
+                                .choices = {"attached", "free"}})
+            .describe("push", {.doc = "The speed woken grains are pushed from its middle at, in " +
+                                      unit + " a second.",
+                               .min = 0})
+            .describe("enabled", {.doc = "Whether it wakes grains each tick."});
+    };
+    describe_activator(registry.add<GrainsActivator3D>().set_doc(
+                           "Wakes the grains of a Grains3D in a sphere or a box at the entity "
+                           "each tick: sweep it through a wall to turn it to rubble."),
+                       false);
+    describe_activator(registry.add<GrainsActivator2D>().set_doc(
+                           "Wakes the grains of a Grains2D in a disc or a box at the entity "
+                           "each tick."),
+                       true);
     const auto describe_emitter = [&](ComponentType& type, bool flat) {
         const std::string unit = flat ? "pixels" : "meters";
         type.describe("fluid", {.doc = "The Fluid3D or Fluid2D entity it pours into; when empty, "
