@@ -5,6 +5,9 @@ add_library(slash_net
     src/multiplayer.cpp
     src/prediction.cpp
     src/peer.cpp
+    src/webrtc.cpp
+    src/webrtc_native.cpp
+    src/webrtc_web.cpp
     src/websocket.cpp)
 add_library(slash::net ALIAS slash_net)
 
@@ -26,6 +29,15 @@ if(TARGET slash_wslay AND TARGET slash_enet AND TARGET slash_mbedtls)
     target_compile_definitions(slash_net PRIVATE SLASH_NET_WEBSOCKET=1)
 else()
     target_compile_definitions(slash_net PRIVATE SLASH_NET_WEBSOCKET=0)
+endif()
+# WebRTC natively over ENet's sockets, Mbed TLS's DTLS and usrsctp's SCTP; on the web through
+# the browser's RTCPeerConnection.
+if(TARGET usrsctp AND TARGET slash_enet AND TARGET slash_mbedtls AND TARGET slash_wslay)
+    target_sources(slash_net PRIVATE src/stun.cpp)
+    target_link_libraries(slash_net PRIVATE usrsctp)
+    target_compile_definitions(slash_net PRIVATE SLASH_NET_WEBRTC=1)
+else()
+    target_compile_definitions(slash_net PRIVATE SLASH_NET_WEBRTC=0)
 endif()
 if(WIN32)
     # ENet's header brings in Winsock's.

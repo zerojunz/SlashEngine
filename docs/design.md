@@ -109,7 +109,7 @@ SlashEngine covers the feature areas of a full 2D and 3D engine at launch and ad
 | Upscaling and frame generation | TSR; DLSS, FSR and XeSS plugins | Render scale with FSR 1, FSR 2/3 and MetalFX built in, FSR 3 frame generation, DLSS, XeSS and FSR 4 as adapters outside the repo | Launch |
 | Sky and volumetrics | Sky atmosphere, volumetric clouds | Physical sky, volumetric fog | Launch |
 | Decals | Deferred decals | Clustered decals | Launch |
-| Networking | Replication | ENet transport, replication driven by reflection, WebSocket for web | Launch |
+| Networking | Replication | ENet transport, replication driven by reflection, WebSocket for web, WebRTC data channels peer to peer | Launch |
 | Terrain | Landscape, Runtime Virtual Texturing | Heightmap terrain with splat materials and LOD, and runtime virtual textures (`VirtualTexture3D`) that bake its ground and decals into tiles | Launch |
 | Level geometry | Brushes, modeling tools | CSG and grid-based tile placement | Launch |
 | LOD and culling | Nanite, HLOD | Generated LODs with meshoptimizer, occlusion culling, HLODs (`hlod.build`) | Launch |
@@ -490,7 +490,7 @@ SlashEngine/
     physics3d/       # Jolt: bodies, joints, vehicles, soft bodies, cloth, destruction
     navigation/      # navigation meshes, maps, paths, agents and avoidance
     npc/             # NPC planning, quests, dialogue and fauna
-    net/             # multiplayer peers, ENet and WebSocket, replication and RPCs
+    net/             # multiplayer peers, ENet, WebSocket and WebRTC, replication and RPCs
     xr/              # the XR server, trackers, XR nodes and OpenXR
     command/         # Command registry, undo, JSON-RPC and MCP
     server/          # localhost HTTP: REST mirror, OpenAPI, JSON-RPC and MCP

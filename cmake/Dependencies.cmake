@@ -311,6 +311,23 @@ if(NOT EMSCRIPTEN)
     endif()
 endif()
 
+# SCTP over DTLS for WebRTC data channels (WebRtcPeerConnection), in userland with no sockets of
+# its own (AF_CONN only) and no threads of its own: the engine drives its timers. Not on the web,
+# where browsers have WebRTC.
+if(NOT EMSCRIPTEN)
+    slash_add_dependency(usrsctp
+        SYSTEM TRUE
+        OPTIONS
+            "sctp_inet OFF"
+            "sctp_inet6 OFF"
+            "sctp_werror OFF"
+            "sctp_debug OFF"
+            "sctp_invariants OFF"
+            "sctp_build_programs OFF"
+            "sctp_build_shared_lib OFF"
+            "sctp_build_fuzzer OFF")
+endif()
+
 # The Khronos OpenXR loader, which finds the headset's runtime (engine/xr), built from its
 # sources: on Windows, Linux, macOS and Android, with
 # jsoncpp. On Android it asks the runtime broker for the active runtime through JNI (jnipp and

@@ -329,6 +329,13 @@
       "repository": "https://github.com/ufbx/ufbx.git",
       "tag": "v0.23.1"
     },
+    "usrsctp": {
+      "license": "BSD-3-Clause",
+      "license_file": "LICENSE.md",
+      "license_sha256": "fa53711b25af4b9a9b8dadfea3cb38166ec4b96760c8d62b284055554537d9ef",
+      "repository": "https://github.com/sctplab/usrsctp.git",
+      "tag": "c625e21950600460cb5c6075616eb1622df2b06a"
+    },
     "vhacd": {
       "license": "BSD-3-Clause",
       "license_file": "LICENSE",
