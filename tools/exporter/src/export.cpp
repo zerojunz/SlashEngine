@@ -62,6 +62,7 @@
 #include "slash/world/face.hpp"
 #include "slash/world/fluid.hpp"
 #include "slash/world/foliage.hpp"
+#include "slash/world/grains.hpp"
 #include "slash/world/hair.hpp"
 #include "slash/world/physics_material.hpp"
 #include "slash/world/ragdoll.hpp"
@@ -223,6 +224,7 @@ enum class DataFile : std::uint8_t {
     Vfx,
     Pipeline,
     Fluid,
+    Grains,
     Water,
     Abilities,
     Damage,
@@ -330,6 +332,9 @@ DataFile data_file(std::string_view name) {
     }
     if (world::is_fluid_path(name)) {
         return DataFile::Fluid;
+    }
+    if (world::is_grains_path(name)) {
+        return DataFile::Grains;
     }
     if (world::is_water_path(name)) {
         return DataFile::Water;
@@ -513,6 +518,8 @@ std::vector<json::ValidationError> check_data_file(DataFile kind, std::string_vi
         return scene3d::validate_pipeline(parsed.value());
     case DataFile::Fluid:
         return world::validate_fluid(parsed.value());
+    case DataFile::Grains:
+        return world::validate_grains(parsed.value());
     case DataFile::Water:
         return world::validate_water(parsed.value());
     case DataFile::Abilities:

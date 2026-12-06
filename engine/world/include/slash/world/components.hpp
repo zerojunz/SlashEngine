@@ -3506,6 +3506,80 @@ struct Fluid2D {
 SLASH_COMPONENT(Fluid2D, recipe, enabled, overrides, fill_size, fill_velocity, bounds_size, visible,
                 sort_order, sort_order_relative, tint, light_layers)
 
+// A body of grains from a .grains.json recipe (slash/world/grains.hpp): sand, mud, snow, rubble
+// or flesh as glued grains, stepped by the grains system. shape ("box" or "sphere") fills
+// fill_size (a sphere fill_size.x across) centered on the entity once; bounds_size, when not
+// zero, is a box at the entity they stay in. Dormant and attached grains hold to their place on
+// attach_to's entity, or on this one when it is empty.
+struct Grains3D {
+    std::string recipe;
+    bool enabled = true;
+    json::Value overrides; // a merge patch over the recipe
+    std::string shape = "box";
+    Vec3 fill_size;
+    Vec3 fill_velocity;
+    Vec3 bounds_size;
+    std::string attach_to;
+    bool visible = true;
+    std::uint32_t layers = 1;
+    std::string cast_shadow = "on";
+
+    friend bool operator==(const Grains3D&, const Grains3D&) = default;
+};
+SLASH_COMPONENT(Grains3D, recipe, enabled, overrides, shape, fill_size, fill_velocity, bounds_size,
+                attach_to, visible, layers, cast_shadow)
+
+// Grains seen from the side in 2D, in pixels with y down.
+struct Grains2D {
+    std::string recipe;
+    bool enabled = true;
+    json::Value overrides;
+    std::string shape = "box";
+    Vec2 fill_size;
+    Vec2 fill_velocity;
+    Vec2 bounds_size;
+    std::string attach_to;
+    bool visible = true;
+    int sort_order = 0;
+    bool sort_order_relative = true;
+    Vec4 tint{1.0F, 1.0F, 1.0F, 1.0F};
+    int light_layers = 1;
+
+    friend bool operator==(const Grains2D&, const Grains2D&) = default;
+};
+SLASH_COMPONENT(Grains2D, recipe, enabled, overrides, shape, fill_size, fill_velocity, bounds_size,
+                attach_to, visible, sort_order, sort_order_relative, tint, light_layers)
+
+// Wakes the grains of the Grains3D named by grains (every one when empty) inside a sphere of
+// radius, or a box of size, at the entity, each tick it is enabled: to phase ("attached" or
+// "free"), pushed away from its middle at push. Moving one sweeps a wall into rubble.
+struct GrainsActivator3D {
+    std::string grains;
+    std::string shape = "sphere";
+    real_t radius = 0.5F;
+    Vec3 size{1.0F, 1.0F, 1.0F};
+    std::string phase = "free";
+    float push = 0.0F;
+    bool enabled = true;
+
+    friend bool operator==(const GrainsActivator3D&, const GrainsActivator3D&) = default;
+};
+SLASH_COMPONENT(GrainsActivator3D, grains, shape, radius, size, phase, push, enabled)
+
+// The same for Grains2D, in pixels.
+struct GrainsActivator2D {
+    std::string grains;
+    std::string shape = "sphere";
+    real_t radius = 32.0F;
+    Vec2 size{64.0F, 64.0F};
+    std::string phase = "free";
+    float push = 0.0F;
+    bool enabled = true;
+
+    friend bool operator==(const GrainsActivator2D&, const GrainsActivator2D&) = default;
+};
+SLASH_COMPONENT(GrainsActivator2D, grains, shape, radius, size, phase, push, enabled)
+
 // Pours particles into the fluid entity named by fluid (with none, the Fluid on the entity or
 // the nearest above it) at rate a second, from a disc of radius at the entity, along direction
 // (in its space) at speed plus inherit_velocity of the entity's own velocity, spread up to

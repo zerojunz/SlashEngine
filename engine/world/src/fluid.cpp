@@ -1191,6 +1191,16 @@ void set_fluid_host_2d(World& world, FluidHost host) {
     world.ecs().ctx().insert_or_assign(FluidHost2DHolder{std::move(host)});
 }
 
+const FluidHost* fluid_host(const World& world, bool flat) {
+    const auto& ctx = world.ecs().ctx();
+    if (flat) {
+        const auto* holder = ctx.find<FluidHost2DHolder>();
+        return holder != nullptr ? &holder->host : nullptr;
+    }
+    const auto* holder = ctx.find<FluidHost3DHolder>();
+    return holder != nullptr ? &holder->host : nullptr;
+}
+
 float fluid_particle_volume(const FluidRecipe& recipe) {
     const float spacing = 2.0F * recipe.radius;
     return recipe.flat ? spacing * spacing : spacing * spacing * spacing;

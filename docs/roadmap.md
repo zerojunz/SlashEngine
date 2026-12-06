@@ -1535,8 +1535,9 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
               breaks past a stretch, plasticity, clumping, friction and attachments to bones and
               bodies that break past a distance; physics bodies, particle SDFs and fields act on
               them, and torn glue raises events
-        - [ ] Activation by a sphere, a mask, `damage.apply` or infection spreading grain to
-              grain, so a hit turns part of a wall to rubble or a creature to torn flesh
+        - [x] Activation by a sphere, a box mask (`GrainsActivator3D`, `GrainsActivator2D`),
+              `damage.apply` or infection spreading grain to grain, so a hit turns part of a wall
+              to rubble or a creature to torn flesh
         - [ ] Upres and meshing: finer grains for drawing, the surface meshed with the source
               model's UVs and glued links as strands
         - [ ] `grains.place`, `grains.state`, `grains.check` and `grains.preview`, with PCG and

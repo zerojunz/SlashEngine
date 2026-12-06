@@ -192,6 +192,7 @@ add_executable(slash_tests
     test_hlod.cpp
     test_virtual_texture.cpp
     test_webrtc.cpp
+    test_grains.cpp
     test_character.cpp
     test_flesh.cpp
     test_face.cpp

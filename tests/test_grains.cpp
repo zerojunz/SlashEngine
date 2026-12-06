@@ -1,0 +1,417 @@
+// Grains (slash/world/grains.hpp): recipes, sand that piles with friction, glue that holds,
+// tears and gives, dormant bodies that ride their entity and wake by activators, damage and
+// infection, attachments that break, 2D grains, and steps that repeat on any number of threads.
+
+#include "slash/asset/assets.hpp"
+#include "slash/canvas/canvas.hpp"
+#include "slash/core/jobs.hpp"
+#include "slash/core/json.hpp"
+#include "slash/core/math.hpp"
+#include "slash/world/component_registry.hpp"
+#include "slash/world/components.hpp"
+#include "slash/world/grains.hpp"
+#include "slash/world/world.hpp"
+
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace asset = slash::asset;
+namespace canvas = slash::canvas;
+namespace json = slash::json;
+namespace world = slash::world;
+using slash::Vec3f;
+
+namespace {
+
+json::Value parse(std::string_view text) {
+    auto parsed = json::parse(text);
+    REQUIRE(parsed.ok());
+    return std::move(parsed).value();
+}
+
+constexpr std::string_view kSand = R"({"format": 1, "name": "Sand", "grain_radius": 0.05,
+    "friction": 0.6})";
+
+constexpr std::string_view kBrick = R"({"format": 1, "name": "Brick", "grain_radius": 0.05,
+    "glue": {"reach": 1.5}, "attachment": {"start": "dormant"}})";
+
+constexpr std::string_view kSand2D = R"({"format": 1, "name": "Sand", "space": "2d",
+    "grain_radius": 4})";
+
+// A world with files in memory and every canvas system.
+struct Scene {
+    std::map<std::string, std::string, std::less<>> files;
+    asset::Assets assets{asset::FileSource{
+        .read = [this](std::string_view path) -> slash::Result<std::string> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+            }
+            return it->second;
+        },
+        .stamp = [this](std::string_view path) -> std::optional<asset::FileStamp> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return std::nullopt;
+            }
+            return asset::FileStamp{.modified = 1, .size = it->second.size()};
+        }}};
+    world::ComponentRegistry components;
+    world::World world{components};
+    std::vector<world::Event> events;
+
+    Scene() {
+        world::register_builtin_components(components);
+        files["sand.grains.json"] = std::string(kSand);
+        files["brick.grains.json"] = std::string(kBrick);
+        files["sand2d.grains.json"] = std::string(kSand2D);
+        canvas::install(world, assets);
+        world.set_event_listener([this](const world::Event& event) { events.push_back(event); });
+    }
+
+    entt::entity create(std::string_view id, std::string_view components_json) {
+        const entt::entity entity = world.create(id).value();
+        const json::Value values = parse(components_json);
+        for (const auto& [name, fields] : values.as_object()) {
+            std::string path;
+            const auto assigned = components.find(name)->assign(world, entity, fields, path);
+            REQUIRE_MESSAGE(assigned.ok(), (assigned.ok() ? "" : assigned.error().message));
+        }
+        return entity;
+    }
+
+    void step(int ticks) {
+        for (int i = 0; i < ticks; ++i) {
+            world.step(1.0 / 60.0);
+        }
+    }
+
+    [[nodiscard]] const world::Grains& grains(std::string_view id) const {
+        const world::Grains* found = world::grains_of(world, world.find(id));
+        REQUIRE(found != nullptr);
+        return *found;
+    }
+
+    [[nodiscard]] int count(std::string_view kind) const {
+        return static_cast<int>(
+            std::ranges::count_if(events, [&](const world::Event& e) { return e.kind == kind; }));
+    }
+};
+
+float extent(const world::Grains& grains, int axis, bool high) {
+    float out = high ? -1e30F : 1e30F;
+    for (const Vec3f& p : grains.position) {
+        const float v = axis == 0 ? p.x : (axis == 1 ? p.y : p.z);
+        out = high ? std::max(out, v) : std::min(out, v);
+    }
+    return out;
+}
+
+float closest_pair(const world::Grains& grains) {
+    float best = 1e30F;
+    for (std::size_t i = 0; i < grains.size(); ++i) {
+        for (std::size_t j = i + 1; j < grains.size(); ++j) {
+            const Vec3f d = grains.position[i] - grains.position[j];
+            best = std::min(best, std::sqrt((d.x * d.x) + (d.y * d.y) + (d.z * d.z)));
+        }
+    }
+    return best;
+}
+
+} // namespace
+
+TEST_CASE("grains: recipes take their space's defaults, and validation finds bad fields") {
+    const auto sand = world::parse_grains(parse(kSand));
+    REQUIRE(sand.ok());
+    CHECK_FALSE(sand.value().flat);
+    CHECK(sand.value().friction == doctest::Approx(0.6F));
+    CHECK(sand.value().glue_reach == doctest::Approx(0.0F));
+    CHECK(sand.value().start == world::GrainPhase::Free);
+
+    const auto brick = world::parse_grains(parse(kBrick));
+    REQUIRE(brick.ok());
+    CHECK(brick.value().glue_reach == doctest::Approx(1.5F));
+    CHECK(brick.value().start == world::GrainPhase::Dormant);
+
+    const auto flat = world::parse_grains(parse(kSand2D));
+    REQUIRE(flat.ok());
+    CHECK(flat.value().flat);
+    CHECK(flat.value().radius == doctest::Approx(4.0F));
+
+    const auto errors = world::validate_grains(parse(
+        R"({"format": 1, "packing": "random", "iterations": 40, "glue": {"break": -1},
+            "attachment": {"start": "asleep"}})"));
+    std::vector<std::string> paths;
+    for (const auto& error : errors) {
+        paths.push_back(error.path);
+    }
+    CHECK(std::ranges::find(paths, "/packing") != paths.end());
+    CHECK(std::ranges::find(paths, "/iterations") != paths.end());
+    CHECK(std::ranges::find(paths, "/glue/break") != paths.end());
+    CHECK(std::ranges::find(paths, "/attachment/start") != paths.end());
+    CHECK(world::is_grains_path("ground/sand.grains.json"));
+    CHECK_FALSE(world::is_grains_path("sand.json"));
+
+    Scene scene;
+    scene.files["mud.grains.json"] =
+        R"({"format": 1, "extends": "sand.grains.json", "clumping": 0.3})";
+    const auto mud =
+        world::load_grains(scene.world, "mud.grains.json", parse(R"({"friction": 0.9})"));
+    REQUIRE(mud.ok());
+    CHECK(mud.value()->clumping == doctest::Approx(0.3F));
+    CHECK(mud.value()->friction == doctest::Approx(0.9F)); // the override over sand's
+    CHECK_FALSE(world::load_grains(scene.world, "missing.grains.json").ok());
+}
+
+TEST_CASE("grains: hex packing fills more grains than cubic, and glue links neighbors") {
+    world::GrainsRecipe recipe;
+    recipe.radius = 0.5F;
+    world::Grains cubic;
+    world::fill_grains(recipe, cubic, world::GrainsShape::Box, {4.0F, 4.4F, 4.4F}, {}, 1);
+    CHECK(cubic.size() == 64);
+    CHECK(cubic.links.empty());
+    recipe.hex = true;
+    world::Grains hex;
+    world::fill_grains(recipe, hex, world::GrainsShape::Box, {4.0F, 4.4F, 4.4F}, {}, 1);
+    CHECK(hex.size() == 88); // 25 rows 0.87 apart, every other one a grain short
+    CHECK(hex.size() > cubic.size());
+    // A sphere keeps the grains within its radius.
+    recipe.hex = false;
+    recipe.glue_reach = 1.0F;
+    world::Grains ball;
+    world::fill_grains(recipe, ball, world::GrainsShape::Sphere, {4.0F, 0.0F, 0.0F}, {}, 1);
+    CHECK(ball.size() < 64);
+    CHECK(ball.size() > 20);
+    for (const Vec3f& p : ball.position) {
+        CHECK(std::sqrt((p.x * p.x) + (p.y * p.y) + (p.z * p.z)) <= 2.0F + 0.02F);
+    }
+    // Reach 1 links face neighbors only, each link its rest length a spacing.
+    REQUIRE_FALSE(ball.links.empty());
+    for (const world::GrainLink& link : ball.links) {
+        CHECK(link.rest == doctest::Approx(1.0F).epsilon(0.03));
+    }
+    CHECK(ball.intact_links() == ball.links.size());
+}
+
+TEST_CASE("grains: sand falls into its box, rests on the floor and doesn't pass through itself") {
+    Scene scene;
+    scene.create("pit", R"({"Transform3D": {"position": [0, 1, 0]},
+        "Grains3D": {"recipe": "sand.grains.json", "fill_size": [0.4, 0.4, 0.4],
+                     "bounds_size": [1, 2, 1]}})");
+    scene.step(1);
+    const std::size_t count = scene.grains("pit").size();
+    CHECK(count == 4 * 4 * 4);
+    scene.step(120);
+    const auto& sand = scene.grains("pit");
+    CHECK(sand.size() == count);
+    // On the floor a meter below the pit's middle, grains a radius above it.
+    CHECK(extent(sand, 1, false) == doctest::Approx(0.05F).epsilon(0.05));
+    CHECK(closest_pair(sand) > 0.08F);
+    for (const Vec3f& v : sand.velocity) {
+        CHECK(std::abs(v.y) < 0.5F);
+    }
+}
+
+TEST_CASE("grains: friction keeps a column of sand standing taller than slippery grains") {
+    const auto spread = [](std::string_view recipe) {
+        Scene scene;
+        scene.files["slick.grains.json"] = R"({"format": 1, "grain_radius": 0.05, "friction": 0})";
+        scene.create("pit", std::string(R"({"Transform3D": {"position": [0, 0.5, 0]},
+            "Grains3D": {"recipe": ")") +
+                                std::string(recipe) +
+                                R"(", "fill_size": [0.3, 1, 0.3], "bounds_size": [3, 1, 3]}})");
+        scene.step(150);
+        return extent(scene.grains("pit"), 1, true);
+    };
+    const float rough = spread("sand.grains.json");
+    const float slick = spread("slick.grains.json");
+    CHECK(rough > slick + 0.05F);
+}
+
+TEST_CASE("grains: a glued body holds together as it lands; a blast tears weak glue and says "
+          "so") {
+    Scene scene;
+    scene.files["block.grains.json"] =
+        R"({"format": 1, "grain_radius": 0.05, "glue": {"reach": 1.5}})";
+    scene.files["crumb.grains.json"] = R"({"format": 1, "grain_radius": 0.05,
+        "glue": {"reach": 1.5, "break": 0.05}, "attachment": {"start": "attached"}})";
+    scene.create("block", R"({"Transform3D": {"position": [0, 1.5, 0]},
+        "Grains3D": {"recipe": "block.grains.json", "fill_size": [0.4, 0.4, 0.4],
+                     "bounds_size": [1, 3, 1]}})");
+    scene.create("crumb", R"({"Transform3D": {"position": [3, 1, 0]},
+        "Grains3D": {"recipe": "crumb.grains.json", "fill_size": [0.4, 0.4, 0.4]}})");
+    scene.step(1);
+    const std::size_t links = scene.grains("block").links.size();
+    REQUIRE(links > 0);
+    scene.step(120);
+    const auto& block = scene.grains("block");
+    CHECK(block.intact_links() == links);
+    // Still a block about 0.4 tall, on the floor.
+    CHECK(extent(block, 1, true) - extent(block, 1, false) == doctest::Approx(0.3F).epsilon(0.15));
+    // A blast in the crumb's middle frees its grains and throws them apart.
+    const auto& crumb = scene.grains("crumb");
+    CHECK(crumb.intact_links() == crumb.links.size());
+    const auto hit =
+        world::wake_grains_area(scene.world, slash::Vec3{3.0F, 1.0F, 0.0F}, 1.0F, false, 3.0F);
+    REQUIRE(hit.size() == 1);
+    CHECK(hit[0].second == crumb.size());
+    scene.step(5);
+    CHECK(crumb.intact_links() < crumb.links.size());
+    CHECK(scene.count("grains_torn") > 0);
+    CHECK(std::ranges::count(crumb.wounded, std::uint8_t{1}) > 0);
+}
+
+TEST_CASE("grains: plastic glue keeps the length it is stretched to") {
+    world::GrainsRecipe recipe;
+    recipe.radius = 0.05F;
+    recipe.glue_reach = 1.0F;
+    recipe.plasticity = 200.0F;
+    recipe.yield = 0.05F;
+    recipe.gravity_scale = 0.0F;
+    world::Grains pair;
+    pair.add({0.0F, 0.0F, 0.0F}, {}, world::GrainPhase::Free, 0.0F);
+    pair.add({0.1F, 0.0F, 0.0F}, {}, world::GrainPhase::Free, 0.0F);
+    pair.glue(0.11F, false);
+    REQUIRE(pair.links.size() == 1);
+    // Pulled apart to 0.15: the glue gives, keeping most of the stretch past its yield.
+    pair.position[1].x = 0.15F;
+    world::GrainsStepInputs inputs;
+    inputs.gravity = {};
+    (void)world::step_grains(recipe, pair, inputs);
+    CHECK(pair.links[0].rest > 0.12F);
+    CHECK_FALSE(pair.links[0].broken);
+}
+
+TEST_CASE("grains: a dormant wall rides its entity until an activator, damage or infection wakes "
+          "it") {
+    Scene scene;
+    const entt::entity wall = scene.create("wall", R"({"Transform3D": {"position": [0, 1, 0]},
+        "Grains3D": {"recipe": "brick.grains.json", "fill_size": [1, 0.6, 0.2]}})");
+    scene.step(30);
+    const auto& bricks = scene.grains("wall");
+    const std::size_t count = bricks.size();
+    CHECK(bricks.count(world::GrainPhase::Dormant) == count);
+    // Held in the air, not fallen.
+    CHECK(extent(bricks, 1, false) > 0.7F);
+    // Moved, it carries its grains.
+    scene.world.ecs().patch<world::Transform3D>(wall,
+                                                [](world::Transform3D& t) { t.position.x = 2.0F; });
+    scene.step(1);
+    CHECK(extent(bricks, 0, false) > 1.4F);
+
+    // An activator at its bottom corner wakes the grains in its sphere, which fall.
+    scene.create("hammer", R"({"Transform3D": {"position": [2.5, 0.7, 0]},
+        "GrainsActivator3D": {"radius": 0.2}})");
+    scene.step(1);
+    const std::size_t woke = bricks.count(world::GrainPhase::Free);
+    CHECK(woke > 0);
+    CHECK(woke < count);
+    CHECK(scene.count("grains_woke") == 1);
+    scene.world.destroy(scene.world.find("hammer"));
+    scene.step(30);
+    CHECK(extent(bricks, 1, false) < 0.5F);
+
+    // Damage wakes the grains near where it hits.
+    const auto hit =
+        world::wake_grains_area(scene.world, slash::Vec3{1.5F, 1.0F, 0.0F}, 0.15F, false, 1.0F);
+    REQUIRE(hit.size() == 1);
+    CHECK(hit[0].second > 0);
+}
+
+TEST_CASE("grains: infection spreads waking through glue until the body is awake") {
+    Scene scene;
+    scene.files["rot.grains.json"] = R"({"format": 1, "grain_radius": 0.05,
+        "glue": {"reach": 1.5}, "attachment": {"start": "dormant"}, "infection": 20,
+        "gravity_scale": 0})";
+    scene.create("log", R"({"Transform3D": {}, "Grains3D": {"recipe": "rot.grains.json",
+        "fill_size": [1, 0.2, 0.2]}})");
+    scene.step(1);
+    auto* grains = world::grains_of_mut(scene.world, scene.world.find("log"));
+    REQUIRE(grains != nullptr);
+    const std::size_t count = grains->size();
+    REQUIRE(world::wake_grains(*grains, grains->position[0], 0.01F, world::GrainPhase::Free, 0.0F,
+                               false) == 1);
+    scene.step(10);
+    const std::size_t early = grains->count(world::GrainPhase::Free);
+    CHECK(early > 1);
+    CHECK(early < count);
+    scene.step(120);
+    CHECK(grains->count(world::GrainPhase::Free) == count);
+}
+
+TEST_CASE("grains: attached grains follow their place on a spring until pulled too far") {
+    Scene scene;
+    scene.files["flesh.grains.json"] = R"({"format": 1, "grain_radius": 0.05,
+        "glue": {"reach": 1.5, "stiffness": 0.3}, "attachment": {"start": "attached",
+        "stiffness": 0.5, "break": 0.3}, "gravity_scale": 0})";
+    scene.create("bone", R"({"Transform3D": {"position": [0, 1, 0]}})");
+    scene.create("meat", R"({"Transform3D": {"position": [0, 1, 0]},
+        "Grains3D": {"recipe": "flesh.grains.json", "fill_size": [0.3, 0.3, 0.3],
+                     "attach_to": "bone"}})");
+    scene.step(10);
+    const auto& meat = scene.grains("meat");
+    CHECK(meat.count(world::GrainPhase::Attached) == meat.size());
+    // The bone moves a little: the meat follows.
+    const entt::entity bone = scene.world.find("bone");
+    scene.world.ecs().patch<world::Transform3D>(bone,
+                                                [](world::Transform3D& t) { t.position.x = 0.1F; });
+    scene.step(30);
+    CHECK(extent(meat, 0, false) > -0.1F);
+    CHECK(meat.count(world::GrainPhase::Attached) == meat.size());
+    // The bone jumps far: the attachments break and the meat stays behind.
+    scene.world.ecs().patch<world::Transform3D>(bone,
+                                                [](world::Transform3D& t) { t.position.x = 5.0F; });
+    scene.step(2);
+    CHECK(meat.count(world::GrainPhase::Free) == meat.size());
+    CHECK(scene.count("grains_detached") > 0);
+    CHECK(extent(meat, 0, true) < 1.0F);
+}
+
+TEST_CASE("grains: 2D grains stay at z 0 and fall down the screen") {
+    Scene scene;
+    scene.create("pit", R"({"Transform2D": {"position": [100, 100]},
+        "Grains2D": {"recipe": "sand2d.grains.json", "fill_size": [40, 40],
+                     "bounds_size": [200, 200]}})");
+    scene.step(60);
+    const auto& sand = scene.grains("pit");
+    CHECK(sand.size() == 25);
+    for (const Vec3f& p : sand.position) {
+        CHECK(p.z == 0.0F);
+    }
+    // Fallen to the pit's floor, 100 px below its middle (y down).
+    CHECK(extent(sand, 1, true) == doctest::Approx(196.0F).epsilon(0.01));
+    // A 3D recipe on a Grains2D says so.
+    scene.create("wrong", R"({"Transform2D": {}, "Grains2D": {"recipe": "sand.grains.json",
+        "fill_size": [40, 40]}})");
+    scene.step(1);
+    CHECK(scene.count("grains_failed") == 1);
+}
+
+TEST_CASE("grains: steps come out the same on any number of threads") {
+    const auto run = [](int threads) {
+        slash::jobs::Pool pool(threads);
+        Scene scene;
+        scene.world.set_pool(pool);
+        scene.files["mud.grains.json"] = R"({"format": 1, "grain_radius": 0.05,
+            "glue": {"reach": 1.5, "break": 0.2, "plasticity": 2}, "clumping": 0.2})";
+        scene.create("pit", R"({"Transform3D": {},
+            "Grains3D": {"recipe": "mud.grains.json", "fill_size": [0.8, 0.8, 0.8],
+                         "bounds_size": [1.2, 3, 1.2]}})");
+        scene.step(30);
+        return scene.grains("pit").position;
+    };
+    const auto one = run(0);
+    const auto many = run(4);
+    REQUIRE(one.size() == many.size());
+    REQUIRE(one.size() > 256); // enough to split over the pool
+    CHECK(std::memcmp(one.data(), many.data(), one.size() * sizeof(Vec3f)) == 0);
+}
