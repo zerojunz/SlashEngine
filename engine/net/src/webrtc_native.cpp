@@ -1362,17 +1362,19 @@ private:
         }
         std::memcpy(&type, bytes.data(), sizeof(type));
         if (type == SCTP_ASSOC_CHANGE && bytes.size() >= sizeof(sctp_assoc_change)) {
-            sctp_assoc_change change{};
-            std::memcpy(&change, bytes.data(), sizeof(change));
-            if (change.sac_state == SCTP_COMM_UP) {
+            // Read field by field: the struct ends in a flexible array, which MSVC can't hold
+            // in a local.
+            decltype(sctp_assoc_change::sac_state) state = 0;
+            std::memcpy(&state, bytes.data() + offsetof(sctp_assoc_change, sac_state),
+                        sizeof(state));
+            if (state == SCTP_COMM_UP) {
                 sctp_up_ = true;
                 assign_ids();
                 for (const auto& channel : channels_) {
                     open_channel(*channel);
                 }
-            } else if (change.sac_state == SCTP_COMM_LOST ||
-                       change.sac_state == SCTP_SHUTDOWN_COMP ||
-                       change.sac_state == SCTP_CANT_STR_ASSOC) {
+            } else if (state == SCTP_COMM_LOST || state == SCTP_SHUTDOWN_COMP ||
+                       state == SCTP_CANT_STR_ASSOC) {
                 lose();
             }
         } else if (type == SCTP_STREAM_RESET_EVENT) {
@@ -1415,13 +1417,20 @@ private:
         if (sctp_socket_ == nullptr) {
             return;
         }
-        std::vector<std::uint8_t> request(sizeof(sctp_reset_streams) + sizeof(std::uint16_t));
-        sctp_reset_streams header{};
-        header.srs_assoc_id = SCTP_ALL_ASSOC;
-        header.srs_flags = SCTP_STREAM_RESET_OUTGOING;
-        header.srs_number_streams = 1;
-        std::memcpy(request.data(), &header, sizeof(header));
-        std::memcpy(request.data() + sizeof(header), &stream, sizeof(stream));
+        // Written field by field: the struct ends in a flexible array (the streams), which MSVC
+        // can't hold in a local.
+        const std::size_t list = offsetof(sctp_reset_streams, srs_stream_list);
+        std::vector<std::uint8_t> request(list + sizeof(stream));
+        const decltype(sctp_reset_streams::srs_assoc_id) assoc = SCTP_ALL_ASSOC;
+        const decltype(sctp_reset_streams::srs_flags) flags = SCTP_STREAM_RESET_OUTGOING;
+        const decltype(sctp_reset_streams::srs_number_streams) count = 1;
+        std::memcpy(request.data() + offsetof(sctp_reset_streams, srs_assoc_id), &assoc,
+                    sizeof(assoc));
+        std::memcpy(request.data() + offsetof(sctp_reset_streams, srs_flags), &flags,
+                    sizeof(flags));
+        std::memcpy(request.data() + offsetof(sctp_reset_streams, srs_number_streams), &count,
+                    sizeof(count));
+        std::memcpy(request.data() + list, &stream, sizeof(stream));
         usrsctp_setsockopt(sctp_socket_, IPPROTO_SCTP, SCTP_RESET_STREAMS, request.data(),
                            static_cast<socklen_t>(request.size()));
     }
