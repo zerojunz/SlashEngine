@@ -4,7 +4,7 @@ Glued grains on XPBD ([docs/reference/scene-format.md](../../docs/reference/scen
 [main.cpp](main.cpp) keeps four `.grains.json` recipes in memory and puts each on a `Grains3D`:
 
 - **Sand** (`friction` 0.6, no glue) fills a column 1.6 m tall in a pit two meters wide and
-  slumps into a heap 0.4 m high; friction holds its sides at about 30 degrees instead of
+  slumps into a heap 0.3 m high; friction holds its sides at about 30 degrees instead of
   flattening.
 - **Bricks** (`friction` 0.3, `glue` reach 1.5, `attachment` start `dormant`) stand as one piece.
   `world::wake_grains_area`, which `damage.apply` at a point calls, wakes the grains within

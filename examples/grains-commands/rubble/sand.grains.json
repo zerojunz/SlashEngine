@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "friction": 0.6,
+  "grain_radius": 0.05,
+  "look": {
+    "color": [0.86, 0.75, 0.5, 1]
+  },
+  "name": "Sand"
+}

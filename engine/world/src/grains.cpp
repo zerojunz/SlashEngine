@@ -178,16 +178,22 @@ std::optional<Vec3f> keep_in(const GrainsStepInputs& inputs, Vec3f& p, float rad
     const Vec3f half = inputs.bounds_half;
     Vec3f normal;
     bool moved = false;
+    bool touching = false;
+    // A grain resting on a wall, within a hundredth of a radius of it, touches it (so the wall's
+    // friction holds it) though the passes before already put it there.
+    const float skin = 0.01F * radius;
     const auto clamp_axis = [&](float& value, float extent, Vec3f axis) {
         const float limit = std::max(extent - radius, 0.0F);
-        if (value > limit) {
-            value = limit;
+        if (value >= limit - skin) {
+            moved = moved || value > limit;
+            value = std::min(value, limit);
             normal = normal - axis;
-            moved = true;
-        } else if (value < -limit) {
-            value = -limit;
+            touching = true;
+        } else if (value <= -limit + skin) {
+            moved = moved || value < -limit;
+            value = std::max(value, -limit);
             normal = normal + axis;
-            moved = true;
+            touching = true;
         }
     };
     clamp_axis(local.x, half.x, {1.0F, 0.0F, 0.0F});
@@ -195,10 +201,12 @@ std::optional<Vec3f> keep_in(const GrainsStepInputs& inputs, Vec3f& p, float rad
     if (!flat) {
         clamp_axis(local.z, half.z, {0.0F, 0.0F, 1.0F});
     }
-    if (!moved) {
+    if (!touching) {
         return std::nullopt;
     }
-    p = apply(place, local);
+    if (moved) {
+        p = apply(place, local);
+    }
     if (flat) {
         p.z = 0.0F;
     }
@@ -272,9 +280,20 @@ void strain(const GrainsRecipe& recipe, Grains& grains, std::span<const Vec3f> a
                 length(at[i] - apply(inputs.anchor, grains.home[i])) > recipe.attach_break) {
                 grains.phase[i] = GrainPhase::Free;
                 ++report.detached;
+                report.detached_middle = report.detached_middle + at[i];
             }
         }
     }
+}
+
+// Whether a grain still has glue holding it to another.
+bool glued(const Grains& grains, std::size_t i) {
+    for (std::uint32_t k = grains.link_start[i]; k < grains.link_start[i + 1]; ++k) {
+        if (!grains.links[grains.links_of[k]].broken) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void substep(const GrainsRecipe& recipe, Grains& grains, const GrainsStepInputs& inputs, float dt,
@@ -424,20 +443,47 @@ void substep(const GrainsRecipe& recipe, Grains& grains, const GrainsStepInputs&
                 predicted[i].z = 0.0F;
             }
         }
+        if (inputs.contacts && !flat) {
+            // The particle colliders: out of them, gripped by them as by a still body.
+            const GrainContact touched = inputs.contacts(predicted[i], recipe.radius);
+            if (touched.touched) {
+                predicted[i] = predicted[i] + (touched.normal * std::max(touched.depth, 0.0F));
+                if (!contact) {
+                    contact = FluidContact{
+                        .normal = touched.normal, .depth = 0.0F, .velocity = {}, .body = {}};
+                }
+            }
+        }
         if (const auto way = keep_in(inputs, predicted[i], recipe.radius, flat); way) {
             contact = FluidContact{.normal = *way, .depth = 0.0F, .velocity = {}, .body = {}};
         }
         Vec3f v = (predicted[i] - grains.position[i]) * (1.0F / dt);
+        if (grains.phase[i] == GrainPhase::Free && !glued(grains, i)) {
+            // Pushing grains out of each other moves them, which would read back as speed: a
+            // loose grain squeezed out of a landing pile would fly. It gains at most 20 radii a
+            // second over what it had.
+            const float most = length(grains.velocity[i]) + (20.0F * recipe.radius);
+            const float speed = length(v);
+            if (speed > most) {
+                v = v * (most / speed);
+            }
+        }
         if (contact) {
             ++touching;
             const Vec3f relative = v - contact->velocity;
+            // How hard it came in: a grain the passes already set on a wall pressed into it with
+            // the speed it had before them, so the wall's friction holds it there.
             const float in = dot(relative, contact->normal);
-            if (in < 0.0F) {
+            const float pressed =
+                std::min(in, dot(grains.velocity[i] - contact->velocity, contact->normal));
+            if (pressed < 0.0F) {
                 const Vec3f along = relative - (contact->normal * in);
                 const float speed = length(along);
-                const float lost = std::min(speed, -in * recipe.friction * 2.0F);
+                const float lost = std::min(speed, -pressed * recipe.friction * 2.0F);
                 const Vec3f kept = speed > 1e-9F ? along * ((speed - lost) / speed) : Vec3f{};
-                const Vec3f after = kept - (contact->normal * (in * recipe.bounce));
+                // Coming in it bounces back; already leaving it keeps going.
+                const Vec3f after =
+                    kept + (contact->normal * (in < 0.0F ? -in * recipe.bounce : in));
                 if (inputs.host != nullptr && inputs.host->push && contact->body != entt::null) {
                     inputs.host->push(contact->body, (relative - after) * mass, predicted[i], mass);
                 }
@@ -477,6 +523,7 @@ struct GrainsStore {
     std::map<std::string, GrainsBody, std::less<>> bodies;
     std::set<std::string, std::less<>> warned;
     GrainsModelReader models;
+    GrainsContactSource contacts;
 };
 using GrainsStoreHolder = std::shared_ptr<GrainsStore>;
 
@@ -555,7 +602,8 @@ json::Value point_value(Vec3f p, bool flat) {
 }
 
 void run_body(World& world, GrainsStore& store, entt::entity entity, bool flat, double tick_seconds,
-              std::optional<Tree3D>& tree3, std::optional<Tree2D>& tree2) {
+              std::optional<Tree3D>& tree3, std::optional<Tree2D>& tree2,
+              const GrainsContacts& contacts) {
     auto& ecs = world.ecs();
     const std::string id(world.id_of(entity));
     if (id.empty()) {
@@ -711,6 +759,9 @@ void run_body(World& world, GrainsStore& store, entt::entity entity, bool flat, 
     }
     inputs.gravity = flat ? Vec3f{0.0F, 980.0F, 0.0F} : Vec3f{0.0F, -9.8F, 0.0F};
     inputs.host = fluid_host(world, flat);
+    if (!flat) {
+        inputs.contacts = contacts;
+    }
     if (inputs.host != nullptr && inputs.host->gravity) {
         inputs.gravity = inputs.host->gravity();
     }
@@ -768,6 +819,8 @@ void run_body(World& world, GrainsStore& store, entt::entity entity, bool flat, 
     if (report.detached > 0) {
         json::Value data;
         data["count"] = static_cast<std::int64_t>(report.detached);
+        data["at"] = point_value(
+            report.detached_middle * (1.0F / static_cast<float>(report.detached)), flat);
         world.emit("grains_detached", id, std::move(data));
     }
     if (woke > 0) {
@@ -793,14 +846,19 @@ void run(World& world, double tick_seconds) {
     for (const auto [entity, body] : ecs.view<const Grains2D>().each()) {
         bodies2.push_back(entity);
     }
+    // The particle colliders 3D grains collide with this tick.
+    GrainsContacts contacts;
+    if (store.contacts && !bodies3.empty()) {
+        contacts = store.contacts(world);
+    }
     std::set<std::string, std::less<>> live;
     for (const entt::entity entity : bodies3) {
         live.emplace(world.id_of(entity));
-        run_body(world, store, entity, false, tick_seconds, tree3, tree2);
+        run_body(world, store, entity, false, tick_seconds, tree3, tree2, contacts);
     }
     for (const entt::entity entity : bodies2) {
         live.emplace(world.id_of(entity));
-        run_body(world, store, entity, true, tick_seconds, tree3, tree2);
+        run_body(world, store, entity, true, tick_seconds, tree3, tree2, {});
     }
     // Bodies that went take their grains with them.
     std::erase_if(store.bodies, [&](const auto& entry) { return !live.contains(entry.first); });
@@ -841,7 +899,9 @@ json::Value grains_schema() {
     static const json::Value schema = [] {
         auto parsed = json::parse(kSchema);
         SLASH_ASSERT(parsed.ok(), "the grains schema parses");
-        return std::move(parsed).value();
+        json::Value made = std::move(parsed).value();
+        made["properties"]["vfx"] = vfx_hooks_schema();
+        return made;
     }();
     return schema;
 }
@@ -888,6 +948,7 @@ Result<GrainsRecipe> parse_grains(const json::Value& doc) {
         out.attach_break = number(attachment->find("break"), out.attach_break);
     }
     out.infection = number(doc.find("infection"), out.infection);
+    out.vfx = read_vfx_hooks(doc);
     if (const json::Value* look = doc.find("look"); look != nullptr) {
         out.color = color_of(look->find("color"), out.color);
         out.color_jitter = number(look->find("color_jitter"), out.color_jitter);
@@ -1369,6 +1430,19 @@ void set_grains_model_reader(World& world, GrainsModelReader reader) {
     store_of(world).models = std::move(reader);
 }
 
+Result<std::shared_ptr<const GrainsVolume>> read_grains_model(const World& world,
+                                                              const std::string& path) {
+    const auto* holder = world.ecs().ctx().find<GrainsStoreHolder>();
+    if (holder == nullptr || !(*holder)->models) {
+        return make_error(ErrorCode::NotFound, "no model reader is set to fill \"" + path + "\"");
+    }
+    return (*holder)->models(path);
+}
+
+void set_grains_contact_source(World& world, GrainsContactSource source) {
+    store_of(world).contacts = std::move(source);
+}
+
 float grain_mass(const GrainsRecipe& recipe) {
     const float spacing = 2.0F * recipe.radius;
     // 2D is in pixels at 100 a meter, a meter deep.
@@ -1578,6 +1652,7 @@ wake_grains_area(World& world, Vec3 at, float radius, bool flat, float push) {
         if (woke > 0) {
             json::Value data;
             data["count"] = static_cast<std::int64_t>(woke);
+            data["at"] = point_value(to_float(at), flat);
             world.emit("grains_woke", world.id_of(entity), std::move(data));
             out.emplace_back(entity, woke);
         }

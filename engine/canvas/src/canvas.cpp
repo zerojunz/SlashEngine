@@ -598,6 +598,8 @@ void add_systems(world::World& world, asset::Assets& assets) {
         return held(found.value());
     };
     scene3d::add_gpu_particles_system(world, images, sdfs, models);
+    // Grains collide with the particle colliders, SDFs read through assets.
+    scene3d::install_grains_colliders(world, sdfs);
     scene3d::install_csg(world, models);
     scene3d::install_flesh(world, models);
     // Grains3Ds with shape model fill their models' volumes.

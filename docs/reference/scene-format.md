@@ -7175,10 +7175,11 @@ event, as Niagara components on a Blueprint answer its events:
 
 At the start of each tick the `vfx` system plays what the tick before's events ask (at most 16
 a tick): an event about an entity drawn from such a recipe (a `Creature3D` or `Creature2D`, a
-`Vehicle3D` or `Vehicle2D`, a `Character2D`, or a `Model3D` drawing a `.character.json`)
+`Vehicle3D` or `Vehicle2D`, a `Character2D`, a `Model3D` drawing a `.character.json`, or a
+`Grains3D` or `Grains2D`)
 whose kind the recipe names starts a one-shot `<entity>_<event>` (numbered past taken names)
 with a `VisualEffect3D` or `VisualEffect2D` and `free_on_finish`, at the event's `position`
-when its data has one, else at the entity. Foliage events (`foliage_parted`,
+(or `at`, as grains' events say it) when its data has one, else at the entity. Foliage events (`foliage_parted`,
 `foliage_harvested`) look the recipe up by their data's `type`. A vehicle's `running` effect is
 not an event: `<vehicle>_running` follows the vehicle while its throttle is open and stops,
 letting its particles finish, when it closes. The foliage system emits `foliage_parted` when a
@@ -7287,6 +7288,7 @@ velocities back from how far they went. A `.grains.json` recipe (`slash-cli sche
 | `infection` | `0` | The share of a woken grain's dormant neighbors it wakes a second, so waking spreads through a body |
 | `look` | | `color` (sand), `color_jitter` (`0.08`: how much each grain's shade varies), `wound` and `wound_mix` (`0`: how far grains whose glue tore turn toward the wound color), `upres` (`1` to `8`, default `1`: points each grain draws as), `strands` (`false`: stretched glue draws as strands), `strand_width` (`0.3` of a grain's width) and `surface` (`false`; 3D: one smooth surface instead of discs) |
 | `budget` | | `grains` and `work` (neighbor visits a tick) |
+| `vfx` | | Effects its events play (`grains_torn`, `grains_detached`, `grains_woke`), as in [VFX hooks](#vfx-hooks) |
 
 Each pass, every grain gathers its own corrections (Jacobi, averaged over its constraints): it
 moves out of the grains it overlaps by its share of their inverse masses, with friction taking
@@ -7295,7 +7297,9 @@ together; glue pulls linked grains to their rest length by `stiffness`; and an a
 pulled toward its place. Dormant grains weigh nothing to the solver: they don't move for their
 neighbors. After the passes grains collide with physics bodies and the bounds, then glue tears
 past `break` (marking both grains wounded), gives past `yield` by `plasticity`, and attachments
-break past their distance. Neighbors are found with the fluids' `world::NeighborIndex`, at most
+break past their distance. Colliders and the bounds grip the grains resting on them by
+`friction`, and a loose grain gains at most 20 radii a second from being pushed out of others,
+so a landing pile doesn't fling grains off it. Neighbors are found with the fluids' `world::NeighborIndex`, at most
 32 each, the work is split over the job pool by grain and the module builds with
 `-ffp-contract=off`, so grains step the same bits on any number of threads.
 
@@ -7310,10 +7314,15 @@ or by damage break off the dormant grains they were glued to; grains woken by in
 their glue. `damage.apply` at a point with a radius and no `id` wakes every body's grains within
 the radius, pushed away at its `push` (`world::wake_grains_area`). Grains collide with 3D and 2D
 physics bodies through the fluids' host, push the bodies they hit, and take
-`PhysicsField3D`/`PhysicsField2D` forces as particles do. Grains live beside the components by
+`PhysicsField3D`/`PhysicsField2D` forces as particles do. 3D grains also meet the GPU
+particles' colliders (`ParticleColliderSphere3D`, `ParticleColliderBox3D` and the baked shapes
+of `ParticleColliderSdf3D`, on any layer; height fields aren't read), which hold still and grip
+them by the recipe's `friction` (`world::set_grains_contact_source`, set by
+`scene3d::install_grains_colliders`). Grains live beside the components by
 entity ID (`world::grains_of`), so saving and undo leave them alone. The system emits
-`grains_torn` (`count`, `at`: the middle of the glue that tore), `grains_detached` (`count`),
-`grains_woke` (`count`) and `grains_failed` (`error`: a recipe that doesn't load or a space that
+`grains_torn` (`count`, `at`: the middle of the glue that tore), `grains_detached` (`count`,
+`at`: the middle of the grains whose attachment broke), `grains_woke` (`count`; `at`, the point
+hit, when damage woke them) and `grains_failed` (`error`: a recipe that doesn't load or a space that
 doesn't match).
 
 Grains draw as round discs facing the camera, with the fluids' disc image (`made:fluid/disc`),

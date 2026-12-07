@@ -1,14 +1,21 @@
 // Grains drawn as discs facing the camera (slash/scene3d/grains.hpp).
 #include "slash/scene3d/grains.hpp"
 
+#include "slash/render/particles3d.hpp"
 #include "slash/scene3d/model.hpp"
+#include "slash/scene3d/particle_collision.hpp"
+#include "slash/world/components.hpp"
+#include "slash/world/tree3d.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
+#include <string>
+#include <tuple>
 #include <utility>
 
 namespace slash::scene3d {
@@ -345,6 +352,91 @@ world::GrainsVolume grains_volume(const Model& model) {
         }
     }
     return out;
+}
+
+void install_grains_colliders(world::World& world, SdfLoader sdfs) {
+    // Each SDF texture cut into its slices once, again when its file changes.
+    struct CutSdf {
+        std::shared_ptr<const render::Gray16> texture;
+        std::shared_ptr<const render::ParticleSdf3D> sdf;
+    };
+    using Key = std::tuple<std::string, int, int>;
+    auto cut = std::make_shared<std::map<Key, CutSdf>>();
+    world::set_grains_contact_source(
+        world, [sdfs = std::move(sdfs), cut](const world::World& w) -> world::GrainsContacts {
+            const auto& ecs = w.ecs();
+            if (ecs.view<const world::ParticleColliderSphere3D>().empty() &&
+                ecs.view<const world::ParticleColliderBox3D>().empty() &&
+                ecs.view<const world::ParticleColliderSdf3D>().empty()) {
+                return {};
+            }
+            const world::Tree3D tree(w);
+            std::vector<render::ParticleCollider3D> colliders;
+            const auto scale_of = [](const world::Affine3D& t) {
+                const auto len = [](Vec3 v) {
+                    return std::sqrt(static_cast<float>((v.x * v.x) + (v.y * v.y) + (v.z * v.z)));
+                };
+                return Vec3f{len(t.x), len(t.y), len(t.z)};
+            };
+            const auto add = [&](entt::entity entity, render::ColliderShape3D shape, Vec3f extents,
+                                 std::shared_ptr<const render::ParticleSdf3D> sdf) {
+                if (!tree.visible(entity) || colliders.size() >= render::kMaxParticleColliders3D) {
+                    return;
+                }
+                const world::Affine3D global = tree.global(entity);
+                const Vec3f scale = scale_of(global);
+                render::ParticleCollider3D out;
+                out.shape = shape;
+                out.transform = particle_transform(world::orthonormalized(global));
+                if (shape == render::ColliderShape3D::Sphere) {
+                    const float radius = extents.x * ((scale.x + scale.y + scale.z) / 3.0F);
+                    out.extents = {radius, radius, radius};
+                } else {
+                    out.extents = {extents.x * scale.x, extents.y * scale.y, extents.z * scale.z};
+                    out.scale = (scale.x + scale.y + scale.z) / 3.0F;
+                    out.sdf = std::move(sdf);
+                }
+                colliders.push_back(std::move(out));
+            };
+            for (const auto [entity, c] :
+                 ecs.view<const world::ParticleColliderSphere3D>().each()) {
+                add(entity, render::ColliderShape3D::Sphere, {c.radius, c.radius, c.radius},
+                    nullptr);
+            }
+            for (const auto [entity, c] : ecs.view<const world::ParticleColliderBox3D>().each()) {
+                add(entity, render::ColliderShape3D::Box, to_float(c.size * 0.5F), nullptr);
+            }
+            for (const auto [entity, c] : ecs.view<const world::ParticleColliderSdf3D>().each()) {
+                if (c.texture.empty() || !sdfs) {
+                    continue; // not baked yet: nothing to collide with
+                }
+                auto texture = sdfs(c.texture);
+                if (!texture) {
+                    continue;
+                }
+                CutSdf& kept = (*cut)[Key{c.texture, c.slices_horizontal, c.slices_vertical}];
+                if (kept.texture != texture.value()) {
+                    auto made =
+                        particle_sdf(*texture.value(), c.slices_horizontal, c.slices_vertical);
+                    if (!made) {
+                        continue;
+                    }
+                    kept.texture = texture.value();
+                    kept.sdf =
+                        std::make_shared<const render::ParticleSdf3D>(std::move(made).value());
+                }
+                add(entity, render::ColliderShape3D::Sdf, to_float(c.size * 0.5F), kept.sdf);
+            }
+            if (colliders.empty()) {
+                return {};
+            }
+            return [colliders = std::move(colliders)](Vec3f p, float radius) {
+                const render::ParticleContact3D touched =
+                    render::particle_contact_3d(colliders, p, radius);
+                return world::GrainContact{
+                    .touched = touched.collided, .normal = touched.normal, .depth = touched.depth};
+            };
+        });
 }
 
 void install_grains_models(world::World& world, ModelLoader load) {

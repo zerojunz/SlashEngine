@@ -6,6 +6,7 @@
 #include "slash/core/math.hpp"
 #include "slash/core/result.hpp"
 #include "slash/world/fluid.hpp"
+#include "slash/world/vfx.hpp"
 #include "slash/world/world.hpp"
 
 #include <cstddef>
@@ -81,6 +82,8 @@ struct GrainsRecipe {
     bool strands = false;      // stretched glue draws as strands between grains
     float strand_width = 0.3F; // a strand's width, a share of a grain's
     bool surface = false;      // 3D: draws as one smooth surface over the grains
+    // Effects played where its events happen: grains_torn, grains_detached, grains_woke.
+    VfxHooks vfx;
     // Budget: the most grains and neighbor visits a tick; grains.check reports what goes past.
     std::size_t budget_grains = 0;
     std::size_t budget_work = 0;
@@ -162,6 +165,24 @@ using GrainsModelReader =
 // Sets the world's model reader (canvas::install sets one that reads models through assets).
 void set_grains_model_reader(World& world, GrainsModelReader reader);
 
+// The volume of a model a Grains3D with shape "model" fills, read through the world's model
+// reader; an error when none is set or the model doesn't load.
+[[nodiscard]] Result<std::shared_ptr<const GrainsVolume>>
+read_grains_model(const World& world, const std::string& path);
+
+// Where a grain at a point (world space) of a radius touches shapes besides physics bodies (the
+// particle colliders): the way out and how deep it is.
+struct GrainContact {
+    bool touched = false;
+    Vec3f normal;
+    float depth = 0.0F;
+};
+using GrainsContacts = std::function<GrainContact(Vec3f position, float radius)>;
+// Makes, each tick, what a world's 3D grains collide with besides physics bodies.
+using GrainsContactSource = std::function<GrainsContacts(const World& world)>;
+// Sets it (canvas::install sets one over the world's ParticleCollider*3Ds).
+void set_grains_contact_source(World& world, GrainsContactSource source);
+
 // What one step of grains takes.
 struct GrainsStepInputs {
     float seconds = 1.0F / 60.0F;
@@ -172,6 +193,8 @@ struct GrainsStepInputs {
     std::optional<Affine3D> bounds;
     Vec3f bounds_half;
     const FluidHost* host = nullptr;
+    // Shapes besides the host's bodies, when given (3D only).
+    GrainsContacts contacts;
     // Extra acceleration at a point (wind and physics fields), when given.
     std::function<Vec3f(Vec3f)> acceleration;
     jobs::Pool* pool = nullptr;
@@ -182,6 +205,7 @@ struct GrainsStepInputs {
 struct GrainsStepReport {
     std::vector<Vec3f> torn;
     std::size_t detached = 0;
+    Vec3f detached_middle; // the sum of where they broke free, over detached for the middle
     std::size_t infected = 0;
 };
 

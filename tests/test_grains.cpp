@@ -1,7 +1,8 @@
 // Grains (slash/world/grains.hpp): recipes, sand that piles with friction, glue that holds,
 // tears and gives, dormant bodies that ride their entity and wake by activators, damage and
-// infection, attachments that break, 2D grains, steps that repeat on any number of threads, and
-// drawing: discs, upres points between glued grains and strands of stretched glue.
+// infection, attachments that break, 2D grains, steps that repeat on any number of threads,
+// drawing (discs, upres points, strands, surfaces), the GPU particles' colliders, VFX hooks and
+// the grains.place, grains.state, grains.check and grains.preview commands.
 
 #include "slash/asset/assets.hpp"
 #include "slash/canvas/canvas.hpp"
@@ -19,6 +20,7 @@
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
 #include "slash/world/grains.hpp"
+#include "slash/world/vfx.hpp"
 #include "slash/world/world.hpp"
 
 #include <doctest/doctest.h>
@@ -614,11 +616,16 @@ TEST_CASE("grains: a model's volume fills with grains that keep its texture coor
     // A sphere's volume holds about as many grains as its volume over a grain's cube.
     scene3d::Model ball;
     const scene3d::MeshData sphere = scene3d::sphere_mesh(world::SphereGeometry{});
-    ball.meshes.push_back(scene3d::ModelMesh{
-        .name = "ball",
-        .surfaces = {scene3d::ModelSurface{
-            .vertices = sphere.vertices, .indices = sphere.indices, .weights = {}}}});
-    ball.parts.push_back(scene3d::ModelPart{.node = "ball", .mesh = 0, .transform = {}});
+    scene3d::ModelSurface surface;
+    surface.vertices = sphere.vertices;
+    surface.indices = sphere.indices;
+    scene3d::ModelMesh mesh;
+    mesh.name = "ball";
+    mesh.surfaces.push_back(std::move(surface));
+    ball.meshes.push_back(std::move(mesh));
+    scene3d::ModelPart part;
+    part.node = "ball";
+    ball.parts.push_back(std::move(part));
     const world::GrainsVolume round = scene3d::grains_volume(ball);
     CHECK(round.uvs.size() == round.positions.size());
     world::Grains filled;
@@ -729,4 +736,108 @@ TEST_CASE("grains: a Grains3D fills its model and draws as one surface") {
     const world::Grains* ghost =
         world::grains_of(project.session->world(), project.session->world().find("ghost"));
     CHECK((ghost == nullptr || ghost->size() == 0));
+}
+
+TEST_CASE("grains: the GPU particles' colliders hold falling grains up") {
+    Scene scene;
+    scene.create("table", R"({"Transform3D": {"position": [0, 0, 0]},
+        "ParticleColliderBox3D": {"size": [2, 0.2, 2]}})");
+    scene.create("ball", R"({"Transform3D": {"position": [3, 0, 0]},
+        "ParticleColliderSphere3D": {"radius": 0.5}})");
+    scene.create("pile", R"({"Transform3D": {"position": [0, 0.8, 0]},
+        "Grains3D": {"recipe": "sand.grains.json", "fill_size": [0.3, 0.3, 0.3]}})");
+    scene.create("drop", R"({"Transform3D": {"position": [3, 1.2, 0]},
+        "Grains3D": {"recipe": "sand.grains.json", "fill_size": [0.1, 0.1, 0.1]}})");
+    scene.step(90);
+    // On the table's top (0.1), a radius up, and not through it.
+    const auto& pile = scene.grains("pile");
+    CHECK(extent(pile, 1, false) == doctest::Approx(0.15F).epsilon(0.1));
+    CHECK(pile.contacts > 0);
+    // Grains dropped on the ball stay outside it.
+    for (const Vec3f& p : scene.grains("drop").position) {
+        const Vec3f d = p - Vec3f{3.0F, 0.0F, 0.0F};
+        CHECK(std::sqrt((d.x * d.x) + (d.y * d.y) + (d.z * d.z)) > 0.5F);
+    }
+}
+
+TEST_CASE("grains: a recipe's vfx hooks play where its glue tears") {
+    Scene scene;
+    scene.files["fx/dust.vfx.json"] = R"({"format": 1, "dimension": "3d", "duration": 0.5,
+        "layers": [{"name": "dust", "components": {"Emitter3D": {"amount": 8}}}]})";
+    scene.files["crumb.grains.json"] = R"({"format": 1, "grain_radius": 0.05,
+        "glue": {"reach": 1.5, "break": 0.05}, "attachment": {"start": "attached"},
+        "vfx": {"grains_torn": "fx/dust.vfx.json"}})";
+    const entt::entity crumb = scene.create("crumb", R"({"Transform3D": {"position": [3, 1, 0]},
+        "Grains3D": {"recipe": "crumb.grains.json", "fill_size": [0.4, 0.4, 0.4]}})");
+    scene.step(1);
+    REQUIRE(world::vfx_hooks_of(scene.world, crumb).size() == 1);
+    world::wake_grains_area(scene.world, slash::Vec3{3.0F, 1.0F, 0.0F}, 1.0F, false, 3.0F);
+    scene.step(4);
+    REQUIRE(scene.count("grains_torn") > 0);
+    const entt::entity dust = scene.world.find("crumb_grains_torn");
+    REQUIRE((dust != entt::null));
+    const auto& ecs = scene.world.ecs();
+    CHECK(ecs.get<const world::VisualEffect3D>(dust).recipe == "fx/dust.vfx.json");
+    // At the torn glue's middle, near the blast, not at the entity's origin.
+    CHECK(ecs.get<const world::Transform3D>(dust).position.x == doctest::Approx(3.0).epsilon(0.1));
+}
+
+TEST_CASE("grains: place, state, check and preview through commands") {
+    Project project("grains_commands_project", R"("camera": {"components": {
+        "Transform3D": {"position": [0, 0, 3]}, "Camera3D": {"current": true}}})");
+    json::Value placed = project.ok("grains.place", R"({"recipe": "clay.grains.json", "id": "wall",
+        "at": [0, 1, 0], "fill": [0.4, 0.4, 0.4]})");
+    CHECK(placed["id"].as_string() == "wall");
+    CHECK(placed["space"].as_string() == "3d");
+    CHECK(placed["grains"].as_int() == 64);
+    CHECK(placed["links"].as_int() > 64);
+    CHECK(placed["mass"].as_double() > 0.0);
+    // The count it said is the count it fills.
+    project.steps(1);
+    json::Value state = project.ok("grains.state", R"({"ids": ["wall"], "points": 4})");
+    CHECK(state["grains"]["wall"]["grains"].as_int() == 64);
+    CHECK(state["grains"]["wall"]["dormant"].as_int() == 64);
+    CHECK(state["grains"]["wall"]["torn"].as_int() == 0);
+    CHECK(state["grains"]["wall"]["points"].as_array().size() == 4);
+    // A model fills too; 2D grains take a polygon, not a model.
+    placed = project.ok("grains.place",
+                        R"({"recipe": "clay.grains.json", "shape": "model",
+                            "model": "crate.model.json", "at": [2, 1, 0]})");
+    CHECK(placed["id"].as_string() == "clay");
+    CHECK(placed["grains"].as_int() == 96);
+    const command::Reply bad = project.session->call(
+        "grains.place", parse(R"({"recipe": "sand2d.grains.json", "shape": "model",
+                                   "model": "crate.model.json"})"));
+    CHECK_FALSE(bad.ok);
+    placed = project.ok("grains.place", R"({"recipe": "sand2d.grains.json", "shape": "polygon",
+        "polygon": [[0, 0], [40, 0], [0, 40]]})");
+    CHECK(placed["space"].as_string() == "2d");
+    CHECK(placed["grains"].as_int() == 10);
+
+    // A loose block of sand spreads; glued clay holds its shape and its glue.
+    json::Value sand = project.ok("grains.check", R"({"recipe": "sand.grains.json"})");
+    json::Value clay = project.ok("grains.check", R"({"recipe": "clay.grains.json"})");
+    json::Value sand_stage = sand["recipes"]["sand.grains.json"]["stage"];
+    json::Value clay_stage = clay["recipes"]["clay.grains.json"]["stage"];
+    CHECK(sand["recipes"]["sand.grains.json"]["glued"].as_bool() == false);
+    CHECK(clay_stage["held"].as_double() == doctest::Approx(1.0));
+    CHECK(clay_stage["height"].as_double() > sand_stage["height"].as_double());
+    // The world's bodies are checked: an activator naming no body says what it meant.
+    project.ok("entity.create", R"({"id": "hammer", "components": {"Transform3D": {},
+        "GrainsActivator3D": {"grains": "wal"}}})");
+    json::Value world_check = project.ok("grains.check", R"({"stage": false})");
+    CHECK(world_check["recipes"].as_object().size() == 2);
+    REQUIRE(world_check.find("problems") != nullptr);
+    CHECK(world_check["problems"].as_array()[0]["id"].as_string() == "hammer");
+    CHECK(world_check["problems"].as_array()[0]["error"].as_string().find("\"wall\"") !=
+          std::string::npos);
+
+    // A preview samples the stage and draws it.
+    json::Value preview =
+        project.ok("grains.preview", R"({"recipe": "sand.grains.json", "times": [0.25, 1],
+                              "capture": {"at": 1, "size": [64, 48]}})");
+    REQUIRE(preview["samples"].as_array().size() == 2);
+    CHECK(preview["samples"].as_array()[1]["t"].as_double() == doctest::Approx(1.0));
+    CHECK(preview["capture"]["covered"].as_double() > 0.0);
+    CHECK(std::filesystem::exists(project.root + "/previews/sand.png"));
 }

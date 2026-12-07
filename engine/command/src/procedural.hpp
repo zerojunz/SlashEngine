@@ -70,6 +70,10 @@ void register_vfx_commands(Registry& registry);
 // slash/world/fluid.hpp (fluid.cpp).
 void register_fluid_commands(Registry& registry);
 
+// Adds grains.place, grains.state, grains.check and grains.preview, over
+// slash/world/grains.hpp (grains.cpp).
+void register_grains_commands(Registry& registry);
+
 // Adds water.place and water.sample, over slash/world/water.hpp (water.cpp).
 void register_water_commands(Registry& registry);
 

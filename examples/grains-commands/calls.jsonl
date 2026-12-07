@@ -1,0 +1,13 @@
+{"jsonrpc":"2.0","id":1,"method":"scene.open","params":{"path":"yard.scene.json"}}
+{"jsonrpc":"2.0","id":2,"method":"grains.check","params":{"recipe":"rubble/brick.grains.json","seconds":1}}
+{"jsonrpc":"2.0","id":3,"method":"grains.check","params":{"recipe":"rubble/sand.grains.json"}}
+{"jsonrpc":"2.0","id":4,"method":"grains.place","params":{"recipe":"rubble/brick.grains.json","id":"wall","at":[0,0.45,0],"fill":[0.6,0.6,0.2]}}
+{"jsonrpc":"2.0","id":5,"method":"grains.place","params":{"recipe":"rubble/sand.grains.json","id":"sand","at":[0.6,1,0.5],"fill":[0.2,0.2,0.2]}}
+{"jsonrpc":"2.0","id":6,"method":"step","params":{"ticks":60}}
+{"jsonrpc":"2.0","id":7,"method":"grains.state","params":{}}
+{"jsonrpc":"2.0","id":8,"method":"damage.apply","params":{"at":[0,0.45,0.2],"radius":0.25,"amount":10,"push":3}}
+{"jsonrpc":"2.0","id":9,"method":"step","params":{"ticks":10}}
+{"jsonrpc":"2.0","id":10,"method":"grains.state","params":{"ids":["wall"]}}
+{"jsonrpc":"2.0","id":11,"method":"entity.get","params":{"id":"wall_grains_woke","components":["VisualEffect3D"]}}
+{"jsonrpc":"2.0","id":12,"method":"grains.check","params":{"stage":false}}
+{"jsonrpc":"2.0","id":13,"method":"grains.preview","params":{"recipe":"rubble/sand.grains.json","times":[1],"capture":{"at":1,"out":"previews/sand.png"}}}
