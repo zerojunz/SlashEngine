@@ -3520,6 +3520,7 @@ struct Grains3D {
     Vec3 fill_velocity;
     Vec3 bounds_size;
     std::string attach_to;
+    std::string model; // shape "model": the model whose volume it fills
     bool visible = true;
     std::uint32_t layers = 1;
     std::string cast_shadow = "on";
@@ -3527,7 +3528,7 @@ struct Grains3D {
     friend bool operator==(const Grains3D&, const Grains3D&) = default;
 };
 SLASH_COMPONENT(Grains3D, recipe, enabled, overrides, shape, fill_size, fill_velocity, bounds_size,
-                attach_to, visible, layers, cast_shadow)
+                attach_to, model, visible, layers, cast_shadow)
 
 // Grains seen from the side in 2D, in pixels with y down.
 struct Grains2D {
@@ -3539,6 +3540,7 @@ struct Grains2D {
     Vec2 fill_velocity;
     Vec2 bounds_size;
     std::string attach_to;
+    std::vector<Vec2> polygon; // shape "polygon": the outline it fills, in pixels
     bool visible = true;
     int sort_order = 0;
     bool sort_order_relative = true;
@@ -3548,7 +3550,7 @@ struct Grains2D {
     friend bool operator==(const Grains2D&, const Grains2D&) = default;
 };
 SLASH_COMPONENT(Grains2D, recipe, enabled, overrides, shape, fill_size, fill_velocity, bounds_size,
-                attach_to, visible, sort_order, sort_order_relative, tint, light_layers)
+                attach_to, polygon, visible, sort_order, sort_order_relative, tint, light_layers)
 
 // Wakes the grains of the Grains3D named by grains (every one when empty) inside a sphere of
 // radius, or a box of size, at the entity, each tick it is enabled: to phase ("attached" or

@@ -80,6 +80,7 @@ struct GrainsRecipe {
                                // the grains glued to it
     bool strands = false;      // stretched glue draws as strands between grains
     float strand_width = 0.3F; // a strand's width, a share of a grain's
+    bool surface = false;      // 3D: draws as one smooth surface over the grains
     // Budget: the most grains and neighbor visits a tick; grains.check reports what goes past.
     std::size_t budget_grains = 0;
     std::size_t budget_work = 0;
@@ -111,6 +112,7 @@ struct Grains {
     std::vector<GrainPhase> phase;
     std::vector<float> shade;          // -1 to 1, by which its color varies
     std::vector<std::uint8_t> wounded; // a link of it tore
+    std::vector<Vec2f> uv;             // texture coordinates of the surface it filled nearest
     std::vector<GrainLink> links;
     // Each grain's links: links_of[link_start[i]] up to link_start[i + 1].
     std::vector<std::uint32_t> link_start;
@@ -121,7 +123,8 @@ struct Grains {
 
     [[nodiscard]] std::size_t size() const { return position.size(); }
     // Adds a grain at p (world space) with its place home in its anchor's space.
-    void add(Vec3f p, Vec3f home_point, GrainPhase phase_at_start, float shade_value);
+    void add(Vec3f p, Vec3f home_point, GrainPhase phase_at_start, float shade_value,
+             Vec2f uv_value = {});
     // Links the grains within reach of each other (in world space, no farther than reach).
     void glue(float reach, bool flat);
     // Indexes each grain's links again; glue() and the solver call it.
@@ -137,6 +140,27 @@ enum class GrainsShape : std::uint8_t { Box, Sphere };
 // recipe, then glues them; seed shades them. Stops at the recipe's (and kMaxGrains') limit.
 void fill_grains(const GrainsRecipe& recipe, Grains& grains, GrainsShape shape, Vec3f size,
                  const Affine3D& place, std::uint32_t seed);
+
+// A closed shape grains fill, in its entity's space. 3D: a mesh's triangles (three indices
+// each) with a texture coordinate for each position (or none). 2D: an outline, its positions in
+// order at z 0 and no indices.
+struct GrainsVolume {
+    std::vector<Vec3f> positions;
+    std::vector<Vec2f> uvs;
+    std::vector<std::uint32_t> indices;
+};
+
+// Fills the inside of volume (even-odd: a point is inside when a line from it crosses the
+// surface an odd number of times) at place with grains packed by the recipe, then glues them.
+// In 3D each grain takes the texture coordinates of the point on the surface nearest it.
+void fill_grains_volume(const GrainsRecipe& recipe, Grains& grains, const GrainsVolume& volume,
+                        const Affine3D& place, std::uint32_t seed);
+
+// Reads the volume of a model a Grains3D with shape "model" fills, by project path.
+using GrainsModelReader =
+    std::function<Result<std::shared_ptr<const GrainsVolume>>(const std::string& path)>;
+// Sets the world's model reader (canvas::install sets one that reads models through assets).
+void set_grains_model_reader(World& world, GrainsModelReader reader);
 
 // What one step of grains takes.
 struct GrainsStepInputs {

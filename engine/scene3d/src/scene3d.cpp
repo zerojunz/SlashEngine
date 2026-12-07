@@ -3566,9 +3566,39 @@ void Renderer::add_grains(const world::World& world, entt::entity entity, std::u
     };
     std::vector<render::Vertex3D> vertices;
     std::vector<std::uint32_t> indices;
-    grain_quads(*loaded.value(), *grains, unit(to_float(camera_place_.x)),
-                unit(to_float(camera_place_.y)), to_float(Vec3{} - render_origin_), vertices,
-                indices);
+    const std::string key = "grains:" + std::to_string(entt::to_integral(entity));
+    const world::GrainsRecipe& recipe = *loaded.value();
+    if (recipe.surface) {
+        // One smooth surface, textured as the model it filled when it filled one.
+        grain_surface(recipe, *grains, to_float(Vec3{} - render_origin_), vertices, indices);
+        world::Surface3D look;
+        look.vertex_color_use_as_albedo = true;
+        look.cull_mode = "disabled";
+        look.roughness = 0.7F;
+        render::Material3D made = material(look, textures_, problems_, entity);
+        if (body.shape == "model" && !body.model.empty()) {
+            if (auto source = models_(body.model)) {
+                for (const ModelMesh& mesh : source.value().model->meshes) {
+                    const auto with = std::ranges::find_if(
+                        mesh.surfaces, [](const auto& surface) { return surface.material >= 0; });
+                    if (with == mesh.surfaces.end()) {
+                        continue;
+                    }
+                    const ModelMaterial& from =
+                        source.value().model->materials[static_cast<std::size_t>(with->material)];
+                    made.albedo_texture =
+                        model_texture(body.model, source.value(), from.albedo_image, from.standard,
+                                      entity, "/components/Grains3D/model");
+                    break;
+                }
+            }
+        }
+        hair_mesh(key, entity, vertices, indices, made, body.layers, casting_of(body.cast_shadow),
+                  "/components/Grains3D");
+        return;
+    }
+    grain_quads(recipe, *grains, unit(to_float(camera_place_.x)), unit(to_float(camera_place_.y)),
+                to_float(Vec3{} - render_origin_), vertices, indices);
     world::Surface3D look;
     look.vertex_color_use_as_albedo = true;
     look.albedo_texture = std::string(kFluidDisc);
@@ -3578,8 +3608,8 @@ void Renderer::add_grains(const world::World& world, entt::entity entity, std::u
     look.roughness = 0.85F;
     look.metallic_specular = 0.3F;
     const render::Material3D made = material(look, textures_, problems_, entity);
-    hair_mesh("grains:" + std::to_string(entt::to_integral(entity)), entity, vertices, indices,
-              made, body.layers, casting_of(body.cast_shadow), "/components/Grains3D");
+    hair_mesh(key, entity, vertices, indices, made, body.layers, casting_of(body.cast_shadow),
+              "/components/Grains3D");
 }
 
 void Renderer::add_water(const world::WaterBody& body, std::uint32_t cull_mask, double time) {

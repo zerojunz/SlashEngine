@@ -14,6 +14,8 @@
 #include "slash/platform/file.hpp"
 #include "slash/render/mesh.hpp"
 #include "slash/scene3d/grains.hpp"
+#include "slash/scene3d/model.hpp"
+#include "slash/scene3d/primitive.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
 #include "slash/world/grains.hpp"
@@ -58,6 +60,26 @@ constexpr std::string_view kBrick = R"({"format": 1, "name": "Brick", "grain_rad
 
 constexpr std::string_view kSand2D = R"({"format": 1, "name": "Sand", "space": "2d",
     "grain_radius": 4})";
+
+constexpr std::string_view kClay = R"({"format": 1, "name": "Clay", "grain_radius": 0.05,
+    "glue": {"reach": 1.5}, "attachment": {"start": "dormant"},
+    "look": {"color": [1, 1, 1, 1], "color_jitter": 0, "surface": true}})";
+
+constexpr std::string_view kCrate = R"({"format": 1,
+    "materials": {"wood": {"albedo_color": [0.6, 0.4, 0.2, 1]}},
+    "parts": [{"name": "crate", "shape": "box", "size": [0.6, 0.4, 0.4], "material": "wood"}]})";
+
+// A box a meter wide as grains fill it, its texture coordinates each corner's x and y plus a half.
+world::GrainsVolume uv_box() {
+    const scene3d::MeshData mesh = scene3d::box_mesh(world::BoxGeometry{});
+    world::GrainsVolume out;
+    for (const slash::render::Vertex3D& v : mesh.vertices) {
+        out.positions.push_back({v.position[0], v.position[1], v.position[2]});
+        out.uvs.push_back({v.position[0] + 0.5F, v.position[1] + 0.5F});
+    }
+    out.indices = mesh.indices;
+    return out;
+}
 
 // A world with files in memory and every canvas system.
 struct Scene {
@@ -151,6 +173,8 @@ struct Project {
         REQUIRE(slash::platform::create_directories(root).ok());
         REQUIRE(slash::platform::write_file(root + "/sand.grains.json", kSand).ok());
         REQUIRE(slash::platform::write_file(root + "/sand2d.grains.json", kSand2D).ok());
+        REQUIRE(slash::platform::write_file(root + "/clay.grains.json", kClay).ok());
+        REQUIRE(slash::platform::write_file(root + "/crate.model.json", kCrate).ok());
         REQUIRE(slash::platform::write_file(root + "/main.scene.json",
                                             R"({"format": 1, "entities": {)" +
                                                 std::string(entities) + "}}")
@@ -566,4 +590,143 @@ TEST_CASE("grains: a Grains3D draws as one mesh and a Grains2D in its colors") {
     CHECK(sand.as_array()[2].as_double() < 0.55);
     // Away from the pile, the clear color.
     CHECK(captured["colors"].as_array()[1].as_array()[0].as_double() < 0.4);
+}
+
+TEST_CASE("grains: a model's volume fills with grains that keep its texture coordinates") {
+    auto parsed = world::parse_grains(parse(kBrick));
+    REQUIRE(parsed.ok());
+    const world::GrainsRecipe& recipe = parsed.value();
+    world::Grains block;
+    world::fill_grains_volume(recipe, block, uv_box(), {}, 1);
+    // Ten a side in a meter box, none outside it.
+    CHECK(block.size() == 1000);
+    CHECK(extent(block, 0, true) < 0.5F);
+    CHECK(extent(block, 2, false) > -0.5F);
+    REQUIRE(block.uv.size() == block.size());
+    // A grain by the front face takes the coordinates of the point on it in front of it.
+    for (std::size_t i = 0; i < block.size(); ++i) {
+        const Vec3f p = block.position[i];
+        if (p.z > 0.44F && std::abs(p.x) < 0.3F && std::abs(p.y) < 0.3F) {
+            CHECK(block.uv[i].x == doctest::Approx(p.x + 0.5F).epsilon(0.001));
+            CHECK(block.uv[i].y == doctest::Approx(p.y + 0.5F).epsilon(0.001));
+        }
+    }
+    // A sphere's volume holds about as many grains as its volume over a grain's cube.
+    scene3d::Model ball;
+    const scene3d::MeshData sphere = scene3d::sphere_mesh(world::SphereGeometry{});
+    ball.meshes.push_back(scene3d::ModelMesh{
+        .name = "ball",
+        .surfaces = {scene3d::ModelSurface{
+            .vertices = sphere.vertices, .indices = sphere.indices, .weights = {}}}});
+    ball.parts.push_back(scene3d::ModelPart{.node = "ball", .mesh = 0, .transform = {}});
+    const world::GrainsVolume round = scene3d::grains_volume(ball);
+    CHECK(round.uvs.size() == round.positions.size());
+    world::Grains filled;
+    world::fill_grains_volume(recipe, filled, round, {}, 1);
+    const double expected = 4.0 / 3.0 * 3.14159265 * 0.125 / 0.001;
+    CHECK(static_cast<double>(filled.size()) > expected * 0.85);
+    CHECK(static_cast<double>(filled.size()) < expected * 1.1);
+    // In 2D, an outline: a right triangle holds about half its box.
+    auto flat = world::parse_grains(parse(kSand2D));
+    REQUIRE(flat.ok());
+    world::Grains wedge;
+    world::fill_grains_volume(
+        flat.value(), wedge,
+        world::GrainsVolume{
+            .positions = {{0.0F, 0.0F, 0.0F}, {80.0F, 0.0F, 0.0F}, {0.0F, 80.0F, 0.0F}},
+            .uvs = {},
+            .indices = {}},
+        {}, 1);
+    CHECK(wedge.size() > 40);
+    CHECK(wedge.size() < 60);
+    for (const Vec3f& p : wedge.position) {
+        CHECK(p.x + p.y < 80.0F);
+    }
+}
+
+TEST_CASE("grains: a surface wraps a glued body and its torn-off pieces apart") {
+    auto parsed = world::parse_grains(parse(kClay));
+    REQUIRE(parsed.ok());
+    const world::GrainsRecipe& recipe = parsed.value();
+    CHECK(recipe.surface);
+    world::Grains grains;
+    world::fill_grains(recipe, grains, world::GrainsShape::Box, {0.4F, 0.4F, 0.4F}, {}, 1);
+    std::vector<slash::render::Vertex3D> vertices;
+    std::vector<std::uint32_t> indices;
+    scene3d::grain_surface(recipe, grains, {}, vertices, indices);
+    REQUIRE_FALSE(vertices.empty());
+    REQUIRE(indices.size() % 3 == 0);
+    CHECK(std::ranges::all_of(indices, [&](std::uint32_t k) { return k < vertices.size(); }));
+    // Round the block, a little outside its grains, every normal pointing out.
+    std::size_t outward = 0;
+    for (const slash::render::Vertex3D& v : vertices) {
+        const Vec3f p{v.position[0], v.position[1], v.position[2]};
+        const float out = std::max({std::abs(p.x), std::abs(p.y), std::abs(p.z)});
+        CHECK(out > 0.15F);
+        CHECK(out < 0.3F);
+        outward += (p.x * v.normal[0]) + (p.y * v.normal[1]) + (p.z * v.normal[2]) > 0.0F ? 1U : 0U;
+    }
+    CHECK(outward == vertices.size());
+    // Faces wound clockwise seen from outside: each triangle's normal by its corners points
+    // against its corners' normals (the few with no area aside).
+    std::size_t clockwise = 0;
+    std::size_t flat = 0;
+    for (std::size_t k = 0; k < indices.size(); k += 3) {
+        const auto& a = vertices[indices[k]].position;
+        const auto& b = vertices[indices[k + 1]].position;
+        const auto& c = vertices[indices[k + 2]].position;
+        const Vec3f ab{b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+        const Vec3f ac{c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+        const Vec3f n{(ab.y * ac.z) - (ab.z * ac.y), (ab.z * ac.x) - (ab.x * ac.z),
+                      (ab.x * ac.y) - (ab.y * ac.x)};
+        const auto& na = vertices[indices[k]].normal;
+        const auto& nb = vertices[indices[k + 1]].normal;
+        const auto& nc = vertices[indices[k + 2]].normal;
+        const float along = (n.x * (na[0] + nb[0] + nc[0])) + (n.y * (na[1] + nb[1] + nc[1])) +
+                            (n.z * (na[2] + nb[2] + nc[2]));
+        if ((n.x * n.x) + (n.y * n.y) + (n.z * n.z) < 1e-12F) {
+            ++flat;
+        } else {
+            clockwise += along < 0.0F ? 1U : 0U;
+        }
+    }
+    CHECK(clockwise + flat == indices.size() / 3);
+    CHECK(flat < indices.size() / 30);
+    // White grains, white surface.
+    CHECK(vertices[0].rgba[0] == 255);
+    // A piece moved a meter off makes a surface of its own there.
+    const std::size_t alone = vertices.size();
+    grains.add({1.0F, 0.0F, 0.0F}, {}, world::GrainPhase::Free, 0.0F);
+    scene3d::grain_surface(recipe, grains, {}, vertices, indices);
+    CHECK(vertices.size() > alone);
+    CHECK(std::ranges::any_of(
+        vertices, [](const slash::render::Vertex3D& v) { return v.position[0] > 0.9F; }));
+    CHECK(std::ranges::none_of(vertices, [](const slash::render::Vertex3D& v) {
+        return v.position[0] > 0.5F && v.position[0] < 0.85F;
+    }));
+}
+
+TEST_CASE("grains: a Grains3D fills its model and draws as one surface") {
+    Project project("grains_model_project", R"("camera": {"components": {
+        "Transform3D": {"position": [0, 0, 3]}, "Camera3D": {"current": true}}},
+      "crate": {"components": {"Transform3D": {"position": [0, 1, 0]},
+        "Grains3D": {"recipe": "clay.grains.json", "shape": "model",
+                     "model": "crate.model.json"}}})");
+    project.steps(1);
+    const world::Grains* crate =
+        world::grains_of(project.session->world(), project.session->world().find("crate"));
+    REQUIRE(crate != nullptr);
+    // 6 by 4 by 4 grains in the 0.6 by 0.4 by 0.4 box, a meter up.
+    CHECK(crate->size() == 96);
+    CHECK(crate->count(world::GrainPhase::Dormant) == 96);
+    CHECK(extent(*crate, 1, false) > 0.8F);
+    json::Value captured = project.ok("frame.capture", R"({"points": [[0, 0]]})");
+    CHECK(captured["drawn"]["meshes"].as_int() == 1);
+    // A model that isn't there says so.
+    project.ok("entity.create", R"({"id": "ghost", "components": {"Transform3D": {},
+        "Grains3D": {"recipe": "clay.grains.json", "shape": "model", "model": "no.model.json"}}})");
+    project.steps(1);
+    const world::Grains* ghost =
+        world::grains_of(project.session->world(), project.session->world().find("ghost"));
+    CHECK((ghost == nullptr || ghost->size() == 0));
 }

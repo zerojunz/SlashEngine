@@ -14,4 +14,7 @@ Flesh:
 Rot:
   one grain of 48 woken: 12 have caught it a third of a second later, 48 two seconds after that
 
+Clay:
+  96 grains fill the crate model's volume; they draw as one surface of 1040 triangles
+
 Events: grains_woke 32 (the blast and each tick the rot spread), grains_detached 1

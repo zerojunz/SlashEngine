@@ -1584,9 +1584,13 @@ void register_physics_3d_components(ComponentRegistry& registry) {
             .describe("enabled", {.doc = "Whether it steps; grains turned off stay where they "
                                          "are."})
             .describe("overrides", {.doc = "A JSON Merge Patch over the recipe's fields."})
-            .describe("shape", {.doc = "What it fills once: a box of fill_size, or a sphere "
-                                       "(a disc in 2D) fill_size's x across.",
-                                .choices = {"box", "sphere"}})
+            .describe("shape",
+                      {.doc = flat ? "What it fills once: a box of fill_size, a disc "
+                                     "fill_size's x across, or its polygon."
+                                   : "What it fills once: a box of fill_size, a sphere "
+                                     "fill_size's x across, or its model's volume.",
+                       .choices = flat ? std::vector<std::string>{"box", "sphere", "polygon"}
+                                       : std::vector<std::string>{"box", "sphere", "model"}})
             .describe("fill_size", {.doc = "The shape's size centered on the entity, in " + unit +
                                            "; zero for none."})
             .describe("fill_velocity", {.doc = "The velocity free grains start with."})
@@ -1600,6 +1604,10 @@ void register_physics_3d_components(ComponentRegistry& registry) {
             .set_doc("A body of grains from a .grains.json recipe: sand, mud, snow, rubble or "
                      "flesh that touches with friction, holds by glue that tears, dents and "
                      "clumps, and wakes where it is hit.")
+            .describe("model", {.doc = "With shape model: the model (a Model3D's mesh path) "
+                                       "whose closed volume it fills, in the entity's space; "
+                                       "each grain keeps the texture coordinates of the surface "
+                                       "nearest it, which a look's surface draws with."})
             .describe("visible", {.doc = "Drawn when on."})
             .describe("layers", {.doc = "The render layers it draws in, as Model3D's."})
             .describe("cast_shadow", {.doc = "As Model3D's.",
@@ -1609,6 +1617,8 @@ void register_physics_3d_components(ComponentRegistry& registry) {
         registry.add<Grains2D>()
             .set_doc("A body of grains from a 2D .grains.json recipe, seen from the side in "
                      "pixels with y down.")
+            .describe("polygon", {.doc = "With shape polygon: the outline it fills, in pixels "
+                                         "from the entity."})
             .describe("visible", {.doc = "Drawn when on."})
             .describe("sort_order", {.doc = "Drawn after lower values."})
             .describe("sort_order_relative", {.doc = "sort_order adds to its parents'; off "

@@ -84,7 +84,8 @@ constexpr std::string_view kSchema = R"({
         "wound_mix": {"type": "number", "minimum": 0, "maximum": 1, "description": "How far torn grains turn toward the wound color. Default 0."},
         "upres": {"type": "integer", "minimum": 1, "maximum": 8, "description": "Points each grain draws as: the grain and the rest between it and the grains glued to it, each smaller, for finer detail than the solver steps. Default 1."},
         "strands": {"type": "boolean", "description": "Whether glue stretched so its grains no longer touch draws as strands between them, as flesh and cheese do. Default false."},
-        "strand_width": {"type": "number", "exclusiveMinimum": 0, "maximum": 1, "description": "A strand's width, a share of a grain's. Default 0.3."}
+        "strand_width": {"type": "number", "exclusiveMinimum": 0, "maximum": 1, "description": "A strand's width, a share of a grain's. Default 0.3."},
+        "surface": {"type": "boolean", "description": "3D: whether the grains draw as one smooth surface over them, with the texture coordinates of the model they filled, instead of a disc each. Default false."}
       }
     },
     "budget": {
@@ -475,6 +476,7 @@ struct GrainsBody {
 struct GrainsStore {
     std::map<std::string, GrainsBody, std::less<>> bodies;
     std::set<std::string, std::less<>> warned;
+    GrainsModelReader models;
 };
 using GrainsStoreHolder = std::shared_ptr<GrainsStore>;
 
@@ -567,8 +569,13 @@ void run_body(World& world, GrainsStore& store, entt::entity entity, bool flat, 
     Vec3f fill_velocity;
     Vec3f bounds_size;
     std::string attach_to;
+    std::string model;
+    std::vector<Vec3f> polygon;
     if (flat) {
         const auto& body = ecs.get<const Grains2D>(entity);
+        for (const Vec2& point : body.polygon) {
+            polygon.push_back({to_float(point.x), to_float(point.y), 0.0F});
+        }
         recipe_path = body.recipe;
         overrides = body.overrides;
         enabled = body.enabled;
@@ -587,6 +594,7 @@ void run_body(World& world, GrainsStore& store, entt::entity entity, bool flat, 
         fill_velocity = to_float(body.fill_velocity);
         bounds_size = to_float(body.bounds_size);
         attach_to = body.attach_to;
+        model = body.model;
     }
     if (!enabled) {
         return;
@@ -621,9 +629,28 @@ void run_body(World& world, GrainsStore& store, entt::entity entity, bool flat, 
     grains.work = 0;
     std::size_t woke = 0;
     if (!grains.filled) {
+        if (shape_name == "model" && !flat) {
+            if (!store.models) {
+                warn_once(world, store, id, "no model reader is set to fill \"" + model + "\"");
+                return;
+            }
+            auto volume = store.models(model);
+            if (!volume) {
+                warn_once(world, store, id,
+                          "shape model \"" + model + "\": " + volume.error().message);
+                return;
+            }
+            fill_grains_volume(recipe, grains, *volume.value(), place, hash_text(id));
+        } else if (shape_name == "polygon" && flat) {
+            fill_grains_volume(recipe, grains,
+                               GrainsVolume{.positions = polygon, .uvs = {}, .indices = {}}, place,
+                               hash_text(id));
+        } else {
+            fill_grains(recipe, grains,
+                        shape_name == "sphere" ? GrainsShape::Sphere : GrainsShape::Box, fill_size,
+                        place, hash_text(id));
+        }
         grains.filled = true;
-        fill_grains(recipe, grains, shape_name == "sphere" ? GrainsShape::Sphere : GrainsShape::Box,
-                    fill_size, place, hash_text(id));
         if (!attach_to.empty()) {
             const Affine3D to_anchor = anchor.inverse();
             for (std::size_t i = 0; i < grains.size(); ++i) {
@@ -871,6 +898,9 @@ Result<GrainsRecipe> parse_grains(const json::Value& doc) {
             out.strands = strands->as_bool();
         }
         out.strand_width = number(look->find("strand_width"), out.strand_width);
+        if (const json::Value* surface = look->find("surface"); surface != nullptr) {
+            out.surface = surface->as_bool();
+        }
     }
     if (const json::Value* budget = doc.find("budget"); budget != nullptr) {
         out.budget_grains = static_cast<std::size_t>(number(budget->find("grains"), 0.0F));
@@ -966,13 +996,15 @@ Result<std::shared_ptr<const GrainsRecipe>> load_grains(const World& world, std:
     return made;
 }
 
-void Grains::add(Vec3f p, Vec3f home_point, GrainPhase phase_at_start, float shade_value) {
+void Grains::add(Vec3f p, Vec3f home_point, GrainPhase phase_at_start, float shade_value,
+                 Vec2f uv_value) {
     position.push_back(p);
     velocity.emplace_back();
     home.push_back(home_point);
     phase.push_back(phase_at_start);
     shade.push_back(shade_value);
     wounded.push_back(0);
+    uv.push_back(uv_value);
 }
 
 void Grains::glue(float reach, bool flat) {
@@ -1027,14 +1059,17 @@ std::size_t Grains::count(GrainPhase phase_of) const {
     return static_cast<std::size_t>(std::ranges::count(phase, phase_of));
 }
 
-void fill_grains(const GrainsRecipe& recipe, Grains& grains, GrainsShape shape, Vec3f size,
-                 const Affine3D& place, std::uint32_t seed) {
+namespace {
+
+// Packs grains by the recipe over the box from low to high in place's space, where inside says,
+// giving each the texture coordinates uv_at says (none when empty).
+void fill_lattice(const GrainsRecipe& recipe, Grains& grains, Vec3f low, Vec3f high,
+                  const std::function<bool(Vec3f)>& inside, const Affine3D& place,
+                  std::uint32_t seed, const std::function<Vec2f(Vec3f)>& uv_at = {}) {
     const bool flat = recipe.flat;
     const float spacing = 2.0F * recipe.radius;
     const std::size_t limit = std::min(recipe.max_grains, kMaxGrains);
-    if (shape == GrainsShape::Sphere) {
-        size = {size.x, size.x, flat ? 0.0F : size.x};
-    }
+    const Vec3f size = high - low;
     // Hex rows sit closer: sqrt(3)/2 of a spacing apart.
     const float row = recipe.hex ? spacing * 0.8660254F : spacing;
     const auto count = [](float extent, float step) {
@@ -1043,18 +1078,15 @@ void fill_grains(const GrainsRecipe& recipe, Grains& grains, GrainsShape shape, 
     const int nx = count(size.x, spacing);
     const int ny = count(size.y, row);
     const int nz = flat ? 1 : count(size.z, row);
-    const float r2 = (size.x * 0.5F) * (size.x * 0.5F);
     for (int k = 0; k < nz; ++k) {
         for (int j = 0; j < ny; ++j) {
             const bool shifted = recipe.hex && ((j + k) % 2) == 1;
             for (int i = 0; i < nx && grains.size() < limit; ++i) {
                 const float shift = shifted ? recipe.radius : 0.0F;
-                const Vec3f local{
-                    (-size.x * 0.5F) + ((static_cast<float>(i) + 0.5F) * spacing) + shift,
-                    (-size.y * 0.5F) + ((static_cast<float>(j) + 0.5F) * row),
-                    flat ? 0.0F : (-size.z * 0.5F) + ((static_cast<float>(k) + 0.5F) * row)};
-                if ((shape == GrainsShape::Sphere && dot(local, local) > r2) ||
-                    local.x + recipe.radius > (size.x * 0.5F) + 1e-6F) {
+                const Vec3f local{low.x + ((static_cast<float>(i) + 0.5F) * spacing) + shift,
+                                  low.y + ((static_cast<float>(j) + 0.5F) * row),
+                                  flat ? 0.0F : low.z + ((static_cast<float>(k) + 0.5F) * row)};
+                if (local.x + recipe.radius > high.x + 1e-6F || !inside(local)) {
                     continue;
                 }
                 // A hundredth of a spacing's jitter, so stacks aren't balanced on a pin.
@@ -1069,11 +1101,272 @@ void fill_grains(const GrainsRecipe& recipe, Grains& grains, GrainsShape shape, 
                     at.z = 0.0F;
                 }
                 const float shade = (unit(seed ^ (index * 0x85EBCA6BU)) * 2.0F) - 1.0F;
-                grains.add(at, shaken, recipe.start, shade);
+                grains.add(at, shaken, recipe.start, shade, uv_at ? uv_at(shaken) : Vec2f{});
             }
         }
     }
     grains.glue(recipe.glue_reach * spacing * 1.05F, flat);
+}
+
+// The x of each place a line along x at (y, z) crosses a triangle, nearest first. The line is
+// nudged by a hair so it never runs exactly along an edge.
+std::vector<float> crossings(const GrainsVolume& volume, float y, float z) {
+    std::vector<float> out;
+    y += 1.37e-5F;
+    z += 2.71e-5F;
+    for (std::size_t t = 0; t + 2 < volume.indices.size(); t += 3) {
+        const Vec3f a = volume.positions[volume.indices[t]];
+        const Vec3f b = volume.positions[volume.indices[t + 1]];
+        const Vec3f c = volume.positions[volume.indices[t + 2]];
+        // Barycentric coordinates of (y, z) in the triangle seen down x.
+        const float d = ((b.y - a.y) * (c.z - a.z)) - ((c.y - a.y) * (b.z - a.z));
+        if (std::abs(d) < 1e-12F) {
+            continue;
+        }
+        const float u = (((y - a.y) * (c.z - a.z)) - ((c.y - a.y) * (z - a.z))) / d;
+        const float v = (((b.y - a.y) * (z - a.z)) - ((y - a.y) * (b.z - a.z))) / d;
+        if (u < 0.0F || v < 0.0F || u + v > 1.0F) {
+            continue;
+        }
+        out.push_back(a.x + ((b.x - a.x) * u) + ((c.x - a.x) * v));
+    }
+    std::ranges::sort(out);
+    return out;
+}
+
+// The point of triangle abc nearest p, as weights of a, b and c.
+std::array<float, 3> nearest_on_triangle(Vec3f p, Vec3f a, Vec3f b, Vec3f c) {
+    const Vec3f ab = b - a;
+    const Vec3f ac = c - a;
+    const Vec3f ap = p - a;
+    const float d1 = dot(ab, ap);
+    const float d2 = dot(ac, ap);
+    if (d1 <= 0.0F && d2 <= 0.0F) {
+        return {1.0F, 0.0F, 0.0F};
+    }
+    const Vec3f bp = p - b;
+    const float d3 = dot(ab, bp);
+    const float d4 = dot(ac, bp);
+    if (d3 >= 0.0F && d4 <= d3) {
+        return {0.0F, 1.0F, 0.0F};
+    }
+    const float vc = (d1 * d4) - (d3 * d2);
+    if (vc <= 0.0F && d1 >= 0.0F && d3 <= 0.0F) {
+        const float v = d1 / (d1 - d3);
+        return {1.0F - v, v, 0.0F};
+    }
+    const Vec3f cp = p - c;
+    const float d5 = dot(ab, cp);
+    const float d6 = dot(ac, cp);
+    if (d6 >= 0.0F && d5 <= d6) {
+        return {0.0F, 0.0F, 1.0F};
+    }
+    const float vb = (d5 * d2) - (d1 * d6);
+    if (vb <= 0.0F && d2 >= 0.0F && d6 <= 0.0F) {
+        const float w = d2 / (d2 - d6);
+        return {1.0F - w, 0.0F, w};
+    }
+    const float va = (d3 * d6) - (d5 * d4);
+    if (va <= 0.0F && (d4 - d3) >= 0.0F && (d5 - d6) >= 0.0F) {
+        const float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return {0.0F, 1.0F - w, w};
+    }
+    const float denom = 1.0F / (va + vb + vc);
+    const float v = vb * denom;
+    const float w = vc * denom;
+    return {1.0F - v - w, v, w};
+}
+
+// Finds a mesh's triangles near a point: each triangle listed in the cells of a grid its box
+// touches.
+class TriangleGrid {
+public:
+    TriangleGrid(const GrainsVolume& volume, Vec3f low, Vec3f high, float cell)
+        : volume_(volume), low_(low), cell_(cell) {
+        const auto cells = [&](float extent) {
+            return std::max(1, static_cast<int>(std::ceil(extent / cell)) + 1);
+        };
+        n_ = {cells(high.x - low.x), cells(high.y - low.y), cells(high.z - low.z)};
+        start_.assign((static_cast<std::size_t>(n_[0]) * static_cast<std::size_t>(n_[1]) *
+                       static_cast<std::size_t>(n_[2])) +
+                          1,
+                      0);
+        // Two passes: count, then place.
+        for (int pass = 0; pass < 2; ++pass) {
+            std::vector<std::uint32_t> next;
+            if (pass == 1) {
+                for (std::size_t c = 1; c < start_.size(); ++c) {
+                    start_[c] += start_[c - 1];
+                }
+                triangles_.assign(start_.back(), 0);
+                next.assign(start_.begin(), start_.end() - 1);
+            }
+            for (std::size_t t = 0; t + 2 < volume.indices.size(); t += 3) {
+                const Vec3f a = volume.positions[volume.indices[t]];
+                const Vec3f b = volume.positions[volume.indices[t + 1]];
+                const Vec3f c = volume.positions[volume.indices[t + 2]];
+                const std::array<int, 3> lo =
+                    at({std::min({a.x, b.x, c.x}), std::min({a.y, b.y, c.y}),
+                        std::min({a.z, b.z, c.z})});
+                const std::array<int, 3> hi =
+                    at({std::max({a.x, b.x, c.x}), std::max({a.y, b.y, c.y}),
+                        std::max({a.z, b.z, c.z})});
+                for (int z = lo[2]; z <= hi[2]; ++z) {
+                    for (int y = lo[1]; y <= hi[1]; ++y) {
+                        for (int x = lo[0]; x <= hi[0]; ++x) {
+                            const std::size_t c_at = flat_index(x, y, z);
+                            if (pass == 0) {
+                                ++start_[c_at + 1];
+                            } else {
+                                triangles_[next[c_at]++] = static_cast<std::uint32_t>(t);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // The texture coordinates of the surface point nearest p: the triangles in p's cell and the
+    // rings of cells round it, out until a ring past the first that holds any.
+    [[nodiscard]] Vec2f uv_near(Vec3f p) const {
+        const std::array<int, 3> middle = at(p);
+        float best = 3.0e38F;
+        Vec2f out;
+        int found_at = -1;
+        const int most = std::max({n_[0], n_[1], n_[2]});
+        for (int ring = 0; ring <= most && (found_at < 0 || ring <= found_at + 1); ++ring) {
+            for (int z = middle[2] - ring; z <= middle[2] + ring; ++z) {
+                for (int y = middle[1] - ring; y <= middle[1] + ring; ++y) {
+                    for (int x = middle[0] - ring; x <= middle[0] + ring; ++x) {
+                        const bool shell = std::abs(x - middle[0]) == ring ||
+                                           std::abs(y - middle[1]) == ring ||
+                                           std::abs(z - middle[2]) == ring;
+                        if (!shell || x < 0 || y < 0 || z < 0 || x >= n_[0] || y >= n_[1] ||
+                            z >= n_[2]) {
+                            continue;
+                        }
+                        const std::size_t c = flat_index(x, y, z);
+                        for (std::uint32_t k = start_[c]; k < start_[c + 1]; ++k) {
+                            const std::uint32_t t = triangles_[k];
+                            const std::uint32_t ia = volume_.indices[t];
+                            const std::uint32_t ib = volume_.indices[t + 1];
+                            const std::uint32_t ic = volume_.indices[t + 2];
+                            const Vec3f a = volume_.positions[ia];
+                            const Vec3f b = volume_.positions[ib];
+                            const Vec3f cc = volume_.positions[ic];
+                            const std::array<float, 3> w = nearest_on_triangle(p, a, b, cc);
+                            const Vec3f q = (a * w[0]) + (b * w[1]) + (cc * w[2]);
+                            const Vec3f d = q - p;
+                            const float d2 = dot(d, d);
+                            if (d2 < best) {
+                                best = d2;
+                                found_at = found_at < 0 ? ring : found_at;
+                                const Vec2f ua = volume_.uvs[ia];
+                                const Vec2f ub = volume_.uvs[ib];
+                                const Vec2f uc = volume_.uvs[ic];
+                                out = {(ua.x * w[0]) + (ub.x * w[1]) + (uc.x * w[2]),
+                                       (ua.y * w[0]) + (ub.y * w[1]) + (uc.y * w[2])};
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+private:
+    [[nodiscard]] std::array<int, 3> at(Vec3f p) const {
+        const auto one = [&](float v, float from, int n) {
+            return std::clamp(static_cast<int>(std::floor((v - from) / cell_)), 0, n - 1);
+        };
+        return {one(p.x, low_.x, n_[0]), one(p.y, low_.y, n_[1]), one(p.z, low_.z, n_[2])};
+    }
+    [[nodiscard]] std::size_t flat_index(int x, int y, int z) const {
+        const auto size = [](int v) { return static_cast<std::size_t>(v); };
+        return (((size(z) * size(n_[1])) + size(y)) * size(n_[0])) + size(x);
+    }
+
+    const GrainsVolume& volume_;
+    Vec3f low_;
+    float cell_;
+    std::array<int, 3> n_{};
+    std::vector<std::uint32_t> start_;
+    std::vector<std::uint32_t> triangles_;
+};
+
+} // namespace
+
+void fill_grains(const GrainsRecipe& recipe, Grains& grains, GrainsShape shape, Vec3f size,
+                 const Affine3D& place, std::uint32_t seed) {
+    if (shape == GrainsShape::Sphere) {
+        size = {size.x, size.x, recipe.flat ? 0.0F : size.x};
+    }
+    const float r2 = (size.x * 0.5F) * (size.x * 0.5F);
+    fill_lattice(
+        recipe, grains, size * -0.5F, size * 0.5F,
+        [&](Vec3f local) { return shape != GrainsShape::Sphere || dot(local, local) <= r2; }, place,
+        seed);
+}
+
+void fill_grains_volume(const GrainsRecipe& recipe, Grains& grains, const GrainsVolume& volume,
+                        const Affine3D& place, std::uint32_t seed) {
+    if (volume.positions.empty()) {
+        return;
+    }
+    Vec3f low = volume.positions.front();
+    Vec3f high = low;
+    for (const Vec3f& p : volume.positions) {
+        low = {std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z)};
+        high = {std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
+    }
+    if (recipe.flat) {
+        // An outline: even-odd along x.
+        const std::vector<Vec3f>& outline = volume.positions;
+        fill_lattice(
+            recipe, grains, {low.x, low.y, 0.0F}, {high.x, high.y, 0.0F},
+            [&](Vec3f local) {
+                bool inside = false;
+                const float y = local.y + 1.37e-5F;
+                for (std::size_t i = 0, j = outline.size() - 1; i < outline.size(); j = i++) {
+                    const Vec3f a = outline[i];
+                    const Vec3f b = outline[j];
+                    if ((a.y > y) != (b.y > y) &&
+                        local.x < a.x + ((b.x - a.x) * (y - a.y) / (b.y - a.y))) {
+                        inside = !inside;
+                    }
+                }
+                return inside;
+            },
+            place, seed);
+        return;
+    }
+    // Each row's crossings, worked out once for its grains.
+    float row_y = 3.0e38F;
+    float row_z = 3.0e38F;
+    std::vector<float> row;
+    const auto inside = [&](Vec3f local) {
+        if (local.y != row_y || local.z != row_z) {
+            row_y = local.y;
+            row_z = local.z;
+            row = crossings(volume, local.y, local.z);
+        }
+        const auto before = std::ranges::upper_bound(row, local.x) - row.begin();
+        return (before % 2) == 1;
+    };
+    std::optional<TriangleGrid> grid;
+    if (volume.uvs.size() == volume.positions.size()) {
+        grid.emplace(volume, low, high, std::max(recipe.radius * 4.0F, 1e-4F));
+    }
+    fill_lattice(
+        recipe, grains, low, high, inside, place, seed,
+        grid ? std::function<Vec2f(Vec3f)>([&grid](Vec3f local) { return grid->uv_near(local); })
+             : std::function<Vec2f(Vec3f)>());
+}
+
+void set_grains_model_reader(World& world, GrainsModelReader reader) {
+    store_of(world).models = std::move(reader);
 }
 
 float grain_mass(const GrainsRecipe& recipe) {
@@ -1315,7 +1608,8 @@ void install_grains(World& world) {
                     (g.position.capacity() + g.velocity.capacity() + g.home.capacity()) *
                         sizeof(Vec3f) +
                     g.phase.capacity() + (g.shade.capacity() * sizeof(float)) +
-                    g.wounded.capacity() + (g.links.capacity() * sizeof(GrainLink)) +
+                    g.wounded.capacity() + (g.uv.capacity() * sizeof(Vec2f)) +
+                    (g.links.capacity() * sizeof(GrainLink)) +
                     ((g.link_start.capacity() + g.links_of.capacity()) * sizeof(std::uint32_t));
                 count += g.size();
             }
