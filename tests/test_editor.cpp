@@ -1302,3 +1302,303 @@ TEST_CASE("the code panel opens, saves and marks the game's C++") {
     }
     std::filesystem::remove_all(root);
 }
+
+namespace {
+
+void palette_keys(Editing& editing) {
+    input::Event event;
+    event.type = input::EventType::Key;
+    event.key = input::Key::P;
+    event.modifiers.ctrl = true;
+    event.modifiers.shift = true;
+    event.pressed = true;
+    CHECK(editing.panels->handle(event));
+    event.pressed = false;
+    CHECK(editing.panels->handle(event));
+}
+
+std::vector<std::string> field_names(const Editing& editing) {
+    std::vector<std::string> names;
+    for (const editor::PaletteField& field : editing.panels->palette_fields()) {
+        names.push_back(field.name + (field.required ? "*" : "") + ":" + field.type);
+    }
+    return names;
+}
+
+const std::string& field_text(const Editing& editing, std::string_view param) {
+    for (const editor::PaletteField& field : editing.panels->palette_fields()) {
+        if (field.name == param) {
+            return editing.panels->world()
+                ->ecs()
+                .get<world::TextField>(editing.panels->world()->find(field.control))
+                .text;
+        }
+    }
+    FAIL("no such field");
+    static const std::string kNone;
+    return kNone;
+}
+
+} // namespace
+
+TEST_CASE("the command palette finds any command and runs it from a form") {
+    Editing editing;
+    editing.tick();
+    CHECK_FALSE(editing.panels->palette_open());
+
+    // Ctrl+Shift+P opens it with every command listed; words narrow the list, names that start
+    // with them first.
+    palette_keys(editing);
+    editing.tick();
+    REQUIRE(editing.panels->palette_open());
+    CHECK(editing.panels->palette_matches().size() == 50);
+    editing.type("entity.cr");
+    editing.tick();
+    REQUIRE_FALSE(editing.panels->palette_matches().empty());
+    CHECK(editing.panels->palette_matches().front() == "entity.create");
+    editing.panels->set_palette_query("restore snapshot");
+    CHECK(std::find(editing.panels->palette_matches().begin(),
+                    editing.panels->palette_matches().end(),
+                    "world.restore") != editing.panels->palette_matches().end());
+    editing.panels->set_palette_query("entity.cr");
+
+    // Enter picks the first; the form has a field for each param, required ones first.
+    editing.key(input::Key::Enter);
+    editing.tick();
+    CHECK(editing.panels->palette_command() == "entity.create");
+    CHECK(field_names(editing) ==
+          std::vector<std::string>{"components:object", "extends:string", "id:string"});
+
+    // Run sends strings as typed and the rest as JSON, leaving empty fields out.
+    editing.panels->set_palette_value("id", "crate");
+    editing.panels->set_palette_value("components", R"({"Transform2D": {"position": [5, 6]}})");
+    CHECK(editing.click(editing.center_of("palette_run")));
+    editing.tick();
+    json::Value made = editing.ok("entity.get", R"({"id": "crate"})");
+    CHECK(made["components"]["Transform2D"]["position"] == parse("[5.0, 6.0]"));
+    CHECK(editing.panels->console()[editing.panels->console().size() - 2].text.starts_with(
+        "> entity.create"));
+    CHECK(editing.ok("editor.state")["palette"] ==
+          parse(R"({"command": "entity.create", "matches": 1, "query": "entity.cr",
+                    "result": "{\"id\":\"crate\"}"})"));
+
+    // A field that isn't JSON says so, and nothing runs.
+    editing.panels->set_palette_value("id", "barrel");
+    editing.panels->set_palette_value("components", "{oops");
+    const command::Reply bad = editing.panels->palette_run();
+    CHECK_FALSE(bad.ok);
+    CHECK(bad.message.starts_with("components isn't JSON"));
+    CHECK((editing.session->world().find("barrel") == entt::null));
+
+    // A param named id starts as the selection; Back goes to the list and Escape closes it.
+    editing.ok("editor.select", R"({"ids": ["crate"]})");
+    REQUIRE(editing.panels->palette_pick("entity.get").ok());
+    CHECK(field_names(editing).front() == "id*:string");
+    CHECK(field_text(editing, "id") == "crate");
+    CHECK(editing.panels->palette_run().ok);
+    CHECK_FALSE(editing.panels->palette_pick("no.such").ok());
+    CHECK(editing.click(editing.center_of("palette_back")));
+    editing.tick();
+    CHECK(editing.panels->palette_command().empty());
+    editing.key(input::Key::Escape);
+    editing.tick();
+    CHECK_FALSE(editing.panels->palette_open());
+    CHECK(editing.ok("editor.state").find("palette") == nullptr);
+
+    // The toolbar's Commands button opens it too.
+    CHECK(editing.click(editing.center_of("palette_toggle")));
+    editing.tick();
+    CHECK(editing.panels->palette_open());
+
+    // Only an entity command's id starts as the selection, and an enum's field takes a word.
+    json::Value seen;
+    editing.commands.add({
+        .name = "thing.use",
+        .description = "Stands in for a command about something other than entities.",
+        .capabilities = {command::Capability::Read},
+        .effect = command::Effect::Read,
+        .params = parse(R"({"type": "object", "properties": {"id": {"type": "string"},
+                           "mode": {"enum": ["fast", "slow"]}}})"),
+        .handler =
+            [&](command::Session&, const json::Value& params) {
+                seen = params;
+                return command::Reply::success(json::Object{});
+            },
+    });
+    REQUIRE(editing.panels->palette_pick("thing.use").ok());
+    CHECK(field_text(editing, "id").empty());
+    editing.panels->set_palette_value("mode", "slow");
+    REQUIRE(editing.panels->palette_run().ok);
+    CHECK(seen == parse(R"({"mode": "slow"})"));
+
+    // Opened again, it starts at the search, not the last form.
+    editing.panels->open_palette(false);
+    editing.panels->open_palette(true);
+    editing.tick();
+    CHECK(editing.panels->palette_command().empty());
+}
+
+TEST_CASE("the asset library panel finds assets and places them in the viewport, one undo each") {
+    const std::string root = "editor_assets_project";
+    std::filesystem::remove_all(root);
+    REQUIRE(std::filesystem::create_directories(root));
+    Editing editing(root);
+    // Stand-ins for the library's commands.
+    const json::Value library = parse(R"([
+        {"id": "a1b2c3d4e5f6", "type": "image", "format": "png", "description": "Red heart icon"},
+        {"id": "0123456789ab", "type": "model", "format": "glb", "description": "Wooden crate"},
+        {"id": "fedcba987654", "type": "sound", "format": "wav", "description": "Coin pickup"}])");
+    std::vector<std::string> used;
+    json::Value open;
+    open["type"] = "object";
+    const auto find = [&](const std::string& start) -> const json::Value* {
+        for (const json::Value& asset : library.as_array()) {
+            if (asset.find("id")->as_string().starts_with(start)) {
+                return &asset;
+            }
+        }
+        return nullptr;
+    };
+    editing.commands.add({
+        .name = "asset.search",
+        .description = "Stands in for the library's search.",
+        .capabilities = {command::Capability::Read},
+        .effect = command::Effect::Read,
+        .params = open,
+        .handler =
+            [&](command::Session&, const json::Value& params) {
+                const json::Value* text = params.find("text");
+                json::Array found;
+                for (const json::Value& asset : library.as_array()) {
+                    const std::string& about = asset.find("description")->as_string();
+                    if (text == nullptr || about.find(text->as_string()) != std::string::npos) {
+                        found.push_back(asset);
+                    }
+                }
+                json::Value out;
+                out["assets"] = std::move(found);
+                return command::Reply::success(std::move(out));
+            },
+    });
+    editing.commands.add({
+        .name = "asset.info",
+        .description = "Stands in for the library's records.",
+        .capabilities = {command::Capability::Read},
+        .effect = command::Effect::Read,
+        .params = open,
+        .handler =
+            [&](command::Session&, const json::Value& params) {
+                const json::Value* asset = find(params.find("id")->as_string());
+                return asset != nullptr ? command::Reply::success(*asset)
+                                        : command::Reply::failure(-32001, "no such asset");
+            },
+    });
+    editing.commands.add({
+        .name = "asset.use",
+        .description = "Stands in for copying an asset into the project, which, as the "
+                       "library's does, leaves no undo step.",
+        .capabilities = {command::Capability::Read},
+        .effect = command::Effect::Read,
+        .params = open,
+        .handler =
+            [&](command::Session&, const json::Value& params) {
+                used.push_back(params.find("id")->as_string() + " " +
+                               params.find("path")->as_string());
+                REQUIRE(slash::platform::create_directories(root + "/assets").ok());
+                REQUIRE(slash::platform::write_file(root + "/" + params.find("path")->as_string(),
+                                                    "asset bytes")
+                            .ok());
+                json::Value out;
+                out["path"] = *params.find("path");
+                return command::Reply::success(std::move(out));
+            },
+    });
+    editing.ok("entity.create", R"({"id": "marker"})");
+    editing.tick();
+
+    // The Assets tab lists them; words find fewer.
+    CHECK(editing.click(editing.center_of("assets_tab")));
+    editing.tick();
+    REQUIRE(editing.panels->assets_shown());
+    CHECK(editing.panels->asset_rows().size() == 3);
+    CHECK(editing.click(editing.center_of("asset_query")));
+    editing.tick();
+    editing.type("heart");
+    editing.tick();
+    REQUIRE(editing.panels->asset_rows().size() == 1);
+    CHECK(editing.panels->asset_rows()[0] ==
+          editor::AssetRow{.id = "a1b2c3d4e5f6", .type = "image", .description = "Red heart icon"});
+
+    // Clicking it arms it; the next click in the viewport puts its sprite there, selected.
+    CHECK(editing.click(editing.center_of("asset_row_0")));
+    editing.tick();
+    CHECK(editing.panels->armed_asset() == "a1b2c3d4e5f6");
+    CHECK(editing.ok("editor.state")["assets"] ==
+          parse(R"({"armed": "a1b2c3d4e5f6", "listed": 1, "shown": true})"));
+    const Vec2 corner = editing.panels->viewport().position;
+    CHECK(editing.click(corner + Vec2{100.0F, 80.0F}));
+    editing.tick();
+    CHECK(editing.panels->armed_asset().empty());
+    CHECK(used == std::vector<std::string>{"a1b2c3d4e5f6 assets/red-heart-icon-a1b2c3.png"});
+    REQUIRE(editing.panels->selection().size() == 1);
+    const std::string sprite = editing.panels->selection().front();
+    json::Value placed = editing.ok("entity.get", R"({"id": ")" + sprite + R"("})");
+    CHECK(placed["components"]["Sprite2D"]["texture"] ==
+          json::Value("assets/red-heart-icon-a1b2c3.png"));
+    CHECK(placed["components"]["Transform2D"]["position"] == parse("[100.0, 80.0]"));
+
+    // The copy and the entity are one step: one undo takes both back, and no more.
+    CHECK(std::filesystem::exists(root + "/assets/red-heart-icon-a1b2c3.png"));
+    editing.ok("undo");
+    CHECK((editing.session->world().find(sprite) == entt::null));
+    CHECK_FALSE(std::filesystem::exists(root + "/assets/red-heart-icon-a1b2c3.png"));
+    CHECK((editing.session->world().find("marker") != entt::null));
+    editing.ok("redo");
+    CHECK(std::filesystem::exists(root + "/assets/red-heart-icon-a1b2c3.png"));
+    // A copy already in the project is used as it is.
+    REQUIRE(slash::platform::write_file(root + "/assets/red-heart-icon-a1b2c3.png", "edited").ok());
+    editing.ok("editor.place", R"({"id": "a1b2"})");
+    CHECK(used.size() == 1);
+    CHECK(slash::platform::read_file(root + "/assets/red-heart-icon-a1b2c3.png").value() ==
+          "edited");
+    editing.ok("undo");
+    CHECK(std::filesystem::exists(root + "/assets/red-heart-icon-a1b2c3.png"));
+
+    // editor.place does the same for agents: a model goes on the ground, a sound makes no entity.
+    json::Value model = editing.ok("editor.place", R"({"id": "0123", "at": [10, 10]})");
+    CHECK(model["path"] == json::Value("assets/wooden-crate-012345.glb"));
+    json::Value crate =
+        editing.ok("entity.get", R"({"id": ")" + model["entity"].as_string() + R"("})");
+    CHECK(crate["components"]["Model3D"]["mesh"] == json::Value("assets/wooden-crate-012345.glb"));
+    CHECK(crate["components"]["Transform3D"]["position"] == parse("[0.0, 0.0, 0.0]"));
+    json::Value sound = editing.ok("editor.place", R"({"id": "fedcba"})");
+    CHECK(sound["path"] == json::Value("assets/coin-pickup-fedcba.wav"));
+    CHECK(sound.find("entity") == nullptr);
+    editing.ok("undo");
+    CHECK_FALSE(std::filesystem::exists(root + "/assets/coin-pickup-fedcba.wav"));
+    CHECK_FALSE(editing.session->call("editor.place", parse(R"({"id": "nope"})")).ok);
+
+    // Seen through a 3D camera, a model goes on the ground under the point: here, nearer the
+    // camera than the middle of the view.
+    editing.ok("entity.create", R"({"id": "eye", "components": {
+        "Transform3D": {"position": [0, 10, 10], "rotation": [-0.7853982, 0, 0]},
+        "Camera3D": {"current": true}}})");
+    Drawing drawing(editing);
+    drawing.draw();
+    const Vec2 lower = (editing.panels->viewport().size * 0.5F) + Vec2{0.0F, 100.0F};
+    json::Value grounded =
+        editing.ok("editor.place", "{\"id\": \"0123\", \"at\": [" + std::to_string(lower.x) + ", " +
+                                       std::to_string(lower.y) + "]}");
+    json::Value spot = editing.ok("entity.get", R"({"id": ")" + grounded["entity"].as_string() +
+                                                    R"(", "components": ["Transform3D"]})");
+    const json::Array& at = spot["components"]["Transform3D"]["position"].as_array();
+    CHECK(at[1].as_double() == doctest::Approx(0.0));
+    CHECK(at[2].as_double() > 0.5);
+    CHECK(at[2].as_double() < 10.0);
+
+    // Not while playing.
+    editing.ok("editor.play");
+    CHECK_FALSE(editing.session->call("editor.place", parse(R"({"id": "a1b2"})")).ok);
+    editing.ok("editor.stop");
+    std::filesystem::remove_all(root);
+}

@@ -330,6 +330,49 @@ void register_commands(command::Registry& registry, Editor& editor) {
             },
     });
 
+    json::Value place;
+    place["type"] = "object";
+    place["additionalProperties"] = false;
+    place["required"] = json::Array{"id"};
+    place["properties"]["id"]["type"] = "string";
+    place["properties"]["id"]["description"] =
+        "The library asset, or the start of its ID, as asset.search finds it.";
+    place["properties"]["at"] =
+        numbers(2, "Where in the viewport, in its pixels from its top left; its middle when left "
+                   "out.");
+    registry.add({
+        .name = "editor.place",
+        .description =
+            "Places a library asset in the person's editor as its asset library panel does: "
+            "copies it into the project's assets folder (asset.use) and, for an image, makes an "
+            "entity with a Sprite2D of it on the 2D world at that point of the viewport; for a "
+            "model, one with a Model3D of it on the ground (y = 0) under the point. The copy and "
+            "the entity are one undo step, and the entity is selected. Returns the asset's "
+            "path, the entity's ID (none for a sound or music) and editor.state.",
+        .capabilities = {command::Capability::Read, command::Capability::Edit,
+                         command::Capability::Filesystem},
+        .effect = command::Effect::Compound,
+        .params = std::move(place),
+        .handler =
+            [&editor](command::Session& /*session*/, const json::Value& params) {
+                Vec2 at = editor.viewport().size * 0.5F;
+                if (const json::Value* point = params.find("at"); point != nullptr) {
+                    at = {component(*point, 0), component(*point, 1)};
+                }
+                auto placed = editor.place_asset(params.find("id")->as_string(), at);
+                if (!placed) {
+                    return command::Reply::failure(-32002, placed.error().message);
+                }
+                json::Value out;
+                out["path"] = placed.value().path;
+                if (!placed.value().entity.empty()) {
+                    out["entity"] = placed.value().entity;
+                }
+                out["editor"] = editor.state();
+                return command::Reply::success(std::move(out));
+            },
+    });
+
     registry.add({
         .name = "editor.play",
         .description = "Plays the game in the person's editor from the world as it is, as the "

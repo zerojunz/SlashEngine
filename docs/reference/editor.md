@@ -38,8 +38,8 @@ it isn't an option, is the scene. It starts in edit mode, with the game paused.
 
 | Panel | Where | What it does |
 | --- | --- | --- |
-| Toolbar | Top | Play and Stop, Pause and Resume while playing, Step (one tick), Undo, Redo and Save; the viewport's tools (Select, Move, Rotate, Scale), Game view and Code; then the mode, scene, entity count and tick |
-| Scene | Left | Every entity with an ID, under its parent (through `Transform2D`, `Transform3D` and `Widget` `children`), roots in ID order. Click one to select it; Add entity makes one and selects it |
+| Toolbar | Top | Play and Stop, Pause and Resume while playing, Step (one tick), Undo, Redo and Save; the viewport's tools (Select, Move, Rotate, Scale), Game view, Code and Commands (the [palette](#the-command-palette)); then the mode, scene, entity count and tick |
+| Scene | Left | Every entity with an ID, under its parent (through `Transform2D`, `Transform3D` and `Widget` `children`), roots in ID order. Click one to select it; Add entity makes one and selects it. Its Assets tab is the [asset library](#assets) |
 | Viewport | Middle | The game, drawn at the window's pixel density into a render target the editor shows as `target:viewport` ([UI and text](ui-text.md)), through the editor camera in edit mode. Click to select, drag handles to move, turn and scale ([below](#the-viewport)). The game's controls lay out in it |
 | Code | Middle, in the viewport's place | The game's C++, with the files on the left, line numbers, and the last check's errors in the gutter and under the text ([below](#code)) |
 | Inspector | Right | The selected entity's components, each with Remove, and every field of each, defaults too, as text. Enter sets a field with `component.set`; the box below adds a component by name; Delete destroys the selection |
@@ -137,6 +137,41 @@ second click on that file drops them; a Save that finds the file changed on disk
 opened says so, and a second Save writes over that change. Prompts can write code too: the prompt panel's model has the `code.*` commands
 and `build.check`.
 
+### The command palette
+
+Ctrl+Shift+P (Cmd+Shift+P), or Commands in the toolbar, opens the palette over the viewport:
+every command the session has, the editor's own and a running game's too. Words find commands
+whose name or description holds them all, names that start with what was typed first. Enter or
+a click picks one, and the palette becomes a form made from its params' schema
+(`engine.describe` with `full`): a field for each param, required ones first and marked `*`,
+each param's description as its tooltip. The `id` of an `entity.*`, `component.*`, `prefab.*`
+or `editor.*` command starts as the selection. Run sends the form as the command bar would: a
+string field's text as it is, a field of no one type (such as an enum) as JSON or else as a
+word, the others as JSON, empty fields left out; the result, or the error in red, shows under
+the form and in the console. Back returns to the list; Escape closes it, and it opens again at
+the list.
+
+### Assets
+
+The scene panel's Assets tab lists the [asset library](asset-library.md)'s assets
+([`asset.search`](commands.md#assetsearch)), 30 at most, found by the words typed above them.
+Click one, then click in the viewport where it goes (or Place in the middle); Escape or a
+second click on it drops it. Placing copies it into the project's `assets` folder, named from its
+description and ID (`assets/red-heart-icon-a1b2c3.png`), with
+[`asset.use`](commands.md#assetuse), then:
+
+- an image becomes an entity with a `Sprite2D` of it and a `Transform2D` at that point of the 2D
+  world, through the editor camera;
+- a model becomes an entity with a `Model3D` of it and a `Transform3D` on the ground (`y = 0`)
+  under the point, as the 3D camera sees it;
+- a sound or music is only copied.
+
+The copy and the entity are one undo step, and the entity is selected. A copy already in
+the project is used as it is, as it may have been changed since. A model under a point where no
+ground shows (the sky) goes on the ground 10 m ahead; the ground point is never more than 1 km
+away. An agent places assets
+with [`editor.place`](commands.md#editorplace).
+
 ### Play and Stop
 
 Play takes the snapshot `editor.play` ([`world.snapshot`](commands.md#worldsnapshot)) and plays.
@@ -160,7 +195,8 @@ button does, from a snapshot taken before the game's first tick, so Stop puts th
 | Delete, Backspace | Destroy the selected entities, as one undo step (an entity under another selected one goes with it) |
 | Q, W, E, R | The Select, Move, Rotate and Scale tools |
 | F | Center the editor camera on the selection |
-| Escape | Drop a drag in the viewport |
+| Ctrl+Shift+P (Cmd+Shift+P) | Open or close the command palette, wherever focus is |
+| Escape | Close the palette, drop a drag in the viewport, or drop the asset to place |
 
 Keys go to the text field with focus first, then to the game while it plays, then to these; a
 click away from the field gives them back. An input method's text (IME) goes where keys go.
@@ -180,6 +216,7 @@ the editor a person is using. Headless Mode has no editor and no `editor.*` comm
 | [`editor.camera`](commands.md#editorcamera) | Reads, moves, focuses or resets the editor camera |
 | [`editor.prompt`](commands.md#editorprompt) | Sends a prompt from the prompt panel |
 | [`editor.code`](commands.md#editorcode) | Opens a file in the code panel, or shows or hides it |
+| [`editor.place`](commands.md#editorplace) | Places a library asset in the viewport, as the Assets tab does |
 | [`editor.play`](commands.md#editorplay) | Plays from the world as it is, as Play does |
 | [`editor.stop`](commands.md#editorstop) | Stops and puts the world back, as Stop does |
 
@@ -210,5 +247,4 @@ placement the [watch window](watching-agents.md) outlines agents' edits with.
 ## What comes next
 
 Roadmap item 29 ([roadmap](../roadmap.md#agent-built-worlds-and-smart-npcs)) builds the rest in
-order: a palette that gives every command a form, and the asset library; and co-editing with
-outside agents.
+order: co-editing with outside agents.

@@ -113,7 +113,7 @@ as `entity.get`, reject it as an unknown param.
 | Several at once | [`batch`](#batch) |
 | Observe | [`events.subscribe`](#eventssubscribe), [`events.read`](#eventsread), [`events.unsubscribe`](#eventsunsubscribe), [`log.tail`](#logtail), [`frame.capture`](#framecapture), [`frame.summary`](#framesummary), [`canvas.convert`](#canvasconvert) |
 | Display | [`display.list`](#displaylist), [`display.set`](#displayset), [`perf.stats`](#perfstats), [`debug.overlay`](#debugoverlay) |
-| Editor | [`editor.state`](#editorstate), [`editor.select`](#editorselect), [`editor.tool`](#editortool), [`editor.pick`](#editorpick), [`editor.camera`](#editorcamera), [`editor.prompt`](#editorprompt), [`editor.code`](#editorcode), [`editor.play`](#editorplay), [`editor.stop`](#editorstop) |
+| Editor | [`editor.state`](#editorstate), [`editor.select`](#editorselect), [`editor.tool`](#editortool), [`editor.pick`](#editorpick), [`editor.camera`](#editorcamera), [`editor.prompt`](#editorprompt), [`editor.code`](#editorcode), [`editor.place`](#editorplace), [`editor.play`](#editorplay), [`editor.stop`](#editorstop) |
 | Import | [`project.import`](#projectimport) |
 | Export | [`export.run`](#exportrun), [`publish.run`](#publishrun), [`texture.forms`](#textureforms), [`sdk.check`](#sdkcheck), [`sdk.add`](#sdkadd), [`sdk.lock`](#sdklock) |
 | Gameplay code | [`gameplay.build`](#gameplaybuild), [`build.check`](#buildcheck), [`api.search`](#apisearch) |
@@ -8066,8 +8066,12 @@ paused in play mode), the `selection` (the first is the one the inspector shows)
 viewport's `tool`, the editor `camera` while it is active (as `editor.camera` returns it, without
 `active`), the `inspector`'s fields by component, each as the text it shows, and the `console`'s
 last line, the `code` panel's (whether it is `shown`, its file's `path`, whether it is `dirty` with
-unsaved changes, and the last check's `errors` and `warnings`), and the `prompt` panel's: whether a prompt is `running` and its `last` line. `camera`,
-`inspector`, `console`, `code` and `prompt` are left out while empty. No params. Needs: `read`.
+unsaved changes, and the last check's `errors` and `warnings`), the `prompt` panel's: whether a
+prompt is `running` and its `last` line, the `palette`'s while it is open (its `query`, how many
+`matches` it lists, the `command` picked, and the last run's `result` or `error`), and the
+`assets` tab's while it shows or an asset waits to be placed (whether it is `shown`, how many
+assets it has `listed` and the `armed` one's ID). `camera`, `inspector`, `console`, `code`,
+`prompt`, `palette` and `assets` are left out while empty. No params. Needs: `read`.
 
 ```json
 {"console":"{\"id\":\"crate\"}","entities":2,"inspector":{"Transform2D":{"children":"[]","position":"[64.0,32.0]","rotation":"0.0","scale":"[1.0,1.0]","skew":"0.0","top_level":"false"}},"mode":"edit","playing":false,"selection":["crate"],"tool":"select","viewport":{"position":[240.0,40.0],"size":[680.0,500.0]}}
@@ -8187,6 +8191,30 @@ hides the panel, as its Code button and file list do ([code](editor.md#code)). A
 | `shown` | bool | | Show the code panel, or the game again |
 
 Needs: `read`.
+
+### editor.place
+
+Places a library asset as the editor's Assets tab does ([assets](editor.md#assets)): copies it
+into the project's `assets` folder with [`asset.use`](#assetuse), named from its description and
+ID, and for an image makes an entity with a `Sprite2D` of it at that point of the 2D world, for a
+model one with a `Model3D` of it on the ground (`y = 0`) under the point. The copy and the entity
+are one undo step, and the entity is selected. Fails with `-32002` while the game plays, while a
+prompt runs, or when the library has no such asset.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `id` | string | required | The asset, or the start of its ID |
+| `at` | number[2] | the viewport's middle | Where, in the viewport's pixels from its top left |
+
+Needs: `read`, `edit`, `filesystem`.
+
+```json
+{"id": "19b7f428", "at": [120, 80]}
+```
+
+```json
+{"editor":{"entities":3,"mode":"edit","playing":false,"selection":["entity_3"],"tool":"select","viewport":{"position":[240.0,40.0],"size":[680.0,500.0]}},"entity":"entity_3","path":"assets/red-heart-icon-19b7f4.png"}
+```
 
 ### editor.play
 

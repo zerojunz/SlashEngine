@@ -2,8 +2,9 @@
 // entity in the scene panel, types a new position into the inspector, runs a command from the
 // command bar, plays and stops, and an agent sees and drives the same editor with editor.*
 // commands. Then a frame is drawn with the game in the viewport, where the crate is picked, dragged
-// by the move tool's handle and the editor camera zooms. Last, a prompt asks a model for a change;
-// here a stand-in model answers as a real one would, with a command, then a sentence.
+// by the move tool's handle and the editor camera zooms. Then a prompt asks a model for a change;
+// here a stand-in model answers as a real one would, with a command, then a sentence. Last, the
+// command palette runs a command from a form.
 
 #include "slash/ai/provider.hpp"
 #include "slash/canvas/canvas.hpp"
@@ -305,6 +306,26 @@ int main() {
         std::printf("  | %s\n", line.text.c_str());
     }
     call(session, "undo", "{}");
+
+    // The command palette (Ctrl+Shift+P): words find a command, and its params' schema makes a
+    // form; Run sends string fields as typed and the rest as JSON, leaving empty ones out.
+    std::puts("-- the command palette");
+    panels.open_palette(true);
+    panels.set_palette_query("entity.cr");
+    std::printf("  first match: %s\n", panels.palette_matches().front().c_str());
+    (void)panels.palette_pick(panels.palette_matches().front());
+    for (const editor::PaletteField& field : panels.palette_fields()) {
+        std::printf("  field %s (%s)%s\n", field.name.c_str(), field.type.c_str(),
+                    field.required ? ", required" : "");
+    }
+    panels.set_palette_value("id", "lamp");
+    panels.set_palette_value("components", R"({"Transform2D": {"position": [120, 60]}})");
+    shown = panels.console().size();
+    (void)panels.palette_run();
+    print_console(panels, shown);
+    std::printf("  editor.state's palette: %s\n",
+                json::write(*panels.state().find("palette"), json::Style::Compact).c_str());
+    panels.open_palette(false);
     device->destroy_texture(window.value());
     return 0;
 }

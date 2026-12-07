@@ -32,5 +32,9 @@ output.
 - `editor.prompt` asks a model for a change. A stand-in model answers here, so it runs offline:
   it calls `component_set` (the command `component.set` as a tool), then says what it did, and
   one `undo` takes back everything the prompt changed.
+- The command palette finds `entity.create` by the start of its name and makes a form from its
+  params' schema; Run sends `id` as typed and `components` as JSON. The scene panel's Assets tab
+  places library assets in the viewport, and an agent does the same with `editor.place` (the
+  library itself is in [examples/asset-library](../asset-library/)).
 
 The panels, keys and commands are in [docs/reference/editor.md](../../docs/reference/editor.md).

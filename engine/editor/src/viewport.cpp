@@ -598,6 +598,15 @@ bool Editor::handle_viewport(const input::Event& event) {
 
 void Editor::press_viewport(const input::Event& event) {
     const Vec2 local = event.position - viewport_.position;
+    // An asset picked in the library goes where the click is.
+    if (!armed_asset_.empty()) {
+        const std::string id = armed_asset_;
+        arm_asset({});
+        if (auto placed = place_asset(id, local); !placed) {
+            note(placed.error().message, true);
+        }
+        return;
+    }
     const auto start_handle = [&](const Handle& handle) {
         const world::World& game = session_->world();
         const entt::entity entity = game.find(selection_.front());
