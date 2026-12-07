@@ -41,14 +41,17 @@ it isn't an option, is the scene. It starts in edit mode, with the game paused.
 | Toolbar | Top | Play and Stop, Pause and Resume while playing, Step (one tick), Undo, Redo and Save, then the mode, scene, entity count and tick |
 | Scene | Left | Every entity with an ID, under its parent (through `Transform2D`, `Transform3D` and `Widget` `children`), roots in ID order. Click one to select it; Add entity makes one and selects it |
 | Viewport | Middle | The game, drawn at the window's pixel density into a render target the editor shows as `target:viewport` ([UI and text](ui-text.md)). The game's controls lay out in it |
-| Inspector | Right | The selected entity's components, each with Remove, and every field of each, defaults too, as text. Enter sets a field with `component.set`; the box below adds a component by name; Delete destroys the entity |
+| Inspector | Right | The selected entity's components, each with Remove, and every field of each, defaults too, as text. Enter sets a field with `component.set`; the box below adds a component by name; Delete destroys the selection |
 | Console | Bottom | Each command the editor ran, with its params, then its result or error in red; the newest 200 lines |
 | Command bar | Bottom | Runs any command: its name, then its params as JSON, such as `entity.create {"id": "crate"}` or `undo` |
 
 Inspector fields hold JSON (`[64.0, 32.0]`, `true`, `{"x": 1}`), except a string field, which
-takes its text as it is. A field that isn't valid JSON leaves the value as it was and says why in
-the console. The inspector follows the world as it changes: after every command, whoever ran
-it, and every 15 ticks while the game plays, though never a field being typed in.
+takes its text as it is, as does an unset (`null`) field given text that isn't JSON. A field that
+isn't valid JSON leaves the value as it was and says why in the console; Enter on a field left as
+it was sets nothing. The inspector follows the world as it changes: after every command, whoever ran
+it, and every 15 ticks while the game plays, though never a field being typed in: its rows wait until it is done, even when the entity
+gained or lost a component meanwhile. Step runs one tick of the world as it is, in edit mode too,
+and is one undo step.
 
 ### Play and Stop
 
@@ -56,7 +59,10 @@ Play takes the snapshot `editor.play` ([`world.snapshot`](commands.md#worldsnaps
 While it plays, the mouse and touches over the viewport and every key go to the game, moved into
 the viewport's pixels. Stop pauses, puts the world back with
 [`world.restore`](commands.md#worldrestore), forgets what systems kept between ticks
-(`World::reset_state`) and returns to edit mode, so what happened while playing is gone.
+(`World::reset_state`) and returns to edit mode, so what happened while playing is gone. Undo
+and redo while playing cover only what was done while playing; after Stop, undo goes on from the
+last edit before Play. An agent's [`play`](commands.md#play) (with `--serve`) plays as the Play
+button does, from a snapshot taken before the game's first tick, so Stop puts that world back.
 
 ### Keys
 
@@ -67,9 +73,10 @@ the viewport's pixels. Stop pauses, puts the world back with
 | Ctrl+Z (Cmd+Z) | Undo |
 | Ctrl+Shift+Z, Ctrl+Y | Redo |
 | Ctrl+S | Save the scene (`scene.save`) |
-| Delete | Destroy the selected entity |
+| Delete, Backspace | Destroy the selected entities, as one undo step (an entity under another selected one goes with it) |
 
-Keys go to the field being typed in first, then to the game while it plays, then to these.
+Keys go to the text field with focus first, then to the game while it plays, then to these; a
+click away from the field gives them back. An input method's text (IME) goes where keys go.
 Gamepads always go to the game.
 
 ## Commands

@@ -218,6 +218,11 @@ public:
     // Next first: the first label is the next one redo applies.
     [[nodiscard]] std::vector<std::string> redo_labels() const;
     void clear_history();
+    // Puts the undo and redo history aside, starting an empty one, and brings it back in place of
+    // what was recorded since: the editor's Play and Stop, so that undo after Stop goes on from
+    // the last edit before Play. Setting it aside again replaces what was set aside.
+    void set_aside_history();
+    void bring_back_history();
 
     // Whether the world should advance in real time. Hosts that tick the world on their own clock,
     // such as slash-cli run --serve, register play and pause (register_run_commands) and step the
@@ -329,12 +334,15 @@ private:
     std::string scene_path_;
     std::deque<Snapshot> undo_;
     std::deque<Snapshot> redo_;
+    std::deque<Snapshot> undo_aside_;
+    std::deque<Snapshot> redo_aside_;
     std::map<std::string, SavedWorld, std::less<>> snapshots_;
     int depth_ = 0; // how many commands are running (more than one inside a batch)
     std::uint64_t revision_ = 0;
-    bool edited_ = false;    // an Edit command succeeded during the outermost call
-    bool unchanged_ = false; // the command running now called mark_unchanged
-    bool replaced_ = false;  // a Replace command succeeded during the outermost call
+    bool history_returned_ = false; // bring_back_history ran in the command running now
+    bool edited_ = false;           // an Edit command succeeded during the outermost call
+    bool unchanged_ = false;        // the command running now called mark_unchanged
+    bool replaced_ = false;         // a Replace command succeeded during the outermost call
     bool dry_running_ = false;
     bool playing_ = false;
     std::map<std::string, Subscription, std::less<>> subscriptions_;

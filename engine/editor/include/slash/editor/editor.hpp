@@ -82,8 +82,9 @@ public:
     Editor& operator=(Editor&&) = delete;
 
     // Sees an input event before the game does, and returns true when the editor takes it. The
-    // editor takes every event, and while it plays hands the game those over the viewport (and
-    // keys while no editor field is being edited), moved into the viewport's pixels.
+    // editor takes keys, IME text, the mouse and touches, and while it plays hands the game those
+    // over the viewport (and keys while no editor text field has focus), moved into the
+    // viewport's pixels. Gamepads and actions are the game's: it returns false for them.
     bool handle(const input::Event& event);
 
     // Runs the editor for one tick in a window of this size: lays out the panels, presses their
@@ -147,11 +148,17 @@ private:
     void layout_panels(Vec2 window);
     void sync_toolbar();
     void sync_scene();
-    void sync_inspector();
+    // False while a field being typed in holds rows the entity no longer has.
+    bool sync_inspector();
     void sync_console();
     void apply_events();
     void submit_field(const FieldRow& row, const std::string& text);
     void shortcut(const input::Event& event);
+    // Destroys the selected entities, as one undo step.
+    void delete_selection();
+    void drop_focus_outside(Vec2 at);
+    // Takes the snapshot Stop goes back to and enters play mode.
+    Result<void> begin_play();
     [[nodiscard]] bool editing_text() const;
     void push_game(const input::Event& event) const;
     entt::entity make(std::string_view id, const json::Value& components);
@@ -170,6 +177,7 @@ private:
     // What the panels last showed, to rebuild them only when it changes.
     std::uint64_t scene_revision_ = ~std::uint64_t{0};
     std::uint64_t inspector_revision_ = ~std::uint64_t{0};
+    std::uint64_t refreshed_tick_ = 0; // the tick the panels last showed while playing
     std::string inspected_;
     std::size_t console_shown_ = 0;
     std::uint64_t console_serial_ = 0; // lines added so far

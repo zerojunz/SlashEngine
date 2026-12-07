@@ -169,7 +169,8 @@ slash-cli edit [<scene>] [options]
 ```
 
 The first argument, when it isn't an option, is the scene to open, as `--scene`. It takes
-[run](#run)'s options except the `--autopilot` ones, and starts paused, in edit mode. With
+[run](#run)'s options except the `--autopilot` ones and `--debug-overlay` and
+`--debug-collisions` (the editor takes the input the overlay would), and starts paused, in edit mode. With
 `--headless --ticks <n>` it lays the panels out in a 1280 x 720 window that isn't there, ticks,
 and adds `editor` ([`editor.state`](commands.md#editorstate)) to run's summary:
 

@@ -364,6 +364,99 @@ TEST_CASE("editor.select names an ID no entity has, and Delete removes the selec
     CHECK(editing.panels->selection().empty());
 }
 
+TEST_CASE("undo after Stop goes on from the last edit before Play") {
+    Editing editing;
+    editing.ok("entity.create", R"({"id": "crate"})");
+    editing.ok("entity.create", R"({"id": "barrel"})");
+    editing.tick();
+    editing.ok("editor.play");
+    // Edits while playing undo among themselves.
+    editing.ok("entity.create", R"({"id": "spark"})");
+    CHECK(editing.ok("undo")["can_undo"] == json::Value(0));
+    editing.ok("entity.create", R"({"id": "spark"})");
+    editing.ok("editor.stop");
+    CHECK((editing.session->world().find("spark") == entt::null));
+    json::Value undone = editing.ok("undo");
+    CHECK((editing.session->world().find("barrel") == entt::null));
+    CHECK((editing.session->world().find("crate") != entt::null));
+    CHECK(undone["can_undo"] == json::Value(1));
+}
+
+TEST_CASE("an agent's play and pause play in the editor as its buttons do") {
+    Editing editing;
+    editing.ok("entity.create",
+               R"({"id": "crate", "components": {"Transform2D": {"position": [1, 2]}}})");
+    editing.tick();
+    editing.ok("play");
+    editing.tick();
+    CHECK(editing.panels->mode() == editor::Mode::Play);
+    editing.ok("component.set",
+               R"({"id": "crate", "components": {"Transform2D": {"position": [9, 9]}}})");
+    editing.ok("pause");
+    editing.tick();
+    CHECK(editing.panels->mode() == editor::Mode::Play);
+    editing.ok("editor.stop");
+    CHECK(json::write(editing.ok("entity.get",
+                                 R"({"id": "crate"})")["components"]["Transform2D"]["position"],
+                      json::Style::Compact) == "[1.0,2.0]");
+}
+
+TEST_CASE("Delete removes every selected entity as one step, but not while a field has focus") {
+    Editing editing;
+    editing.ok("entity.create", R"({"id": "mast", "components": {"Transform2D": {}}})");
+    editing.ok("entity.create",
+               R"({"id": "ship", "components": {"Transform2D": {"children": ["mast"]}}})");
+    editing.ok("entity.create", R"({"id": "crate"})");
+    editing.ok("editor.select", R"({"ids": ["ship", "mast", "crate"]})");
+    editing.tick();
+
+    // Keys typed into a field are the field's, even before it edits.
+    CHECK(editing.click(editing.center_of("command_bar")));
+    editing.tick();
+    editing.key(input::Key::Enter);
+    editing.tick();
+    editing.key(input::Key::Delete);
+    editing.tick();
+    CHECK((editing.session->world().find("crate") != entt::null));
+
+    // An input method's text goes to the field too.
+    input::Event composing;
+    composing.type = input::EventType::Ime;
+    composing.text = "ka";
+    CHECK(editing.panels->handle(composing));
+    composing.text.clear();
+    CHECK(editing.panels->handle(composing));
+
+    // Off the field, Delete (Backspace on a Mac) destroys them all, the mast with its ship.
+    CHECK(editing.click(editing.center_of("scene_add") + Vec2{0.0F, 200.0F}));
+    editing.tick();
+    editing.key(input::Key::Backspace);
+    editing.tick();
+    for (const char* id : {"ship", "mast", "crate"}) {
+        CHECK((editing.session->world().find(id) == entt::null));
+    }
+    editing.ok("undo");
+    for (const char* id : {"ship", "mast", "crate"}) {
+        CHECK((editing.session->world().find(id) != entt::null));
+    }
+}
+
+TEST_CASE("Enter on an unchanged inspector field sets nothing") {
+    Editing editing;
+    editing.ok("entity.create",
+               R"({"id": "crate", "components": {"Transform2D": {"position": [1, 2]}}})");
+    editing.ok("editor.select", R"({"ids": ["crate"]})");
+    editing.tick();
+    const std::size_t lines = editing.panels->console().size();
+    const editor::Editor::FieldRow* position = editing.field("Transform2D", "position");
+    REQUIRE(position != nullptr);
+    CHECK(editing.click(editing.center_of(position->control)));
+    editing.tick();
+    editing.key(input::Key::Enter);
+    editing.tick();
+    CHECK(editing.panels->console().size() == lines);
+}
+
 TEST_CASE("the editor draws the game into its viewport") {
     Editing editing;
     // The game's top half is red.

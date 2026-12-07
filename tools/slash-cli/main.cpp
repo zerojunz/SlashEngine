@@ -781,6 +781,10 @@ int cmd_run(const std::vector<std::string>& args) {
     if (editor_mode && autopilot) {
         return usage_error("the editor doesn't run Autopilot; use run --autopilot");
     }
+    if (editor_mode && (debug_overlay || debug_collisions)) {
+        return usage_error("the editor takes the input the debug overlay would; use run "
+                           "--debug-overlay");
+    }
     if (editor_mode) {
         config.title = "SlashEngine Editor";
     }
@@ -3862,7 +3866,7 @@ int main(int argc, char** argv) {
         // The editor is run with its panels: a first argument that isn't an option is the scene.
         std::vector<std::string> run_args{"--editor"};
         std::size_t first = 0;
-        if (!args.empty() && !args[0].starts_with("--")) {
+        if (!args.empty() && !args[0].starts_with("-")) {
             run_args.insert(run_args.end(), {"--scene", args[0]});
             first = 1;
         }

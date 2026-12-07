@@ -643,6 +643,7 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
     world::World::EventQueues events_before = world_.event_queues();
     edited_ = false;
     replaced_ = false;
+    history_returned_ = false;
     pending_events_.clear();
     buffering_events_ = true;
     dry_running_ = dry_run;
@@ -711,7 +712,9 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
     if ((edited_ || replaced_) && world_changed && (wants("command") || journaling_)) {
         publish_changes(command->name, before.saved, after ? *after : save());
     }
-    if (replaced_) {
+    if (history_returned_) {
+        history_returned_ = false;
+    } else if (replaced_) {
         clear_history();
     } else if (edited_) {
         before.calls = std::move(calls);
@@ -1415,6 +1418,22 @@ void Session::deliver(std::string_view kind, const std::vector<std::string>& ids
             ++subscription.dropped;
         }
     }
+}
+
+void Session::set_aside_history() {
+    undo_aside_ = std::move(undo_);
+    redo_aside_ = std::move(redo_);
+    undo_.clear();
+    redo_.clear();
+}
+
+void Session::bring_back_history() {
+    // The command running now, such as editor.stop, leaves no step on the history brought back.
+    history_returned_ = depth_ > 0;
+    undo_ = std::move(undo_aside_);
+    redo_ = std::move(redo_aside_);
+    undo_aside_.clear();
+    redo_aside_.clear();
 }
 
 void Session::remember(std::deque<Snapshot>& stack, Snapshot snapshot) const {
