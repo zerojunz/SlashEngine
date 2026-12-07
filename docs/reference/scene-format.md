@@ -7310,7 +7310,8 @@ grains on the GPU (`RenderDevice::gpu_grains()`: the GPU device on Vulkan and Me
 WebGPU device) sets one that runs them as compute dispatches of `shaders/grains.hlsl`, a thread a
 grain, and reads the places back (`scene3d::install_grains_solver`). The rest of the substep
 (neighbors, colliders, velocities, tearing) stays on the CPU. `render::solve_grains` is the
-shader's CPU twin; the GPU's results match it within float rounding, not bit for bit, so set
+shader's CPU twin; the GPU's results match it within float rounding (Metal compiles with fast math,
+so there they drift up to a few thousandths of a unit), not bit for bit, so set
 `solver` to `"cpu"` where replays must repeat exactly. Headless runs and the editor's sessions
 have no device and always solve on the CPU.
 
