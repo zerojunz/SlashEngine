@@ -51,6 +51,7 @@ slash-cli run [options]
 | `--save <file>` | Save the scene to this file after the last tick, making its folder if needed |
 | `--record <file>` | Record the run to a [`.replay.json`](scene-format.md#replays) file inside the project, written when the game stops |
 | `--record-warmup <file>` | Add the GPU pipelines the run made to a `.warmup.json` file inside the project when the game stops, keeping those it lists, for [`rendering.warm_up`](project-format.md#pipeline-warm-up); the summary's `pipelines` gives the `file`, how many it now `listed`, and how many the run `made` and made `on_demand`, while a frame waited. Not with `--headless`, which has no GPU |
+| `--editor` | Open the [editor](editor.md) round the game, as `edit` does |
 | `--debug-overlay` | Show the [debug panel](#the-debug-overlay) from the start; F3 shows and hides it |
 | `--debug-collisions` | Draw every collision shape over the world |
 | `--serve` | Serve the running game over HTTP between ticks (see [serve](#serve)) |
@@ -156,6 +157,29 @@ or clicks and touches on the panel. An agent shows the panel and the shapes with
 [`debug.overlay`](commands.md#debugoverlay), and sees the shapes itself in
 [`frame.capture`](commands.md#framecapture) with `collisions`. Headless runs draw nothing, so
 the flags change nothing there.
+
+### edit
+
+Opens the [editor](editor.md): the game in a viewport, its entities, an inspector for every
+field, a console and command bar, and Play, Stop, Step, Undo, Redo and Save. Everything else is
+Headless Mode.
+
+```bash
+slash-cli edit [<scene>] [options]
+```
+
+The first argument, when it isn't an option, is the scene to open, as `--scene`. It takes
+[run](#run)'s options except the `--autopilot` ones, and starts paused, in edit mode. With
+`--headless --ticks <n>` it lays the panels out in a 1280 x 720 window that isn't there, ticks,
+and adds `editor` ([`editor.state`](commands.md#editorstate)) to run's summary:
+
+```bash
+slash-cli edit main.scene.json --headless --ticks 3
+```
+
+```json
+{"editor":{"entities":2,"mode":"edit","playing":false,"selection":[],"viewport":{"position":[240.0,40.0],"size":[680.0,500.0]}},"entities":2,"headless":true,"quit_requested":false,"renderer":"null","ticks":3}
+```
 
 ### scene validate
 

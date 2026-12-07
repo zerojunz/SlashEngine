@@ -1310,6 +1310,10 @@ struct Builder {
             }
             return Vec2{static_cast<float>(icon->width), static_cast<float>(icon->height)};
         }
+        if (path.starts_with(kTargetPrefix)) {
+            // The host's render target, sized once it is drawn.
+            return target_size(world, std::string_view(path).substr(kTargetPrefix.size()));
+        }
         auto found = images.find(path);
         if (found == images.end()) {
             found = images.emplace(path, fonts.assets().load<render::Image>(path)).first;

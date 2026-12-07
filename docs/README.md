@@ -36,13 +36,15 @@ Status: current · Updated: 2026-11-27
 | Try SDFGI, fully dynamic global illumination, a research feature | [reference/sdfgi.md](reference/sdfgi.md) |
 | Light scenes of many shadowed lights with ReSTIR, a research feature | [reference/restir.md](reference/restir.md) |
 | Draw scenery captured from photos as Gaussian splats, a research feature | [reference/gaussian-splats.md](reference/gaussian-splats.md) |
-| Read what digital humans needed and the order they came in, a research note | [reference/digital-humans.md](reference/digital-humans.md) |
+| Read what digital humans needed and the order they came in, a research note | [reference/editor.md](reference/editor.md) | The editor (`slash-cli edit`) round a running game, and Headless Mode. | current |
+| [reference/digital-humans.md](reference/digital-humans.md) |
 | Call a language model from a game, a tool or a test | [reference/providers.md](reference/providers.md) |
 | Have Autopilot's agent play a game to find bugs, verify a claim or reach a goal | [reference/autopilot.md](reference/autopilot.md) |
 | Bring a game over from Godot | [reference/godot-import.md](reference/godot-import.md) |
 | Bring a game over from Unity | [reference/unity-import.md](reference/unity-import.md) |
 | Bring a game over from Unreal Engine | [reference/unreal-import.md](reference/unreal-import.md) |
 | Call the engine over HTTP, JSON-RPC or MCP | [reference/protocols.md](reference/protocols.md) |
+| See, select, edit and tune a game in a window, or tell the editor from Headless Mode | [reference/editor.md](reference/editor.md) |
 | See what any agent is doing in a project, or did | [reference/watching-agents.md](reference/watching-agents.md) |
 | Measure what agent tasks cost in calls and tokens | [reference/benchmark.md](reference/benchmark.md) |
 | Check that each coding agent edits a scene over MCP | [exit-check/README.md](exit-check/README.md) |

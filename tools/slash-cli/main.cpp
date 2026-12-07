@@ -31,6 +31,7 @@
 #include "slash/core/version.hpp"
 #include "slash/debug/overlay.hpp"
 #include "slash/debug/watch_view.hpp"
+#include "slash/editor/editor.hpp"
 #include "slash/exporter/commands.hpp"
 #include "slash/exporter/export.hpp"
 #include "slash/exporter/gameplay.hpp"
@@ -132,6 +133,8 @@ constexpr int kExitFailure = 1;
 constexpr int kExitUsage = 2;
 // How often a running game checks for edited asset files: every quarter second at 60 Hz.
 constexpr std::uint64_t kAssetPollTicks = 15;
+// The window the editor lays its panels out in when there is none (edit --headless).
+constexpr slash::Vec2 kEditorHeadlessWindow{1280.0F, 720.0F};
 
 constexpr std::string_view kUsage =
     R"(slash-cli: the SlashEngine command-line tool
@@ -180,6 +183,11 @@ Usage:
                                      role or provider from providers.json (no Autopilot
                                      install or account needed)
       --autopilot-turns <n>          The agent's turns at most (default 60)
+  slash-cli edit [<scene>] [options] Open the editor: the game in a viewport, the scene's
+                                     entities, an inspector for every field, a console and
+                                     command bar, and Play, Stop, Step, Undo, Redo and Save.
+                                     Takes run's options; --headless --ticks <n> runs it with
+                                     no window and prints editor.state
   slash-cli scene validate <file>    Check a scene, prefab, model or any file `schema` names
                                      by its suffix (.frames.json, .tileset.json, .npc.json,
                                      .pcg.json, .vfx.json and the rest); lists every error
@@ -638,6 +646,7 @@ int cmd_run(const std::vector<std::string>& args) {
     bool server_args = false;
     bool debug_overlay = false;
     bool debug_collisions = false;
+    bool editor_mode = false;
     command::SessionOptions session_options;
     slash::server::ServerOptions server_options;
     bool autopilot = false;
@@ -746,6 +755,8 @@ int cmd_run(const std::vector<std::string>& args) {
             warmup_path = args[++i];
         } else if (arg == "--serve") {
             serve = true;
+        } else if (arg == "--editor") {
+            editor_mode = true;
         } else if (arg == "--debug-overlay") {
             debug_overlay = true;
         } else if (arg == "--debug-collisions") {
@@ -766,6 +777,12 @@ int cmd_run(const std::vector<std::string>& args) {
     }
     if (server_args && !serve) {
         return usage_error("--port and --token need --serve");
+    }
+    if (editor_mode && autopilot) {
+        return usage_error("the editor doesn't run Autopilot; use run --autopilot");
+    }
+    if (editor_mode) {
+        config.title = "SlashEngine Editor";
     }
     if (autopilot_turns > 0 && !autopilot_agent) {
         return usage_error("--autopilot-turns needs --autopilot-agent");
@@ -902,11 +919,18 @@ int cmd_run(const std::vector<std::string>& args) {
     overlay.set_visible(debug_overlay);
     overlay.set_collisions(debug_collisions);
     slash::debug::register_commands(engine.commands, overlay);
+    // The editor (slash-cli edit): its panels round the game, which starts in edit mode.
+    std::unique_ptr<slash::editor::Editor> editor;
+    if (editor_mode) {
+        editor = std::make_unique<slash::editor::Editor>(*engine.session);
+        slash::editor::register_commands(engine.commands, *editor);
+    }
     // Keys, the mouse, touches and gamepads, queued for the next tick. Made after the platform,
-    // so it closes the gamepads before SDL quits. The overlay sees them first.
+    // so it closes the gamepads before SDL quits. The overlay, or the editor, sees them first.
     slash::input::SdlReader input_reader;
-    input_reader.set_filter(
-        [&](const slash::input::Event& event) { return overlay.handle(event); });
+    input_reader.set_filter([&](const slash::input::Event& event) {
+        return editor ? editor->handle(event) : overlay.handle(event);
+    });
     platform.value().set_event_handler([&](const SDL_Event& event) {
         input_reader.read(event, game);
         if (screen_reader != nullptr) {
@@ -921,6 +945,13 @@ int cmd_run(const std::vector<std::string>& args) {
             game,
             {.get = [&] { return platform.value().clipboard_text(); },
              .set = [&](const std::string& text) { platform.value().set_clipboard_text(text); }});
+        if (editor) {
+            slash::ui::set_clipboard_backend(
+                editor->ui(),
+                {.get = [&] { return platform.value().clipboard_text(); },
+                 .set =
+                     [&](const std::string& text) { platform.value().set_clipboard_text(text); }});
+        }
         // The window shows the project's icon.
         const slash::render::Image icon = slash::runtime::window_icon(
             project ? project.value().icon : std::string(), [&](std::string_view path) {
@@ -981,7 +1012,7 @@ int cmd_run(const std::vector<std::string>& args) {
 
     // With --serve, requests run on this thread between ticks, so they never race the game, and
     // pause stops the world while the loop keeps serving.
-    engine.session->set_playing(true);
+    engine.session->set_playing(!editor);
     std::unique_ptr<slash::server::Server> server;
     std::optional<EndpointFile> endpoint_file;
     if (serve) {
@@ -994,7 +1025,30 @@ int cmd_run(const std::vector<std::string>& args) {
     }
 
     slash::platform::FrameFn draw_frame;
-    if (renderer->backend() != slash::render::Backend::Null) {
+    std::unique_ptr<slash::editor::Frame> editor_frame;
+    if (editor && renderer->backend() != slash::render::Backend::Null) {
+        editor_frame = std::make_unique<slash::editor::Frame>(*renderer, engine.session->assets());
+        draw_frame = [&] {
+            const slash::platform::WindowSize window = platform.value().window_size();
+            slash::canvas::CanvasOptions game_options;
+            game_options.interpolation = loop.value().interpolation();
+            game_options.time = slash::canvas::material_time(
+                game.tick(), 1.0 / loop.value().tick_hz(), game_options.interpolation);
+            game_options.collisions = overlay.collisions();
+            game_options.path_trace = path_trace;
+            slash::canvas::CanvasOptions window_options;
+            window_options.width = static_cast<float>(window.width);
+            window_options.height = static_cast<float>(window.height);
+            window_options.pixel_width = static_cast<std::uint32_t>(window.pixel_width);
+            window_options.pixel_height = static_cast<std::uint32_t>(window.pixel_height);
+            auto drawn =
+                editor_frame->draw(*editor, game, canvas, std::move(game_options), window_options);
+            if (!drawn && !draw_failed) {
+                draw_failed = true;
+                slash::log::warn("drawing a frame failed", {{"error", drawn.error().message}});
+            }
+        };
+    } else if (renderer->backend() != slash::render::Backend::Null) {
         draw_frame = [&] {
             const slash::platform::WindowSize window = platform.value().window_size();
             slash::canvas::CanvasOptions canvas_options;
@@ -1083,9 +1137,16 @@ int cmd_run(const std::vector<std::string>& args) {
             }
             // After commands, so a sprite an agent moved jumps there instead of sliding.
             canvas.before_tick(game);
-            // Controls are laid out in the window drawn, so clicks land on what is shown.
-            if (const slash::platform::WindowSize window = platform.value().window_size();
-                window.width > 0) {
+            // Controls are laid out in the window drawn, so clicks land on what is shown. The
+            // editor lays out its panels, and the game's controls in its viewport.
+            if (editor) {
+                const slash::platform::WindowSize window = platform.value().window_size();
+                editor->update(window.width > 0 ? slash::Vec2{static_cast<float>(window.width),
+                                                              static_cast<float>(window.height)}
+                                                : kEditorHeadlessWindow,
+                               tick_seconds);
+            } else if (const slash::platform::WindowSize window = platform.value().window_size();
+                       window.width > 0) {
                 const slash::Vec2 viewport{static_cast<float>(window.width),
                                            static_cast<float>(window.height)};
                 slash::ui::set_viewport(game, viewport);
@@ -1104,7 +1165,9 @@ int cmd_run(const std::vector<std::string>& args) {
             input_reader.update(game);
             // The input method and on-screen keyboard follow the TextField being edited.
             if (!config.headless) {
-                input_reader.set_text_input(platform.value().window(), slash::ui::text_input(game));
+                const bool editing = editor && slash::ui::text_input(editor->ui()).active;
+                input_reader.set_text_input(platform.value().window(),
+                                            slash::ui::text_input(editing ? editor->ui() : game));
             }
             // What screen readers asked, and the controls as they now are.
             if (screen_reader != nullptr) {
@@ -1116,6 +1179,10 @@ int cmd_run(const std::vector<std::string>& args) {
         server->stop();
     }
     slash::ui::set_clipboard_backend(game, {});
+    if (editor) {
+        slash::ui::set_clipboard_backend(editor->ui(), {});
+    }
+    editor_frame.reset();
     screen_reader.reset();
     slash::audio::set_sink(game, nullptr);
     slash::audio::set_input_device(game, nullptr);
@@ -1167,6 +1234,9 @@ int cmd_run(const std::vector<std::string>& args) {
     result["entities"] = game.size();
     if (server) {
         result["url"] = server->endpoint().url();
+    }
+    if (editor) {
+        result["editor"] = editor->state();
     }
     if (!recorded.is_null()) {
         result["replay"] = std::move(recorded);
@@ -3787,6 +3857,18 @@ int main(int argc, char** argv) {
     }
     if (name == "run") {
         return cmd_run(args);
+    }
+    if (name == "edit") {
+        // The editor is run with its panels: a first argument that isn't an option is the scene.
+        std::vector<std::string> run_args{"--editor"};
+        std::size_t first = 0;
+        if (!args.empty() && !args[0].starts_with("--")) {
+            run_args.insert(run_args.end(), {"--scene", args[0]});
+            first = 1;
+        }
+        run_args.insert(run_args.end(), args.begin() + static_cast<std::ptrdiff_t>(first),
+                        args.end());
+        return cmd_run(run_args);
     }
     if (name == "scene") {
         return cmd_scene(args);

@@ -612,6 +612,16 @@ struct ThemeItem {
 // Icons built into the engine, drawn from its SVG files: theme
 // icons name them as "builtin:" and the name, e.g. "builtin:radio_checked".
 inline constexpr std::string_view kBuiltinPrefix = "builtin:";
+// Render targets the host draws into, which controls show as textures named "target:" and the
+// target's name, e.g. a Picture's "target:viewport": the editor shows the game this way, as
+// Godot's ViewportTexture. The host gives each target's size here, for layout, and its texture
+// to the CanvasRenderer that draws the controls (CanvasRenderer::set_target). A target with no
+// size yet lays out as a texture that hasn't loaded, and is no problem.
+inline constexpr std::string_view kTargetPrefix = "target:";
+// Sets a render target's size in pixels, or forgets the target when size is zero.
+void set_target_size(world::World& world, std::string_view name, Vec2 size);
+// A render target's size, by its name without the prefix, if the host set one.
+[[nodiscard]] std::optional<Vec2> target_size(const world::World& world, std::string_view name);
 // A built-in icon by its whole path ("builtin:checked"), or nullptr.
 [[nodiscard]] const render::Image* builtin_icon(std::string_view path);
 // Every built-in icon's name, without the prefix.

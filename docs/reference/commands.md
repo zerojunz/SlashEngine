@@ -113,6 +113,7 @@ as `entity.get`, reject it as an unknown param.
 | Several at once | [`batch`](#batch) |
 | Observe | [`events.subscribe`](#eventssubscribe), [`events.read`](#eventsread), [`events.unsubscribe`](#eventsunsubscribe), [`log.tail`](#logtail), [`frame.capture`](#framecapture), [`frame.summary`](#framesummary), [`canvas.convert`](#canvasconvert) |
 | Display | [`display.list`](#displaylist), [`display.set`](#displayset), [`perf.stats`](#perfstats), [`debug.overlay`](#debugoverlay) |
+| Editor | [`editor.state`](#editorstate), [`editor.select`](#editorselect), [`editor.play`](#editorplay), [`editor.stop`](#editorstop) |
 | Import | [`project.import`](#projectimport) |
 | Export | [`export.run`](#exportrun), [`publish.run`](#publishrun), [`texture.forms`](#textureforms), [`sdk.check`](#sdkcheck), [`sdk.add`](#sdkadd), [`sdk.lock`](#sdklock) |
 | Gameplay code | [`gameplay.build`](#gameplaybuild), [`build.check`](#buildcheck), [`api.search`](#apisearch) |
@@ -8049,6 +8050,51 @@ Needs: `read`; it changes nothing in the world, and a recording leaves it out.
 ```json
 {"collisions":true,"visible":false}
 ```
+
+## Editor
+
+The [editor](editor.md) (`slash-cli edit`) adds these to its session, so an agent connected to it
+(`--serve`, `slash-mcp --live`) sees and drives the editor a person is using. Headless Mode has no
+editor and no `editor.*` commands. Each returns what `editor.state` returns.
+
+### editor.state
+
+What the editor shows: `mode` (`edit` or `play`), whether the game is `playing` (false while
+paused in play mode), the `selection` (the first is the one the inspector shows), the
+`viewport`'s position and size in window pixels, how many `entities` the scene panel lists, the
+`inspector`'s fields by component, each as the text it shows, and the `console`'s last line.
+`inspector` and `console` are left out while empty. No params. Needs: `read`.
+
+```json
+{"console":"{\"id\":\"crate\"}","entities":2,"inspector":{"Transform2D":{"children":"[]","position":"[64.0,32.0]","rotation":"0.0","scale":"[1.0,1.0]","skew":"0.0","top_level":"false"}},"mode":"edit","playing":false,"selection":["crate"],"viewport":{"position":[240.0,40.0],"size":[680.0,500.0]}}
+```
+
+### editor.select
+
+Selects entities, as clicking them in the scene panel does. An ID no entity has fails with
+`-32001` and its JSON Pointer, selecting nothing new.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `ids` | array of strings | required | The entities to select, the first in the inspector; `[]` selects none |
+
+Needs: `read`; it changes nothing in the world.
+
+```json
+{"ids": ["crate"]}
+```
+
+### editor.play
+
+Plays the game from the world as it is, as the Play button does: it takes the snapshot
+`editor.play` and runs `play`. Fails with `-32002` while already playing. No params. Needs:
+`run`.
+
+### editor.stop
+
+Stops the game, as the Stop button does: it pauses and puts the world back as it was when it
+started playing (`world.restore` of `editor.play`), as one undo step. Fails with `-32002` in edit
+mode. No params. Needs: `run`, `edit`.
 
 ## Import
 

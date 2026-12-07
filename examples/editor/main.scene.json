@@ -1,0 +1,49 @@
+{
+  "entities": {
+    "crate": {
+      "components": {
+        "Sprite2D": {
+          "texture": "builtin:checked"
+        },
+        "Transform2D": {
+          "position": [120.0, 80.0]
+        }
+      }
+    },
+    "ship": {
+      "components": {
+        "Transform2D": {
+          "children": ["mast"],
+          "position": [320.0, 200.0]
+        }
+      }
+    },
+    "mast": {
+      "components": {
+        "Transform2D": {
+          "children": ["flag"],
+          "position": [0.0, -40.0]
+        }
+      }
+    },
+    "flag": {
+      "components": {
+        "Transform2D": {
+          "position": [0.0, -20.0]
+        }
+      }
+    },
+    "sky": {
+      "components": {
+        "ColorFill": {
+          "color": [0.2, 0.45, 0.8, 1.0]
+        },
+        "Widget": {
+          "anchor_bottom": 0.5,
+          "anchor_right": 1.0
+        }
+      }
+    }
+  },
+  "format": 1
+}

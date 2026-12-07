@@ -1069,8 +1069,36 @@ render::Lighting CanvasRenderer::lighting(const world::World& world,
     return out;
 }
 
+void CanvasRenderer::set_target(std::string_view name, render::TextureId texture,
+                                std::uint32_t width, std::uint32_t height) {
+    if (texture == render::TextureId::None) {
+        if (const auto found = targets_.find(name); found != targets_.end()) {
+            targets_.erase(found);
+        }
+        return;
+    }
+    auto found = targets_.find(name);
+    if (found == targets_.end()) {
+        found = targets_.emplace(std::string(name), Texture{}).first;
+    }
+    Texture& entry = found->second;
+    entry.path = std::string(ui::kTargetPrefix) + std::string(name);
+    entry.id = texture;
+    entry.width = width;
+    entry.height = height;
+    entry.format = render::TextureFormat::Rgba8;
+}
+
 Result<const CanvasRenderer::Texture*> CanvasRenderer::texture(const std::string& path,
                                                                render::Filter filter) {
+    if (path.starts_with(ui::kTargetPrefix)) {
+        // The host's render target, drawn as it is now.
+        const auto found = targets_.find(std::string_view(path).substr(ui::kTargetPrefix.size()));
+        if (found == targets_.end()) {
+            return make_error(ErrorCode::NotFound, "no render target \"" + path + "\" is set");
+        }
+        return &found->second;
+    }
     const auto key = std::make_pair(path, filter);
     auto it = textures_.find(key);
     if (path.starts_with(video::kTexturePrefix)) {

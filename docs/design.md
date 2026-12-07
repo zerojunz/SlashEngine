@@ -2,7 +2,7 @@
 
 Approved 2026-10-14. The living version is the [SlashEngine Design Doc](https://claude.ai/code/artifact/9bb8a68c-122e-47aa-b966-4556d10784af); this file is the copy the code is built against.
 
-Status: current · Updated: 2026-11-27
+Status: current · Updated: 2026-12-07
 
 ## Summary
 
@@ -11,6 +11,7 @@ SlashEngine is a small C++20 game engine whose primary user is an AI agent: ever
 **Goals**
 
 - An agent can create, inspect, edit, run and test a game without a GUI editor.
+- People get an editor too (2026-12-07, at the owner's request): `slash-cli edit` puts panels round the running game to select, edit and tune everything in real time, by hand, with text and image prompts or in code. It is built from the engine's own UI controls, as Godot's editor is, and every edit it makes is a command through the game's session, so nothing in it is out of an agent's reach. Everything else is Headless Mode, unchanged.
 - The engine and its tools run on macOS first, with Windows and Linux hosts after launch; games export to macOS, Windows, Linux, iOS, Android and web from day one.
 - Broad feature coverage in both 2D and 3D, with UE5-class features as a longer-term track, while staying lightweight: every feature is a module, so a minimal 2D build stays under 10 MB.
 - Model agnostic: no engine feature depends on a specific AI vendor; local models work as well as hosted ones.
@@ -18,7 +19,6 @@ SlashEngine is a small C++20 game engine whose primary user is an AI agent: ever
 
 **Non-goals (for the first release)**
 
-- A visual editor. Humans use their text editor, a debug overlay, and their agent.
 - Matching UE5's flagship rendering systems (Nanite, Lumen) in the first releases. They are research items on the parity table. (MetaHuman-style characters started as research too, and the character, face and hair tools now build them from recipes.)
 - A custom scripting language. Gameplay is C++ plus a hot-reload layer, so agents can still edit it live.
 - Bundling or hosting a model. The engine calls models; it never ships weights.
@@ -77,7 +77,7 @@ SlashEngine covers the feature areas of a full 2D and 3D engine at launch and ad
 
 | Area | UE5 | SlashEngine approach | Target |
 | --- | --- | --- | --- |
-| Editor | Full GUI editor | No GUI editor: MCP and REST command API, debug overlay, frame capture | Launch |
+| Editor | Full GUI editor | The command API over MCP and REST (Headless Mode), plus an editor built from the engine's UI whose every edit is a command: panels, viewport tools, prompts, code and every tool | Launch |
 | Gameplay code | Blueprints, C++ | C++ with hot reload; plugins as C++ modules with a stable C ABI | Launch |
 | Scenes and prefabs | Levels, Blueprint actors | JSON scenes, prefabs with overrides, on EnTT | Launch |
 | 2D sprites and animation | Paper2D | Batched sprites, sprite sheets, flipbooks | Launch |
