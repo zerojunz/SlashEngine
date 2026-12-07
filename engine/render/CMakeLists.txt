@@ -52,6 +52,7 @@ add_library(slash_render
     src/fsr2.cpp
     src/fsr3.cpp
     src/gl_device.cpp
+    src/grains_solve.cpp
     src/ies.cpp
     src/gpu_device.cpp
     src/hlsl_compiler.cpp
@@ -97,10 +98,10 @@ add_library(slash_render
     src/voxel_gi.cpp
     src/vulkan_rays.cpp)
 add_library(slash::render ALIAS slash_render)
-# Rays decide which triangles they meet, splats blend in order and color temperatures tint lights,
-# so their math is the same on every machine.
-set_source_files_properties(src/light_units.cpp src/path_trace.cpp src/ray_shadows.cpp src/restir.cpp
-    src/splats.cpp src/texture_graph.cpp
+# Rays decide which triangles they meet, splats blend in order, color temperatures tint lights and
+# grains' CPU twin stands for the engine's own solver, so their math is the same on every machine.
+set_source_files_properties(src/grains_solve.cpp src/light_units.cpp src/path_trace.cpp
+    src/ray_shadows.cpp src/restir.cpp src/splats.cpp src/texture_graph.cpp
     PROPERTIES
     COMPILE_OPTIONS "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>")
 
@@ -232,7 +233,8 @@ set(slash_shaders sprite:Sprite material:Material mesh:Mesh:3d
     frame_generation_draw:FrameGenerationDraw:fog_sky
     sdfgi:Sdfgi:sdfgi_compute sdfgi_voxelize:SdfgiVoxelize:compute_alone
     sdfgi_gather:SdfgiGather:sdfgi_draw skin:Skin:compute_alone
-    mesh_cull:MeshCull:compute_alone texture_graph:TextureGraph:compute_pieces)
+    mesh_cull:MeshCull:compute_alone texture_graph:TextureGraph:compute_pieces
+    grains:Grains:compute_alone)
 foreach(entry IN LISTS slash_shaders)
     string(REPLACE ":" ";" parts ${entry})
     list(GET parts 0 shader)

@@ -31,6 +31,8 @@
 #include "fsr3_reconstruct_shaders.hpp"
 #include "fsr3_reduce_shaders.hpp"
 #include "fsr3_shading_change_shaders.hpp"
+#include "grains_gpu.hpp"
+#include "grains_shaders.hpp"
 #include "material_shaders.hpp"
 #include "mesh_clustered_shaders.hpp"
 #include "mesh_cull.hpp"
@@ -707,8 +709,9 @@ public:
         while (!sdfgi_frames_.empty()) {
             forget_sdfgi_frames(sdfgi_frames_.back().first);
         }
-        for (WGPUComputePipeline pipeline : {sdfgi_pipeline_, sdfgi_voxelize_pipeline_,
-                                             skin_pipeline_, cull_pipeline_, graph_pipeline_}) {
+        for (WGPUComputePipeline pipeline :
+             {sdfgi_pipeline_, sdfgi_voxelize_pipeline_, skin_pipeline_, cull_pipeline_,
+              graph_pipeline_, grains_pipeline_}) {
             if (pipeline != nullptr) {
                 wgpuComputePipelineRelease(pipeline);
             }
@@ -847,6 +850,7 @@ public:
                                            cull_uniforms_layout_,
                                            graph_inputs_layout_,
                                            graph_uniforms_layout_,
+                                           grains_uniforms_layout_,
                                            compositor_textures_layout_,
                                            compositor_uniforms_layout_}) {
             if (layout != nullptr) {
@@ -1724,6 +1728,97 @@ public:
             return read.error();
         }
         return result;
+    }
+
+    bool gpu_grains() const override { return can_wait_; }
+
+    // Runs a substep's passes over grains a dispatch each (shaders/grains.hlsl), reading one
+    // buffer of places and writing the other, and reads back the last; inside a frame, and where
+    // compute doesn't solve grains, the CPU twin does.
+    Result<std::vector<std::array<float, 4>>> solve_grains(const GrainsSolveDesc& desc) override {
+        if (!gpu_grains() || in_frame_) {
+            return render::solve_grains(desc);
+        }
+        auto words = detail::grains_words(desc);
+        if (!words) {
+            return words.error();
+        }
+        if (desc.iterations <= 0) {
+            return desc.places;
+        }
+        const std::uint64_t place_bytes = desc.places.size() * sizeof(desc.places[0]);
+        if (place_bytes > max_storage_binding_ ||
+            words.value().neighbors.size() * 4U > max_storage_binding_) {
+            return render::solve_grains(desc);
+        }
+        if (grains_pipeline_ == nullptr) {
+            WGPUComputePipelineDescriptor info = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+            info.layout = pipeline_layouts_.at(kGrainsLayout);
+            info.compute.module = module(kGrainsModule, joined(shaders::kGrainsComputeWgsl));
+            info.compute.entryPoint = text_view("cs_main");
+            grains_pipeline_ = wgpuDeviceCreateComputePipeline(device_, &info);
+        }
+        std::vector<WGPUBuffer> buffers;
+        std::vector<WGPUBindGroup> made;
+        const auto release = [&] {
+            for (WGPUBindGroup group : made) {
+                wgpuBindGroupRelease(group);
+            }
+            for (WGPUBuffer buffer : buffers) {
+                destroy_buffer(buffer);
+            }
+        };
+        const auto upload = [&](std::span<const std::byte> bytes, WGPUBufferUsage usage) {
+            buffers.push_back(create_buffer(usage | WGPUBufferUsage_CopyDst, bytes.size()));
+            wgpuQueueWriteBuffer(queue_, buffers.back(), 0, bytes.data(), bytes.size());
+        };
+        upload(std::as_bytes(std::span(words.value().fixed)), WGPUBufferUsage_Storage);
+        upload(std::as_bytes(std::span(words.value().neighbors)), WGPUBufferUsage_Storage);
+        upload(std::as_bytes(std::span(words.value().links)), WGPUBufferUsage_Storage);
+        for (int k = 0; k < 2; ++k) {
+            upload(std::as_bytes(std::span(desc.places)),
+                   WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
+        }
+        uniforms_.clear();
+        const std::uint32_t at = uniforms_.add(words.value().uniforms);
+        upload_uniforms();
+        WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(device_, nullptr);
+        const std::array<std::uint32_t, 2> groups =
+            detail::grain_groups(words.value().uniforms.counts[0]);
+        for (int iteration = 0; iteration < desc.iterations; ++iteration) {
+            const auto from = static_cast<std::size_t>(3 + (iteration % 2));
+            const std::array input_entries{buffer_entry(0, buffers[0]), buffer_entry(1, buffers[1]),
+                                           buffer_entry(2, buffers[2]),
+                                           buffer_entry(3, buffers[from])};
+            WGPUBindGroup inputs = bind_group(skin_inputs_layout_, input_entries);
+            const std::array output_entries{buffer_entry(0, buffers[7 - from])};
+            WGPUBindGroup output = bind_group(skin_output_layout_, output_entries);
+            made.push_back(inputs);
+            made.push_back(output);
+            // A pass each, so each dispatch sees what the one before wrote.
+            WGPUComputePassEncoder compute = wgpuCommandEncoderBeginComputePass(encoder, nullptr);
+            wgpuComputePassEncoderSetPipeline(compute, grains_pipeline_);
+            wgpuComputePassEncoderSetBindGroup(compute, 0, inputs, 0, nullptr);
+            wgpuComputePassEncoderSetBindGroup(compute, 1, output, 0, nullptr);
+            wgpuComputePassEncoderSetBindGroup(compute, 2, grains_uniforms_group_, 1, &at);
+            wgpuComputePassEncoderDispatchWorkgroups(compute, groups[0], groups[1], 1);
+            wgpuComputePassEncoderEnd(compute);
+            wgpuComputePassEncoderRelease(compute);
+        }
+        WGPUBuffer readback =
+            create_buffer(WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst, place_bytes);
+        wgpuCommandEncoderCopyBufferToBuffer(
+            encoder, buffers[3 + static_cast<std::size_t>(desc.iterations % 2)], 0, readback, 0,
+            place_bytes);
+        submit(encoder);
+        std::vector<std::array<float, 4>> out(desc.places.size());
+        const Result<void> read = map_and_read(readback, std::as_writable_bytes(std::span(out)));
+        destroy_buffer(readback);
+        release();
+        if (!read) {
+            return read.error();
+        }
+        return out;
     }
 
     bool gpu_skinning() const override { return true; }
@@ -3722,6 +3817,10 @@ private:
         const std::array graph_entries{
             uniform_entry(0, WGPUShaderStage_Compute, sizeof(detail::GraphUniforms))};
         graph_uniforms_layout_ = layout(graph_entries);
+        // Grains: skinning's four inputs and output; the solve.
+        const std::array grains_entries{
+            uniform_entry(0, WGPUShaderStage_Compute, sizeof(detail::GrainsUniforms))};
+        grains_uniforms_layout_ = layout(grains_entries);
         // Culling meshes: the draws' records; their indirect arguments (skinning's output
         // layout); the count.
         const std::array cull_inputs{storage_entry(0, true)};
@@ -3827,6 +3926,8 @@ private:
             pipeline_layout({cull_inputs_layout_, skin_output_layout_, cull_uniforms_layout_});
         pipeline_layouts_.at(kGraphLayout) =
             pipeline_layout({graph_inputs_layout_, skin_output_layout_, graph_uniforms_layout_});
+        pipeline_layouts_.at(kGrainsLayout) =
+            pipeline_layout({skin_inputs_layout_, skin_output_layout_, grains_uniforms_layout_});
         pipeline_layouts_.at(kCompositorLayout) =
             pipeline_layout({empty_layout_, empty_layout_, compositor_textures_layout_,
                              compositor_uniforms_layout_});
@@ -4164,6 +4265,8 @@ private:
         cull_uniforms_group_ = bind_group(cull_uniforms_layout_, cull);
         const std::array graph{buffer_entry(0, uniform_buffer_, sizeof(detail::GraphUniforms))};
         graph_uniforms_group_ = bind_group(graph_uniforms_layout_, graph);
+        const std::array grains{buffer_entry(0, uniform_buffer_, sizeof(detail::GrainsUniforms))};
+        grains_uniforms_group_ = bind_group(grains_uniforms_layout_, grains);
         const std::array compositor{buffer_entry(0, uniform_buffer_, sizeof(CompositorUniforms))};
         compositor_uniforms_group_ = bind_group(compositor_uniforms_layout_, compositor);
     }
@@ -4202,6 +4305,7 @@ private:
                                      &skin_uniforms_group_,
                                      &cull_uniforms_group_,
                                      &graph_uniforms_group_,
+                                     &grains_uniforms_group_,
                                      &compositor_uniforms_group_}) {
             if (*group != nullptr) {
                 wgpuBindGroupRelease(*group);
@@ -8946,6 +9050,7 @@ private:
     static constexpr std::size_t kMeshInstancedVertexModule = kCullModule + 1;
     static constexpr std::size_t kMeshMotionInstancedVertexModule = kMeshInstancedVertexModule + 1;
     static constexpr std::size_t kGraphModule = kMeshMotionInstancedVertexModule + 1;
+    static constexpr std::size_t kGrainsModule = kGraphModule + 1;
     static constexpr std::size_t kSpriteLayout = 0;
     static constexpr std::size_t kMaterialLayout = 1;
     static constexpr std::size_t kProcessLayout = 2;
@@ -8982,6 +9087,7 @@ private:
     static constexpr std::size_t kCullLayout = kSkinLayout + 1;
     static constexpr std::size_t kCompositorLayout = kCullLayout + 1;
     static constexpr std::size_t kGraphLayout = kCompositorLayout + 1;
+    static constexpr std::size_t kGrainsLayout = kGraphLayout + 1;
 
     WGPUInstance instance_;
     WGPUDevice device_;
@@ -8994,7 +9100,7 @@ private:
     bool can_wait_ = false; // Asyncify lets read_texture wait for the GPU
     // Which formats the GPU samples, by TextureFormat.
     std::array<bool, 4> sampled_{true, false, false, true};
-    std::array<WGPUShaderModule, kGraphModule + 1> modules_{};
+    std::array<WGPUShaderModule, kGrainsModule + 1> modules_{};
     std::vector<Pipeline> pipelines_;
     std::unordered_map<ShaderId, GameShader> game_shaders_;
     std::uint32_t next_shader_ = 1;
@@ -9072,11 +9178,12 @@ private:
     WGPUBindGroupLayout skin_uniforms_layout_ = nullptr;
     WGPUBindGroupLayout graph_inputs_layout_ = nullptr;
     WGPUBindGroupLayout graph_uniforms_layout_ = nullptr;
+    WGPUBindGroupLayout grains_uniforms_layout_ = nullptr;
     WGPUBindGroupLayout cull_inputs_layout_ = nullptr;
     WGPUBindGroupLayout cull_uniforms_layout_ = nullptr;
     WGPUBindGroupLayout compositor_textures_layout_ = nullptr;
     WGPUBindGroupLayout compositor_uniforms_layout_ = nullptr;
-    std::array<WGPUPipelineLayout, kGraphLayout + 1> pipeline_layouts_{};
+    std::array<WGPUPipelineLayout, kGrainsLayout + 1> pipeline_layouts_{};
     std::array<WGPUSampler, 4> samplers_{}; // by sampler_index
     GpuTexture white_;
     std::unordered_map<TextureId, Texture> textures_;
@@ -9122,6 +9229,7 @@ private:
     WGPUBindGroup sdfgi_gather_uniforms_group_ = nullptr;
     WGPUBindGroup skin_uniforms_group_ = nullptr;
     WGPUBindGroup graph_uniforms_group_ = nullptr;
+    WGPUBindGroup grains_uniforms_group_ = nullptr;
     WGPUBindGroup cull_uniforms_group_ = nullptr;
     WGPUBindGroup compositor_uniforms_group_ = nullptr;
     std::unordered_map<ParticlesId, ParticleSystem> particle_systems_;
@@ -9285,6 +9393,7 @@ private:
     WGPUComputePipeline skin_pipeline_ = nullptr;
     // Texture graphs' passes, made at the first bake.
     WGPUComputePipeline graph_pipeline_ = nullptr;
+    WGPUComputePipeline grains_pipeline_ = nullptr;
     // Culling the camera's mesh draws and drawing runs of them as instances (prepare_cull,
     // encode_cull): the pipeline, the draws' records, runs and order, what mesh_cull.hlsl writes
     // (the runs' indirect arguments, the draws' flags and the runs' draws in view), each draw's

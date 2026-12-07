@@ -1,6 +1,8 @@
 #pragma once
 
 #include "slash/core/math.hpp"
+#include "slash/render/device.hpp"
+#include "slash/render/grains.hpp"
 #include "slash/render/mesh.hpp"
 #include "slash/scene3d/gpu_particles.hpp"
 #include "slash/scene3d/skeleton.hpp"
@@ -38,6 +40,14 @@ void grain_surface(const world::GrainsRecipe& recipe, const world::Grains& grain
 // particles collide with them (render::particle_contact_3d), SDFs' textures read with sdfs;
 // canvas::install calls it.
 void install_grains_colliders(world::World& world, SdfLoader sdfs);
+
+// A substep's passes as a render device solves them.
+[[nodiscard]] render::GrainsSolveDesc grains_solve_desc(const world::GrainsPasses& passes);
+
+// Sets the world's grains solver (world::set_grains_solver) to device's solve_grains when the
+// device solves grains on the GPU, and to none when it doesn't; the device must outlive the
+// solver (set an empty one before it goes). The game calls it when it makes its device.
+void install_grains_solver(world::World& world, render::RenderDevice& device);
 
 // Sets the world's grains model reader (world::set_grains_model_reader) to read models with
 // load; canvas::install calls it.

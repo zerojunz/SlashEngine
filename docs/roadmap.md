@@ -1529,7 +1529,7 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
         - [x] Aseprite import: `.aseprite` and `.ase` files' layers, frames, tags (as animations
               with their directions) and slices read as textures and `.frames.json` files, and
               reloaded when the file changes
-28. [ ] Grains (2026-11-22): sand, mud, snow, rubble and flesh that stretches and tears, as
+28. [x] Grains (2026-11-22): sand, mud, snow, rubble and flesh that stretches and tears, as
         glued grains on an XPBD solver, in 2D and 3D, GPU first with a CPU twin (after the feature
         list of Carnage Grains for Blender; none of its files):
         - [x] `.grains.json` recipes: grains filling a model's volume (size, packing), glue that

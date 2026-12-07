@@ -3,6 +3,7 @@
 
 #include "slash/core/result.hpp"
 #include "slash/render/bake.hpp"
+#include "slash/render/grains.hpp"
 #include "slash/render/light.hpp"
 #include "slash/render/material.hpp"
 #include "slash/render/mesh.hpp"
@@ -693,6 +694,17 @@ public:
     [[nodiscard]] virtual Result<std::vector<GraphTexels>>
     bake_texture_graph(const TextureGraphProgram& program, std::span<const std::uint32_t> outputs) {
         return run_texture_graph(program, outputs);
+    }
+
+    // Whether it solves glued grains' passes on the GPU (solve_grains), in compute passes of
+    // shaders/grains.hlsl: the GPU device on Vulkan and Metal and the WebGPU device.
+    [[nodiscard]] virtual bool gpu_grains() const { return false; }
+    // Runs a substep's solver passes over grains and returns where they end, with their phases,
+    // as render::solve_grains does; not during a frame. Devices that solve on the GPU hold to the
+    // CPU twin within float rounding; the rest run the twin.
+    [[nodiscard]] virtual Result<std::vector<std::array<float, 4>>>
+    solve_grains(const GrainsSolveDesc& desc) {
+        return render::solve_grains(desc);
     }
 
     // Starts a frame and clears its target. Returns false when there is nothing to draw to,
