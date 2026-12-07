@@ -43,6 +43,7 @@ constexpr std::string_view kSchema = R"({
     "name": {"type": "string", "description": "What it is called."},
     "space": {"enum": ["3d", "2d"], "description": "3d (meters) or 2d (pixels, seen from the side). Default 3d."},
     "grain_radius": {"type": "number", "exclusiveMinimum": 0, "description": "Each grain's radius; grains sit twice this apart at rest. Default 0.05 m, or 4 px in 2D."},
+    "solver": {"enum": ["auto", "cpu"], "description": "Where its solver passes run: auto, on the GPU when the game's device solves grains and the body holds 2048 grains or more, else the CPU; cpu, always the CPU, the same bits on every machine. Default auto."},
     "packing": {"enum": ["cubic", "hex"], "description": "How grains fill a shape: cubic rows, or hex, every other row shifted half a grain. Default cubic."},
     "density": {"type": "number", "exclusiveMinimum": 0, "description": "Mass a cubic meter (a square meter in 2D, at 100 px a meter). Default 1600."},
     "iterations": {"type": "integer", "minimum": 1, "maximum": 16, "description": "Solver passes a substep. Default 4."},
@@ -103,7 +104,7 @@ constexpr std::string_view kSchema = R"({
 })";
 
 // The most neighbors a grain looks at: a packed grain has 12 touching in 3D.
-constexpr std::size_t kMaxNeighbors = 32;
+constexpr std::size_t kMaxNeighbors = kGrainNeighborSlots;
 
 float number(const json::Value* value, float fallback) {
     return value != nullptr && value->is_number() ? static_cast<float>(value->as_double())
@@ -296,6 +297,51 @@ bool glued(const Grains& grains, std::size_t i) {
     return false;
 }
 
+// Hands a substep's passes to inputs' solver, if it has one; true when it ran them, predicted then
+// holding where the grains end.
+bool solve_elsewhere(const GrainsRecipe& recipe, const Grains& grains,
+                     const GrainsStepInputs& inputs, const Neighbors& neighbors,
+                     std::vector<Vec3f>& predicted) {
+    if (inputs.solver == nullptr || !*inputs.solver) {
+        return false;
+    }
+    const std::size_t n = grains.size();
+    std::vector<Vec3f> target(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        if (grains.phase[i] == GrainPhase::Attached) {
+            target[i] = apply(inputs.anchor, grains.home[i]);
+        }
+    }
+    std::vector<std::uint32_t> other(grains.links_of.size());
+    std::vector<float> rest(grains.links_of.size());
+    for (std::size_t i = 0; i < n; ++i) {
+        for (std::uint32_t k = grains.link_start[i]; k < grains.link_start[i + 1]; ++k) {
+            const GrainLink& link = grains.links[grains.links_of[k]];
+            other[k] = link.a == i ? link.b : link.a;
+            rest[k] = link.broken ? -1.0F : link.rest;
+        }
+    }
+    GrainsPasses passes;
+    passes.predicted = predicted;
+    passes.position = grains.position;
+    passes.phase = grains.phase;
+    passes.target = target;
+    passes.neighbors = neighbors.list;
+    passes.neighbor_counts = neighbors.count;
+    passes.link_start = grains.link_start;
+    passes.link_other = other;
+    passes.link_rest = rest;
+    passes.recipe = &recipe;
+    passes.bounds = inputs.bounds ? &*inputs.bounds : nullptr;
+    passes.bounds_half = inputs.bounds_half;
+    std::vector<Vec3f> out;
+    if (!(*inputs.solver)(passes, out) || out.size() != n) {
+        return false;
+    }
+    predicted = std::move(out);
+    return true;
+}
+
 void substep(const GrainsRecipe& recipe, Grains& grains, const GrainsStepInputs& inputs, float dt,
              GrainsStepReport& report) {
     const std::size_t n = grains.size();
@@ -336,7 +382,8 @@ void substep(const GrainsRecipe& recipe, Grains& grains, const GrainsStepInputs&
     }
 
     std::vector<Vec3f> delta(n);
-    for (int iteration = 0; iteration < recipe.iterations; ++iteration) {
+    const bool solved = solve_elsewhere(recipe, grains, inputs, neighbors, predicted);
+    for (int iteration = 0; iteration < (solved ? 0 : recipe.iterations); ++iteration) {
         each(n, pool, [&](std::size_t i) {
             delta[i] = {};
             const float wi = inverse_mass(grains.phase[i]);
@@ -524,6 +571,7 @@ struct GrainsStore {
     std::set<std::string, std::less<>> warned;
     GrainsModelReader models;
     GrainsContactSource contacts;
+    GrainsSolver solver;
 };
 using GrainsStoreHolder = std::shared_ptr<GrainsStore>;
 
@@ -762,6 +810,9 @@ void run_body(World& world, GrainsStore& store, entt::entity entity, bool flat, 
     if (!flat) {
         inputs.contacts = contacts;
     }
+    if (store.solver && !recipe.cpu_only && grains.size() >= kGrainsSolverFrom) {
+        inputs.solver = &store.solver;
+    }
     if (inputs.host != nullptr && inputs.host->gravity) {
         inputs.gravity = inputs.host->gravity();
     }
@@ -924,6 +975,8 @@ Result<GrainsRecipe> parse_grains(const json::Value& doc) {
     out.radius = number(doc.find("grain_radius"), out.flat ? 4.0F : 0.05F);
     const json::Value* packing = doc.find("packing");
     out.hex = packing != nullptr && packing->as_string() == "hex";
+    const json::Value* solver = doc.find("solver");
+    out.cpu_only = solver != nullptr && solver->as_string() == "cpu";
     out.density = number(doc.find("density"), out.density);
     out.iterations = static_cast<int>(number(doc.find("iterations"), 4.0F));
     out.substeps = static_cast<int>(number(doc.find("substeps"), 2.0F));
@@ -1441,6 +1494,10 @@ Result<std::shared_ptr<const GrainsVolume>> read_grains_model(const World& world
 
 void set_grains_contact_source(World& world, GrainsContactSource source) {
     store_of(world).contacts = std::move(source);
+}
+
+void set_grains_solver(World& world, GrainsSolver solver) {
+    store_of(world).solver = std::move(solver);
 }
 
 float grain_mass(const GrainsRecipe& recipe) {

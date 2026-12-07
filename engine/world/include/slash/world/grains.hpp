@@ -53,6 +53,7 @@ struct GrainsRecipe {
     float density = 1600.0F;    // kg/m^3 (kg/m^2 in 2D, at 100 px a meter)
     int iterations = 4;         // solver passes a substep
     int substeps = 2;           // substeps a tick
+    bool cpu_only = false;      // solver "cpu": never a solver set_grains_solver gives
     float friction = 0.5F;      // grain on grain and on colliders, 0 to 1
     float bounce = 0.0F;        // the share of speed into a collider sent back
     float gravity_scale = 1.0F; // how much gravity pulls
@@ -183,6 +184,35 @@ using GrainsContactSource = std::function<GrainsContacts(const World& world)>;
 // Sets it (canvas::install sets one over the world's ParticleCollider*3Ds).
 void set_grains_contact_source(World& world, GrainsContactSource source);
 
+// One substep's solver passes, as step_grains hands them to a solver on another processor (a
+// GPU's): where the grains would go and were, their phases and attachments' places (each
+// attached grain's; the rest unread), their neighbors (kGrainNeighborSlots a grain, the first
+// neighbor_counts[i] used), their links (link_start[i] up to link_start[i + 1]: the grain at the
+// other end and the rest length, negative when torn), the recipe and the bounds.
+inline constexpr std::size_t kGrainNeighborSlots = 32;
+struct GrainsPasses {
+    std::span<const Vec3f> predicted;
+    std::span<const Vec3f> position;
+    std::span<const GrainPhase> phase;
+    std::span<const Vec3f> target;
+    std::span<const std::uint32_t> neighbors;
+    std::span<const std::uint8_t> neighbor_counts;
+    std::span<const std::uint32_t> link_start;
+    std::span<const std::uint32_t> link_other;
+    std::span<const float> link_rest;
+    const GrainsRecipe* recipe = nullptr;
+    const Affine3D* bounds = nullptr; // none when null
+    Vec3f bounds_half;
+};
+// Runs a substep's passes, writing where the grains end into out; false leaves them to the CPU.
+using GrainsSolver = std::function<bool(const GrainsPasses& passes, std::vector<Vec3f>& out)>;
+// Bodies of this many grains or more use the world's solver when it has one and their recipe's
+// solver is "auto".
+inline constexpr std::size_t kGrainsSolverFrom = 2048;
+// Sets the solver the world's big bodies use (the game sets one over a GPU device that solves
+// grains, scene3d::install_grains_solver); an empty one leaves every body to the CPU.
+void set_grains_solver(World& world, GrainsSolver solver);
+
 // What one step of grains takes.
 struct GrainsStepInputs {
     float seconds = 1.0F / 60.0F;
@@ -198,6 +228,8 @@ struct GrainsStepInputs {
     // Extra acceleration at a point (wind and physics fields), when given.
     std::function<Vec3f(Vec3f)> acceleration;
     jobs::Pool* pool = nullptr;
+    // A solver on another processor for the substeps' passes, when given.
+    const GrainsSolver* solver = nullptr;
 };
 
 // What a step did: where glue tore (the middle of each link), how many attachments broke and how

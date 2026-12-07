@@ -452,4 +452,76 @@ void install_grains_models(world::World& world, ModelLoader load) {
         });
 }
 
+render::GrainsSolveDesc grains_solve_desc(const world::GrainsPasses& passes) {
+    const world::GrainsRecipe& recipe = *passes.recipe;
+    const std::size_t n = passes.predicted.size();
+    render::GrainsSolveDesc desc;
+    desc.places.reserve(n);
+    desc.fixed.reserve(n * 2);
+    for (std::size_t i = 0; i < n; ++i) {
+        const Vec3f p = passes.predicted[i];
+        float phase = render::kGrainFree;
+        if (passes.phase[i] == world::GrainPhase::Attached) {
+            phase = render::kGrainAttached;
+        } else if (passes.phase[i] == world::GrainPhase::Dormant) {
+            phase = render::kGrainDormant;
+        }
+        desc.places.push_back({p.x, p.y, p.z, phase});
+        const Vec3f was = passes.position[i];
+        const Vec3f to = passes.target[i];
+        desc.fixed.push_back({was.x, was.y, was.z, 0.0F});
+        desc.fixed.push_back({to.x, to.y, to.z, 0.0F});
+    }
+    desc.neighbor_counts.assign(passes.neighbor_counts.begin(), passes.neighbor_counts.end());
+    desc.neighbors.assign(passes.neighbors.begin(), passes.neighbors.end());
+    desc.link_start.assign(passes.link_start.begin(), passes.link_start.end());
+    desc.link_other.assign(passes.link_other.begin(), passes.link_other.end());
+    desc.link_rest.assign(passes.link_rest.begin(), passes.link_rest.end());
+    desc.iterations = recipe.iterations;
+    desc.flat = recipe.flat;
+    desc.spacing = 2.0F * recipe.radius;
+    desc.radius = recipe.radius;
+    desc.friction = recipe.friction;
+    desc.clumping = recipe.clumping;
+    desc.glue_stiffness = recipe.glue_stiffness;
+    desc.attach_stiffness = recipe.attach_stiffness;
+    if (passes.bounds != nullptr) {
+        desc.bounded = true;
+        const auto rows = [](const world::Affine3D& a) {
+            std::array<std::array<float, 4>, 3> out{};
+            const std::array<Vec3, 4> columns{a.x, a.y, a.z, a.origin};
+            for (std::size_t c = 0; c < 4; ++c) {
+                out[0].at(c) = static_cast<float>(columns.at(c).x);
+                out[1].at(c) = static_cast<float>(columns.at(c).y);
+                out[2].at(c) = static_cast<float>(columns.at(c).z);
+            }
+            return out;
+        };
+        desc.place = rows(*passes.bounds);
+        desc.unplace = rows(passes.bounds->inverse());
+        desc.half = {passes.bounds_half.x, passes.bounds_half.y, passes.bounds_half.z};
+    }
+    return desc;
+}
+
+void install_grains_solver(world::World& world, render::RenderDevice& device) {
+    if (!device.gpu_grains()) {
+        world::set_grains_solver(world, {});
+        return;
+    }
+    world::set_grains_solver(world,
+                             [&device](const world::GrainsPasses& passes, std::vector<Vec3f>& out) {
+                                 auto solved = device.solve_grains(grains_solve_desc(passes));
+                                 if (!solved) {
+                                     return false;
+                                 }
+                                 out.clear();
+                                 out.reserve(solved.value().size());
+                                 for (const std::array<float, 4>& p : solved.value()) {
+                                     out.push_back({p[0], p[1], p[2]});
+                                 }
+                                 return true;
+                             });
+}
+
 } // namespace slash::scene3d
