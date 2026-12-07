@@ -7278,6 +7278,7 @@ velocities back from how far they went. A `.grains.json` recipe (`slash-cli sche
 | `packing` | `"cubic"` | `"cubic"` rows, or `"hex"`: every other row shifted half a grain and rows closer, so more grains fill a shape |
 | `density` | `1600` | Mass a cubic meter (a square meter in 2D, at 100 px a meter), for what grains push bodies with |
 | `iterations`, `substeps` | `4`, `2` | Solver passes a substep, substeps a tick |
+| `solver` | `"auto"` | Where the passes run: `"auto"` on the GPU for bodies of 2048 grains or more when the game's device solves grains, else the CPU; `"cpu"` always the CPU, the same bits on every machine |
 | `friction` | `0.5` | How much grains grip each other and colliders (0.2 snow, 0.6 sand) |
 | `bounce` | `0` | The share of speed into a collider sent back |
 | `gravity_scale`, `drag` | `1`, `0` | How much gravity pulls; velocity lost a second |
@@ -7302,6 +7303,17 @@ break past their distance. Colliders and the bounds grip the grains resting on t
 so a landing pile doesn't fling grains off it. Neighbors are found with the fluids' `world::NeighborIndex`, at most
 32 each, the work is split over the job pool by grain and the module builds with
 `-ffp-contract=off`, so grains step the same bits on any number of threads.
+
+A body of 2048 grains or more whose recipe's `solver` is `"auto"` hands each substep's passes to
+the world's solver when it has one (`world::set_grains_solver`): a game whose device solves
+grains on the GPU (`RenderDevice::gpu_grains()`: the GPU device on Vulkan and Metal and the
+WebGPU device) sets one that runs them as compute dispatches of `shaders/grains.hlsl`, a thread a
+grain, and reads the places back (`scene3d::install_grains_solver`). The rest of the substep
+(neighbors, colliders, velocities, tearing) stays on the CPU. `render::solve_grains` is the
+shader's CPU twin; the GPU's results match it within float rounding (Metal compiles with fast math,
+so there they drift up to a few thousandths of a unit), not bit for bit, so set
+`solver` to `"cpu"` where replays must repeat exactly. Headless runs and the editor's sessions
+have no device and always solve on the CPU.
 
 | Component | Fields |
 | --- | --- |

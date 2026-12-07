@@ -4,6 +4,8 @@
 // drawing (discs, upres points, strands, surfaces), the GPU particles' colliders, VFX hooks and
 // the grains.place, grains.state, grains.check and grains.preview commands.
 
+#include "devices.hpp"
+
 #include "slash/asset/assets.hpp"
 #include "slash/canvas/canvas.hpp"
 #include "slash/command/builtin.hpp"
@@ -13,6 +15,7 @@
 #include "slash/core/json.hpp"
 #include "slash/core/math.hpp"
 #include "slash/platform/file.hpp"
+#include "slash/render/grains.hpp"
 #include "slash/render/mesh.hpp"
 #include "slash/scene3d/grains.hpp"
 #include "slash/scene3d/model.hpp"
@@ -840,4 +843,121 @@ TEST_CASE("grains: place, state, check and preview through commands") {
     CHECK(preview["samples"].as_array()[1]["t"].as_double() == doctest::Approx(1.0));
     CHECK(preview["capture"]["covered"].as_double() > 0.0);
     CHECK(std::filesystem::exists(project.root + "/previews/sand.png"));
+}
+
+TEST_CASE("grains: a solver elsewhere runs big bodies' passes as the CPU does") {
+    const auto drop = [](bool elsewhere, std::string_view solver, int& calls) {
+        Scene scene;
+        scene.files["big.grains.json"] =
+            std::string(R"({"format": 1, "grain_radius": 0.05, "friction": 0.5,
+                "glue": {"reach": 1.5, "break": 0.4}, "solver": ")") +
+            std::string(solver) + R"("})";
+        if (elsewhere) {
+            world::set_grains_solver(
+                scene.world, [&calls](const world::GrainsPasses& passes, std::vector<Vec3f>& out) {
+                    ++calls;
+                    out.clear();
+                    for (const auto& p :
+                         slash::render::solve_grains(scene3d::grains_solve_desc(passes))) {
+                        out.push_back({p[0], p[1], p[2]});
+                    }
+                    return true;
+                });
+        }
+        // 16 by 8 by 16 grains: 2048, as many as use the solver.
+        scene.create("block", R"({"Transform3D": {"position": [0, 1, 0]},
+            "Grains3D": {"recipe": "big.grains.json", "fill_size": [1.6, 0.8, 1.6],
+                         "bounds_size": [3, 3, 3]}})");
+        scene.step(20);
+        return scene.grains("block").position;
+    };
+    int cpu_calls = 0;
+    int twin_calls = 0;
+    int skipped_calls = 0;
+    const std::vector<Vec3f> cpu = drop(false, "auto", cpu_calls);
+    const std::vector<Vec3f> twin = drop(true, "auto", twin_calls);
+    const std::vector<Vec3f> skipped = drop(true, "cpu", skipped_calls);
+    REQUIRE(cpu.size() == world::kGrainsSolverFrom);
+    REQUIRE(twin.size() == cpu.size());
+    // Every substep of every tick, two a tick.
+    CHECK(twin_calls == 20 * 2);
+    // A recipe with solver "cpu" never hands it over, and steps the same bits.
+    CHECK(skipped_calls == 0);
+    CHECK(skipped == cpu);
+    float worst = 0.0F;
+    for (std::size_t i = 0; i < cpu.size(); ++i) {
+        const Vec3f d = cpu[i] - twin[i];
+        worst = std::max({worst, std::abs(d.x), std::abs(d.y), std::abs(d.z)});
+    }
+    CHECK(worst < 1e-4F);
+}
+
+TEST_CASE("grains: GPU devices solve grains' passes as the CPU twin does") {
+    // A row of overlapping grains, some glued, one attached, one dormant, in a box.
+    slash::render::GrainsSolveDesc desc;
+    constexpr std::uint32_t kCount = 300;
+    for (std::uint32_t i = 0; i < kCount; ++i) {
+        const auto x = static_cast<float>(i % 30) * 0.08F;
+        const auto y = static_cast<float>(i / 30) * 0.08F;
+        float phase = slash::render::kGrainFree;
+        if (i == 7) {
+            phase = slash::render::kGrainAttached;
+        } else if (i == 11) {
+            phase = slash::render::kGrainDormant;
+        }
+        desc.places.push_back({x, y, 0.01F * static_cast<float>(i % 3), phase});
+        desc.fixed.push_back({x, y + 0.01F, 0.0F, 0.0F});
+        desc.fixed.push_back({x + 0.05F, y, 0.0F, 0.0F});
+    }
+    desc.neighbor_counts.assign(kCount, 0);
+    desc.neighbors.assign(std::size_t{kCount} * slash::render::kGrainNeighbors, 0);
+    for (std::uint32_t i = 0; i < kCount; ++i) {
+        for (const std::uint32_t j : {i - 1, i + 1, i - 30, i + 30}) {
+            if (j < kCount) {
+                desc.neighbors[(i * slash::render::kGrainNeighbors) + desc.neighbor_counts[i]] = j;
+                ++desc.neighbor_counts[i];
+            }
+        }
+    }
+    desc.link_start.push_back(0);
+    for (std::uint32_t i = 0; i < kCount; ++i) {
+        if (i + 1 < kCount && i % 4 == 0) {
+            desc.link_other.push_back(i + 1);
+            desc.link_rest.push_back(i % 8 == 0 ? 0.1F : -1.0F); // every other one torn
+        }
+        desc.link_start.push_back(static_cast<std::uint32_t>(desc.link_other.size()));
+    }
+    desc.spacing = 0.1F;
+    desc.radius = 0.05F;
+    desc.clumping = 0.2F;
+    desc.bounded = true;
+    desc.place = {{{1, 0, 0, 1}, {0, 1, 0, 0.4F}, {0, 0, 1, 0}}};
+    desc.unplace = {{{1, 0, 0, -1}, {0, 1, 0, -0.4F}, {0, 0, 1, 0}}};
+    desc.half = {1.0F, 1.0F, 1.0F};
+    const std::vector<std::array<float, 4>> twin = slash::render::solve_grains(desc);
+    REQUIRE(twin.size() == kCount);
+    // The overlapping grains moved apart and into the box (x up to 2 - a radius); the dormant one
+    // held still.
+    CHECK(twin[11] == desc.places[11]);
+    CHECK(std::ranges::all_of(twin, [](const std::array<float, 4>& p) { return p[0] <= 1.951F; }));
+    CHECK(twin[0][0] != desc.places[0][0]);
+    for (auto& device : slash::test::hardware_devices()) {
+        if (!device->gpu_grains()) {
+            continue;
+        }
+        auto solved = device->solve_grains(desc);
+        REQUIRE_MESSAGE(solved.ok(), (solved.ok() ? "" : solved.error().message));
+        float worst = 0.0F;
+        for (std::size_t i = 0; i < kCount; ++i) {
+            for (std::size_t c = 0; c < 4; ++c) {
+                worst = std::max(worst, std::abs(solved.value()[i].at(c) - twin[i].at(c)));
+            }
+        }
+        CAPTURE(slash::render::backend_name(device->backend()));
+        // Metal compiles compute shaders with fast math (approximate divides and square roots), so
+        // its places drift further over the passes (1.9e-3 on macOS CI): within a tenth of a
+        // radius there, float rounding elsewhere.
+        const bool fast_math = device->backend() == slash::render::Backend::Metal;
+        CHECK(worst < (fast_math ? 0.1F * desc.radius : 1e-4F));
+    }
 }

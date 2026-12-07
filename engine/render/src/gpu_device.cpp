@@ -29,6 +29,8 @@
 #include "fsr3_reduce_shaders.hpp"
 #include "fsr3_shading_change_shaders.hpp"
 #include "gpu_rays.hpp"
+#include "grains_gpu.hpp"
+#include "grains_shaders.hpp"
 #include "hlsl_compiler.hpp"
 #include "material_shaders.hpp"
 #include "mesh_clustered_shaders.hpp"
@@ -823,8 +825,9 @@ public:
                 SDL_ReleaseGPUTransferBuffer(device_, storage->transfer);
             }
         }
-        for (SDL_GPUComputePipeline* pipeline : {sdfgi_pipeline_, sdfgi_voxelize_pipeline_,
-                                                 skin_pipeline_, cull_pipeline_, graph_pipeline_}) {
+        for (SDL_GPUComputePipeline* pipeline :
+             {sdfgi_pipeline_, sdfgi_voxelize_pipeline_, skin_pipeline_, cull_pipeline_,
+              graph_pipeline_, grains_pipeline_}) {
             if (pipeline != nullptr) {
                 SDL_ReleaseGPUComputePipeline(device_, pipeline);
             }
@@ -2092,10 +2095,12 @@ public:
     };
 
     // A storage buffer compute reads, holding bytes, uploaded once.
-    Result<SDL_GPUBuffer*> make_graph_buffer(std::span<const std::byte> bytes) {
+    Result<SDL_GPUBuffer*>
+    make_graph_buffer(std::span<const std::byte> bytes,
+                      SDL_GPUBufferUsageFlags usage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ) {
         const auto size = static_cast<std::uint32_t>(bytes.size());
         SDL_GPUBufferCreateInfo info{};
-        info.usage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ;
+        info.usage = usage;
         info.size = size;
         SDL_GPUBuffer* buffer = SDL_CreateGPUBuffer(device_, &info);
         const TransferBuffer transfer(device_, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size);
@@ -2125,6 +2130,94 @@ public:
             return sdl_error("uploading a texture graph's image failed");
         }
         return buffer;
+    }
+
+    // Grains solve in compute but on Direct3D 12, as skinning does.
+    bool gpu_grains() const override { return backend_ != Backend::D3D12; }
+
+    // Runs a substep's passes over grains a dispatch each (shaders/grains.hlsl), reading one
+    // buffer of places and writing the other, and reads back the last; inside a frame, and where
+    // compute doesn't solve grains, the CPU twin does.
+    Result<std::vector<std::array<float, 4>>> solve_grains(const GrainsSolveDesc& desc) override {
+        if (!gpu_grains() || in_frame_) {
+            return render::solve_grains(desc);
+        }
+        auto words = detail::grains_words(desc);
+        if (!words) {
+            return words.error();
+        }
+        if (desc.iterations <= 0) {
+            return desc.places;
+        }
+        if (grains_pipeline_ == nullptr) {
+            // The fixed places, neighbors, links and the last pass's places; the next; the solve.
+            SDL_GPUComputePipelineCreateInfo info{};
+            info.entrypoint = "cs_main";
+            info.num_readonly_storage_buffers = 4;
+            info.num_readwrite_storage_buffers = 1;
+            info.num_uniform_buffers = 1;
+            info.threadcount_x = detail::kGrainThreads;
+            info.threadcount_y = 1;
+            info.threadcount_z = 1;
+            auto made =
+                create_compute_pipeline(info, shaders::kGrainsComputeSpirv,
+                                        shaders::kGrainsComputeMsl, shaders::kGrainsHlsl, "grains");
+            if (!made) {
+                return made.error();
+            }
+            grains_pipeline_ = made.value();
+        }
+        GraphBuffers buffers(device_);
+        constexpr SDL_GPUBufferUsageFlags kBoth =
+            SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE;
+        for (const std::span<const std::byte> bytes :
+             {std::as_bytes(std::span(words.value().fixed)),
+              std::as_bytes(std::span(words.value().neighbors)),
+              std::as_bytes(std::span(words.value().links))}) {
+            auto made = make_graph_buffer(bytes);
+            if (!made) {
+                return made.error();
+            }
+            buffers.images.push_back(made.value());
+        }
+        for (int k = 0; k < 2; ++k) {
+            auto made = make_graph_buffer(std::as_bytes(std::span(desc.places)), kBoth);
+            if (!made) {
+                return made.error();
+            }
+            buffers.slots.push_back(made.value());
+        }
+        SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device_);
+        if (commands == nullptr) {
+            return sdl_error("solving grains failed");
+        }
+        const detail::GrainsUniforms& uniforms = words.value().uniforms;
+        const std::array<std::uint32_t, 2> groups = detail::grain_groups(uniforms.counts[0]);
+        for (int iteration = 0; iteration < desc.iterations; ++iteration) {
+            const auto from = static_cast<std::size_t>(iteration % 2);
+            SDL_GPUStorageBufferReadWriteBinding output{};
+            output.buffer = buffers.slots[1 - from];
+            output.cycle = false;
+            SDL_GPUComputePass* pass = SDL_BeginGPUComputePass(commands, nullptr, 0, &output, 1);
+            SDL_BindGPUComputePipeline(pass, grains_pipeline_);
+            const std::array<SDL_GPUBuffer*, 4> inputs{buffers.images[0], buffers.images[1],
+                                                       buffers.images[2], buffers.slots[from]};
+            SDL_BindGPUComputeStorageBuffers(pass, 0, inputs.data(), 4);
+            SDL_PushGPUComputeUniformData(commands, 0, &uniforms,
+                                          static_cast<std::uint32_t>(sizeof(uniforms)));
+            SDL_DispatchGPUCompute(pass, groups[0], groups[1], 1);
+            SDL_EndGPUComputePass(pass);
+        }
+        if (!SDL_SubmitGPUCommandBuffer(commands)) {
+            return sdl_error("solving grains failed");
+        }
+        std::vector<std::array<float, 4>> out(desc.places.size());
+        if (auto read = download(buffers.slots[static_cast<std::size_t>(desc.iterations % 2)],
+                                 std::as_writable_bytes(std::span(out)), "grains");
+            !read) {
+            return read.error();
+        }
+        return out;
     }
 
     void destroy_skin(SkinId skin) override {
@@ -10238,6 +10331,7 @@ private:
     SDL_GPUComputePipeline* cull_pipeline_ = nullptr;
     // Texture graphs' passes, made at the first bake.
     SDL_GPUComputePipeline* graph_pipeline_ = nullptr;
+    SDL_GPUComputePipeline* grains_pipeline_ = nullptr;
     StorageBuffer cull_records_;
     StorageBuffer cull_outputs_;
     StorageBuffer mesh_instances_;

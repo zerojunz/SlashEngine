@@ -13,9 +13,11 @@
 #include "slash/platform/file.hpp"
 #include "slash/platform/save_data.hpp"
 #include "slash/runtime/icon.hpp"
+#include "slash/scene3d/grains.hpp"
 #include "slash/scene3d/scene3d.hpp"
 #include "slash/ui/ui.hpp"
 #include "slash/world/components.hpp"
+#include "slash/world/grains.hpp"
 #include "slash/world/scene.hpp"
 #include "slash/world/server.hpp"
 #include "slash/xr/openxr.hpp"
@@ -247,6 +249,8 @@ Result<std::unique_ptr<Game>> Game::start(const GameOptions& options) {
         game->renderer_ = render::create_device_or_null(
             {.window = game->platform_.window(), .driver = driver, .debug = false});
     }
+    // Big bodies of grains solve on the GPU when the device can.
+    scene3d::install_grains_solver(game->world_, *game->renderer_);
     // The schema only allows known names, so the mode always parses.
     game->renderer_->set_vsync(
         render::parse_vsync_mode(game->project_.vsync_mode).value_or(render::VsyncMode::Enabled));
@@ -420,6 +424,8 @@ Game::Game(Project project, platform::Platform platform, const std::string& data
 }
 
 Game::~Game() {
+    // The grains solver reads the device, which goes before the world.
+    world::set_grains_solver(world_, {});
     // Before SDL quits, as backends written in Java or Objective-C still call through it.
     services::stop(world_);
     audio::set_sink(world_, nullptr);
