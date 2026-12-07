@@ -4,7 +4,7 @@ SlashEngine is a lightweight, free and open-source C++20 game engine whose prima
 agent. These docs are written for both people and agents: plain Markdown, one topic per file,
 real commands and real output, and no screenshots.
 
-Status: current · Updated: 2026-11-27
+Status: current · Updated: 2026-12-07
 
 ## Where to start
 
@@ -24,13 +24,15 @@ Status: current · Updated: 2026-11-27
 | Make characters, faces, animals or vehicles from recipes | [Characters](reference/scene-format.md#characters), [Faces](reference/scene-format.md#faces), [Creatures](reference/scene-format.md#creatures), [Vehicle recipes](reference/scene-format.md#vehicle-recipes) |
 | Paint foliage, grow hair, blow wind or break things | [Foliage](reference/scene-format.md#foliage), [Hair and fur](reference/scene-format.md#hair-and-fur), [Wind](reference/scene-format.md#wind), [Destruction](reference/scene-format.md#destruction) |
 | Build effects, fluids, smoke and water | [Visual effects](reference/scene-format.md#visual-effects), [Fluids](reference/scene-format.md#fluids), [Water](reference/scene-format.md#water) |
+| Fill a model with sand, snow, mud or flesh that tears | [Grains](reference/scene-format.md#grains), [grains commands](reference/commands.md#grains) |
 | Fill a world from rules | [Procedural graphs](reference/scene-format.md#procedural-graphs), [Scatter rules](reference/scene-format.md#scatter-rules) |
 | Give NPCs plans, quests and dialogue | [NPCs](reference/scene-format.md#npcs), [Quests](reference/scene-format.md#quests), [Dialogue](reference/scene-format.md#dialogue) |
+| Give NPCs senses, abilities, or move crowds of them | [Perception](reference/scene-format.md#perception), [Abilities](reference/scene-format.md#abilities), [Crowds](reference/scene-format.md#crowds) |
 | Record a game's characters, story, rules or decisions | [reference/storyboard-format.md](reference/storyboard-format.md) |
 | Set up a game's `project.json` | [reference/project-format.md](reference/project-format.md) |
 | Add a closed vendor SDK (ads, a store, Steamworks) to a game | [reference/sdk-format.md](reference/sdk-format.md) |
 | Show ads, log analytics events, sell in-app purchases, unlock achievements and submit scores, or meet in online lobbies with voice chat | [reference/services.md](reference/services.md) |
-| Send packets between the machines in a multiplayer game | [reference/networking.md](reference/networking.md) |
+| Send packets between the machines in a multiplayer game, predict and rewind, or connect peers over WebRTC | [reference/networking.md](reference/networking.md) |
 | Build the engine with double-precision positions for worlds far from the origin | [reference/precision.md](reference/precision.md) |
 | Try virtualized geometry (Nanite-style cluster hierarchies), a research feature | [reference/virtualized-geometry.md](reference/virtualized-geometry.md) |
 | Try SDFGI, fully dynamic global illumination, a research feature | [reference/sdfgi.md](reference/sdfgi.md) |

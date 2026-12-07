@@ -22,15 +22,17 @@ Status: current · Updated: 2026-12-07
 Milestones 1 to 8 are done, and so is every Launch row of the [feature table](#features-by-area).
 Only milestone 3's exit check runs with Codex and Cursor (Claude Code's is recorded) and the
 published macOS release remain; both need the owner. The release needs only a version tag: CI drafts it
-with the packages, signing and notarizing the macOS tools once the repository has his Developer
-ID as Actions secrets ([CONTRIBUTING.md](../CONTRIBUTING.md#releases)).
+with the packages, signing and notarizing the macOS tools once the repository has the owner's
+Developer ID as Actions secrets ([CONTRIBUTING.md](../CONTRIBUTING.md#releases)).
 
 The [agent-built worlds](#agent-built-worlds-and-smart-npcs) tool set is done too: its first 22
 items, from planning NPCs to procedural graphs that drive every tool, in 2D and 3D, ship in the
-launch release, as do items 23 to 26: textures agents author as graphs and layer stacks, watching
-agents work, publishing to Steam, the Epic Games Store, GOG and itch.io, and hooks for vendors'
-frame generation, latency reduction and denoisers. Item 29, an [editor](reference/editor.md)
-for people beside Headless Mode, is being built: its shell (`slash-cli edit`) is done.
+launch release, as do items 23 to 28: textures agents author as graphs and layer stacks, watching
+agents work, publishing to Steam, the Epic Games Store, GOG and itch.io, hooks for vendors'
+frame generation, latency reduction and denoisers, the launch gaps (from save data, WebRTC and
+netcode prediction to abilities, crowds, sound graphs, virtual textures, HLODs and a second
+sample game) and grains. Item 29, an [editor](reference/editor.md) for people beside Headless
+Mode, is being built: its shell (`slash-cli edit`) is done.
 
 The engine builds and is tested on macOS, Linux and Windows. It covers the 2D and 3D feature
 sets, networking, XR, localization, video, accessibility, procedural generation and platform
@@ -1111,7 +1113,7 @@ launch rows and the after-launch features above.
 
 Ways for agents to build detailed 3D worlds and many smarter NPCs at a fraction of Unreal's
 cost, from the research proposal of 2026-11-07 and the owner's later additions, in order. All
-ship in the launch release; items 1 to 22 are done. Each works in 2D worlds as well as 3D ones,
+ship in the launch release; items 1 to 28 are done. Each works in 2D worlds as well as 3D ones,
 on physics2d and the canvas where 3D uses physics3d and meshes: `WindSource2D` wind for canvas
 shaders and 2D particles, the simulation's fields, materials and ragdolls on Box2D, foliage
 scattered on tile maps and polygons, 2D lights and reflections, 2D strands and ribbons of hair,

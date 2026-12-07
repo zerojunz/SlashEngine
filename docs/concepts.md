@@ -309,7 +309,9 @@ another bus, down to Master, which plays on the speakers. The project's `.bus_la
 lists the buses, so music and sound effects get their own volumes, as in an options menu. An
 `Zone2D` or `Zone3D` can send the sounds inside it to a bus of its own, so a cave echoes. Music can
 be a playlist, layers that play together, or **interactive music**: clips such as explore and combat
-that switch on the next beat or bar when the game sets the player's `switch_to_clip`.
+that switch on the next beat or bar when the game sets the player's `switch_to_clip`. A
+[sound graph](reference/audio.md#sound-graphs) makes a sound from nodes as it plays, and with
+occlusion on, physics bodies between a 3D player and the listener muffle it.
 
 Sound is mixed by the fixed ticks, a tick's worth at a time, not by the sound card, so the same
 run makes the same sound, and a headless run makes it too. Agents can't listen, so they measure:
@@ -584,22 +586,25 @@ work by hand. Each follows one pattern, so learning one teaches the rest:
 - **A recipe file says what a thing is.** A `.character.json` body, face, hair and clothes, a
   `.creature.json` animal, a `.vehicle.json` car, boat or aircraft with its own physics, a
   `.foliage.json` plant, a `.groom.json` head of hair, a `.damage.json` material's way of
-  breaking, a `.vfx.json` effect, a `.fluid.json` liquid or smoke and a `.water.json` lake or
-  river. Recipes `extends` others and are checked by `scene validate` like any file.
+  breaking, a `.vfx.json` effect, a `.fluid.json` liquid or smoke, a `.water.json` lake or
+  river and a `.grains.json` body of sand, snow or flesh that tears. Recipes `extends` others
+  and are checked by `scene validate` like any file.
 - **The same recipe works in 2D and 3D.** In 3D it builds a model and simulates on Jolt; in 2D it
   becomes a side-on cut-out or sprite that simulates on Box2D.
 - **Commands place, check and preview.** `character.place`, `creature.place`, `vehicle.place`,
-  `fluid.place`, `water.place` and `vfx.play` put one in a scene; `character.check`,
-  `vehicle.check`, `damage.check`, `vfx.check` and `fluid.check` hold it to the storyboard's
-  rules or its own design and say what is off as numbers; previews draw it in a private session.
+  `fluid.place`, `water.place`, `grains.place` and `vfx.play` put one in a scene;
+  `character.check`, `vehicle.check`, `damage.check`, `vfx.check` and `fluid.check` hold it to
+  the storyboard's rules or its own design and say what is off as numbers; previews draw it in a
+  private session.
 - **One simulation.** Wind, physics fields and physics materials act on every kind of body, so a
   gust bends grass, flaps a cape and pushes a boat, and a blast breaks a wall, knocks a ragdoll
   down and scatters smoke. Results are the same on every machine, so replays and tests hold.
 - **Procedural graphs drive them all.** A `.pcg.json` graph samples points over ground, paths or
   areas, thins and moves them, and places any of the above at them, seeded so the world repeats
   and checked against budgets and navigation.
-- **NPCs that plan.** `.npc.json` brains choose goals and plan actions; quests, dialogue and
-  daily routes give them stories, and animals graze, herd, flee and hunt.
+- **NPCs that plan.** `.npc.json` brains choose goals and plan actions on what they see and
+  hear; quests, dialogue and daily routes give them stories, abilities give them skills with
+  costs and cooldowns, crowds move thousands at once, and animals graze, herd, flee and hunt.
 
 The [roadmap](roadmap.md#agent-built-worlds-and-smart-npcs) lists each tool, and
 [scene-format.md](reference/scene-format.md) and [commands.md](reference/commands.md) describe
