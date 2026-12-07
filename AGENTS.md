@@ -57,6 +57,7 @@ $cli version                                   # {"name":"SlashEngine","version"
 $cli run --headless --ticks 120                # no window or GPU
 $cli run --headless --ticks 60 --scene tests/data/basic.scene.json --save build/out.scene.json
 $cli run                                       # opens a window until closed
+$cli edit main.scene.json                      # the editor; everything else is Headless Mode
 $cli call engine.describe                      # components, commands and the open scene
 ```
 
@@ -131,6 +132,7 @@ Subsystem detail moved here from this file (20 Nov 2026, see [docs/DOCS-STANDARD
 | Replays | [replays](docs/reference/replays.md) |
 | Watching agents (work journal) | [watching-agents](docs/reference/watching-agents.md) |
 | Debug overlay | [debug-overlay](docs/reference/debug-overlay.md) |
+| The editor (`slash-cli edit`) and Headless Mode | [editor](docs/reference/editor.md) |
 | Autopilot | [autopilot](docs/reference/autopilot.md) |
 | Game projects and exports | [game-projects](docs/reference/game-projects.md) |
 | Gameplay code | [gameplay-code](docs/reference/gameplay-code.md) |

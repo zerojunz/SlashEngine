@@ -82,6 +82,7 @@ add_executable(slash_tests
     test_crowd.cpp
     test_csg.cpp
     test_debug.cpp
+    test_editor.cpp
     test_decal.cpp
     test_damage.cpp
     test_damage_effects.cpp
@@ -279,7 +280,7 @@ add_executable(slash_tests
     test_voxel_gi.cpp
     test_world.cpp)
 target_link_libraries(slash_tests PRIVATE
-    slash::ai slash::ai_commands slash::animation slash::asset slash::audio slash::autopilot slash::bench slash::canvas slash::command slash::core slash::debug slash::exporter slash::importer slash::input slash::l10n slash::library slash::library_commands slash::navigation slash::net slash::npc slash::physics2d slash::physics3d slash::plugin
+    slash::ai slash::ai_commands slash::animation slash::asset slash::audio slash::autopilot slash::bench slash::canvas slash::command slash::core slash::debug slash::editor slash::exporter slash::importer slash::input slash::l10n slash::library slash::library_commands slash::navigation slash::net slash::npc slash::physics2d slash::physics3d slash::plugin
     slash::platform slash::procedural slash::render slash::runtime slash::scene3d slash::server slash::services slash::shader_compiler slash::soundtrack slash::soundtrack_commands slash::storyboard slash::text slash::texture_encoder slash::ui slash::video slash::video_commands slash::video_encoder slash::world slash::xr doctest::doctest SDL3::SDL3-static
     slash_httplib # a stand-in model server for the AI provider tests
     webp) # WebP textures for the Godot unpacking tests
@@ -564,6 +565,21 @@ if(SLASH_BUILD_TOOLS)
         COMMAND slash-cli run --headless --ticks 1 --scene ${scenes}/basic.scene.json
             --save ${CMAKE_CURRENT_BINARY_DIR}/cli_save/$<CONFIG>/new/out.scene.json)
     set_tests_properties(cli_run_save_makes_folder PROPERTIES PASS_REGULAR_EXPRESSION "\"ticks\":1")
+    # The editor (slash-cli edit) with no window: its first argument is the scene, it starts in
+    # edit mode, and run's summary adds editor.state.
+    add_test(NAME cli_edit_headless
+        COMMAND slash-cli edit ${scenes}/basic.scene.json --headless --ticks 3)
+    set_tests_properties(cli_edit_headless PROPERTIES PASS_REGULAR_EXPRESSION
+        "\"editor\":{\"entities\":[0-9]+,\"mode\":\"edit\",\"playing\":false,\"selection\":\\[\\],\"viewport\":{\"position\":\\[240.0,40.0\\],\"size\":\\[680.0,500.0\\]}}")
+    add_test(NAME cli_edit_no_autopilot COMMAND slash-cli edit --headless --ticks 3 --autopilot)
+    set_tests_properties(cli_edit_no_autopilot PROPERTIES WILL_FAIL TRUE)
+    # In a window drawn by the GPU where there is one: the game in the viewport's render target.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_test(NAME cli_edit_windowed COMMAND slash-cli edit ${scenes}/basic.scene.json --ticks 30)
+        set_tests_properties(cli_edit_windowed PROPERTIES
+            ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen"
+            PASS_REGULAR_EXPRESSION "\"mode\":\"edit\".*\"ticks\":30")
+    endif()
     add_test(NAME cli_call_missing_scene_warns
         COMMAND slash-cli call world.query "{}" --scene no-such.scene.json
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})

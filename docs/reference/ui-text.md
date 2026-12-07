@@ -63,6 +63,10 @@ ratios, `slider_input` in `src/gui.cpp` handles pointer and key input, and `trac
 values set from outside and emits their `value_changed`. Theme `icons` name PNG files or default
 icons, which `src/icons.cpp` draws in code from the same shapes (`ui::builtin_icon`, `builtin:`
 paths, which `CanvasRenderer` uploads like files). `examples/ui-settings` is a settings screen.
+A texture named `target:` and a name (`ui::kTargetPrefix`) is a render target the host draws, as
+Godot's ViewportTexture: the host gives its size with `ui::set_target_size`, for layout, and its
+texture with `CanvasRenderer::set_target`; until then it lays out as a texture not loaded yet,
+with no problem. The [editor](editor.md) shows the game in its viewport as `target:viewport`.
 
 `ScrollBar` and `ScrollBox` scroll content. Layout places a container's children and bars
 and records each one's

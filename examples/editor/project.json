@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "main_scene": "main.scene.json",
+  "name": "Editor",
+  "version": "1.0.0",
+  "window": {
+    "height": 720,
+    "width": 1280
+  }
+}

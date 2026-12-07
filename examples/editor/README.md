@@ -1,0 +1,29 @@
+# Editor
+
+The editor that `slash-cli edit` opens, driven headless the way a person and an agent use it.
+[main.scene.json](main.scene.json) has a crate, a ship with a mast and a flag under it, and a sky.
+[main.cpp](main.cpp) opens it in `editor::Editor`, clicks and types as a person would, calls the
+`editor.*` commands as an agent would, then draws a frame. [expected.txt](expected.txt) holds its
+output.
+
+```text
+-- type [200, 90] into Transform2D.position
+  | > component.set {"components":{"Transform2D":{"position":[200,90]}},"id":"crate"}
+  | {"changed":{"Transform2D":{"position":[200.0,90.0]}},"id":"crate"}
+```
+
+- The scene panel lists every entity with an ID under its parent, through `Transform2D`,
+  `Transform3D` and `Widget` `children`; a click selects one.
+- The inspector shows every field of every component the selected entity has, as text. Enter
+  sets a field with `component.set`, so it is one undo step and journaled like an agent's edit.
+- The command bar runs any command, here `entity.create`; the console shows the command and its
+  reply.
+- Play takes the snapshot `editor.play`; Stop puts the world back, so the crate moved while
+  playing is where it was.
+- `editor.select`, `editor.state`, `editor.play` and `editor.stop` let an agent see and drive the
+  same editor ([commands](../../docs/reference/commands.md#editor)).
+- `editor::Frame` draws the game into a render target the size of the viewport and shows it in
+  the editor's `target:viewport` picture: the pixel a quarter of the way down the viewport is
+  the sky's blue.
+
+The panels, keys and commands are in [docs/reference/editor.md](../../docs/reference/editor.md).

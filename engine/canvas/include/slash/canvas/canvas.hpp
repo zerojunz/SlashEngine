@@ -236,6 +236,13 @@ public:
     // from where they were to where they are.
     void before_tick(const world::World& world);
 
+    // Shows a texture the host draws into, such as a render target another CanvasRenderer drew
+    // a world into, wherever controls name "target:" and this name (ui::kTargetPrefix): the
+    // editor shows the game in its viewport this way. The texture stays the host's, which keeps
+    // it alive while it is set; TextureId::None forgets the name.
+    void set_target(std::string_view name, render::TextureId texture, std::uint32_t width,
+                    std::uint32_t height);
+
     // Draws one frame: the target cleared, the 3D world drawn through its current Camera3D
     // (scene3d.hpp) when it has one, then each canvas in order (world::Canvases), then the popup
     // menus, tooltip and drag preview, then the overlay's controls. The world's canvas is every
@@ -480,6 +487,8 @@ private:
     bool bakes_graphs_ = false;
     const world::World* world_ = nullptr; // the world draw() is drawing, for "video:" textures
     std::map<std::pair<std::string, render::Filter>, Texture> textures_;
+    // The host's textures, by the name after "target:" (set_target); never destroyed here.
+    std::map<std::string, Texture, std::less<>> targets_;
     std::map<std::string, MaterialEntry, std::less<>> materials_;
     std::map<std::string, asset::Handle<TileSet>, std::less<>> tile_sets_;
     std::map<std::string, asset::Handle<ProcessMaterial>, std::less<>> processes_;

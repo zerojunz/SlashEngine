@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -28,6 +29,11 @@ namespace {
 struct State {
     std::unique_ptr<text::Fonts> fonts;
     Settings settings;
+};
+
+// Render targets' sizes, by name (kTargetPrefix).
+struct TargetSizes {
+    std::map<std::string, Vec2, std::less<>> sizes;
 };
 
 const State* state_of(const world::World& world) {
@@ -208,6 +214,32 @@ void set_viewport(world::World& world, Vec2 viewport) {
     if (auto* found = world.ecs().ctx().find<std::shared_ptr<State>>(); found != nullptr) {
         (*found)->settings.viewport = viewport;
     }
+}
+
+void set_target_size(world::World& world, std::string_view name, Vec2 size) {
+    auto& targets = world.ecs().ctx().contains<TargetSizes>()
+                        ? world.ecs().ctx().get<TargetSizes>()
+                        : world.ecs().ctx().emplace<TargetSizes>();
+    if (size.x <= 0.0F || size.y <= 0.0F) {
+        if (const auto found = targets.sizes.find(name); found != targets.sizes.end()) {
+            targets.sizes.erase(found);
+        }
+        return;
+    }
+    if (const auto found = targets.sizes.find(name); found != targets.sizes.end()) {
+        found->second = size;
+    } else {
+        targets.sizes.emplace(std::string(name), size);
+    }
+}
+
+std::optional<Vec2> target_size(const world::World& world, std::string_view name) {
+    const auto* targets = world.ecs().ctx().find<TargetSizes>();
+    if (targets == nullptr) {
+        return std::nullopt;
+    }
+    const auto found = targets->sizes.find(name);
+    return found != targets->sizes.end() ? std::optional<Vec2>(found->second) : std::nullopt;
 }
 
 Settings settings(const world::World& world) {

@@ -26,7 +26,7 @@ Moved from AGENTS.md, Conventions.
   generators and commands), `storyboard` (storyboard kinds, files, versions,
   queries, edits, briefs and checks), `soundtrack` (`.score.json` scores, MIDI files, rendering stems, drafting cue sheets and arranging them),
   `command` (commands, sessions with undo, JSON-RPC and MCP),
-  `debug` (the debug overlay over a running game), `autopilot` (Autopilot's agent service, or SlashEngine's own agent, playing a game), `server` (localhost HTTP over a session),
+  `debug` (the debug overlay over a running game), `editor` (the editor round a game, `slash-cli edit`), `autopilot` (Autopilot's agent service, or SlashEngine's own agent, playing a game), `server` (localhost HTTP over a session),
   `ai` (language model providers, their adapters, `providers.json`, replay and the `ai.*`
   commands),
   `gameplay` (loading and reloading a game's own code), `plugin` (plugins over the C interface

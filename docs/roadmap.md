@@ -4,7 +4,7 @@ This is the plan for SlashEngine from today to launch and beyond. It has no date
 order is the plan, and each item carries a status instead. It is drawn from the approved
 [design](design.md), whose milestone list and feature parity table it tracks.
 
-Status: current · Updated: 2026-11-27
+Status: current · Updated: 2026-12-07
 
 ## Status words
 
@@ -29,7 +29,8 @@ The [agent-built worlds](#agent-built-worlds-and-smart-npcs) tool set is done to
 items, from planning NPCs to procedural graphs that drive every tool, in 2D and 3D, ship in the
 launch release, as do items 23 to 26: textures agents author as graphs and layer stacks, watching
 agents work, publishing to Steam, the Epic Games Store, GOG and itch.io, and hooks for vendors'
-frame generation, latency reduction and denoisers.
+frame generation, latency reduction and denoisers. Item 29, an [editor](reference/editor.md)
+for people beside Headless Mode, is being built: its shell (`slash-cli edit`) is done.
 
 The engine builds and is tested on macOS, Linux and Windows. It covers the 2D and 3D feature
 sets, networking, XR, localization, video, accessibility, procedural generation and platform
@@ -1542,6 +1543,27 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
               model's UVs and glued links as strands
         - [x] `grains.place`, `grains.state`, `grains.check` and `grains.preview`, with PCG and
               VFX hooks
+29. [ ] The editor (2026-12-07): a window where people select, edit and tune everything in real
+        time, by hand, with text and image prompts or in code, after the workflow of prompt-driven
+        world editors (an original design). It is built from the engine's own UI, as Godot's
+        editor is; every edit it makes is a command through the game's session, so the tools stay
+        one cohesive set that agents reach too. Everything else is Headless Mode, unchanged
+        ([editor](reference/editor.md)):
+        - [x] The shell: `slash-cli edit` with the game in a viewport, the scene's entities, an
+              inspector for every field of every component, a console and a command bar that runs
+              any command, Play, Stop, Step, Undo, Redo and Save, and `editor.state`,
+              `editor.select`, `editor.play` and `editor.stop`
+        - [ ] The viewport's tools: picking, handles to move, turn and scale in 2D and 3D, and
+              cameras to fly and orbit
+        - [ ] Prompts: a panel that sends text and images to a model from `providers.json`, which
+              edits the world through the engine's commands, one undo step a prompt, with the
+              selection as context and the asset generators for models, textures and sounds
+        - [ ] Code: a panel for the game's C++ with `build.check`'s errors in the gutter and hot
+              reload as it is saved, and code written from a prompt
+        - [ ] Every tool in reach: a palette of every command with a form made from its params'
+              schema, and the asset library to search and drag into the viewport
+        - [ ] Co-editing: agents connected to the editor's session edit with the person, their
+              changes outlined as they land
 
 Console ports are not on this roadmap and never will be in this repository.
 PlayStation, Xbox and Switch support comes from licensed porting partners as private backends.
@@ -1553,7 +1575,7 @@ are in [design.md](design.md#feature-coverage).
 
 | Area | SlashEngine approach | Milestone | Status |
 | --- | --- | --- | --- |
-| Editor | No GUI editor: MCP and REST command API, debug overlay, frame capture | 3, 5 | Done |
+| Editor | The command API over MCP and REST (Headless Mode), debug overlay and frame capture, and an editor whose every edit is a command | 3, 5, Launch | In progress: Headless Mode, and the editor's shell (`slash-cli edit`); its viewport tools, prompts, code panel, tool palette and co-editing are next |
 | Gameplay code | C++ with hot reload; plugins as C++ modules with a stable C ABI | 6 | Done: game code in C++ that hot reloads in the tools and links into exports, and plugins with a stable C ABI that the tools load and exports ship for all six platforms |
 | Scenes and prefabs | JSON scenes, prefabs and instanced scenes with overrides, on EnTT | 2, 5 | Done |
 | 2D sprites and animation | Batched sprites, sprite sheets, flipbooks | 5 | Done |
