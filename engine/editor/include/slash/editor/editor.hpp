@@ -117,6 +117,17 @@ struct PromptOptions {
     bool view = false;
 };
 
+// A compiler error or warning build.check or gameplay.build reported, as the code panel lists it.
+struct CodeProblem {
+    std::string file;
+    int line = 0; // from 1
+    int column = 0;
+    std::string message;
+    bool error = true;
+
+    bool operator==(const CodeProblem&) const = default;
+};
+
 // Rounds of tool calls a prompt may take before the editor stops it.
 inline constexpr int kMaxPromptRounds = 16;
 
@@ -230,6 +241,28 @@ public:
     [[nodiscard]] bool wants_view() const noexcept;
     void view_drawn(std::string png);
 
+    // The code panel, which shows in the viewport's place: the game's C++ (code.list), one file
+    // at a time. Saving writes it with code.write, then checks it with build.check and, when it
+    // compiles, swaps it into the running world with gameplay.build; the errors and warnings go
+    // in the gutter and under the text. Hosts without a compiler (build.check unregistered) save
+    // only. Opening another file while the open one has unsaved changes fails, unless discard
+    // drops them; a second click on the same file in the list does.
+    Result<void> open_code(const std::string& path, bool discard = false);
+    void show_code(bool shown);
+    [[nodiscard]] bool code_shown() const noexcept { return code_shown_; }
+    [[nodiscard]] const std::string& code_path() const noexcept { return code_path_; }
+    // The text in the panel, and whether it differs from the file.
+    [[nodiscard]] const std::string& code_text() const;
+    [[nodiscard]] bool code_dirty() const;
+    void set_code_text(std::string text);
+    // Saves the file, then checks it and swaps it in as above. Fails as code.write does, and when
+    // the file changed on disk since it was opened (by an agent's code.edit, say): a second save
+    // writes over that change.
+    Result<void> save_code();
+    [[nodiscard]] const std::vector<CodeProblem>& code_problems() const noexcept {
+        return code_problems_;
+    }
+
     // What editor.state returns: the mode, whether the game plays, the selection, the viewport
     // and the inspector's rows.
     [[nodiscard]] json::Value state() const;
@@ -280,6 +313,10 @@ private:
     void prompt_note(PromptLine::Kind kind, std::string text);
     [[nodiscard]] std::string prompt_context() const;
     void sync_prompt();
+
+    void check_code();
+    void read_problems(const json::Value& from);
+    void sync_code();
 
     bool handle_viewport(const input::Event& event);
     void press_viewport(const input::Event& event);
@@ -341,6 +378,15 @@ private:
     std::uint64_t prompt_serial_ = 0; // lines added so far
     std::uint64_t prompt_shown_ = ~std::uint64_t{0};
     std::string prompt_streamed_; // the reply so far, as the panel last showed it
+    bool code_shown_ = false;
+    std::string code_path_;
+    std::string code_saved_; // the file's text as last read or saved
+    std::vector<CodeProblem> code_problems_;
+    std::vector<std::string> code_files_;
+    std::uint64_t code_revision_ = ~std::uint64_t{0};
+    std::string code_status_;
+    std::string code_asked_;    // the file a click asked to open over unsaved changes
+    std::string code_conflict_; // the file a save found changed on disk
 };
 
 // Draws the editor's frames: the game into a render target the size of the viewport (at the
@@ -379,8 +425,8 @@ private:
 };
 
 // Adds editor.state, editor.select, editor.play, editor.stop, editor.tool, editor.pick,
-// editor.camera and editor.prompt, through which agents see and drive the editor a person is using.
-// The editor must outlive the registry's use.
+// editor.camera, editor.prompt and editor.code, through which agents see and drive the editor a
+// person is using. The editor must outlive the registry's use.
 void register_commands(command::Registry& registry, Editor& editor);
 
 } // namespace slash::editor

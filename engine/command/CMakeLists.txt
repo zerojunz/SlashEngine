@@ -9,6 +9,7 @@ add_library(slash_command
     src/mesh_maps.cpp
     src/paint.cpp
     src/model_cleanup.cpp
+    src/code.cpp
     src/navigation.cpp
     src/npc.cpp
     src/perf.cpp

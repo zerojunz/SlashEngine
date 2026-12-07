@@ -31,6 +31,7 @@
 #include "slash/command/lighting.hpp"
 #include "slash/command/lightmap.hpp"
 #include "slash/command/model_cleanup.hpp"
+#include "slash/command/code.hpp"
 #include "slash/command/navigation.hpp"
 #include "slash/command/net.hpp"
 #include "slash/command/npc.hpp"
@@ -9201,6 +9202,7 @@ void register_builtin_commands(Registry& registry) {
     register_playtest_commands(registry);
     register_project_map(registry);
     register_navigation_commands(registry);
+    register_code_commands(registry);
     register_npc_commands(registry);
     register_ragdoll_commands(registry);
     detail::register_skeleton2d_commands(registry);

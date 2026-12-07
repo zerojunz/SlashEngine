@@ -7,6 +7,7 @@
 #include "slash/debug/placement.hpp"
 #include "slash/editor/editor.hpp"
 #include "slash/input/input.hpp"
+#include "slash/platform/file.hpp"
 #include "slash/render/device.hpp"
 #include "slash/ui/ui.hpp"
 #include "slash/world/component_registry.hpp"
@@ -19,6 +20,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -55,13 +57,17 @@ struct Editing {
     std::unique_ptr<command::Session> session;
     std::unique_ptr<editor::Editor> panels;
 
-    Editing() {
+    // root is the project folder, which only a test that writes files sets.
+    explicit Editing(std::string root = {}) {
         world::register_builtin_components(components);
         command::register_builtin_commands(commands);
         command::register_run_commands(commands);
         command::SessionOptions options;
         options.capture_logs = false;
-        options.write_files = false;
+        options.write_files = !root.empty();
+        if (!root.empty()) {
+            options.project_root = std::move(root);
+        }
         session = std::make_unique<command::Session>(components, commands, options);
         panels = std::make_unique<editor::Editor>(*session);
         editor::register_commands(commands, *panels);
@@ -986,6 +992,7 @@ TEST_CASE("a prompt edits the world through commands, as one undo step") {
     };
     CHECK(has_tool("entity_create"));
     CHECK(has_tool("editor_select"));
+    CHECK(has_tool("code_edit"));
     CHECK_FALSE(has_tool("play"));
     CHECK_FALSE(has_tool("scene_open"));
     CHECK(asked[1].messages.size() == 5); // system, person, calls and two results
@@ -1135,4 +1142,163 @@ TEST_CASE("prompts send images and the view, and hold undo while they run") {
         editing.session->call("editor.prompt", parse(R"({"text": "x"})"));
     CHECK_FALSE(playing.ok);
     CHECK(playing.message.starts_with("the game is playing"));
+}
+
+TEST_CASE("the code panel opens, saves and marks the game's C++") {
+    const std::string root = "editor_code_project";
+    std::filesystem::remove_all(root);
+    REQUIRE(slash::platform::create_directories(root + "/src").ok());
+    REQUIRE(slash::platform::write_file(root + "/project.json",
+                                        R"({"name": "Code", "gameplay": {"sources": ["src"]}})")
+                .ok());
+    REQUIRE(
+        slash::platform::write_file(root + "/src/game.cpp", "int score() { return 1; }\n").ok());
+    {
+        Editing editing(root);
+        editing.tick();
+        CHECK_FALSE(editing.panels->code_shown());
+
+        // The Code button shows the panel in the viewport's place, listing the files.
+        CHECK(editing.click(editing.center_of("code_toggle")));
+        editing.tick();
+        CHECK(editing.panels->code_shown());
+        CHECK_FALSE(editing.panels->world()
+                        ->ecs()
+                        .get<world::Widget>(editing.panels->world()->find("viewport"))
+                        .visible);
+        CHECK(editing.click(editing.center_of("code_file_0")));
+        editing.tick();
+        CHECK(editing.panels->code_path() == "src/game.cpp");
+        CHECK(editing.panels->code_text() == "int score() { return 1; }\n");
+        CHECK_FALSE(editing.panels->code_dirty());
+
+        // Saving writes the file through code.write, one undo step; with no compiler in this
+        // host it checks nothing.
+        editing.panels->set_code_text("int score() { return 2; }\n");
+        CHECK(editing.panels->code_dirty());
+        editing.tick();
+        CHECK(editing.panels->world()
+                  ->ecs()
+                  .get<world::Label>(editing.panels->world()->find("code_title"))
+                  .text == "src/game.cpp (unsaved)");
+        input::Event save;
+        save.type = input::EventType::Key;
+        save.key = input::Key::S;
+        save.modifiers.ctrl = true;
+        save.pressed = true;
+        CHECK(editing.panels->handle(save));
+        CHECK_FALSE(editing.panels->code_dirty());
+        CHECK(slash::platform::read_file(root + "/src/game.cpp").value() ==
+              "int score() { return 2; }\n");
+        CHECK(editing.panels->console()[editing.panels->console().size() - 2].text.starts_with(
+            "> code.write"));
+        CHECK(editing.ok("editor.state")["code"] ==
+              parse(R"({"dirty": false, "errors": 0, "path": "src/game.cpp", "shown": true,
+                        "warnings": 0})"));
+
+        // An agent's edit shows in the panel while it has nothing unsaved; undo too.
+        editing.ok("code.edit", R"({"path": "src/game.cpp",
+                                   "edits": [{"find": "2", "replace": "3"}]})");
+        editing.tick();
+        CHECK(editing.panels->code_text() == "int score() { return 3; }\n");
+        editing.ok("undo");
+        editing.tick();
+        CHECK(editing.panels->code_text() == "int score() { return 2; }\n");
+
+        // Where a compiler is (here stand-ins for build.check and gameplay.build), saving checks
+        // the code; errors go in the gutter and under the text, and code that compiles is
+        // swapped in.
+        bool broken = true;
+        int built = 0;
+        json::Value no_params;
+        no_params["type"] = "object";
+        editing.commands.add({
+            .name = "build.check",
+            .description = "Stands in for the compiler.",
+            .capabilities = {command::Capability::Read},
+            .effect = command::Effect::Read,
+            .params = no_params,
+            .handler =
+                [&](command::Session&, const json::Value&) {
+                    return command::Reply::success(
+                        broken ? parse(R"({"ok": false, "checked": ["src/game.cpp"],
+                        "errors": [{"file": "src/game.cpp", "line": 1, "column": 27,
+                                    "message": "expected ';'"}],
+                        "warnings": [{"file": "src/other.cpp", "line": 4, "column": 1,
+                                      "message": "unused"}]})")
+                               : parse(R"({"ok": true, "checked": ["src/game.cpp"]})"));
+                },
+        });
+        editing.commands.add({
+            .name = "gameplay.build",
+            .description = "Stands in for the build.",
+            .capabilities = {command::Capability::Read},
+            .effect = command::Effect::Read,
+            .params = no_params,
+            .handler =
+                [&](command::Session&, const json::Value&) {
+                    ++built;
+                    return command::Reply::success(parse(R"({"reload": {}})"));
+                },
+        });
+        editing.panels->set_code_text("int score() { return 2 }\n");
+        REQUIRE(editing.panels->save_code().ok());
+        REQUIRE(editing.panels->code_problems().size() == 2);
+        CHECK(editing.panels->code_problems()[0] == editor::CodeProblem{.file = "src/game.cpp",
+                                                                        .line = 1,
+                                                                        .column = 27,
+                                                                        .message = "expected ';'",
+                                                                        .error = true});
+        CHECK(built == 0);
+        const auto& area = editing.panels->world()->ecs().get<world::TextArea>(
+            editing.panels->world()->find("code_text"));
+        REQUIRE(area.gutters.size() == 1);
+        REQUIRE(area.gutters[0].lines.size() == 1); // the warning is in another file
+        CHECK(area.gutters[0].lines[0].line == 0);
+        CHECK(editing.panels->world()
+                  ->ecs()
+                  .get<world::Label>(editing.panels->world()->find("code_problems"))
+                  .text == "src/game.cpp:1:27: expected ';'\nsrc/other.cpp:4:1: warning: unused");
+        CHECK(editing.ok("editor.state")["code"]["errors"] == json::Value(1));
+        broken = false;
+        editing.panels->set_code_text("int score() { return 2; }\n");
+        REQUIRE(editing.panels->save_code().ok());
+        CHECK(editing.panels->code_problems().empty());
+        CHECK(built == 1);
+        CHECK(editing.panels->world()
+                  ->ecs()
+                  .get<world::Label>(editing.panels->world()->find("code_problems"))
+                  .text == "Compiles; swapped into the world");
+
+        // editor.code shows and hides the panel and opens files.
+        editing.ok("editor.code", R"({"shown": false})");
+        CHECK_FALSE(editing.panels->code_shown());
+        const command::Reply missing =
+            editing.session->call("editor.code", parse(R"({"path": "src/none.cpp"})"));
+        CHECK_FALSE(missing.ok);
+        editing.ok("editor.code", R"({"path": "src/game.cpp"})");
+        CHECK(editing.panels->code_shown());
+
+        // Unsaved changes stay until they are saved, or dropped on purpose.
+        REQUIRE(slash::platform::write_file(root + "/src/other.cpp", "int other;\n").ok());
+        editing.panels->set_code_text("int score() { return 9; }\n");
+        CHECK_FALSE(editing.panels->open_code("src/other.cpp").ok());
+        CHECK_FALSE(editing.session->call("editor.code", parse(R"({"path": "src/other.cpp"})")).ok);
+        CHECK(editing.panels->code_path() == "src/game.cpp");
+        CHECK(editing.panels->code_text() == "int score() { return 9; }\n");
+
+        // A save over a change made on disk since the file was opened asks first.
+        REQUIRE(slash::platform::write_file(root + "/src/game.cpp", "int score() { return 7; }\n")
+                    .ok());
+        CHECK_FALSE(editing.panels->save_code().ok());
+        CHECK(slash::platform::read_file(root + "/src/game.cpp").value() ==
+              "int score() { return 7; }\n");
+        REQUIRE(editing.panels->save_code().ok());
+        CHECK(slash::platform::read_file(root + "/src/game.cpp").value() ==
+              "int score() { return 9; }\n");
+        editing.panels->set_code_text("int score() { return 10; }\n");
+        editing.ok("editor.code", R"({"path": "src/other.cpp", "discard": true})");
+        CHECK(editing.panels->code_path() == "src/other.cpp");
+    }
+    std::filesystem::remove_all(root);
 }

@@ -19,7 +19,7 @@ namespace slash::editor {
 namespace {
 
 // The engine's commands a prompt may use: the ones agents use most, less those that run the game
-// or replace the scene, which are the editor's to do, and editor.select to show what it made.
+// or replace the scene, which are the editor's to do; and the code.* commands and editor.select.
 // The history is the person's too: undo, redo and restoring a snapshot are theirs.
 constexpr std::array<std::string_view, 15> kLeftOut{
     "scene.new",     "scene.open",       "play",         "pause",        "step", "run.until",
@@ -173,7 +173,13 @@ Result<std::shared_ptr<ai::Provider>> Editor::assistant() {
                 names.emplace_back(name);
             }
         }
-        names.emplace_back("editor.select");
+        // The game's code too, so a prompt can write it, and the selection.
+        for (const std::string_view name :
+             {"code.list", "code.read", "code.edit", "code.write", "editor.select"}) {
+            if (session_->commands().find(name) != nullptr) {
+                names.emplace_back(name);
+            }
+        }
         auto tools = ai::command_tools(session_->commands(), names);
         if (!tools) {
             return tools.error();
