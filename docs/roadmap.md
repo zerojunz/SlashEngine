@@ -1474,7 +1474,7 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
               the engine's own
         - [x] Latency markers for NVIDIA Reflex, AMD Anti-Lag 2 and Intel XeLL
         - [x] A denoiser hook with the ray-traced passes' inputs, for DLSS Ray Reconstruction
-27. [ ] Launch gaps (2026-11-22), from audits against Unreal Engine 5, last in the
+27. [x] Launch gaps (2026-11-22), from audits against Unreal Engine 5, last in the
         queue:
         - [x] Exports ship the engine's third-party notices (`licenses/slashengine/`)
         - [x] Save data for game code
@@ -1486,7 +1486,8 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
           the bones and weights the points, and `skeleton.get` lists a `Skeleton2D`'s bones
         - [x] Dedicated server exports: a preset's `dedicated_server` and `--server`; servers tick in
           real time with no window, GPU or sound, and ship without textures
-        - [ ] Sample games, checked by `sample_<folder>` tests: `samples/paddle-rally` first
+        - [x] Sample games, checked by `sample_<folder>` tests: `samples/paddle-rally` and
+          `samples/firefly-garden`
         - [x] Motion blur and lens effects (film grain, chromatic aberration, lens flares):
           `CameraLens`'s chromatic aberration, lens flares from glow, vignette, film grain and motion
           blur by the prepass's motion vectors
