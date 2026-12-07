@@ -5,6 +5,7 @@ add_library(slash_editor
     src/frame.cpp
     src/palette.cpp
     src/prompt.cpp
+    src/scenes.cpp
     src/viewport.cpp)
 add_library(slash::editor ALIAS slash_editor)
 

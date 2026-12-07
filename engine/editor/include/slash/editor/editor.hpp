@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -208,6 +209,11 @@ public:
     // Adds a note to the console.
     void note(std::string text, bool error = false);
 
+    // The session the editor is attached to (slash-cli edit --attach), which the status bar and
+    // editor.state name; "" when it edits its own.
+    void set_attached(std::string id) { attached_ = std::move(id); }
+    [[nodiscard]] const std::string& attached() const noexcept { return attached_; }
+
     // The viewport's tool.
     [[nodiscard]] Tool tool() const noexcept { return tool_; }
     void set_tool(Tool tool);
@@ -318,6 +324,22 @@ public:
     [[nodiscard]] const std::vector<AssetRow>& asset_rows() const noexcept { return asset_rows_; }
     void arm_asset(std::string id);
     [[nodiscard]] const std::string& armed_asset() const noexcept { return armed_asset_; }
+    // The scene panel's Scenes tab: the project's .scene.json files (project.map), to check any of
+    // them at any time. One picked opens here (scene.open) when the scene open now has no
+    // unsaved edits; else, and always while attached to an agent's session, in a new editor
+    // window, so nothing is lost and the agent's scene stays its own. Returns "here" or
+    // "window".
+    void show_scenes(bool shown);
+    [[nodiscard]] bool scenes_shown() const noexcept { return scenes_shown_; }
+    [[nodiscard]] const std::vector<std::string>& scene_files() const noexcept {
+        return scene_files_;
+    }
+    Result<std::string> open_scene_file(const std::string& path);
+    // How a scene opens in a new window; by default slash-cli edit <path> (SLASH_CLI names
+    // another slash-cli), in the project folder. Tests and other hosts replace it.
+    using WindowOpener = std::function<Result<void>(const std::string& path)>;
+    void set_window_opener(WindowOpener opener) { window_opener_ = std::move(opener); }
+
     // Places the asset at a point of the viewport, in its pixels: an image's sprite on the 2D
     // world there, a model on the 3D ground (y = 0) under it, then selects what it made.
     Result<PlacedAsset> place_asset(const std::string& id, Vec2 point);
@@ -374,6 +396,7 @@ private:
     void sync_prompt();
 
     void sync_palette();
+    void sync_scenes();
     void apply_palette_events();
     void sync_assets();
     [[nodiscard]] Vec2 world_point(Vec2 point) const;
@@ -442,6 +465,10 @@ private:
     std::uint64_t prompt_serial_ = 0; // lines added so far
     std::uint64_t prompt_shown_ = ~std::uint64_t{0};
     std::string prompt_streamed_; // the reply so far, as the panel last showed it
+    std::string attached_;
+    std::vector<std::string> scene_files_;
+    std::string scenes_note_;
+    WindowOpener window_opener_;
     std::string code_path_;
     std::string code_saved_; // the file's text as last read or saved
     std::vector<CodeProblem> code_problems_;
@@ -466,6 +493,8 @@ private:
     bool palette_dirty_ = true;
     bool assets_shown_ = false;
     bool assets_dirty_ = true;
+    bool scenes_shown_ = false;
+    bool scenes_dirty_ = true;
 };
 
 // Draws the editor's frames: the game into a render target the size of the viewport (at the

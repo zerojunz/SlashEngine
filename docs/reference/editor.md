@@ -34,6 +34,42 @@ $cli edit --headless --ticks 60 --scene main.scene.json   # no window: prints ed
 `edit` takes [`run`](cli.md#run)'s options, except the Autopilot ones; its first argument, when
 it isn't an option, is the scene. It starts in edit mode, with the game paused.
 
+## From Headless Mode, any time
+
+An agent can be working headless, in `slash-mcp`, `slash-cli rpc` or `serve`, when the person
+wants to look. Either of these opens the editor on that session, with nothing restarted:
+
+```bash
+$cli edit --attach                 # the newest session in the project that takes an editor
+$cli edit --attach 20261207-120000-claude-code   # or one by ID (slash-cli watch --list)
+```
+
+or the agent calls [`editor.open`](commands.md#editoropen) when the person asks it to show the
+game. The editor finds the session in `.slash/work/sessions.json` and reaches it through its
+[watch server](watching-agents.md#watch-servers) with the session's edit token, so the session
+needs `project.json`'s `work.serve` (on by default). Then:
+
+- The viewport shows the session's world, mirrored again whenever its journal grows, and every
+  250 ms while the game plays there, so the agent's edits appear as they land; the console lists
+  the agent's commands.
+- The person's edits, undo, redo, Play and Pause go to the session, and are journaled under the
+  client name `editor`, so the agent sees them in its journal and its next `world.query`. Reads
+  (the inspector, the scene panel, `entity.get`) read the mirror, with no round trip. The
+  `editor.*` commands stay the editor's own.
+- Commands run between the agent's own, as watchers' requests do, so the two never race. A
+  [pause](watching-agents.md#steering) holds only the agent: the person's edits still go in, and
+  the agent's notes stay for the agent.
+- Play and Stop play and pause the session's game, and put nothing back: the game and its
+  history are the session's. A dry run (`editor.place` with `dry_run`) is refused, as it would
+  edit the session for real.
+- When the session ends, the editor keeps its last world and edits it on its own; the console
+  says so.
+
+The editor is a program of its own: closing the agent's host, or the editor that opened it from
+the Scenes tab, leaves it open.
+
+The status bar says `attached to <session>`, and `editor.state` has `attached`.
+
 ## The window
 
 | Panel | Where | What it does |
@@ -172,6 +208,20 @@ ground shows (the sky) goes on the ground 10 m ahead; the ground point is never 
 away. An agent places assets
 with [`editor.place`](commands.md#editorplace).
 
+### Scenes
+
+The scene panel's Scenes tab lists the project's `.scene.json` files
+([`project.map`](commands.md#projectmap)), the open one standing out, so any scene can be
+checked at any time. Click one to open it:
+
+- here, with [`scene.open`](commands.md#sceneopen), when the scene open now has no unsaved edits
+  (`Session::unsaved`: an edit or undo since it was last opened, made or saved);
+- else in a new editor window (`slash-cli edit <scene>`, a program of its own), so nothing is
+  lost; and always so while attached to an agent's session, whose scene stays the agent's.
+  Saving, or a batch that saves, leaves nothing unsaved; Play and Stop keep whether it was.
+
+The Entities tab shows the open scene's entities again.
+
 ### Play and Stop
 
 Play takes the snapshot `editor.play` ([`world.snapshot`](commands.md#worldsnapshot)) and plays.
@@ -205,10 +255,11 @@ Gamepads always go to the game.
 ## Commands
 
 The editor adds these to its session, so agents (`--serve`, `slash-mcp --live`) see and drive
-the editor a person is using. Headless Mode has no editor and no `editor.*` commands.
+the editor a person is using. Headless Mode has no editor; its hosts add only `editor.open`.
 
 | Command | Does |
 | --- | --- |
+| [`editor.open`](commands.md#editoropen) | From Headless Mode: opens the editor on the session for the person at the machine |
 | [`editor.state`](commands.md#editorstate) | The mode, whether the game plays, the selection, the viewport's rect, how many entities the scene panel lists, the inspector's fields and the console's last line |
 | [`editor.select`](commands.md#editorselect) | Selects entities, the first in the inspector |
 | [`editor.tool`](commands.md#editortool) | Picks the viewport's tool |
@@ -244,7 +295,7 @@ placement the [watch window](watching-agents.md) outlines agents' edits with.
 `tests/test_editor.cpp` drives it with clicks and typing as a person would, and
 [examples/editor](../../examples/editor/) does the same headless.
 
-## What comes next
-
-Roadmap item 29 ([roadmap](../roadmap.md#agent-built-worlds-and-smart-npcs)) builds the rest in
-order: co-editing with outside agents.
+`server::Attached` (`slash/server/attach.hpp`) is the attached editor's side: it finds the
+session, sends the local session's commands there through `Session::set_forward`, and mirrors the
+world into it with `Session::mirror`, from `server::Follower`. `server::Work::add_editor_command`
+adds `editor.open` to a headless host's registry.

@@ -341,6 +341,12 @@ slash_target_warnings(fake-butler)
 add_dependencies(slash_tests fake-butler)
 target_compile_definitions(slash_tests PRIVATE SLASH_FAKE_BUTLER="$<TARGET_FILE:fake-butler>")
 
+# A stand-in for slash-cli edit, so editor.open opens no window.
+add_executable(fake-editor fake_editor.cpp)
+slash_target_warnings(fake-editor)
+add_dependencies(slash_tests fake-editor)
+target_compile_definitions(slash_tests PRIVATE SLASH_FAKE_EDITOR="$<TARGET_FILE:fake-editor>")
+
 # The steamworks package's glue code, compiled against a stand-in for Valve's SDK.
 target_sources(slash_tests PRIVATE ${PROJECT_SOURCE_DIR}/export/sdks/steamworks/src/steamworks.cpp)
 target_include_directories(slash_tests PRIVATE fake_steamworks/public)

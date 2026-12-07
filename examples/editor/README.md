@@ -36,5 +36,9 @@ output.
   params' schema; Run sends `id` as typed and `components` as JSON. The scene panel's Assets tab
   places library assets in the viewport, and an agent does the same with `editor.place` (the
   library itself is in [examples/asset-library](../asset-library/)).
+- The Scenes tab lists the project's scenes. The scene has unsaved edits, so `main.scene.json`
+  opens in a new editor window; a stand-in prints the command instead. From Headless Mode,
+  `slash-cli edit --attach` or an agent's `editor.open` opens the editor on the agent's running
+  session ([docs](../../docs/reference/editor.md#from-headless-mode-any-time)).
 
 The panels, keys and commands are in [docs/reference/editor.md](../../docs/reference/editor.md).

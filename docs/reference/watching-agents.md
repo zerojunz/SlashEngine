@@ -3,7 +3,7 @@
 The work journal and watch servers: how a person sees what any agent is doing, and has done, in a
 project, whichever vendor's agent it is.
 
-Status: current · Updated: 2026-11-22
+Status: current · Updated: 2026-12-07
 
 ## The work journal
 
@@ -40,14 +40,20 @@ the share.
 Each such session also serves itself read-only on the loopback interface, over the same
 [HTTP server](protocols.md#http) as `slash-cli serve`, with a token of its own. It lists itself in
 `.slash/work/sessions.json` (readable by its owner only, as it holds tokens) with its ID, program,
-process ID, URL, token, journal and start time, and takes itself out when it ends; sessions whose
-process ended are dropped the next time the file is read. `slash-cli run` serves watchers only
-with `--serve`.
+process ID, URL, token, edit token, journal and start time, and takes itself out when it ends;
+sessions whose process ended are dropped the next time the file is read. `slash-cli run` serves
+watchers only with `--serve`.
 
 Watchers' requests run between the agent's commands, as every server's do, so watching never
 races the agent. They can run only commands that read and need only the `read` capability;
 anything else fails with `-32003`. They are not written in the journal, and they don't change the
 session's client name.
+
+The edit token is the [editor](editor.md#from-headless-mode-any-time)'s (`slash-cli edit
+--attach`, `editor.open`): a request that carries it runs as any client's would, with every
+capability the session has, journaled under the client name `editor`. A pause doesn't hold
+the editor's requests, and they don't take the agent's notes. Only the session's owner can read
+it, as `sessions.json` is theirs.
 
 ## Watching
 

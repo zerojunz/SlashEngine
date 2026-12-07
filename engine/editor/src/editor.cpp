@@ -100,18 +100,24 @@ constexpr std::string_view kLayout =
     "scene_column": {"components": {
       "StackBox": {"vertical": true},
       "Widget": {"children": ["scene_tabs", "scene_add", "scene_scroll", "asset_query",
-                               "assets_scroll", "asset_bar"],
+                               "assets_scroll", "asset_bar", "scenes_scroll", "scenes_note"],
                   "theme_constants": {"separation": 4}}}},
     "scene_tabs": {"components": {
       "StackBox": {},
-      "Widget": {"children": ["scene_tab", "assets_tab"], "theme_constants": {"separation": 2}}}},
-    "scene_tab": {"components": {"Button": {"text": "Scene", "pressed": true},
+      "Widget": {"children": ["scene_tab", "assets_tab", "scenes_tab"],
+                  "theme_constants": {"separation": 2}}}},
+    "scene_tab": {"components": {"Button": {"text": "Entities", "pressed": true},
                                   "Widget": {"focus_mode": "none",
-                                              "sizing_horizontal": "expand_fill"}}},
+                                              "sizing_horizontal": "expand_fill",
+                                              "tooltip_text": "The open scene's entities"}}},
     "assets_tab": {"components": {"Button": {"text": "Assets", "flat": true},
                                    "Widget": {"focus_mode": "none",
                                                "sizing_horizontal": "expand_fill",
                                                "tooltip_text": "The asset library"}}},
+    "scenes_tab": {"components": {"Button": {"text": "Scenes", "flat": true},
+                                   "Widget": {"focus_mode": "none",
+                                               "sizing_horizontal": "expand_fill",
+                                               "tooltip_text": "The project's scenes"}}},
     "scene_add": {"components": {"Button": {"text": "Add entity"},
                                   "Widget": {"focus_mode": "none"}}},
     "scene_scroll": {"components": {
@@ -135,6 +141,14 @@ constexpr std::string_view kLayout =
       "Widget": {"children": ["assets_note", "asset_place"], "visible": false,
                   "theme_constants": {"separation": 4}}}},
     "assets_note": {"components": {"Label": {"wrap": "word_smart"}}},
+    "scenes_scroll": {"components": {
+      "ScrollBox": {"horizontal_scroll_mode": "disabled"},
+      "Widget": {"children": ["scenes_list"], "sizing_vertical": "expand_fill",
+                  "visible": false}}},
+    "scenes_list": {"components": {
+      "StackBox": {"vertical": true},
+      "Widget": {"sizing_horizontal": "expand_fill", "theme_constants": {"separation": 1}}}},
+    "scenes_note": {"components": {"Label": {"wrap": "word_smart"}, "Widget": {"visible": false}}},
     "asset_place": {"components": {"Button": {"text": "Place in the middle", "disabled": true},
                                     "Widget": {"focus_mode": "none", "tooltip_text":
                                                 "Or click in the viewport where it goes"}}},
@@ -658,6 +672,12 @@ bool Editor::handle(const input::Event& event) {
 
 Result<void> Editor::begin_play() {
     end_drag(false);
+    // Attached, the game and its history are the agent's session's: Play and Stop play and pause
+    // it, and put nothing back.
+    if (!attached_.empty()) {
+        mode_ = Mode::Play;
+        return {};
+    }
     json::Value snapshot;
     snapshot["name"] = kPlaySnapshot;
     if (const command::Reply taken = run("world.snapshot", snapshot); !taken.ok) {
@@ -682,7 +702,9 @@ Result<void> Editor::play() {
     }
     if (const command::Reply played = run("play", json::Object{}); !played.ok) {
         mode_ = Mode::Edit;
-        session_->bring_back_history();
+        if (attached_.empty()) {
+            session_->bring_back_history();
+        }
         return make_error(ErrorCode::InvalidArgument, played.message);
     }
     return {};
@@ -694,6 +716,11 @@ Result<void> Editor::stop() {
     }
     if (session_->playing()) {
         (void)run("pause", json::Object{});
+    }
+    if (!attached_.empty()) {
+        mode_ = Mode::Edit;
+        pressing_ = 0;
+        return {};
     }
     json::Value snapshot;
     snapshot["name"] = kPlaySnapshot;
@@ -781,6 +808,9 @@ command::Reply Editor::run(std::string_view name, const json::Value& params) {
         }
     }
     command::Reply reply = session_->call(name, params);
+    if (reply.ok && (name == "scene.save" || name == "scene.open" || name == "scene.new")) {
+        scenes_dirty_ = true; // the open scene's row stands out
+    }
     std::string line = "> " + std::string(name);
     if (params.is_object() && params.size() > 0) {
         line += " " + json::write(params, json::Style::Compact);
@@ -829,6 +859,9 @@ json::Value Editor::state() const {
     out["viewport"]["size"] = json::Array{viewport_.size.x, viewport_.size.y};
     out["entities"] = static_cast<std::int64_t>(rows_.size());
     out["tool"] = tool_name(tool_);
+    if (!attached_.empty()) {
+        out["attached"] = attached_;
+    }
     if (camera_.active) {
         json::Value& camera = out["camera"];
         camera["center"] = json::Array{to_float(camera_.center.x), to_float(camera_.center.y)};
@@ -928,6 +961,9 @@ void Editor::sync_toolbar() {
     std::string status = "Editing";
     if (playing) {
         status = session_->playing() ? "Playing" : "Paused";
+    }
+    if (!attached_.empty()) {
+        status += " · attached to " + attached_;
     }
     if (const std::string& scene = session_->scene_path(); !scene.empty()) {
         status += " · " + scene;

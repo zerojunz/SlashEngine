@@ -815,6 +815,9 @@ json::Value SessionEntry::to_json() const {
     if (!url.empty()) {
         value["url"] = url;
         value["token"] = token;
+        if (!edit_token.empty()) {
+            value["edit_token"] = edit_token;
+        }
     }
     if (!journal.empty()) {
         value["journal"] = journal;
@@ -842,6 +845,7 @@ std::optional<SessionEntry> SessionEntry::from_json(const json::Value& value) {
     }
     entry.url = text("url");
     entry.token = text("token");
+    entry.edit_token = text("edit_token");
     entry.journal = text("journal");
     entry.started = text("started");
     return entry;

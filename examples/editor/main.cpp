@@ -3,8 +3,8 @@
 // command bar, plays and stops, and an agent sees and drives the same editor with editor.*
 // commands. Then a frame is drawn with the game in the viewport, where the crate is picked, dragged
 // by the move tool's handle and the editor camera zooms. Then a prompt asks a model for a change;
-// here a stand-in model answers as a real one would, with a command, then a sentence. Last, the
-// command palette runs a command from a form.
+// here a stand-in model answers as a real one would, with a command, then a sentence. Then the
+// command palette runs a command from a form, and the Scenes tab lists the project's scenes.
 
 #include "slash/ai/provider.hpp"
 #include "slash/canvas/canvas.hpp"
@@ -326,6 +326,23 @@ int main() {
     std::printf("  editor.state's palette: %s\n",
                 json::write(*panels.state().find("palette"), json::Style::Compact).c_str());
     panels.open_palette(false);
+
+    // The Scenes tab lists the project's scenes. With unsaved edits a scene opens in a new editor
+    // window (slash-cli edit <scene>), so nothing is lost; here a stand-in says so instead.
+    std::puts("-- the Scenes tab");
+    panels.show_scenes(true);
+    for (const std::string& file : panels.scene_files()) {
+        std::printf("  %s\n", file.c_str());
+    }
+    panels.set_window_opener([](const std::string& path) -> slash::Result<void> {
+        std::printf("  a new window: slash-cli edit %s\n", path.c_str());
+        return {};
+    });
+    std::printf("  unsaved edits: %s\n", session.unsaved() ? "yes" : "no");
+    if (auto opened = panels.open_scene_file("main.scene.json"); opened) {
+        std::printf("  opened: %s\n", opened.value().c_str());
+    }
+    panels.show_scenes(false);
     device->destroy_texture(window.value());
     return 0;
 }

@@ -103,7 +103,7 @@ constexpr std::string_view kWatchInstructions =
 
 // Kept to the commands nearly every session uses, so the tools fit every client and cost few
 // tokens; the bench's setup counts them.
-constexpr std::array<std::string_view, 45> kCoreCommands{
+constexpr std::array<std::string_view, 46> kCoreCommands{
     "engine.describe",
     "schema.get",
     "project.map",
@@ -149,6 +149,7 @@ constexpr std::array<std::string_view, 45> kCoreCommands{
     "asset.search",
     "asset.use",
     "asset.generate",
+    "editor.open",
 };
 
 bool has(const Command& command, Capability capability) {

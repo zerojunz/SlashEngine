@@ -8,23 +8,27 @@
 #include "slash/platform/file.hpp"
 #include "slash/platform/process.hpp"
 #include "slash/render/image.hpp"
+#include "slash/server/attach.hpp"
 #include "slash/server/client.hpp"
 #include "slash/server/server.hpp"
 #include "slash/server/watch.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
 
+#include <SDL3/SDL_stdinc.h>
 #include <doctest/doctest.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <future>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace json = slash::json;
@@ -105,6 +109,34 @@ const json::Value* find_command(const std::vector<json::Value>& lines, std::stri
     }
     return nullptr;
 }
+
+// Sets an environment variable for a test, putting the old value back after.
+class Variable {
+public:
+    Variable(std::string name, const std::string& value) : name_(std::move(name)) {
+        if (const char* old = SDL_getenv_unsafe(name_.c_str())) {
+            old_ = old;
+        }
+        set(value);
+    }
+    ~Variable() { set(old_.value_or("")); }
+    Variable(const Variable&) = delete;
+    Variable& operator=(const Variable&) = delete;
+    Variable(Variable&&) = delete;
+    Variable& operator=(Variable&&) = delete;
+
+private:
+    void set(const std::string& value) const {
+        if (value.empty()) {
+            SDL_unsetenv_unsafe(name_.c_str());
+        } else {
+            SDL_setenv_unsafe(name_.c_str(), value.c_str(), 1);
+        }
+    }
+
+    std::string name_;
+    std::optional<std::string> old_;
+};
 
 } // namespace
 
@@ -842,6 +874,203 @@ TEST_CASE("an agent in another session views and steers a session through its wa
     CHECK(*missing.data.find("path") == json::Value("/session"));
     CHECK(missing.message.find("did you mean \"20261122-130000-test\"?") != std::string::npos);
     REQUIRE(work::remove_session(root, working.journal->id()).ok());
+}
+
+TEST_CASE("an attached editor mirrors a session's world and sends it the person's edits") {
+    const std::string root = fresh_project("attach");
+    Journaled agent(root);
+    command::register_run_commands(agent.commands);
+    REQUIRE(agent.call("entity.create", R"({"id": "crate"})").ok);
+    auto started =
+        server::Watched::start(*agent.session, agent.journal->id(), "test", agent.journal->path());
+    REQUIRE(started.ok());
+    const std::unique_ptr<server::Watched>& watched = started.value();
+    // A serving session takes an editor, with a token of its own.
+    CHECK_FALSE(watched->entry().edit_token.empty());
+    CHECK(watched->entry().edit_token != watched->entry().token);
+
+    // Unnamed, the newest session of another program is found: this one is skipped.
+    const auto unnamed = server::Attached::find(root);
+    REQUIRE_FALSE(unnamed.ok());
+    CHECK(unnamed.error().code == slash::ErrorCode::NotFound);
+    CHECK_FALSE(server::Attached::find(root, "20261122-130000-none").ok());
+    auto found = server::Attached::find(root, agent.journal->id());
+    REQUIRE_MESSAGE(found.ok(), (found.ok() ? std::string() : found.error().message));
+    std::unique_ptr<server::Attached> attached = std::move(found).value();
+
+    // The editor's own session, which mirrors the agent's.
+    slash::world::ComponentRegistry components;
+    slash::world::register_builtin_components(components);
+    command::Registry commands;
+    command::register_builtin_commands(commands);
+    command::register_run_commands(commands);
+    command::SessionOptions options;
+    options.project_root = root;
+    options.capture_logs = false;
+    command::Session local(components, commands, options);
+    attached->install(local);
+    // Polls as slash-cli edit does, while the agent's host answers between its commands.
+    const auto mirror = [&] {
+        bool mirrored = false;
+        for (int i = 0; i < 400 && !mirrored; ++i) {
+            agent.journal->flush();
+            const server::Attached::Update update = attached->poll(local, 0ms);
+            CHECK(update.error.empty());
+            mirrored = update.mirrored;
+            watched->poll(5ms);
+        }
+        return mirrored;
+    };
+    // A command the editor sends, answered by the agent's session.
+    const auto send = [&](std::string_view name, std::string_view params) {
+        auto future =
+            std::async(std::launch::async, [&] { return local.call(name, parse(params)); });
+        while (future.wait_for(0ms) != std::future_status::ready) {
+            watched->poll(5ms);
+        }
+        return future.get();
+    };
+    REQUIRE(mirror());
+    CHECK((local.world().find("crate") != entt::null));
+
+    // The person's edit lands in the agent's world, journaled as the editor's.
+    const command::Reply made = send("entity.create", R"({"id": "lamp"})");
+    REQUIRE_MESSAGE(made.ok, made.message);
+    CHECK((agent.session->world().find("lamp") != entt::null));
+    const std::vector<json::Value> lines = agent.lines();
+    const auto edited = std::ranges::find_if(lines, [](const json::Value& line) {
+        const json::Value* name = line.find("command");
+        const json::Value* client = line.find("client");
+        return name != nullptr && name->as_string() == "entity.create" && client != nullptr &&
+               client->as_string() == "editor";
+    });
+    CHECK(edited != lines.end());
+    // The mirror shows it once the world comes back; reads run on the mirror, with no wait.
+    REQUIRE(mirror());
+    const command::Reply listed = local.call("world.query", json::Object{});
+    REQUIRE(listed.ok);
+    CHECK(*listed.value.find("entities") == parse(R"(["crate", "lamp"])"));
+
+    // A person watching pauses the agent and leaves it a note: the person's editor still edits,
+    // and the note waits for the agent.
+    const work::SessionEntry entry = watched->entry();
+    const auto watch = [&](std::string_view name, std::string_view params) {
+        auto future = std::async(std::launch::async,
+                                 [&] { return server::call_watched(entry, name, parse(params)); });
+        while (future.wait_for(0ms) != std::future_status::ready) {
+            watched->poll(5ms);
+        }
+        auto reply = future.get();
+        REQUIRE(reply.ok());
+        return reply.value();
+    };
+    REQUIRE(watch("work.pause", R"({"why": "Hold on"})").ok);
+    REQUIRE(watch("work.note", R"({"text": "Use the cave"})").ok);
+    const command::Reply torch = send("entity.create", R"({"id": "torch"})");
+    REQUIRE_MESSAGE(torch.ok, torch.message);
+    CHECK(torch.value.find("notes") == nullptr);
+    const command::Reply stray = agent.call("entity.create", R"({"id": "stray"})");
+    CHECK(stray.code == command::code::kPaused);
+    REQUIRE(stray.data.find("notes") != nullptr);
+    CHECK(*stray.data.find("notes") == parse(R"([{"text": "Use the cave"}])"));
+    REQUIRE(watch("work.resume", "{}").ok);
+    REQUIRE(agent.call("entity.destroy", R"({"id": "torch"})").ok);
+
+    // The editor's own compound commands send each step; a dry run of one sends nothing.
+    json::Value open;
+    open["type"] = "object";
+    commands.add({
+        .name = "editor.make",
+        .description = "Stands in for an editor command that runs others, as editor.place does.",
+        .capabilities = {command::Capability::Read, command::Capability::Edit},
+        .effect = command::Effect::Compound,
+        .params = open,
+        .handler =
+            [](command::Session& session, const json::Value& /*params*/) {
+                return session.call("entity.create", parse(R"({"id": "made"})"));
+            },
+    });
+    CHECK_FALSE(local.call("editor.make", parse(R"({"dry_run": true})")).ok);
+    CHECK((agent.session->world().find("made") == entt::null));
+    REQUIRE(send("editor.make", "{}").ok);
+    CHECK((agent.session->world().find("made") != entt::null));
+    REQUIRE(agent.call("entity.destroy", R"({"id": "made"})").ok);
+
+    // The agent's edits come into the editor too.
+    REQUIRE(agent.call("entity.destroy", R"({"id": "crate"})").ok);
+    REQUIRE(mirror());
+    CHECK((local.world().find("crate") == entt::null));
+
+    // Undo and play are the session's.
+    REQUIRE(send("undo", "{}").ok);
+    CHECK((agent.session->world().find("crate") != entt::null));
+    REQUIRE(send("play", "{}").ok);
+    CHECK(agent.session->playing());
+    CHECK(attached->playing());
+    REQUIRE(send("pause", "{}").ok);
+    CHECK_FALSE(attached->playing());
+
+    // Detached, the editor edits its own world again.
+    attached.reset();
+    REQUIRE(local.call("entity.create", parse(R"({"id": "sketch"})")).ok);
+    CHECK((agent.session->world().find("sketch") == entt::null));
+    started.value().reset();
+}
+
+TEST_CASE("editor.open opens the editor on the session from Headless Mode, once") {
+    const std::string root = fresh_project("editor_open");
+    const std::string log = std::filesystem::absolute(root + "/editor.log").string();
+    const Variable cli("SLASH_CLI", SLASH_FAKE_EDITOR);
+    const Variable logged("FAKE_EDITOR_LOG", log);
+    slash::world::ComponentRegistry components;
+    slash::world::register_builtin_components(components);
+    {
+        // Without a watch server there is nothing to attach to.
+        const std::string quiet = fresh_project("editor_open_quiet");
+        REQUIRE(slash::platform::write_file(quiet + "/project.json",
+                                            R"({"name": "Quiet", "work": {"serve": false}})")
+                    .ok());
+        server::Work work(quiet, "test");
+        command::Registry commands;
+        command::register_builtin_commands(commands);
+        work.add_editor_command(commands);
+        command::SessionOptions options;
+        options.project_root = quiet;
+        options.capture_logs = false;
+        command::Session session(components, commands, options);
+        work.watch(session);
+        const command::Reply refused = session.call("editor.open", json::Object{});
+        CHECK(refused.code == command::code::kInvalidArgument);
+        CHECK(refused.message.find("work.serve") != std::string::npos);
+    }
+    server::Work work(root, "test");
+    command::Registry commands;
+    command::register_builtin_commands(commands);
+    work.add_editor_command(commands);
+    command::SessionOptions options;
+    options.project_root = root;
+    options.capture_logs = false;
+    options.journal = work.journal();
+    command::Session session(components, commands, options);
+    work.watch(session);
+    const command::Reply opened = session.call("editor.open", json::Object{});
+    REQUIRE_MESSAGE(opened.ok, opened.message);
+    const std::string id = opened.value.find("session")->as_string();
+    CHECK(*opened.value.find("already_open") == json::Value(false));
+    CHECK(work::live_sessions(root).front().id == id);
+    // A second ask while it is open opens no other window.
+    const command::Reply again = session.call("editor.open", json::Object{});
+    REQUIRE(again.ok);
+    CHECK(*again.value.find("already_open") == json::Value(true));
+    // slash-cli edit --attach <session> ran.
+    std::string said;
+    for (int i = 0; i < 400 && said.empty(); ++i) {
+        std::ifstream in(log);
+        std::getline(in, said);
+        std::this_thread::sleep_for(5ms);
+    }
+    CHECK(said == "edit --attach " + id);
+    std::filesystem::remove(log); // the stand-in closes
 }
 
 TEST_CASE("slash-mcp --watch offers only the work tools a watcher may use") {

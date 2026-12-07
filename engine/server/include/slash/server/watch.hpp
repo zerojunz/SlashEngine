@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -61,6 +62,16 @@ private:
                                                   std::string_view command,
                                                   const json::Value& params);
 
+// The same through an endpoint, with its token: a watcher's, or an attached editor's edit token.
+// id names the session in errors.
+[[nodiscard]] Result<command::Reply> call_session(const Endpoint& endpoint, const std::string& id,
+                                                  std::string_view command,
+                                                  const json::Value& params);
+
+// A watch server's endpoint from its sessions.json entry, with the watchers' token; nothing for a
+// session that doesn't serve.
+[[nodiscard]] std::optional<Endpoint> endpoint_of(const command::work::SessionEntry& entry);
+
 // Lets this program's sessions reach other sessions through call_watched: work.pause, work.note,
 // work.resume and work.view with "session", and slash-mcp --watch (command::work::set_forwarder).
 void install_work_forwarder();
@@ -86,9 +97,16 @@ public:
     // wait for the agent.
     void poll();
 
+    // Adds editor.open, which opens the editor on this session for the person at the machine
+    // (slash-cli edit --attach), from Headless Mode at any time. Call after watch(); the work must
+    // outlive the registry's use. The editor is a program of its own: it stays open after this
+    // one ends, keeping the session's last world.
+    void add_editor_command(command::Registry& registry);
+
 private:
     std::string project_root_;
     std::string host_;
+    std::int64_t editor_ = 0; // the editor's process, once opened
     command::work::Settings settings_;
     std::unique_ptr<command::work::Journal> journal_;
     std::unique_ptr<Watched> watched_;

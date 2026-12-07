@@ -113,7 +113,7 @@ as `entity.get`, reject it as an unknown param.
 | Several at once | [`batch`](#batch) |
 | Observe | [`events.subscribe`](#eventssubscribe), [`events.read`](#eventsread), [`events.unsubscribe`](#eventsunsubscribe), [`log.tail`](#logtail), [`frame.capture`](#framecapture), [`frame.summary`](#framesummary), [`canvas.convert`](#canvasconvert) |
 | Display | [`display.list`](#displaylist), [`display.set`](#displayset), [`perf.stats`](#perfstats), [`debug.overlay`](#debugoverlay) |
-| Editor | [`editor.state`](#editorstate), [`editor.select`](#editorselect), [`editor.tool`](#editortool), [`editor.pick`](#editorpick), [`editor.camera`](#editorcamera), [`editor.prompt`](#editorprompt), [`editor.code`](#editorcode), [`editor.place`](#editorplace), [`editor.play`](#editorplay), [`editor.stop`](#editorstop) |
+| Editor | [`editor.open`](#editoropen), [`editor.state`](#editorstate), [`editor.select`](#editorselect), [`editor.tool`](#editortool), [`editor.pick`](#editorpick), [`editor.camera`](#editorcamera), [`editor.prompt`](#editorprompt), [`editor.code`](#editorcode), [`editor.place`](#editorplace), [`editor.play`](#editorplay), [`editor.stop`](#editorstop) |
 | Import | [`project.import`](#projectimport) |
 | Export | [`export.run`](#exportrun), [`publish.run`](#publishrun), [`texture.forms`](#textureforms), [`sdk.check`](#sdkcheck), [`sdk.add`](#sdkadd), [`sdk.lock`](#sdklock) |
 | Gameplay code | [`gameplay.build`](#gameplaybuild), [`build.check`](#buildcheck), [`api.search`](#apisearch) |
@@ -8055,8 +8055,24 @@ Needs: `read`; it changes nothing in the world, and a recording leaves it out.
 
 The [editor](editor.md) (`slash-cli edit`) adds these to its session, so an agent connected to it
 (`--serve`, `slash-mcp --live`) sees and drives the editor a person is using. Headless Mode has no
-editor and no `editor.*` commands. Each returns what `editor.state` returns, except
-`editor.pick` and `editor.camera`.
+editor and none of them but `editor.open`. Each returns what `editor.state` returns, except
+`editor.open`, `editor.pick` and `editor.camera`.
+
+### editor.open
+
+Opens the editor on this session for the person at the machine, as `slash-cli edit --attach`
+does ([from Headless Mode](editor.md#from-headless-mode-any-time)): it shows the world as it is
+now and follows the agent's commands as they land, and the person's edits come into this session
+as the `editor` client's, in the journal. Headless Mode's hosts have it: `slash-mcp` (a core
+tool), `slash-cli rpc`, `serve` and `run --serve`. A second call while the window is open opens
+no other. The window is a program of its own, which stays open after the host ends. Fails with
+`-32602` when the session has no [watch server](watching-agents.md#watch-servers)
+(`project.json`'s `work.serve` off), and with `-32603` when `slash-cli` can't be started
+(`SLASH_CLI` names another one). No params. Needs: `read`, `build`.
+
+```json
+{"already_open":false,"session":"20261207-120000-claude-code"}
+```
 
 ### editor.state
 

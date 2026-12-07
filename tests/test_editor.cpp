@@ -1602,3 +1602,82 @@ TEST_CASE("the asset library panel finds assets and places them in the viewport,
     editing.ok("editor.stop");
     std::filesystem::remove_all(root);
 }
+
+TEST_CASE("the Scenes tab lists the project's scenes and opens one here or in a new window") {
+    const std::string root = "editor_test_scenes";
+    std::filesystem::remove_all(root);
+    REQUIRE(std::filesystem::create_directories(root));
+    Editing editing(root);
+    editing.ok("entity.create", R"({"id": "hero"})");
+    editing.ok("scene.save", R"({"path": "main.scene.json"})");
+    editing.ok("scene.new");
+    editing.ok("entity.create", R"({"id": "rock"})");
+    CHECK(editing.session->unsaved());
+    editing.ok("scene.save", R"({"path": "levels/cave.scene.json"})");
+    CHECK_FALSE(editing.session->unsaved());
+    std::vector<std::string> windows;
+    editing.panels->set_window_opener([&](const std::string& path) -> slash::Result<void> {
+        windows.push_back(path);
+        return {};
+    });
+    editing.tick();
+
+    CHECK(editing.click(editing.center_of("scenes_tab")));
+    editing.tick();
+    REQUIRE(editing.panels->scenes_shown());
+    CHECK_FALSE(editing.panels->assets_shown());
+    CHECK(editing.panels->scene_files() ==
+          std::vector<std::string>{"levels/cave.scene.json", "main.scene.json"});
+
+    // With nothing unsaved, a scene opens here.
+    CHECK(editing.click(editing.center_of("scene_file_1")));
+    editing.tick();
+    CHECK(editing.session->scene_path() == "main.scene.json");
+    CHECK((editing.session->world().find("hero") != entt::null));
+    CHECK(windows.empty());
+
+    // With unsaved edits, in a window of its own, and this scene keeps them.
+    editing.ok("entity.create", R"({"id": "torch"})");
+    CHECK(editing.session->unsaved());
+    CHECK(editing.click(editing.center_of("scene_file_0")));
+    editing.tick();
+    CHECK(windows == std::vector<std::string>{"levels/cave.scene.json"});
+    CHECK(editing.session->scene_path() == "main.scene.json");
+    CHECK((editing.session->world().find("torch") != entt::null));
+    // Undo counts as an edit too; saving clears it, also in a batch after an edit.
+    editing.ok("undo");
+    CHECK(editing.session->unsaved());
+    editing.ok("scene.save");
+    CHECK_FALSE(editing.session->unsaved());
+    editing.ok("batch", R"({"commands": [
+        {"command": "entity.create", "params": {"id": "lamp"}},
+        {"command": "scene.save", "params": {}}]})");
+    CHECK_FALSE(editing.session->unsaved());
+    // Play's edits go with Stop, so the scene is as saved after it.
+    editing.ok("editor.play");
+    editing.ok("entity.create", R"({"id": "spark"})");
+    CHECK(editing.session->unsaved());
+    editing.ok("editor.stop");
+    CHECK_FALSE(editing.session->unsaved());
+
+    // Attached to an agent's session, every scene opens in a new window.
+    editing.panels->set_attached("20261207-120000-agent");
+    CHECK(editing.panels->state().find("attached")->as_string() == "20261207-120000-agent");
+    REQUIRE(editing.panels->open_scene_file("main.scene.json").ok());
+    CHECK(windows.size() == 2);
+    editing.panels->set_attached({});
+
+    // The Entities tab shows the scene's entities again.
+    CHECK(editing.click(editing.center_of("scene_tab")));
+    editing.tick();
+    CHECK_FALSE(editing.panels->scenes_shown());
+    CHECK(editing.panels->world()
+              ->ecs()
+              .get<world::Widget>(editing.panels->world()->find("scene_scroll"))
+              .visible);
+    CHECK_FALSE(editing.panels->world()
+                    ->ecs()
+                    .get<world::Widget>(editing.panels->world()->find("scenes_scroll"))
+                    .visible);
+    std::filesystem::remove_all(root);
+}

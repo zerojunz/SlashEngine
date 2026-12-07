@@ -1,6 +1,7 @@
 #include "slash/platform/process.hpp"
 
 #include "slash/core/log.hpp"
+#include "slash/platform/file.hpp"
 
 #include <SDL3/SDL.h>
 
@@ -8,6 +9,7 @@
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -122,7 +124,7 @@ constexpr bool kSpawnSetsFolder = true;
 // Starts a program with its stdout and stderr in one pipe this process reads, and its stdin
 // given the options' input, if any.
 Result<SDL_Process*> create_process(const std::vector<std::string>& given,
-                                    const ProcessOptions& options) {
+                                    const ProcessOptions& options, bool background = false) {
     if (given.empty()) {
         return make_error(ErrorCode::InvalidArgument, "a process needs a program to run");
     }
@@ -154,10 +156,16 @@ Result<SDL_Process*> create_process(const std::vector<std::string>& given,
         SDL_SetStringProperty(props, SDL_PROP_PROCESS_CREATE_WORKING_DIRECTORY_STRING,
                               options.working_directory.c_str());
     }
-    SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER,
-                          options.input.empty() ? SDL_PROCESS_STDIO_NULL : SDL_PROCESS_STDIO_APP);
-    SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
-    SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, true);
+    if (background) {
+        // Its own: no pipes to this process, and it outlives it.
+        SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);
+    } else {
+        SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER,
+                              options.input.empty() ? SDL_PROCESS_STDIO_NULL
+                                                    : SDL_PROCESS_STDIO_APP);
+        SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
+        SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, true);
+    }
     SDL_Process* process = SDL_CreateProcessWithProperties(props);
     SDL_DestroyProperties(props);
     SDL_DestroyEnvironment(environment);
@@ -165,7 +173,7 @@ Result<SDL_Process*> create_process(const std::vector<std::string>& given,
         return make_error(ErrorCode::PlatformFailure,
                           "could not start \"" + given[0] + "\": " + SDL_GetError());
     }
-    if (!options.input.empty()) {
+    if (!options.input.empty() && !background) {
         write_input(process, options.input);
     }
     return process;
@@ -362,6 +370,40 @@ bool process_running(std::int64_t id) {
     // Signal 0 checks the process exists; EPERM means it does, under another user.
     return kill(static_cast<pid_t>(id), 0) == 0 || errno == EPERM;
 #endif
+}
+
+Result<std::int64_t> start_detached(const std::vector<std::string>& args,
+                                    const ProcessOptions& options) {
+    auto created = create_process(args, options, true);
+    if (!created) {
+        return created.error();
+    }
+    SDL_Process* process = created.value();
+    const std::int64_t id =
+        SDL_GetNumberProperty(SDL_GetProcessProperties(process), SDL_PROP_PROCESS_PID_NUMBER, 0);
+    // Forgets it, which leaves it running.
+    SDL_DestroyProcess(process);
+    return id;
+}
+
+std::string engine_program(std::string_view name) {
+#ifdef _WIN32
+    std::string file = std::string(name) + ".exe";
+#else
+    std::string file(name);
+#endif
+    const std::filesystem::path self = executable_path();
+    if (!self.empty()) {
+        const std::filesystem::path folder = self.parent_path();
+        for (const std::filesystem::path& near :
+             {folder / file, folder.parent_path() / std::string(name) / file}) {
+            std::error_code error;
+            if (std::filesystem::is_regular_file(near, error)) {
+                return near.string();
+            }
+        }
+    }
+    return file;
 }
 
 } // namespace slash::platform
