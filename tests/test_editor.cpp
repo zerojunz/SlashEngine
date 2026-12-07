@@ -1,3 +1,4 @@
+#include "slash/ai/provider.hpp"
 #include "slash/canvas/canvas.hpp"
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -14,11 +15,16 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <utility>
 #include <vector>
 
 namespace canvas = slash::canvas;
@@ -858,4 +864,275 @@ TEST_CASE("3D picks take what the ray meets first; drags end on a tool change or
     CHECK(turned["target"].as_array()[1].as_double() < 9.0); // below the eye, not at its height
     drawing.draw();
     CHECK(pick(middle) == json::Value("crate"));
+}
+
+namespace {
+
+// A model that answers with replies set in advance, and keeps what it was asked. With a gate, it
+// waits until the gate opens before answering.
+class Scripted : public slash::ai::Provider {
+public:
+    explicit Scripted(std::vector<slash::ai::Message> replies) : replies_(std::move(replies)) {}
+
+    [[nodiscard]] const slash::ai::Capabilities& capabilities() const override {
+        return capabilities_;
+    }
+
+    [[nodiscard]] slash::Result<slash::ai::Response>
+    complete(const slash::ai::Request& request, const slash::ai::StreamSink& sink = nullptr,
+             const slash::ai::CancelFlag* /*cancel*/ = nullptr) override {
+        while (gated.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        const std::scoped_lock lock(mutex_);
+        asked_.push_back(request);
+        if (next_ >= replies_.size()) {
+            return slash::make_error(slash::ErrorCode::InvalidArgument, "no more replies");
+        }
+        slash::ai::Response response;
+        response.message = replies_[next_++];
+        response.stop = response.message.tool_calls.empty() ? slash::ai::StopReason::End
+                                                            : slash::ai::StopReason::ToolCalls;
+        if (sink && !response.message.text.empty()) {
+            sink(response.message.text);
+        }
+        return response;
+    }
+
+    [[nodiscard]] std::vector<slash::ai::Request> asked() const {
+        const std::scoped_lock lock(mutex_);
+        return asked_;
+    }
+
+    std::atomic<bool> gated = false;
+
+private:
+    slash::ai::Capabilities capabilities_;
+    std::vector<slash::ai::Message> replies_;
+    std::size_t next_ = 0;
+    std::vector<slash::ai::Request> asked_;
+    mutable std::mutex mutex_;
+};
+
+slash::ai::Message calls(std::vector<slash::ai::ToolCall> tool_calls) {
+    return {.role = slash::ai::Role::Assistant, .tool_calls = std::move(tool_calls)};
+}
+
+slash::ai::Message says(std::string text) {
+    return {.role = slash::ai::Role::Assistant, .text = std::move(text)};
+}
+
+// Ticks until the prompt ends.
+void finish(Editing& editing) {
+    for (int i = 0; i < 2000 && editing.panels->prompting(); ++i) {
+        editing.tick();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE_FALSE(editing.panels->prompting());
+}
+
+std::vector<editor::PromptLine::Kind> kinds(const Editing& editing) {
+    std::vector<editor::PromptLine::Kind> out;
+    for (const editor::PromptLine& line : editing.panels->prompt_log()) {
+        out.push_back(line.kind);
+    }
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("a prompt edits the world through commands, as one undo step") {
+    Editing editing;
+    editing.ok("entity.create", R"({"id": "crate", "components": {
+        "Transform2D": {"position": [0, 0]}}})");
+    editing.ok("editor.select", R"({"ids": ["crate"]})");
+    auto model = std::make_shared<Scripted>(std::vector<slash::ai::Message>{
+        calls({{.id = "1",
+                .name = "entity_create",
+                .arguments = parse(R"({"id": "lamp", "components": {
+                    "Transform2D": {"position": [10, 20]}}})")},
+               {.id = "2",
+                .name = "component_set",
+                .arguments = parse(R"({"id": "crate", "components": {
+                    "Transform2D": {"position": [50, 0]}}})")}}),
+        calls({{.id = "3", .name = "entity_destroy", .arguments = parse(R"({"id": "nobody"})")}}),
+        says("Added a lamp and moved the crate.")});
+    editing.panels->set_assistant(model, "scripted");
+
+    REQUIRE(editing.panels->prompt("add a lamp, and move this right").ok());
+    CHECK(editing.panels->prompting());
+    CHECK_FALSE(editing.panels->prompt("again").ok()); // one at a time
+    finish(editing);
+
+    CHECK((editing.session->world().find("lamp") != entt::null));
+    CHECK(transform(editing, "crate", "Transform2D")["position"] == parse("[50, 0]"));
+    using Kind = editor::PromptLine::Kind;
+    CHECK(kinds(editing) == std::vector<Kind>{Kind::Person, Kind::Command, Kind::Command,
+                                              Kind::Command, Kind::Error, Kind::Reply});
+    CHECK(editing.panels->prompt_log()[1].text.starts_with("entity.create {"));
+    CHECK(editing.panels->prompt_log().back().text == "Added a lamp and moved the crate.");
+    CHECK(editing.ok("editor.state")["prompt"]["last"] ==
+          json::Value("Added a lamp and moved the crate."));
+
+    // What the model saw: the selection, the commands as tools, and each call's result.
+    const std::vector<slash::ai::Request> asked = model->asked();
+    REQUIRE(asked.size() == 3);
+    const slash::ai::Message& system = asked[0].messages.front();
+    CHECK(system.role == slash::ai::Role::System);
+    CHECK(system.text.find(R"("id":"crate")") != std::string::npos);
+    const auto has_tool = [&](std::string_view name) {
+        return std::ranges::any_of(asked[0].tools,
+                                   [&](const slash::ai::ToolSpec& t) { return t.name == name; });
+    };
+    CHECK(has_tool("entity_create"));
+    CHECK(has_tool("editor_select"));
+    CHECK_FALSE(has_tool("play"));
+    CHECK_FALSE(has_tool("scene_open"));
+    CHECK(asked[1].messages.size() == 5); // system, person, calls and two results
+    CHECK(asked[1].messages.back().role == slash::ai::Role::Tool);
+
+    // One undo puts it all back.
+    json::Value undone = editing.ok("undo");
+    CHECK(undone["undone"] == json::Value("prompt: add a lamp, and move this right"));
+    CHECK((editing.session->world().find("lamp") == entt::null));
+    CHECK(transform(editing, "crate", "Transform2D")["position"] == parse("[0, 0]"));
+    editing.ok("redo");
+    CHECK((editing.session->world().find("lamp") != entt::null));
+}
+
+TEST_CASE("a prompt runs only the tools it offers, sends only the project's images, and keeps "
+          "undo straight") {
+    Editing editing;
+    editing.ok("entity.create", R"({"id": "crate", "components": {
+        "Transform2D": {"position": [0, 0]}}})");
+    auto model = std::make_shared<Scripted>(std::vector<slash::ai::Message>{
+        calls({{.id = "1", .name = "scene_new", .arguments = parse("{}")},
+               {.id = "2", .name = "undo", .arguments = parse("{}")},
+               {.id = "3",
+                .name = "component_set",
+                .arguments = parse(R"({"id": "crate", "components": {
+                    "Transform2D": {"position": [9, 0]}}})")}}),
+        says("Moved it."),
+        calls({{.id = "4",
+                .name = "component_set",
+                .arguments = parse(R"({"id": "crate", "components": {
+                    "Transform2D": {"position": [20, 0]}}})")}}),
+        says("Waited."), says("Late."), says("Again.")});
+    editing.panels->set_assistant(model, "scripted");
+
+    // A tool it wasn't offered fails, in order with the others.
+    REQUIRE(editing.panels->prompt("move it").ok());
+    finish(editing);
+    CHECK((editing.session->world().find("crate") != entt::null));
+    CHECK(transform(editing, "crate", "Transform2D")["position"] == parse("[9, 0]"));
+    std::vector<slash::ai::Request> asked = model->asked();
+    REQUIRE(asked.size() == 2);
+    const std::vector<slash::ai::Message>& round = asked[1].messages;
+    REQUIRE(round.size() == 6);
+    CHECK(round[3].tool_call_id == "1");
+    CHECK(round[3].is_error);
+    CHECK(round[3].text.find("not a tool here") != std::string::npos);
+    CHECK(round[4].is_error);
+    CHECK_FALSE(round[5].is_error);
+    CHECK(editing.ok("undo")["undone"] == json::Value("prompt: move it"));
+
+    // Images come from the project only.
+    CHECK_FALSE(editing.panels->prompt("look at @../secret.png").ok());
+    CHECK_FALSE(editing.panels->prompt("look", {.images = {"/etc/secret.png"}}).ok());
+    CHECK_FALSE(editing.panels->prompting());
+
+    // While a prompt runs the person's edits and Play wait, and an agent's undo keeps the
+    // prompt's edits apart from the history it moved.
+    model->gated = true;
+    REQUIRE(editing.panels->prompt("wait").ok());
+    CHECK_FALSE(editing.panels->run("entity.create", parse(R"({"id": "mine"})")).ok);
+    CHECK((editing.session->world().find("mine") == entt::null));
+    CHECK_FALSE(editing.panels->play().ok());
+    editing.ok("redo");
+    model->gated = false;
+    finish(editing);
+    CHECK(transform(editing, "crate", "Transform2D")["position"] == parse("[20, 0]"));
+    CHECK(editing.panels->prompt_log().back().text.find("history changed") != std::string::npos);
+    CHECK(editing.ok("undo")["undone"] == json::Value("component.set"));
+
+    // Stopped before it answers, the conversation still takes turns.
+    model->gated = true;
+    REQUIRE(editing.panels->prompt("stop me").ok());
+    editing.panels->stop_prompt();
+    model->gated = false;
+    REQUIRE(editing.panels->prompt("again").ok());
+    finish(editing);
+    asked = model->asked();
+    const auto again = std::ranges::find_if(asked, [](const slash::ai::Request& request) {
+        return request.messages.back().text == "again";
+    });
+    REQUIRE(again != asked.end());
+    const std::vector<slash::ai::Message>& last = again->messages;
+    REQUIRE(last.size() >= 3);
+    CHECK(last[last.size() - 1].role == slash::ai::Role::User);
+    CHECK(last[last.size() - 2].role == slash::ai::Role::Assistant);
+    CHECK(last[last.size() - 3].role == slash::ai::Role::User);
+}
+
+TEST_CASE("prompts send images and the view, and hold undo while they run") {
+    Editing editing;
+    auto model = std::make_shared<Scripted>(
+        std::vector<slash::ai::Message>{says("It is blue."), says("Done."), says("Later.")});
+    editing.panels->set_assistant(model, "scripted");
+
+    // A missing image fails before anything is sent.
+    const command::Reply missing =
+        editing.session->call("editor.prompt", parse(R"({"text": "like @no/such.png"})"));
+    CHECK_FALSE(missing.ok);
+    CHECK(missing.message.starts_with("/images/0: "));
+
+    // The view goes with the prompt from the next frame drawn.
+    editing.ok("entity.create", R"({"id": "sky", "components": {
+        "Widget": {"anchor_right": 1, "anchor_bottom": 1},
+        "ColorFill": {"color": [0, 0, 1, 1]}}})");
+    Drawing drawing(editing);
+    drawing.draw();
+    editing.ok("editor.prompt", R"({"text": "what color is it?", "view": true})");
+    CHECK(editing.panels->wants_view());
+    drawing.draw();
+    CHECK_FALSE(editing.panels->wants_view());
+    finish(editing);
+    std::vector<slash::ai::Request> asked = model->asked();
+    REQUIRE(asked.size() == 1);
+    const slash::ai::Message& person = asked[0].messages.back();
+    REQUIRE(person.images.size() == 1);
+    CHECK(person.images[0].media_type == "image/png");
+    CHECK(person.images[0].data.starts_with("\x89PNG"));
+    CHECK(editing.panels->prompt_log().front().text == "what color is it? [the view]");
+
+    // The conversation goes on until New: the next request holds the first.
+    editing.ok("editor.prompt", R"({"text": "thanks"})");
+    finish(editing);
+    asked = model->asked();
+    REQUIRE(asked.size() == 2);
+    CHECK(asked[1].messages.size() == 4);
+
+    // While a prompt runs, undo waits; Stop ends it.
+    model->gated = true;
+    editing.panels->new_chat();
+    CHECK(editing.panels->prompt_log().empty());
+    editing.ok("editor.prompt", R"({"text": "one more"})");
+    CHECK(editing.panels->prompting());
+    const std::uint64_t revision = editing.session->revision();
+    editing.click(editing.center_of("undo"));
+    editing.tick();
+    CHECK(editing.session->revision() == revision);
+    CHECK(editing.panels->console().back().text.starts_with("wait for the prompt"));
+    editing.click(editing.center_of("prompt_stop"));
+    editing.tick();
+    CHECK_FALSE(editing.panels->prompting());
+    CHECK(editing.panels->prompt_log().back().text == "stopped");
+    model->gated = false;
+
+    // Prompts edit the world as authored, not while it plays.
+    editing.ok("editor.play");
+    const command::Reply playing =
+        editing.session->call("editor.prompt", parse(R"({"text": "x"})"));
+    CHECK_FALSE(playing.ok);
+    CHECK(playing.message.starts_with("the game is playing"));
 }

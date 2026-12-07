@@ -1557,7 +1557,7 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
         - [x] The viewport's tools: picking, outlines, handles to move, turn and scale in 2D and
               3D, an editor camera that pans, zooms and orbits, and `editor.tool`,
               `editor.pick` and `editor.camera`
-        - [ ] Prompts: a panel that sends text and images to a model from `providers.json`, which
+        - [x] Prompts: a panel that sends text and images to a model from `providers.json`, which
               edits the world through the engine's commands, one undo step a prompt, with the
               selection as context and the asset generators for models, textures and sounds
         - [ ] Code: a panel for the game's C++ with `build.check`'s errors in the gutter and hot

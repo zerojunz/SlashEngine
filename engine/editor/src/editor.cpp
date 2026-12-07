@@ -1,5 +1,7 @@
 #include "slash/editor/editor.hpp"
 
+#include "prompting.hpp"
+
 #include "slash/core/assert.hpp"
 #include "slash/core/log.hpp"
 #include "slash/ui/ui.hpp"
@@ -32,7 +34,7 @@ constexpr std::string_view kLayout = R"json({
   "entities": {
     "editor": {"components": {
       "Widget": {"children": ["toolbar", "scene_panel", "viewport", "inspector_panel",
-                               "console_panel"],
+                               "console_panel", "prompt_panel"],
                   "anchor_right": 1, "anchor_bottom": 1, "pointer_mode": "pass"},
       "ColorFill": {"color": [0.09, 0.1, 0.12, 1]}}},
 
@@ -141,7 +143,7 @@ constexpr std::string_view kLayout = R"json({
 
     "console_panel": {"components": {
       "Widget": {"children": ["console_column"], "anchor_top": 1, "anchor_right": 1,
-                  "anchor_bottom": 1, "offset_top": -180,
+                  "anchor_bottom": 1, "offset_top": -180, "offset_right": -560,
                   "theme_styles": {"panel": {"background_color": [0.1, 0.11, 0.13, 1],
                                              "content_margin": 6}}},
       "PanelBox": {}}},
@@ -155,6 +157,42 @@ constexpr std::string_view kLayout = R"json({
     "console_list": {"components": {
       "StackBox": {"vertical": true},
       "Widget": {"sizing_horizontal": "expand_fill", "theme_constants": {"separation": 0}}}},
+    "prompt_panel": {"components": {
+      "Widget": {"children": ["prompt_column"], "anchor_left": 1, "anchor_top": 1,
+                  "anchor_right": 1, "anchor_bottom": 1, "offset_left": -560,
+                  "offset_top": -180,
+                  "theme_styles": {"panel": {"background_color": [0.11, 0.12, 0.15, 1],
+                                             "content_margin": 6}}},
+      "PanelBox": {}}},
+    "prompt_column": {"components": {
+      "StackBox": {"vertical": true},
+      "Widget": {"children": ["prompt_scroll", "prompt_row"],
+                  "theme_constants": {"separation": 4}}}},
+    "prompt_scroll": {"components": {
+      "ScrollBox": {"horizontal_scroll_mode": "disabled", "follow_focus": false},
+      "Widget": {"children": ["prompt_list"], "sizing_vertical": "expand_fill"}}},
+    "prompt_list": {"components": {
+      "StackBox": {"vertical": true},
+      "Widget": {"sizing_horizontal": "expand_fill", "theme_constants": {"separation": 2}}}},
+    "prompt_row": {"components": {
+      "StackBox": {},
+      "Widget": {"children": ["prompt_field", "prompt_view", "prompt_send", "prompt_stop",
+                               "prompt_new"],
+                  "theme_constants": {"separation": 4}}}},
+    "prompt_field": {"components": {
+      "TextField": {"placeholder_text": "Ask for a change; @path.png sends an image"},
+      "Widget": {"sizing_horizontal": "expand_fill"}}},
+    "prompt_view": {"components": {
+      "Button": {"text": "View", "toggles": true},
+      "Widget": {"focus_mode": "none",
+                  "tooltip_text": "Send a picture of the viewport with the prompt"}}},
+    "prompt_send": {"components": {"Button": {"text": "Send"},
+                                    "Widget": {"focus_mode": "none"}}},
+    "prompt_stop": {"components": {"Button": {"text": "Stop", "disabled": true},
+                                    "Widget": {"focus_mode": "none"}}},
+    "prompt_new": {"components": {"Button": {"text": "New"},
+                                   "Widget": {"focus_mode": "none",
+                                               "tooltip_text": "Start a new conversation"}}},
     "command_bar": {"components": {
       "TextField": {"placeholder_text":
                     "Run a command, such as entity.create {\"id\": \"crate\"}"},
@@ -219,8 +257,6 @@ Editor::Editor(command::Session& session) : session_(&session), world_(component
     // Edit mode: the world stays as authored until Play.
     session_->set_playing(false);
 }
-
-Editor::~Editor() = default;
 
 entt::entity Editor::make(std::string_view id, const json::Value& components) {
     entt::entity entity = world_.find(id);
@@ -293,12 +329,12 @@ void Editor::shortcut(const input::Event& event) {
         break;
     case input::Key::Z:
         if (command) {
-            (void)run(held.shift ? "redo" : "undo", json::Object{});
+            (void)undo_or_redo(held.shift ? "redo" : "undo");
         }
         break;
     case input::Key::Y:
         if (command) {
-            (void)run("redo", json::Object{});
+            (void)undo_or_redo("redo");
         }
         break;
     case input::Key::S:
@@ -470,6 +506,9 @@ Result<void> Editor::play() {
     if (mode_ == Mode::Play) {
         return make_error(ErrorCode::InvalidArgument, "the editor is already playing");
     }
+    if (prompting()) {
+        return make_error(ErrorCode::InvalidArgument, "a prompt is running: wait or stop it");
+    }
     if (auto begun = begin_play(); !begun) {
         return begun;
     }
@@ -525,6 +564,28 @@ Result<void> Editor::select(std::vector<std::string> ids) {
 
 // ---- Commands and the console ----
 
+command::Reply Editor::undo_or_redo(std::string_view which) {
+    // A prompt's changes become one step when it ends: undoing in the middle would split them.
+    if (prompting()) {
+        note("wait for the prompt to end, or stop it, before " + std::string(which), true);
+        return command::Reply::failure(-32002, "a prompt is running");
+    }
+    return run(which, json::Object{});
+}
+
+void Editor::send_prompt() {
+    auto& field = world_.ecs().get<world::TextField>(world_.find("prompt_field"));
+    if (field.text.empty() || prompting()) {
+        return;
+    }
+    const bool view = world_.ecs().get<world::Button>(world_.find("prompt_view")).pressed;
+    if (auto sent = prompt(field.text, {.images = {}, .view = view}); !sent) {
+        prompt_note(PromptLine::Kind::Error, sent.error().message);
+        return;
+    }
+    field.text.clear();
+}
+
 void Editor::note(std::string text, bool error) {
     console_.push_back({.text = cut(std::move(text)), .error = error});
     ++console_serial_;
@@ -538,6 +599,18 @@ command::Reply Editor::run(std::string_view name, const json::Value& params) {
     // so the drag's start never lands on the world the command leaves.
     if (drag_.kind == Drag::Kind::Handle) {
         end_drag(false);
+    }
+    // While a prompt runs, its edits are the only ones the editor makes, so they stay one step.
+    if (prompting()) {
+        const command::Command* command = session_->commands().find(name);
+        if (command != nullptr && (command::changes_world(command->effect) ||
+                                   command->effect == command::Effect::History)) {
+            command::Reply refused = command::Reply::failure(
+                command::code::kInvalidArgument, "a prompt is running: wait for it, or stop it");
+            note("> " + std::string(name));
+            note(refused.message, true);
+            return refused;
+        }
     }
     command::Reply reply = session_->call(name, params);
     std::string line = "> " + std::string(name);
@@ -612,6 +685,13 @@ json::Value Editor::state() const {
     }
     if (!console_.empty()) {
         out["console"] = console_.back().text;
+    }
+    if (prompting() || !prompt_log_.empty()) {
+        json::Value& prompt = out["prompt"];
+        prompt["running"] = prompting();
+        if (!prompt_log_.empty()) {
+            prompt["last"] = prompt_log_.back().text;
+        }
     }
     return out;
 }
@@ -922,10 +1002,19 @@ void Editor::apply_events() {
         (void)run("step", params);
     }
     if (pressed("undo")) {
-        (void)run("undo", json::Object{});
+        (void)undo_or_redo("undo");
     }
     if (pressed("redo")) {
-        (void)run("redo", json::Object{});
+        (void)undo_or_redo("redo");
+    }
+    if (pressed("prompt_send")) {
+        send_prompt();
+    }
+    if (pressed("prompt_stop")) {
+        stop_prompt();
+    }
+    if (pressed("prompt_new")) {
+        new_chat();
     }
     if (pressed("save")) {
         (void)run("scene.save", json::Object{});
@@ -976,6 +1065,8 @@ void Editor::apply_events() {
                 (void)run_line(event.text);
             }
             world_.ecs().get<world::TextField>(world_.find("command_bar")).text.clear();
+        } else if (event.id == "prompt_field") {
+            send_prompt();
         } else if (event.id == "add_component") {
             if (!event.text.empty() && !inspected_.empty()) {
                 json::Value params;
@@ -1035,8 +1126,10 @@ void Editor::update(Vec2 window, double tick_seconds) {
         sync_inspector()) {
         inspector_revision_ = revision;
     }
+    advance_prompt();
     sync_toolbar();
     sync_console();
+    sync_prompt();
 }
 
 } // namespace slash::editor

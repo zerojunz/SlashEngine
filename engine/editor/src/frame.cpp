@@ -1,9 +1,12 @@
 #include "slash/editor/editor.hpp"
+#include "slash/render/image.hpp"
 #include "slash/ui/ui.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <string>
+#include <utility>
 
 namespace slash::editor {
 
@@ -68,6 +71,16 @@ Result<void> Frame::draw(Editor& editor, const world::World& game,
         return drawn;
     }
     editor.frame_drawn(contents_, *assets_);
+    // A prompt that sends the view gets this frame of it.
+    if (editor.wants_view()) {
+        std::string png;
+        if (auto pixels = device_->read_texture(target_)) {
+            if (auto encoded = render::encode_png(pixels.value())) {
+                png = std::move(encoded).value();
+            }
+        }
+        editor.view_drawn(std::move(png));
+    }
 
     canvas_->set_target(kViewportTarget, target_, width, height);
     ui::set_target_size(editor.ui(), kViewportTarget,

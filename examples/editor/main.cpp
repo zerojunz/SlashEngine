@@ -2,8 +2,10 @@
 // entity in the scene panel, types a new position into the inspector, runs a command from the
 // command bar, plays and stops, and an agent sees and drives the same editor with editor.*
 // commands. Then a frame is drawn with the game in the viewport, where the crate is picked, dragged
-// by the move tool's handle and the editor camera zooms.
+// by the move tool's handle and the editor camera zooms. Last, a prompt asks a model for a change;
+// here a stand-in model answers as a real one would, with a command, then a sentence.
 
+#include "slash/ai/provider.hpp"
 #include "slash/canvas/canvas.hpp"
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -25,6 +27,7 @@
 
 namespace {
 
+namespace ai = slash::ai;
 namespace canvas = slash::canvas;
 namespace command = slash::command;
 namespace editor = slash::editor;
@@ -117,6 +120,33 @@ void print_console(const editor::Editor& panels, std::size_t from) {
         std::printf("  | %s%s\n", line.error ? "(error) " : "", line.text.c_str());
     }
 }
+
+// Stands in for the model providers.json's assistant role names, so the example runs offline:
+// it asks for one command, then says what it did.
+class StandIn : public ai::Provider {
+public:
+    [[nodiscard]] const ai::Capabilities& capabilities() const override { return capabilities_; }
+    [[nodiscard]] slash::Result<ai::Response>
+    complete(const ai::Request& request, const ai::StreamSink& /*sink*/ = nullptr,
+             const ai::CancelFlag* /*cancel*/ = nullptr) override {
+        ai::Response response;
+        response.message.role = ai::Role::Assistant;
+        if (request.messages.back().role == ai::Role::User) {
+            response.message.tool_calls.push_back(
+                {.id = "1",
+                 .name = "component_set",
+                 .arguments = json::parse(R"({"id": "crate", "components": {
+                     "Transform2D": {"rotation": 0.5}}})")
+                                  .value()});
+        } else {
+            response.message.text = "Turned the crate half a radian.";
+        }
+        return response;
+    }
+
+private:
+    ai::Capabilities capabilities_;
+};
 
 } // namespace
 
@@ -263,6 +293,18 @@ int main() {
     draw();
     call(session, "editor.camera", "{}");
     call(session, "editor.pick", R"({"at": [244, 90]})");
+
+    // A prompt: the model edits the world with commands, and its changes are one undo step.
+    std::puts("-- a prompt");
+    panels.set_assistant(std::make_shared<StandIn>(), "stand-in");
+    call(session, "editor.prompt", R"({"text": "turn this a little"})");
+    while (panels.prompting()) {
+        tick(panels, session);
+    }
+    for (const editor::PromptLine& line : panels.prompt_log()) {
+        std::printf("  | %s\n", line.text.c_str());
+    }
+    call(session, "undo", "{}");
     device->destroy_texture(window.value());
     return 0;
 }

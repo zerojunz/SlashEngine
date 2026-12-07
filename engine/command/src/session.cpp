@@ -36,8 +36,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstdio>
 #include <filesystem>
+#include <iterator>
 #include <ranges>
 #include <utility>
 
@@ -724,6 +726,7 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
             before.saved = {};
         }
         remember(undo_, std::move(before));
+        ++recorded_steps_;
         redo_.clear();
     }
     return reply;
@@ -836,6 +839,7 @@ Reply Session::undo() {
     if (undo_.empty()) {
         return Reply::failure(code::kInvalidArgument, "nothing to undo");
     }
+    ++history_changes_;
     if (Reply replayed = replay(undo_.back(), true); !replayed.ok) {
         return replayed;
     }
@@ -859,6 +863,7 @@ Reply Session::redo() {
     if (redo_.empty()) {
         return Reply::failure(code::kInvalidArgument, "nothing to redo");
     }
+    ++history_changes_;
     if (Reply replayed = replay(redo_.back(), false); !replayed.ok) {
         return replayed;
     }
@@ -876,6 +881,28 @@ Reply Session::redo() {
     result["can_undo"] = undo_.size();
     result["can_redo"] = redo_.size();
     return Reply::success(std::move(result));
+}
+
+void Session::merge_undo(std::size_t steps, std::string label) {
+    steps = std::min(steps, undo_.size());
+    if (steps == 0) {
+        return;
+    }
+    // The world as it was before the first step that changed it, and every step's calls and
+    // files in order.
+    Snapshot merged{
+        .label = std::move(label), .saved = {}, .calls = {}, .restores_world = false, .files = {}};
+    const auto first = undo_.end() - static_cast<std::ptrdiff_t>(steps);
+    for (auto step = first; step != undo_.end(); ++step) {
+        if (step->restores_world && !merged.restores_world) {
+            merged.saved = std::move(step->saved);
+            merged.restores_world = true;
+        }
+        std::ranges::move(step->calls, std::back_inserter(merged.calls));
+        std::ranges::move(step->files, std::back_inserter(merged.files));
+    }
+    undo_.erase(first, undo_.end());
+    undo_.push_back(std::move(merged));
 }
 
 std::vector<std::string> Session::undo_labels() const {
@@ -1129,6 +1156,7 @@ Reply Session::replay(const Snapshot& step, bool undo) {
 }
 
 void Session::clear_history() {
+    ++history_changes_;
     undo_.clear();
     redo_.clear();
 }
@@ -1421,6 +1449,7 @@ void Session::deliver(std::string_view kind, const std::vector<std::string>& ids
 }
 
 void Session::set_aside_history() {
+    ++history_changes_;
     undo_aside_ = std::move(undo_);
     redo_aside_ = std::move(redo_);
     undo_.clear();
@@ -1428,6 +1457,7 @@ void Session::set_aside_history() {
 }
 
 void Session::bring_back_history() {
+    ++history_changes_;
     // The command running now, such as editor.stop, leaves no step on the history brought back.
     history_returned_ = depth_ > 0;
     undo_ = std::move(undo_aside_);

@@ -43,7 +43,8 @@ it isn't an option, is the scene. It starts in edit mode, with the game paused.
 | Viewport | Middle | The game, drawn at the window's pixel density into a render target the editor shows as `target:viewport` ([UI and text](ui-text.md)), through the editor camera in edit mode. Click to select, drag handles to move, turn and scale ([below](#the-viewport)). The game's controls lay out in it |
 | Inspector | Right | The selected entity's components, each with Remove, and every field of each, defaults too, as text. Enter sets a field with `component.set`; the box below adds a component by name; Delete destroys the selection |
 | Console | Bottom | Each command the editor ran, with its params, then its result or error in red; the newest 200 lines |
-| Command bar | Bottom | Runs any command: its name, then its params as JSON, such as `entity.create {"id": "crate"}` or `undo` |
+| Command bar | Bottom left | Runs any command: its name, then its params as JSON, such as `entity.create {"id": "crate"}` or `undo` |
+| Prompt | Bottom right | Asks a model for a change in words, with images and the view: it edits the world with the engine's commands ([below](#prompts)) |
 
 Inspector fields hold JSON (`[64.0, 32.0]`, `true`, `{"x": 1}`), except a string field, which
 takes its text as it is, as does an unset (`null`) field given text that isn't JSON. A field that
@@ -87,6 +88,33 @@ game's cameras ([`editor.camera`](commands.md#editorcamera)); Play always shows 
 | Right drag, Shift+middle drag | Pans | Pans |
 | F | Centers on the selection | Orbits round the selection |
 
+### Prompts
+
+The prompt panel sends what you type to the model `providers.json`'s `assistant` role names
+(its `default` without one, [AI providers](providers.md)), with the engine's commands as its
+tools: the ones agents use most (`mcp::core_commands`, [protocols](protocols.md)), less those that run the game,
+replace the scene or move the history (undo, redo, `world.snapshot`, `world.restore`), plus
+`editor.select`. A call to any other command fails as the model's tool result; it doesn't run. The model reads and edits the open world with them,
+each call a command through the session as yours are, and the panel lists each call in blue,
+failures in red, and the reply in green as it streams. Each request carries the scene's size, the
+viewport's, and the selected entities as `entity.get` returns them, so "this" and "it" mean the
+selection.
+
+- Mention a project image as `@textures/ref.png` to send it (a file in the project, 20 MB at
+  most); View sends a picture of the viewport as the next frame draws it, or the text alone if no
+  frame comes within 120. Both need a model that takes images.
+- Everything one prompt changed is one undo step, labelled `prompt: ` and its first words. Undo,
+  Redo, Play and the editor's own edits wait while a prompt runs. If the history moves anyway,
+  such as by an agent's `undo`, the prompt's edits stay separate steps.
+- A tool's result is cut to 24,000 characters for the model. The conversation keeps 80 messages,
+  dropping its oldest turns, and images only in the last turn.
+- Stop ends a prompt, keeping what it did so far; a prompt stops by itself after 16 rounds of
+  calls. New starts a new conversation: until then each prompt carries the ones before it.
+- Prompts edit the world as authored: they wait for Stop while the game plays.
+
+An agent sends one with [`editor.prompt`](commands.md#editorprompt), and reads how it went in
+`editor.state`'s `prompt`.
+
 ### Play and Stop
 
 Play takes the snapshot `editor.play` ([`world.snapshot`](commands.md#worldsnapshot)) and plays.
@@ -128,6 +156,7 @@ the editor a person is using. Headless Mode has no editor and no `editor.*` comm
 | [`editor.tool`](commands.md#editortool) | Picks the viewport's tool |
 | [`editor.pick`](commands.md#editorpick) | The entity shown at a point of the viewport, and selects it if asked |
 | [`editor.camera`](commands.md#editorcamera) | Reads, moves, focuses or resets the editor camera |
+| [`editor.prompt`](commands.md#editorprompt) | Sends a prompt from the prompt panel |
 | [`editor.play`](commands.md#editorplay) | Plays from the world as it is, as Play does |
 | [`editor.stop`](commands.md#editorstop) | Stops and puts the world back, as Stop does |
 
