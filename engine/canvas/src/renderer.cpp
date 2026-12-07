@@ -2440,6 +2440,30 @@ CanvasRenderer::list_textures(const ui::DrawList& list, render::Filter filter) {
     return made;
 }
 
+namespace {
+
+// What the world is seen through: the host's view2d, else the current camera's view, part of the
+// way from the one before the last tick.
+world::CameraView seen_through(const world::World& world, const world::Tree2D& tree, Vec2 viewport,
+                               const CanvasOptions& options, const world::CameraView& previous) {
+    world::CameraView view = world::camera_view(world, tree, viewport);
+    if (options.view2d) {
+        view.canvas = *options.view2d;
+    } else if (options.interpolation < 1.0 && view.camera != entt::null &&
+               view.camera == previous.camera) {
+        view.canvas = world::affine(interpolate(world::parts(previous.canvas),
+                                                world::parts(view.canvas), options.interpolation));
+    }
+    return view;
+}
+
+// Whether the world canvas draws through a transform: a camera's, or the host's view2d.
+bool moves_world(const world::CameraView& view, const CanvasOptions& options) {
+    return view.camera != entt::null || options.view2d.has_value();
+}
+
+} // namespace
+
 Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions& options) {
     SLASH_PROFILE_ZONE("CanvasRenderer::draw");
     world_ = &world;
@@ -2559,14 +2583,8 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
         problem(unseen.entity, unseen.path, unseen.message);
         warn_once(entity_name(world, unseen.entity), unseen.message, "id", "a 3D node can't draw");
     }
-    // What the world is seen through: the current camera's view, part of the way from the one
-    // before the last tick.
-    world::CameraView view = world::camera_view(world, tree, viewport);
-    if (options.interpolation < 1.0 && view.camera != entt::null &&
-        view.camera == previous_view_.camera) {
-        view.canvas = world::affine(interpolate(world::parts(previous_view_.canvas),
-                                                world::parts(view.canvas), options.interpolation));
-    }
+    // What the world is seen through.
+    const world::CameraView view = seen_through(world, tree, viewport, options, previous_view_);
     // The canvases, the world's through that view, and the matrix each one's draws move by:
     // the camera's for the world, a ScreenLayer's transform, or none to leave them in place.
     const world::Canvases canvases(world, tree, view, viewport);
@@ -2574,7 +2592,7 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
     const std::size_t world_canvas = canvases.world_canvas();
     std::vector<std::optional<render::Mat4>> matrices(canvas_list.size());
     for (std::size_t c = 0; c < canvas_list.size(); ++c) {
-        if (c == world_canvas ? view.camera != entt::null
+        if (c == world_canvas ? moves_world(view, options)
                               : canvas_list[c].transform != world::Affine2D{}) {
             matrices[c] = matrix(canvas_list[c].transform);
         }

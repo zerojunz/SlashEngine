@@ -7,6 +7,7 @@
 #include "slash/world/scene.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <set>
 #include <string>
@@ -42,7 +43,9 @@ constexpr std::string_view kLayout = R"json({
       "PanelBox": {}}},
     "toolbar_row": {"components": {
       "StackBox": {},
-      "Widget": {"children": ["play", "pause", "step", "undo", "redo", "save", "status"],
+      "Widget": {"children": ["play", "pause", "step", "undo", "redo", "save", "tools_gap",
+                               "tool_select", "tool_move", "tool_rotate", "tool_scale",
+                               "view_reset", "status"],
                   "theme_constants": {"separation": 6}}}},
     "play": {"components": {"Button": {"text": "Play"},
                              "Widget": {"focus_mode": "none",
@@ -59,6 +62,22 @@ constexpr std::string_view kLayout = R"json({
     "save": {"components": {"Button": {"text": "Save"},
                              "Widget": {"focus_mode": "none",
                                          "tooltip_text": "Save the scene (Ctrl+S)"}}},
+    "tools_gap": {"components": {"Widget": {"min_size": [12, 0]}}},
+    "tool_select": {"components": {"Button": {"text": "Select"},
+                                    "Widget": {"focus_mode": "none", "tooltip_text":
+                                                "Select what you click (Q)"}}},
+    "tool_move": {"components": {"Button": {"text": "Move"},
+                                  "Widget": {"focus_mode": "none", "tooltip_text":
+                                              "Drag the selection or its axes (W); Ctrl snaps"}}},
+    "tool_rotate": {"components": {"Button": {"text": "Rotate"},
+                                    "Widget": {"focus_mode": "none", "tooltip_text":
+                                                "Turn the selection by its ring or axes (E)"}}},
+    "tool_scale": {"components": {"Button": {"text": "Scale"},
+                                   "Widget": {"focus_mode": "none", "tooltip_text":
+                                               "Scale the selection by its axes or middle (R)"}}},
+    "view_reset": {"components": {"Button": {"text": "Game view", "disabled": true},
+                                   "Widget": {"focus_mode": "none", "tooltip_text":
+                                               "See through the game's cameras again"}}},
     "status": {"components": {"Label": {"vertical_alignment": "center"},
                                "Widget": {"sizing_horizontal": "expand_fill"}}},
 
@@ -287,6 +306,29 @@ void Editor::shortcut(const input::Event& event) {
             (void)run("scene.save", json::Object{});
         }
         break;
+    case input::Key::Escape:
+        end_drag(false);
+        break;
+    case input::Key::Q:
+    case input::Key::W:
+    case input::Key::E:
+    case input::Key::R:
+        if (!command && mode_ == Mode::Edit && drag_.kind == Drag::Kind::None) {
+            // Q, W, E and R, in the toolbar's order.
+            constexpr std::array<input::Key, 4> kKeys{input::Key::Q, input::Key::W, input::Key::E,
+                                                      input::Key::R};
+            constexpr std::array<Tool, 4> kTools{Tool::Select, Tool::Move, Tool::Rotate,
+                                                 Tool::Scale};
+            const auto index = static_cast<std::size_t>(
+                std::find(kKeys.begin(), kKeys.end(), event.key) - kKeys.begin());
+            set_tool(kTools.at(index));
+        }
+        break;
+    case input::Key::F:
+        if (!command && !selection_.empty() && mode_ == Mode::Edit) {
+            (void)focus(selection_.front());
+        }
+        break;
     case input::Key::Delete:
     case input::Key::Backspace: // Mac keyboards' Delete
         if (mode_ == Mode::Edit) {
@@ -359,6 +401,13 @@ bool Editor::handle(const input::Event& event) {
         if (event.pressed) {
             drop_focus_outside(event.position);
         }
+        // In Edit mode the viewport's tools and camera take its presses and their releases.
+        if (handle_viewport(event)) {
+            if (event.pressed) {
+                input::push(world_, event); // still ends editing a field
+            }
+            return true;
+        }
         const unsigned bit =
             event.type == EventType::MouseButton
                 ? 1U << static_cast<unsigned>(event.button)
@@ -379,6 +428,9 @@ bool Editor::handle(const input::Event& event) {
     }
     case EventType::MouseMotion:
     case EventType::ScreenDrag:
+        if (handle_viewport(event)) {
+            return true;
+        }
         input::push(world_, event);
         if (playing && (viewport_.contains(event.position) || pressing_ != 0)) {
             push_game(event);
@@ -401,6 +453,7 @@ bool Editor::handle(const input::Event& event) {
 // ---- Modes and selection ----
 
 Result<void> Editor::begin_play() {
+    end_drag(false);
     json::Value snapshot;
     snapshot["name"] = kPlaySnapshot;
     if (const command::Reply taken = run("world.snapshot", snapshot); !taken.ok) {
@@ -481,6 +534,11 @@ void Editor::note(std::string text, bool error) {
 }
 
 command::Reply Editor::run(std::string_view name, const json::Value& params) {
+    // An undo, a load or a command from the bar in the middle of a drag drops the drag first,
+    // so the drag's start never lands on the world the command leaves.
+    if (drag_.kind == Drag::Kind::Handle) {
+        end_drag(false);
+    }
     command::Reply reply = session_->call(name, params);
     std::string line = "> " + std::string(name);
     if (params.is_object() && params.size() > 0) {
@@ -529,6 +587,17 @@ json::Value Editor::state() const {
     out["viewport"]["position"] = json::Array{viewport_.position.x, viewport_.position.y};
     out["viewport"]["size"] = json::Array{viewport_.size.x, viewport_.size.y};
     out["entities"] = static_cast<std::int64_t>(rows_.size());
+    out["tool"] = tool_name(tool_);
+    if (camera_.active) {
+        json::Value& camera = out["camera"];
+        camera["center"] = json::Array{to_float(camera_.center.x), to_float(camera_.center.y)};
+        camera["zoom"] = camera_.zoom;
+        camera["target"] = json::Array{to_float(camera_.target.x), to_float(camera_.target.y),
+                                       to_float(camera_.target.z)};
+        camera["yaw"] = camera_.yaw;
+        camera["pitch"] = camera_.pitch;
+        camera["distance"] = camera_.distance;
+    }
     if (!fields_.empty()) {
         json::Value inspected;
         for (const FieldRow& row : fields_) {
@@ -567,6 +636,13 @@ void Editor::sync_toolbar() {
     pause.disabled = !playing;
     pause.text = session_->playing() || !playing ? "Pause" : "Resume";
     ecs.get<world::Button>(world_.find("step")).disabled = session_->playing();
+    for (const Tool tool : {Tool::Select, Tool::Move, Tool::Rotate, Tool::Scale}) {
+        auto& button = ecs.get<world::Button>(world_.find("tool_" + std::string(tool_name(tool))));
+        button.pressed = tool == tool_;
+        button.flat = !button.pressed;
+        button.disabled = playing;
+    }
+    ecs.get<world::Button>(world_.find("view_reset")).disabled = !camera_.active || playing;
     const world::World& game = session_->world();
     std::string status = "Editing";
     if (playing) {
@@ -853,6 +929,14 @@ void Editor::apply_events() {
     }
     if (pressed("save")) {
         (void)run("scene.save", json::Object{});
+    }
+    for (const Tool tool : {Tool::Select, Tool::Move, Tool::Rotate, Tool::Scale}) {
+        if (pressed("tool_" + std::string(tool_name(tool)))) {
+            set_tool(tool);
+        }
+    }
+    if (pressed("view_reset")) {
+        reset_camera();
     }
     if (pressed("scene_add")) {
         const command::Reply made = run("entity.create", json::Object{});

@@ -1,7 +1,8 @@
 // The editor (slash-cli edit), driven headless: main.scene.json opens in it, a person clicks an
 // entity in the scene panel, types a new position into the inspector, runs a command from the
 // command bar, plays and stops, and an agent sees and drives the same editor with editor.*
-// commands. Then a frame is drawn with the game in the viewport.
+// commands. Then a frame is drawn with the game in the viewport, where the crate is picked, dragged
+// by the move tool's handle and the editor camera zooms.
 
 #include "slash/canvas/canvas.hpp"
 #include "slash/command/builtin.hpp"
@@ -204,10 +205,15 @@ int main() {
     window_options.target = window.value();
     window_options.width = kWindow.x;
     window_options.height = kWindow.y;
-    if (auto drawn = frame.draw(panels, session.world(), game_canvas, {}, window_options); !drawn) {
-        std::fprintf(stderr, "%s\n", drawn.error().message.c_str());
-        return 1;
-    }
+    const auto draw = [&] {
+        tick(panels, session);
+        if (auto drawn = frame.draw(panels, session.world(), game_canvas, {}, window_options);
+            !drawn) {
+            std::fprintf(stderr, "%s\n", drawn.error().message.c_str());
+            std::exit(1);
+        }
+    };
+    draw();
     const render::Image image = device->read_texture(window.value()).value();
     const editor::Rect viewport = panels.viewport();
     const auto pixel = [&](Vec2 at) {
@@ -219,6 +225,44 @@ int main() {
     std::printf("-- a %ux%u frame; the viewport's top quarter is the game's sky\n", image.width,
                 image.height);
     pixel(viewport.position + Vec2{viewport.size.x * 0.5F, viewport.size.y * 0.25F});
+
+    // The viewport: what is at a point, then the move tool's x handle dragged 40 pixels right,
+    // one undoable component.set, and the wheel zooming the editor camera.
+    std::puts("-- the viewport");
+    call(session, "editor.pick", R"({"at": [200, 90], "select": true})");
+    call(session, "editor.tool", R"({"tool": "move"})");
+    draw();
+    for (const editor::Editor::Handle& handle : panels.handles()) {
+        if (handle.part != editor::Editor::Part::X) {
+            continue;
+        }
+        std::printf("  the x handle is at (%.0f, %.0f)\n", static_cast<double>(handle.at.x),
+                    static_cast<double>(handle.at.y));
+        shown = panels.console().size();
+        input::Event mouse;
+        mouse.type = input::EventType::MouseButton;
+        mouse.button = input::MouseButton::Left;
+        mouse.position = viewport.position + handle.at;
+        mouse.pressed = true;
+        (void)panels.handle(mouse);
+        input::Event motion;
+        motion.type = input::EventType::MouseMotion;
+        motion.position = mouse.position + Vec2{40.0F, 0.0F};
+        (void)panels.handle(motion);
+        mouse.position = motion.position;
+        mouse.pressed = false;
+        (void)panels.handle(mouse);
+        print_console(panels, shown);
+    }
+    input::Event wheel;
+    wheel.type = input::EventType::MouseButton;
+    wheel.button = input::MouseButton::WheelUp;
+    wheel.position = viewport.position + Vec2{240.0F, 90.0F};
+    wheel.pressed = true;
+    (void)panels.handle(wheel);
+    draw();
+    call(session, "editor.camera", "{}");
+    call(session, "editor.pick", R"({"at": [244, 90]})");
     device->destroy_texture(window.value());
     return 0;
 }

@@ -1,6 +1,9 @@
 #include "slash/editor/editor.hpp"
 
+#include <cstddef>
+#include <cstdint>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -17,6 +20,40 @@ json::Value no_params() {
 
 command::Reply state_reply(const Editor& editor) {
     return command::Reply::success(editor.state());
+}
+
+json::Value number(std::string_view description) {
+    json::Value out;
+    out["type"] = "number";
+    out["description"] = description;
+    return out;
+}
+
+json::Value numbers(std::size_t count, std::string_view description) {
+    json::Value out;
+    out["type"] = "array";
+    out["items"]["type"] = "number";
+    out["minItems"] = static_cast<std::int64_t>(count);
+    out["maxItems"] = static_cast<std::int64_t>(count);
+    out["description"] = description;
+    return out;
+}
+
+json::Value camera_json(const EditorCamera& camera) {
+    json::Value out;
+    out["active"] = camera.active;
+    out["center"] = json::Array{to_float(camera.center.x), to_float(camera.center.y)};
+    out["zoom"] = camera.zoom;
+    out["target"] = json::Array{to_float(camera.target.x), to_float(camera.target.y),
+                                to_float(camera.target.z)};
+    out["yaw"] = camera.yaw;
+    out["pitch"] = camera.pitch;
+    out["distance"] = camera.distance;
+    return out;
+}
+
+real_t component(const json::Value& array, std::size_t index) {
+    return static_cast<real_t>(array.as_array()[index].as_double());
 }
 
 } // namespace
@@ -63,6 +100,141 @@ void register_commands(command::Registry& registry, Editor& editor) {
                     return command::Reply::failure(-32001, message, std::move(data));
                 }
                 return state_reply(editor);
+            },
+    });
+
+    json::Value tool;
+    tool["type"] = "object";
+    tool["additionalProperties"] = false;
+    tool["required"] = json::Array{"tool"};
+    tool["properties"]["tool"]["enum"] = json::Array{"select", "move", "rotate", "scale"};
+    tool["properties"]["tool"]["description"] =
+        "What a press in the viewport does: select, or move, rotate or scale the selection by "
+        "the handles drawn on it.";
+    registry.add({
+        .name = "editor.tool",
+        .description = "Picks the viewport's tool in the person's editor, as its toolbar and the "
+                       "Q, W, E and R keys do. Returns editor.state.",
+        .capabilities = {command::Capability::Read},
+        .effect = command::Effect::Read,
+        .params = std::move(tool),
+        .handler =
+            [&editor](command::Session& /*session*/, const json::Value& params) {
+                editor.set_tool(*tool_from_name(params.find("tool")->as_string()));
+                return state_reply(editor);
+            },
+    });
+
+    json::Value pick;
+    pick["type"] = "object";
+    pick["additionalProperties"] = false;
+    pick["required"] = json::Array{"at"};
+    pick["properties"]["at"] = numbers(2, "A point of the viewport, in its pixels from the top "
+                                          "left, as editor.state's viewport sizes it.");
+    pick["properties"]["select"]["type"] = "boolean";
+    pick["properties"]["select"]["description"] =
+        "Also select what is there, as clicking it does; nothing there selects nothing.";
+    registry.add({
+        .name = "editor.pick",
+        .description =
+            "The entity the person's editor shows at a point of its viewport, as clicking there "
+            "would select it: the 2D item drawn last that covers it, else the nearest 3D shape, "
+            "else an origin within 6 pixels. Returns {id}, null for nothing. Needs the editor's "
+            "window: it fails in Headless Mode, where no frame is drawn.",
+        .capabilities = {command::Capability::Read},
+        .effect = command::Effect::Read,
+        .params = std::move(pick),
+        .handler =
+            [&editor](command::Session& /*session*/, const json::Value& params) {
+                const json::Value& at = *params.find("at");
+                auto picked = editor.pick({component(at, 0), component(at, 1)});
+                if (!picked) {
+                    return command::Reply::failure(-32002, picked.error().message);
+                }
+                const json::Value* selecting = params.find("select");
+                if (selecting != nullptr && selecting->as_bool()) {
+                    std::vector<std::string> ids;
+                    if (!picked.value().empty()) {
+                        ids.push_back(picked.value());
+                    }
+                    (void)editor.select(std::move(ids));
+                }
+                json::Value out;
+                out["id"] = picked.value().empty() ? json::Value() : json::Value(picked.value());
+                return command::Reply::success(std::move(out));
+            },
+    });
+
+    json::Value camera;
+    camera["type"] = "object";
+    camera["additionalProperties"] = false;
+    camera["properties"]["center"] = numbers(2, "The 2D world's point at the viewport's middle.");
+    camera["properties"]["zoom"] = number("Viewport pixels per 2D world pixel, 0.01 to 100.");
+    camera["properties"]["target"] = numbers(3, "The 3D point the view orbits and looks at.");
+    camera["properties"]["yaw"] = number("Radians round y; 0 looks along -z.");
+    camera["properties"]["pitch"] = number("Radians above level, looking down when positive.");
+    camera["properties"]["distance"] = number("Meters from the target.");
+    camera["properties"]["focus"]["type"] = "string";
+    camera["properties"]["focus"]["description"] =
+        "An entity's ID: centers the view on it, as the F key does.";
+    camera["properties"]["reset"]["type"] = "boolean";
+    camera["properties"]["reset"]["description"] =
+        "Goes back to the game's own cameras, as the Game view button does.";
+    registry.add({
+        .name = "editor.camera",
+        .description =
+            "Reads or moves the camera the person's editor shows the world through in Edit mode: "
+            "the 2D view's center and zoom and the 3D view's orbit. Setting any of them, or "
+            "focus, makes it active in place of the game's cameras until reset. With no params, "
+            "reads it. Returns the camera, with active.",
+        .capabilities = {command::Capability::Read},
+        .effect = command::Effect::Read,
+        .params = std::move(camera),
+        .handler =
+            [&editor](command::Session& /*session*/, const json::Value& params) {
+                const json::Value* reset = params.find("reset");
+                if (reset != nullptr && reset->as_bool()) {
+                    editor.reset_camera();
+                }
+                if (const json::Value* focus = params.find("focus"); focus != nullptr) {
+                    if (auto focused = editor.focus(focus->as_string()); !focused) {
+                        json::Value data;
+                        data["path"] = "/focus";
+                        return command::Reply::failure(-32001, focused.error().message,
+                                                       std::move(data));
+                    }
+                }
+                bool moved = false;
+                // Fields not given stay where the view is now, the game's view included.
+                for (const char* field : {"center", "target", "zoom", "yaw", "pitch", "distance"}) {
+                    if (params.find(field) != nullptr) {
+                        editor.wake_camera();
+                        break;
+                    }
+                }
+                EditorCamera to = editor.camera();
+                if (const json::Value* value = params.find("center"); value != nullptr) {
+                    to.center = {component(*value, 0), component(*value, 1)};
+                    moved = true;
+                }
+                if (const json::Value* value = params.find("target"); value != nullptr) {
+                    to.target = {component(*value, 0), component(*value, 1), component(*value, 2)};
+                    moved = true;
+                }
+                const auto read = [&](std::string_view name, float& field) {
+                    if (const json::Value* value = params.find(name); value != nullptr) {
+                        field = static_cast<float>(value->as_double());
+                        moved = true;
+                    }
+                };
+                read("zoom", to.zoom);
+                read("yaw", to.yaw);
+                read("pitch", to.pitch);
+                read("distance", to.distance);
+                if (moved) {
+                    editor.set_camera(to);
+                }
+                return command::Reply::success(camera_json(editor.camera()));
             },
     });
 

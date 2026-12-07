@@ -38,9 +38,9 @@ it isn't an option, is the scene. It starts in edit mode, with the game paused.
 
 | Panel | Where | What it does |
 | --- | --- | --- |
-| Toolbar | Top | Play and Stop, Pause and Resume while playing, Step (one tick), Undo, Redo and Save, then the mode, scene, entity count and tick |
+| Toolbar | Top | Play and Stop, Pause and Resume while playing, Step (one tick), Undo, Redo and Save; the viewport's tools (Select, Move, Rotate, Scale) and Game view; then the mode, scene, entity count and tick |
 | Scene | Left | Every entity with an ID, under its parent (through `Transform2D`, `Transform3D` and `Widget` `children`), roots in ID order. Click one to select it; Add entity makes one and selects it |
-| Viewport | Middle | The game, drawn at the window's pixel density into a render target the editor shows as `target:viewport` ([UI and text](ui-text.md)). The game's controls lay out in it |
+| Viewport | Middle | The game, drawn at the window's pixel density into a render target the editor shows as `target:viewport` ([UI and text](ui-text.md)), through the editor camera in edit mode. Click to select, drag handles to move, turn and scale ([below](#the-viewport)). The game's controls lay out in it |
 | Inspector | Right | The selected entity's components, each with Remove, and every field of each, defaults too, as text. Enter sets a field with `component.set`; the box below adds a component by name; Delete destroys the selection |
 | Console | Bottom | Each command the editor ran, with its params, then its result or error in red; the newest 200 lines |
 | Command bar | Bottom | Runs any command: its name, then its params as JSON, such as `entity.create {"id": "crate"}` or `undo` |
@@ -52,6 +52,40 @@ it was sets nothing. The inspector follows the world as it changes: after every 
 it, and every 15 ticks while the game plays, though never a field being typed in: its rows wait until it is done, even when the entity
 gained or lost a component meanwhile. Step runs one tick of the world as it is, in edit mode too,
 and is one undo step.
+
+### The viewport
+
+In edit mode a click in the viewport selects what is under it, as
+[`editor.pick`](commands.md#editorpick) finds it: the 2D item drawn last that covers the point,
+else the 3D shape the ray through the point meets first (of two it meets together, the smaller),
+else an entity's origin. Shift+click adds to the selection or takes
+out; a click on nothing selects nothing. Each selected entity is outlined.
+
+The tool (Q, W, E, R or the toolbar; [`editor.tool`](commands.md#editortool)) draws handles on
+the first selected entity, red for x, green for y and blue for z:
+
+| Tool | Handles | Dragging |
+| --- | --- | --- |
+| Select | None | |
+| Move | A tip on each world axis, a square in the middle | A tip moves along its axis; the middle, or the entity itself, moves freely (in 3D, across the screen at its depth) |
+| Rotate | A ring; in 3D also a tip on each world axis | The ring turns it as the mouse goes round (2D), or round the view's axis (3D); a tip turns it round that axis |
+| Scale | A square tip on each of its own axes, and one in the middle | A tip scales that axis, doubling it at twice the handle's length; the middle scales every axis |
+
+The entity follows the mouse as it drags, and the release makes one
+[`component.set`](commands.md#componentset) of what changed on its `Transform2D` or
+`Transform3D`, in its parent's space: one undo step, as any other edit. Ctrl (Cmd) snaps a move to
+8 pixels in 2D or half a meter in 3D, a turn to 15 degrees and a scale to tenths. Escape drops the
+drag, leaving the entity as it was.
+
+The editor camera shows the world in edit mode once it moves, until Game view resets it to the
+game's cameras ([`editor.camera`](commands.md#editorcamera)); Play always shows the game's.
+
+| Input | 2D | 3D |
+| --- | --- | --- |
+| Wheel | Zooms round the mouse | Moves nearer or farther |
+| Middle drag, Alt+left drag | Pans | Orbits round the target |
+| Right drag, Shift+middle drag | Pans | Pans |
+| F | Centers on the selection | Orbits round the selection |
 
 ### Play and Stop
 
@@ -74,6 +108,9 @@ button does, from a snapshot taken before the game's first tick, so Stop puts th
 | Ctrl+Shift+Z, Ctrl+Y | Redo |
 | Ctrl+S | Save the scene (`scene.save`) |
 | Delete, Backspace | Destroy the selected entities, as one undo step (an entity under another selected one goes with it) |
+| Q, W, E, R | The Select, Move, Rotate and Scale tools |
+| F | Center the editor camera on the selection |
+| Escape | Drop a drag in the viewport |
 
 Keys go to the text field with focus first, then to the game while it plays, then to these; a
 click away from the field gives them back. An input method's text (IME) goes where keys go.
@@ -88,6 +125,9 @@ the editor a person is using. Headless Mode has no editor and no `editor.*` comm
 | --- | --- |
 | [`editor.state`](commands.md#editorstate) | The mode, whether the game plays, the selection, the viewport's rect, how many entities the scene panel lists, the inspector's fields and the console's last line |
 | [`editor.select`](commands.md#editorselect) | Selects entities, the first in the inspector |
+| [`editor.tool`](commands.md#editortool) | Picks the viewport's tool |
+| [`editor.pick`](commands.md#editorpick) | The entity shown at a point of the viewport, and selects it if asked |
+| [`editor.camera`](commands.md#editorcamera) | Reads, moves, focuses or resets the editor camera |
 | [`editor.play`](commands.md#editorplay) | Plays from the world as it is, as Play does |
 | [`editor.stop`](commands.md#editorstop) | Stops and puts the world back, as Stop does |
 
@@ -107,13 +147,17 @@ editor.update(window_size, tick_seconds);
 frame.draw(editor, session.world(), game_canvas, game_options, window_options);
 ```
 
+`Frame::draw` draws the game through `Editor::view2d` and `view3d` (the editor camera, as
+`CanvasOptions::view2d` and `view3d`) with `CanvasOptions::contents` set, and hands what it drew
+to `Editor::frame_drawn`, which picks and outlines from it with `debug::Placement`, the same
+placement the [watch window](watching-agents.md) outlines agents' edits with.
+
 `tests/test_editor.cpp` drives it with clicks and typing as a person would, and
 [examples/editor](../../examples/editor/) does the same headless.
 
 ## What comes next
 
 Roadmap item 29 ([roadmap](../roadmap.md#agent-built-worlds-and-smart-npcs)) builds the rest in
-order: selecting, moving, turning and scaling in the viewport with 2D and 3D cameras; a prompt
-panel for text and image prompts on any model in `providers.json`; a code panel for gameplay C++
+order: a prompt panel for text and image prompts on any model in `providers.json`; a code panel for gameplay C++
 with build errors inline and hot reload; a palette that gives every command a form, and the asset
 library; and co-editing with outside agents.

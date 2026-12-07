@@ -7,15 +7,20 @@
 #include "slash/core/json.hpp"
 #include "slash/core/math.hpp"
 #include "slash/core/result.hpp"
+#include "slash/debug/placement.hpp"
 #include "slash/input/input.hpp"
 #include "slash/render/device.hpp"
+#include "slash/scene3d/scene3d.hpp"
 #include "slash/world/component_registry.hpp"
+#include "slash/world/components.hpp"
+#include "slash/world/tree2d.hpp"
 #include "slash/world/world.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -35,7 +40,8 @@
 //   reader.set_filter([&](const input::Event& event) { return editor.handle(event); });
 //   // each tick, before the game steps:
 //   editor.update(window_size, tick_seconds);
-//   // each frame: draw the game into a target of viewport().size, show it, draw the editor:
+//   // each frame (editor::Frame does this): draw the game into a target of viewport().size
+//   // through view2d() and view3d(), hand frame_drawn() what it drew, then draw the editor:
 //   editor_canvas.set_target(editor::kViewportTarget, target, width, height);
 //   editor_canvas.draw(*editor.world(), options);
 namespace slash::editor {
@@ -69,6 +75,28 @@ struct ConsoleLine {
     bool error = false;
 
     bool operator==(const ConsoleLine&) const = default;
+};
+
+// What a press in the viewport does in Edit mode: select what it is on, or also move, rotate or
+// scale the selection with the handles drawn on it (Q, W, E and R, as Godot's).
+enum class Tool : std::uint8_t { Select, Move, Rotate, Scale };
+
+[[nodiscard]] std::string_view tool_name(Tool tool);
+[[nodiscard]] std::optional<Tool> tool_from_name(std::string_view name);
+
+// The editor's own camera, which shows the world in Edit mode in place of the game's cameras
+// once it is moved, and until it is reset: the 2D world centered on a point at a zoom, and the 3D
+// world from an orbit round a target.
+struct EditorCamera {
+    bool active = false; // false shows the world through the game's own cameras
+    Vec2 center;         // the 2D world's point at the viewport's middle
+    float zoom = 1.0F;   // viewport pixels per 2D world pixel
+    Vec3 target;         // what the 3D view orbits and looks at
+    float yaw = 0.0F;    // radians round y, 0 looking along -z
+    float pitch = 0.0F;  // radians up from level, looking down when positive
+    float distance = 10.0F;
+
+    bool operator==(const EditorCamera&) const = default;
 };
 
 class Editor {
@@ -121,6 +149,46 @@ public:
     // Adds a note to the console.
     void note(std::string text, bool error = false);
 
+    // The viewport's tool.
+    [[nodiscard]] Tool tool() const noexcept { return tool_; }
+    void set_tool(Tool tool);
+
+    // The editor's camera. set_camera moves it, making it active; reset_camera goes back to the
+    // game's cameras. focus centers the camera on an entity, failing for an ID no entity has.
+    // wake_camera makes it active where the game's cameras showed the last frame.
+    [[nodiscard]] const EditorCamera& camera() const noexcept { return camera_; }
+    void set_camera(const EditorCamera& camera);
+    void reset_camera();
+    void wake_camera();
+    Result<void> focus(std::string_view id);
+    // What the game is seen through in the viewport: the editor camera's 2D transform (world
+    // pixels to the viewport's) and 3D view while it is active in Edit mode, else nothing, for
+    // the game's own cameras (CanvasOptions::view2d and view3d).
+    [[nodiscard]] std::optional<world::Affine2D> view2d() const;
+    [[nodiscard]] std::optional<scene3d::CameraView> view3d() const;
+
+    // Takes what a frame of the game drew in the viewport (CanvasOptions::contents), to pick
+    // from and to outline the selection and place the tool's handles on.
+    void frame_drawn(const canvas::FrameContents& contents, asset::Assets& assets);
+    // The ID of the entity shown at a point of the viewport, in its pixels, or "" for none; fails
+    // before a frame is drawn, as in Headless Mode. See debug::Placement::pick.
+    [[nodiscard]] Result<std::string> pick(Vec2 point) const;
+    // Where the selection shows in the viewport's pixels, as the last frame drew it: one rect per
+    // selected entity shown.
+    [[nodiscard]] std::vector<debug::ScreenRect> outlines() const;
+
+    // A handle the tool draws on the selection: its middle, an axis's tip, or the rotate tool's
+    // ring, in viewport pixels.
+    enum class Part : std::uint8_t { None, Center, X, Y, Z, Ring };
+    struct Handle {
+        Part part = Part::None;
+        Vec2 at;            // its middle, in viewport pixels
+        Vec2 direction;     // an axis's way on the screen, as a unit vector
+        Vec3 axis;          // and in the world (z is 0 in 2D)
+        float units = 0.0F; // viewport pixels per world unit along the axis
+    };
+    [[nodiscard]] const std::vector<Handle>& handles() const noexcept { return handles_; }
+
     // What editor.state returns: the mode, whether the game plays, the selection, the viewport
     // and the inspector's rows.
     [[nodiscard]] json::Value state() const;
@@ -145,6 +213,29 @@ public:
     [[nodiscard]] const std::vector<FieldRow>& fields() const noexcept { return fields_; }
 
 private:
+    // A drag in the viewport: of a tool's handle, or of the camera.
+    struct Drag {
+        enum class Kind : std::uint8_t { None, Handle, Orbit, Pan } kind = Kind::None;
+        Handle handle;
+        Vec2 start;  // where it started, in window pixels
+        Vec2 center; // the handle's center then, in viewport pixels
+        std::string id;
+        bool is_3d = false;
+        world::Transform2D start2d;
+        world::Transform3D start3d;
+        world::Affine2D parent2d; // the entity's parent's global transform
+        world::Affine3D parent3d;
+        world::Affine3D global3d; // the entity's own, to move in the camera's plane
+        EditorCamera camera;      // the camera's then
+    };
+
+    bool handle_viewport(const input::Event& event);
+    void press_viewport(const input::Event& event);
+    void drag_to(Vec2 position, bool snap);
+    void end_drag(bool keep);
+    void zoom_at(Vec2 point, float steps);
+    void place_handles();
+    void sync_overlay();
     void layout_panels(Vec2 window);
     void sync_toolbar();
     void sync_scene();
@@ -182,6 +273,17 @@ private:
     std::size_t console_shown_ = 0;
     std::uint64_t console_serial_ = 0; // lines added so far
     std::uint32_t pressing_ = 0;       // mouse buttons pressed over the viewport while playing
+    Tool tool_ = Tool::Select;
+    EditorCamera camera_;
+    debug::Placement placement_;
+    bool drawn_ = false;           // a frame has been drawn
+    bool shapes_stale_ = false;    // read the 3D shapes again with the next frame
+    world::Affine2D frame_canvas_; // the 2D view the last frame drew through
+    std::optional<scene3d::CameraView> frame_view3d_;
+    std::uint64_t placed_revision_ = ~std::uint64_t{0};
+    std::vector<Handle> handles_;
+    Drag drag_;
+    std::size_t overlay_shown_ = 0; // selection outlines made
 };
 
 // Draws the editor's frames: the game into a render target the size of the viewport (at the
@@ -197,8 +299,9 @@ public:
     Frame& operator=(Frame&&) = delete;
 
     // Draws one frame. game_options holds what the host sets for the game (interpolation, time,
-    // collisions); its target and sizes are the viewport's. window_options holds the window's
-    // size and pixels, and where to draw (the window unless its target is set).
+    // collisions); its target and sizes are the viewport's, its views the editor camera's
+    // (Editor::view2d and view3d), and what it draws goes to Editor::frame_drawn. window_options
+    // holds the window's size and pixels, and where to draw (the window unless its target is set).
     Result<void> draw(Editor& editor, const world::World& game, canvas::CanvasRenderer& game_canvas,
                       canvas::CanvasOptions game_options,
                       const canvas::CanvasOptions& window_options);
@@ -210,14 +313,17 @@ public:
 
 private:
     render::RenderDevice* device_;
+    asset::Assets* assets_;
     std::unique_ptr<canvas::CanvasRenderer> canvas_;
+    canvas::FrameContents contents_;
     render::TextureId target_ = render::TextureId::None;
     std::uint32_t target_width_ = 0;
     std::uint32_t target_height_ = 0;
 };
 
-// Adds editor.state, editor.select, editor.play and editor.stop, through which agents see and
-// drive the editor a person is using. The editor must outlive the registry's use.
+// Adds editor.state, editor.select, editor.play, editor.stop, editor.tool, editor.pick and
+// editor.camera, through which agents see and drive the editor a person is using. The editor must
+// outlive the registry's use.
 void register_commands(command::Registry& registry, Editor& editor);
 
 } // namespace slash::editor

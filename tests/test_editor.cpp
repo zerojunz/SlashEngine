@@ -3,6 +3,7 @@
 #include "slash/command/command.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
+#include "slash/debug/placement.hpp"
 #include "slash/editor/editor.hpp"
 #include "slash/input/input.hpp"
 #include "slash/render/device.hpp"
@@ -163,7 +164,7 @@ TEST_CASE("the editor starts in edit mode and lists the scene's entities under t
 
     const json::Value state = editing.ok("editor.state");
     CHECK(json::write(state, json::Style::Compact) ==
-          R"({"entities":4,"mode":"edit","playing":false,"selection":[],)"
+          R"({"entities":4,"mode":"edit","playing":false,"selection":[],"tool":"select",)"
           R"("viewport":{"position":[240.0,40.0],"size":[680.0,500.0]}})");
 }
 
@@ -497,4 +498,364 @@ TEST_CASE("the editor draws the game into its viewport") {
     // The toolbar is the editor's, not the game's.
     CHECK(at({600.0F, 5.0F}) != std::vector<int>{255, 0, 0});
     device->destroy_texture(window.value());
+}
+
+namespace {
+
+// Draws the editor's frames on the software device, as slash-cli edit does in its window.
+struct Drawing {
+    std::unique_ptr<render::RenderDevice> device = render::create_software_device();
+    std::unique_ptr<canvas::CanvasRenderer> game_canvas;
+    std::unique_ptr<editor::Frame> frame;
+    render::TextureId window = render::TextureId::None;
+    Editing* editing;
+
+    explicit Drawing(Editing& e) : editing(&e) {
+        game_canvas = std::make_unique<canvas::CanvasRenderer>(*device, e.session->assets());
+        frame = std::make_unique<editor::Frame>(*device, e.session->assets());
+        auto made = device->create_texture({.width = static_cast<std::uint32_t>(kWindow.x),
+                                            .height = static_cast<std::uint32_t>(kWindow.y),
+                                            .render_target = true});
+        REQUIRE(made.ok());
+        window = made.value();
+    }
+    ~Drawing() {
+        frame.reset();
+        game_canvas.reset();
+        device->destroy_texture(window);
+    }
+    Drawing(const Drawing&) = delete;
+    Drawing& operator=(const Drawing&) = delete;
+    Drawing(Drawing&&) = delete;
+    Drawing& operator=(Drawing&&) = delete;
+
+    // A tick, then a frame.
+    void draw() {
+        editing->tick();
+        canvas::CanvasOptions options;
+        options.target = window;
+        options.width = kWindow.x;
+        options.height = kWindow.y;
+        REQUIRE(frame->draw(*editing->panels, editing->session->world(), *game_canvas, {}, options)
+                    .ok());
+    }
+};
+
+// A point of the viewport in the window.
+Vec2 in_window(const Editing& editing, Vec2 point) {
+    return editing.panels->viewport().position + point;
+}
+
+void mouse(Editing& editing, input::MouseButton button, Vec2 at, bool pressed,
+           input::Modifiers held = {}) {
+    input::Event event;
+    event.type = input::EventType::MouseButton;
+    event.button = button;
+    event.position = at;
+    event.pressed = pressed;
+    event.modifiers = held;
+    CHECK(editing.panels->handle(event));
+}
+
+void move_to(Editing& editing, Vec2 at) {
+    input::Event event;
+    event.type = input::EventType::MouseMotion;
+    event.position = at;
+    CHECK(editing.panels->handle(event));
+}
+
+// Drags with the left button from one point of the viewport to another.
+void drag(Editing& editing, Vec2 from, Vec2 to) {
+    mouse(editing, input::MouseButton::Left, in_window(editing, from), true);
+    move_to(editing, in_window(editing, (from + to) * 0.5F));
+    move_to(editing, in_window(editing, to));
+    mouse(editing, input::MouseButton::Left, in_window(editing, to), false);
+}
+
+const editor::Editor::Handle* handle(const Editing& editing, editor::Editor::Part part) {
+    for (const editor::Editor::Handle& h : editing.panels->handles()) {
+        if (h.part == part) {
+            return &h;
+        }
+    }
+    return nullptr;
+}
+
+json::Value transform(Editing& editing, std::string_view id, std::string_view component) {
+    json::Value got = editing.ok("entity.get", R"({"id": ")" + std::string(id) + R"("})");
+    return got["components"][component];
+}
+
+} // namespace
+
+TEST_CASE("the viewport picks and outlines what it shows, and its tools move, turn and scale") {
+    Editing editing;
+    editing.ok("entity.create", R"({"id": "box", "components": {
+        "Transform2D": {"position": [100, 100]},
+        "Polygon2D": {"polygon": [[-20, -20], [20, -20], [20, 20], [-20, 20]]}}})");
+    // Picking needs a frame: Headless Mode has none.
+    const command::Reply headless =
+        editing.session->call("editor.pick", parse(R"({"at": [100, 100]})"));
+    CHECK_FALSE(headless.ok);
+    CHECK(headless.message.find("Headless Mode") != std::string::npos);
+
+    Drawing drawing(editing);
+    drawing.draw();
+    CHECK(editing.ok("editor.pick", R"({"at": [100, 100]})")["id"] == json::Value("box"));
+    CHECK(editing.ok("editor.pick", R"({"at": [300, 300]})")["id"].is_null());
+
+    // Clicking it selects it and outlines it; clicking nothing selects nothing.
+    editing.click(in_window(editing, {105.0F, 95.0F}));
+    CHECK(editing.panels->selection() == std::vector<std::string>{"box"});
+    drawing.draw();
+    const std::vector<slash::debug::ScreenRect> outlined = editing.panels->outlines();
+    REQUIRE(outlined.size() == 1);
+    CHECK(outlined[0].min_x == doctest::Approx(80.0));
+    CHECK(outlined[0].max_y == doctest::Approx(120.0));
+    CHECK(editing.panels->handles().empty()); // the select tool has none
+    editing.click(in_window(editing, {300.0F, 300.0F}));
+    CHECK(editing.panels->selection().empty());
+    editing.click(in_window(editing, {100.0F, 100.0F}));
+
+    // Move (W): the x axis's tip drags along x alone, as one undoable edit.
+    editing.key(input::Key::W);
+    CHECK(editing.panels->tool() == editor::Tool::Move);
+    drawing.draw();
+    const auto* x_axis = handle(editing, editor::Editor::Part::X);
+    REQUIRE(x_axis != nullptr);
+    CHECK(x_axis->at.x == doctest::Approx(172.0));
+    CHECK(x_axis->at.y == doctest::Approx(100.0));
+    drag(editing, x_axis->at, x_axis->at + Vec2{30.0F, 25.0F});
+    CHECK(transform(editing, "box", "Transform2D")["position"] == parse("[130, 100]"));
+    editing.ok("undo");
+    CHECK(transform(editing, "box", "Transform2D")["position"] == parse("[100, 100]"));
+    // Dragging the entity itself moves it freely; with Ctrl held in 8 pixel steps.
+    drawing.draw();
+    drag(editing, {100.0F, 100.0F}, {110.0F, 87.0F});
+    CHECK(transform(editing, "box", "Transform2D")["position"] == parse("[110, 87]"));
+    input::Event ctrl;
+    ctrl.type = input::EventType::Key;
+    ctrl.key = input::Key::Ctrl;
+    ctrl.pressed = true;
+    CHECK(editing.panels->handle(ctrl));
+    drawing.draw();
+    drag(editing, {110.0F, 87.0F}, {123.0F, 90.0F});
+    CHECK(transform(editing, "box", "Transform2D")["position"] == parse("[126, 87]"));
+    ctrl.pressed = false;
+    CHECK(editing.panels->handle(ctrl));
+
+    // Rotate (E): the ring turns it, clockwise as the mouse goes.
+    editing.ok("editor.tool", R"({"tool": "rotate"})");
+    drawing.draw();
+    const auto* ring = handle(editing, editor::Editor::Part::Ring);
+    REQUIRE(ring != nullptr);
+    CHECK(editing.panels->handles().size() == 1);
+    drag(editing, ring->at + Vec2{56.0F, 0.0F}, ring->at + Vec2{0.0F, 56.0F});
+    CHECK(transform(editing, "box", "Transform2D")["rotation"].as_double() ==
+          doctest::Approx(1.5708).epsilon(0.001));
+
+    // Scale (R): an axis's tip dragged its own length out doubles that axis.
+    editing.key(input::Key::R);
+    drawing.draw();
+    const auto* scale_x = handle(editing, editor::Editor::Part::X);
+    REQUIRE(scale_x != nullptr);
+    // The box is turned a quarter, so its x axis points down the screen.
+    CHECK(scale_x->direction.y == doctest::Approx(1.0).epsilon(0.001));
+    drag(editing, scale_x->at, scale_x->at + (scale_x->direction * 72.0F));
+    const json::Value scaled = transform(editing, "box", "Transform2D")["scale"];
+    CHECK(scaled.as_array()[0].as_double() == doctest::Approx(2.0).epsilon(0.001));
+    CHECK(scaled.as_array()[1].as_double() == doctest::Approx(1.0));
+    CHECK(editing.ok("editor.state")["tool"] == json::Value("scale"));
+
+    // Escape drops a drag and leaves the world as it was.
+    drawing.draw();
+    const auto* middle = handle(editing, editor::Editor::Part::Center);
+    REQUIRE(middle != nullptr);
+    const std::uint64_t revision = editing.session->revision();
+    mouse(editing, input::MouseButton::Left, in_window(editing, middle->at), true);
+    move_to(editing, in_window(editing, middle->at + Vec2{40.0F, -40.0F}));
+    CHECK(editing.session->world()
+              .ecs()
+              .get<world::Transform2D>(editing.session->world().find("box"))
+              .scale.x > 2.5F);
+    editing.key(input::Key::Escape);
+    mouse(editing, input::MouseButton::Left, in_window(editing, middle->at), false);
+    CHECK(editing.session->revision() == revision);
+    CHECK(transform(editing, "box", "Transform2D")["scale"] == scaled);
+}
+
+TEST_CASE("the editor camera zooms and pans the 2D view and orbits the 3D one") {
+    Editing editing;
+    editing.ok("entity.create", R"({"id": "box", "components": {
+        "Transform2D": {"position": [100, 100]},
+        "Polygon2D": {"polygon": [[-20, -20], [20, -20], [20, 20], [-20, 20]]}}})");
+    Drawing drawing(editing);
+    drawing.draw();
+    CHECK_FALSE(editing.ok("editor.camera")["active"].as_bool());
+    CHECK_FALSE(editing.panels->view2d().has_value());
+
+    // The wheel zooms round the mouse: what is under it stays there.
+    mouse(editing, input::MouseButton::WheelUp, in_window(editing, {100.0F, 100.0F}), true);
+    const editor::EditorCamera& camera = editing.panels->camera();
+    CHECK(camera.active);
+    CHECK(camera.zoom == doctest::Approx(1.1));
+    drawing.draw();
+    CHECK(editing.ok("editor.pick", R"({"at": [100, 100]})")["id"] == json::Value("box"));
+    CHECK(editing.ok("editor.pick", R"({"at": [119, 119]})")["id"] == json::Value("box"));
+    CHECK(editing.ok("editor.pick", R"({"at": [121.5, 121.5]})")["id"] == json::Value("box"));
+
+    // The right button pans.
+    const Vec2 center = camera.center;
+    const std::uint64_t revision = editing.session->revision();
+    mouse(editing, input::MouseButton::Right, in_window(editing, {200.0F, 200.0F}), true);
+    move_to(editing, in_window(editing, {255.0F, 200.0F}));
+    mouse(editing, input::MouseButton::Right, in_window(editing, {255.0F, 200.0F}), false);
+    CHECK(camera.center.x == doctest::Approx(center.x - (55.0 / 1.1)));
+    CHECK(camera.center.y == doctest::Approx(center.y));
+    // The world is untouched: the camera is the editor's.
+    CHECK(editing.session->revision() == revision);
+
+    // F frames the selection; editor.camera sets and resets it.
+    editing.ok("editor.select", R"({"ids": ["box"]})");
+    editing.key(input::Key::F);
+    CHECK(camera.center == Vec2{100.0F, 100.0F});
+    json::Value set = editing.ok("editor.camera", R"({"center": [0, 0], "zoom": 2, "yaw": 1})");
+    CHECK(set["zoom"].as_double() == doctest::Approx(2.0));
+    CHECK(editing.ok("editor.state")["camera"]["yaw"].as_double() == doctest::Approx(1.0));
+    drawing.draw();
+    const Vec2 middle = editing.panels->viewport().size * 0.5F;
+    CHECK(editing.ok("editor.pick", "{\"at\": [" + std::to_string(middle.x + 200.0F) + ", " +
+                                        std::to_string(middle.y + 200.0F) + "]}")["id"] ==
+          json::Value("box"));
+    CHECK_FALSE(editing.ok("editor.camera", R"({"reset": true})")["active"].as_bool());
+    const command::Reply missing =
+        editing.session->call("editor.camera", parse(R"({"focus": "nobody"})"));
+    CHECK_FALSE(missing.ok);
+
+    // Play shows the game's own cameras again.
+    editing.ok("editor.camera", R"({"zoom": 3})");
+    editing.ok("editor.play");
+    CHECK_FALSE(editing.panels->view2d().has_value());
+    editing.ok("editor.stop");
+    CHECK(editing.panels->view2d().has_value());
+}
+
+TEST_CASE("the viewport picks, moves and turns 3D entities") {
+    Editing editing;
+    editing.ok("entity.create", R"({"id": "eye", "components": {
+        "Transform3D": {"position": [0, 0, 5]}, "Camera3D": {"current": true}}})");
+    editing.ok("entity.create", R"({"id": "cube", "components": {
+        "Transform3D": {}, "Model3D": {}, "BoxGeometry": {}}})");
+    Drawing drawing(editing);
+    drawing.draw();
+    const Vec2 middle = editing.panels->viewport().size * 0.5F;
+    editing.click(in_window(editing, middle));
+    CHECK(editing.panels->selection() == std::vector<std::string>{"cube"});
+
+    // Up the screen is +y.
+    editing.ok("editor.tool", R"({"tool": "move"})");
+    drawing.draw();
+    const auto* y_axis = handle(editing, editor::Editor::Part::Y);
+    REQUIRE(y_axis != nullptr);
+    CHECK(y_axis->direction.y == doctest::Approx(-1.0).epsilon(0.001));
+    CHECK(handle(editing, editor::Editor::Part::Z) == nullptr); // it points at the camera
+    drag(editing, y_axis->at, y_axis->at + (y_axis->direction * y_axis->units));
+    const json::Value moved = transform(editing, "cube", "Transform3D")["position"];
+    CHECK(moved.as_array()[0].as_double() == doctest::Approx(0.0));
+    CHECK(moved.as_array()[1].as_double() == doctest::Approx(1.0).epsilon(0.001));
+    editing.ok("undo");
+
+    // The ring turns it round the view's axis: clockwise on the screen is -z here.
+    editing.key(input::Key::E);
+    drawing.draw();
+    const auto* ring = handle(editing, editor::Editor::Part::Ring);
+    REQUIRE(ring != nullptr);
+    drag(editing, ring->at + Vec2{56.0F, 0.0F}, ring->at + Vec2{0.0F, 56.0F});
+    const json::Value turned = transform(editing, "cube", "Transform3D")["rotation"];
+    CHECK(turned.as_array()[0].as_double() == doctest::Approx(0.0).epsilon(0.001));
+    CHECK(turned.as_array()[2].as_double() == doctest::Approx(-1.5708).epsilon(0.001));
+
+    // F frames the cube, and the middle button orbits the editor camera round it.
+    editing.key(input::Key::F);
+    mouse(editing, input::MouseButton::Middle, in_window(editing, middle), true);
+    move_to(editing, in_window(editing, middle + Vec2{100.0F, 0.0F}));
+    mouse(editing, input::MouseButton::Middle, in_window(editing, middle + Vec2{100.0F, 0.0F}),
+          false);
+    const editor::EditorCamera& camera = editing.panels->camera();
+    CHECK(camera.active);
+    CHECK(camera.yaw == doctest::Approx(-1.0));
+    CHECK(camera.target.z == doctest::Approx(0.0));
+    REQUIRE(editing.panels->view3d().has_value());
+    drawing.draw();
+    // The cube is still in the middle, seen from the side.
+    CHECK(editing.ok("editor.pick", "{\"at\": [" + std::to_string(middle.x) + ", " +
+                                        std::to_string(middle.y) + "]}")["id"] ==
+          json::Value("cube"));
+}
+
+TEST_CASE("3D picks take what the ray meets first; drags end on a tool change or a command") {
+    Editing editing;
+    // Looking straight down at a crate standing on a wide floor.
+    editing.ok("entity.create", R"({"id": "eye", "components": {
+        "Transform3D": {"position": [0, 10, 0], "rotation": [-1.5707963, 0, 0]},
+        "Camera3D": {"current": true}}})");
+    editing.ok("entity.create", R"({"id": "floor", "components": {
+        "Transform3D": {"position": [0, -0.5, 0]}, "Model3D": {},
+        "BoxGeometry": {"size": [20, 1, 20]}}})");
+    editing.ok("entity.create", R"({"id": "crate", "components": {
+        "Transform3D": {"position": [0, 0.5, 0]}, "Model3D": {}, "BoxGeometry": {}}})");
+    Drawing drawing(editing);
+    drawing.draw();
+    const Vec2 middle = editing.panels->viewport().size * 0.5F;
+    const auto pick = [&](Vec2 at) {
+        return editing.ok("editor.pick", "{\"at\": [" + std::to_string(at.x) + ", " +
+                                             std::to_string(at.y) + "]}")["id"];
+    };
+    CHECK(pick(middle) == json::Value("crate"));
+    CHECK(pick(middle + Vec2{150.0F, 100.0F}) == json::Value("floor"));
+
+    // Escape puts the crate back, and it is picked where it is again.
+    editing.click(in_window(editing, middle));
+    editing.ok("editor.tool", R"({"tool": "move"})");
+    drawing.draw();
+    const auto* x_axis = handle(editing, editor::Editor::Part::X);
+    REQUIRE(x_axis != nullptr);
+    mouse(editing, input::MouseButton::Left, in_window(editing, x_axis->at), true);
+    move_to(editing, in_window(editing, x_axis->at + Vec2{120.0F, 0.0F}));
+    drawing.draw();
+    editing.key(input::Key::Escape);
+    mouse(editing, input::MouseButton::Left, in_window(editing, x_axis->at + Vec2{120.0F, 0.0F}),
+          false);
+    drawing.draw();
+    CHECK(transform(editing, "crate", "Transform3D")["position"] == parse("[0.0, 0.5, 0.0]"));
+    CHECK(pick(middle) == json::Value("crate"));
+
+    // Another tool mid-drag drops the drag, as does a command such as undo.
+    for (const bool by_command : {false, true}) {
+        CAPTURE(by_command);
+        editing.ok("editor.tool", R"({"tool": "move"})");
+        drawing.draw();
+        const auto* axis = handle(editing, editor::Editor::Part::X);
+        REQUIRE(axis != nullptr);
+        mouse(editing, input::MouseButton::Left, in_window(editing, axis->at), true);
+        move_to(editing, in_window(editing, axis->at + Vec2{120.0F, 0.0F}));
+        if (by_command) {
+            (void)editing.panels->run("world.query", json::Object{});
+        } else {
+            editing.ok("editor.tool", R"({"tool": "rotate"})");
+        }
+        CHECK(transform(editing, "crate", "Transform3D")["position"] == parse("[0.0, 0.5, 0.0]"));
+        mouse(editing, input::MouseButton::Left, in_window(editing, axis->at + Vec2{140.0F, 0.0F}),
+              false);
+        CHECK(transform(editing, "crate", "Transform3D")["position"] == parse("[0.0, 0.5, 0.0]"));
+    }
+
+    // Setting one field of the editor camera keeps the others where the view is.
+    editing.ok("editor.camera", R"({"reset": true})");
+    json::Value turned = editing.ok("editor.camera", R"({"yaw": 0.5})");
+    CHECK(turned["active"] == json::Value(true));
+    CHECK(turned["distance"].as_double() > 0.0);
+    CHECK(turned["target"].as_array()[1].as_double() < 9.0); // below the eye, not at its height
+    drawing.draw();
+    CHECK(pick(middle) == json::Value("crate"));
 }

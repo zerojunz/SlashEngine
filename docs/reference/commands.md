@@ -3,7 +3,7 @@
 Every command the engine registers, with its params, the capabilities it needs and a real example.
 The same commands are available everywhere:
 
-Status: current · Updated: 2026-11-28
+Status: current · Updated: 2026-12-07
 
 | Front end | How to call `entity.create` |
 | --- | --- |
@@ -113,7 +113,7 @@ as `entity.get`, reject it as an unknown param.
 | Several at once | [`batch`](#batch) |
 | Observe | [`events.subscribe`](#eventssubscribe), [`events.read`](#eventsread), [`events.unsubscribe`](#eventsunsubscribe), [`log.tail`](#logtail), [`frame.capture`](#framecapture), [`frame.summary`](#framesummary), [`canvas.convert`](#canvasconvert) |
 | Display | [`display.list`](#displaylist), [`display.set`](#displayset), [`perf.stats`](#perfstats), [`debug.overlay`](#debugoverlay) |
-| Editor | [`editor.state`](#editorstate), [`editor.select`](#editorselect), [`editor.play`](#editorplay), [`editor.stop`](#editorstop) |
+| Editor | [`editor.state`](#editorstate), [`editor.select`](#editorselect), [`editor.tool`](#editortool), [`editor.pick`](#editorpick), [`editor.camera`](#editorcamera), [`editor.play`](#editorplay), [`editor.stop`](#editorstop) |
 | Import | [`project.import`](#projectimport) |
 | Export | [`export.run`](#exportrun), [`publish.run`](#publishrun), [`texture.forms`](#textureforms), [`sdk.check`](#sdkcheck), [`sdk.add`](#sdkadd), [`sdk.lock`](#sdklock) |
 | Gameplay code | [`gameplay.build`](#gameplaybuild), [`build.check`](#buildcheck), [`api.search`](#apisearch) |
@@ -8055,18 +8055,20 @@ Needs: `read`; it changes nothing in the world, and a recording leaves it out.
 
 The [editor](editor.md) (`slash-cli edit`) adds these to its session, so an agent connected to it
 (`--serve`, `slash-mcp --live`) sees and drives the editor a person is using. Headless Mode has no
-editor and no `editor.*` commands. Each returns what `editor.state` returns.
+editor and no `editor.*` commands. Each returns what `editor.state` returns, except
+`editor.pick` and `editor.camera`.
 
 ### editor.state
 
 What the editor shows: `mode` (`edit` or `play`), whether the game is `playing` (false while
 paused in play mode), the `selection` (the first is the one the inspector shows), the
 `viewport`'s position and size in window pixels, how many `entities` the scene panel lists, the
-`inspector`'s fields by component, each as the text it shows, and the `console`'s last line.
-`inspector` and `console` are left out while empty. No params. Needs: `read`.
+viewport's `tool`, the editor `camera` while it is active (as `editor.camera` returns it, without
+`active`), the `inspector`'s fields by component, each as the text it shows, and the `console`'s
+last line. `camera`, `inspector` and `console` are left out while empty. No params. Needs: `read`.
 
 ```json
-{"console":"{\"id\":\"crate\"}","entities":2,"inspector":{"Transform2D":{"children":"[]","position":"[64.0,32.0]","rotation":"0.0","scale":"[1.0,1.0]","skew":"0.0","top_level":"false"}},"mode":"edit","playing":false,"selection":["crate"],"viewport":{"position":[240.0,40.0],"size":[680.0,500.0]}}
+{"console":"{\"id\":\"crate\"}","entities":2,"inspector":{"Transform2D":{"children":"[]","position":"[64.0,32.0]","rotation":"0.0","scale":"[1.0,1.0]","skew":"0.0","top_level":"false"}},"mode":"edit","playing":false,"selection":["crate"],"tool":"select","viewport":{"position":[240.0,40.0],"size":[680.0,500.0]}}
 ```
 
 ### editor.select
@@ -8082,6 +8084,71 @@ Needs: `read`; it changes nothing in the world.
 
 ```json
 {"ids": ["crate"]}
+```
+
+### editor.tool
+
+Picks the viewport's tool, as its toolbar and the Q, W, E and R keys do: what a press in the
+viewport does in edit mode.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `tool` | string | required | `select`; or `move`, `rotate` or `scale`, which also draw handles on the selection to drag |
+
+Needs: `read`; it changes nothing in the world.
+
+### editor.pick
+
+The entity the viewport shows at a point, as a click there selects it: the 2D item drawn last
+that covers the point (sprites, tiles, polygons, particles and controls, by their triangles), else
+the nearest 3D entity whose shapes cover it on the screen, else an entity whose origin is within
+6 pixels. Entities with no ID take no part. It reads the last frame the editor drew, so it fails
+with `-32002` before one is drawn, as in `slash-cli edit --headless`. Returns `{"id": ...}`, with
+`null` for nothing.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `at` | [x, y] | required | A point of the viewport in its pixels, from its top left (`editor.state`'s `viewport.size`) |
+| `select` | bool | false | Also select what is there, or nothing when nothing is |
+
+Needs: `read`; it changes nothing in the world.
+
+```json
+{"at": [200, 90], "select": true}
+```
+
+```json
+{"id":"crate"}
+```
+
+### editor.camera
+
+Reads or moves the editor camera, which shows the world in edit mode in place of the game's
+cameras once it is moved, until it is reset: the 2D world centered on a point at a zoom, and the
+3D world from an orbit round a target. Setting any field, or `focus`, makes it active, starting
+from where the game's cameras showed the last frame. With no params it reads it. Returns the
+camera: `active`, `center`, `zoom`, `target`, `yaw`, `pitch` and `distance`. A `focus` ID no
+entity has fails with `-32001`. Play shows the game's cameras; Stop goes back to the editor's.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `center` | [x, y] | | The 2D world's point at the viewport's middle |
+| `zoom` | number | | Viewport pixels per 2D world pixel, 0.01 to 100 |
+| `target` | [x, y, z] | | The 3D point the view orbits and looks at |
+| `yaw` | number | | Radians round y; 0 looks along -z |
+| `pitch` | number | | Radians above level, looking down when positive, up to ±1.55 |
+| `distance` | number | | Meters from the target |
+| `focus` | string | | An entity's ID: centers both views on its origin, as the F key does |
+| `reset` | bool | false | Back to the game's own cameras, as the Game view button does |
+
+Needs: `read`; it changes nothing in the world.
+
+```json
+{"center": [0, 0], "zoom": 2}
+```
+
+```json
+{"active":true,"center":[0.0,0.0],"distance":10.0,"pitch":0.45,"target":[0.0,0.0,0.0],"yaw":0.6,"zoom":2.0}
 ```
 
 ### editor.play

@@ -1,9 +1,10 @@
 # Editor
 
 The editor that `slash-cli edit` opens, driven headless the way a person and an agent use it.
-[main.scene.json](main.scene.json) has a crate, a ship with a mast and a flag under it, and a sky.
+[main.scene.json](main.scene.json) has a crate, a ship with a mast and a flag under it, and a sky drawn
+behind them.
 [main.cpp](main.cpp) opens it in `editor::Editor`, clicks and types as a person would, calls the
-`editor.*` commands as an agent would, then draws a frame. [expected.txt](expected.txt) holds its
+`editor.*` commands as an agent would, then draws frames and uses the viewport's tools. [expected.txt](expected.txt) holds its
 output.
 
 ```text
@@ -25,5 +26,8 @@ output.
 - `editor::Frame` draws the game into a render target the size of the viewport and shows it in
   the editor's `target:viewport` picture: the pixel a quarter of the way down the viewport is
   the sky's blue.
+- In the viewport, `editor.pick` finds the crate at its position and selects it; with the move
+  tool, dragging its x handle 40 pixels right is one `component.set`; the wheel zooms the editor
+  camera round the mouse, so the crate stays under it.
 
 The panels, keys and commands are in [docs/reference/editor.md](../../docs/reference/editor.md).
