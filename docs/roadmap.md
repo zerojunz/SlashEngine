@@ -1531,7 +1531,7 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
 28. [ ] Grains (2026-11-22): sand, mud, snow, rubble and flesh that stretches and tears, as
         glued grains on an XPBD solver, in 2D and 3D, GPU first with a CPU twin (after the feature
         list of Carnage Grains for Blender; none of its files):
-        - [ ] `.grains.json` recipes: grains filling a model's volume (size, packing), glue that
+        - [x] `.grains.json` recipes: grains filling a model's volume (size, packing), glue that
               breaks past a stretch, plasticity, clumping, friction and attachments to bones and
               bodies that break past a distance; physics bodies, particle SDFs and fields act on
               them, and torn glue raises events
@@ -1540,7 +1540,7 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
               to rubble or a creature to torn flesh
         - [x] Upres and meshing: finer grains for drawing, the surface meshed with the source
               model's UVs and glued links as strands
-        - [ ] `grains.place`, `grains.state`, `grains.check` and `grains.preview`, with PCG and
+        - [x] `grains.place`, `grains.state`, `grains.check` and `grains.preview`, with PCG and
               VFX hooks
 
 Console ports are not on this roadmap and never will be in this repository.

@@ -9223,6 +9223,7 @@ void register_builtin_commands(Registry& registry) {
     register_damage_commands(registry);
     register_vfx_commands(registry);
     register_fluid_commands(registry);
+    register_grains_commands(registry);
     register_water_commands(registry);
     register_lightmap_commands(registry);
     register_model_cleanup_commands(registry);

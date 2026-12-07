@@ -2,6 +2,7 @@
 
 #include "slash/core/math.hpp"
 #include "slash/render/mesh.hpp"
+#include "slash/scene3d/gpu_particles.hpp"
 #include "slash/scene3d/skeleton.hpp"
 #include "slash/world/grains.hpp"
 #include "slash/world/world.hpp"
@@ -31,6 +32,12 @@ void grain_surface(const world::GrainsRecipe& recipe, const world::Grains& grain
 // A model's volume as grains fill it: every part's triangles where its node puts them at rest,
 // with their texture coordinates.
 [[nodiscard]] world::GrainsVolume grains_volume(const Model& model);
+
+// Sets the world's grains contact source (world::set_grains_contact_source) to the visible
+// ParticleColliderSphere3D, ParticleColliderBox3D and ParticleColliderSdf3D shapes, as CPU
+// particles collide with them (render::particle_contact_3d), SDFs' textures read with sdfs;
+// canvas::install calls it.
+void install_grains_colliders(world::World& world, SdfLoader sdfs);
 
 // Sets the world's grains model reader (world::set_grains_model_reader) to read models with
 // load; canvas::install calls it.

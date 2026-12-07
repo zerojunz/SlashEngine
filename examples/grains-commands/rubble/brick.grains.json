@@ -1,0 +1,22 @@
+{
+  "attachment": {
+    "start": "dormant"
+  },
+  "budget": {
+    "grains": 2000
+  },
+  "format": 1,
+  "friction": 0.6,
+  "glue": {
+    "break": 0.2,
+    "reach": 1.5
+  },
+  "grain_radius": 0.05,
+  "look": {
+    "color": [0.62, 0.3, 0.22, 1]
+  },
+  "name": "Brick",
+  "vfx": {
+    "grains_woke": "fx/dust.vfx.json"
+  }
+}

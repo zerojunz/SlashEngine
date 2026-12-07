@@ -1,0 +1,16 @@
+{
+  "duration": 0.5,
+  "format": 1,
+  "layers": [
+    {
+      "components": {
+        "Emitter3D": {
+          "amount": 8,
+          "color": [0.7, 0.6, 0.5, 1]
+        }
+      },
+      "name": "dust"
+    }
+  ],
+  "name": "Dust"
+}

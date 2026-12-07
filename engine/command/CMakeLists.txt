@@ -49,6 +49,7 @@ add_library(slash_command
     src/vehicle.cpp
     src/vfx.cpp
     src/fluid.cpp
+    src/grains.cpp
     src/water.cpp
     src/test.cpp
     src/work.cpp

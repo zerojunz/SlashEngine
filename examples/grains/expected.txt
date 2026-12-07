@@ -1,5 +1,5 @@
 Sand:
-  256 grains poured from 1.6 m up settle into a heap 0.4 m high
+  256 grains poured from 1.6 m up settle into a heap 0.3 m high
 
 Bricks:
   240 grains, 1388 glued, 240 dormant: the wall stands as one piece

@@ -3825,6 +3825,95 @@ background, so a recipe that draws nothing shows.
 
 Needs: `read`, `filesystem`.
 
+## Grains
+
+Sand, mud, snow, rubble and flesh as glued grains, from `.grains.json` recipes
+([scene format](scene-format.md#grains); `slash-cli schema grains`).
+
+### grains.place
+
+Places a recipe as a new `Grains3D` (a 3d recipe) or `Grains2D` (a 2d one) and returns its `id`,
+`space`, `shape`, the `grains` and glue `links` its fill makes and their `mass`.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `recipe` | string | | A `.grains.json` file |
+| `id` | string | the file's name | The new entity's ID |
+| `at` | `[x, y, z]` or `[x, y]` | origin | Where, in meters or pixels |
+| `shape` | string | `"box"`, or `"model"` or `"polygon"` with one given | What it fills: `"box"`, `"sphere"` (a disc in 2D), `"model"` (3D) or `"polygon"` (2D) |
+| `fill` | `[x, y, z]` or `[x, y]` | none | The box's size (a sphere is its x across) |
+| `model` | string | | With shape `"model"`: the model whose volume it fills |
+| `polygon` | `[[x, y], ...]` | | With shape `"polygon"`: the outline it fills, in pixels from `at` |
+| `bounds` | `[x, y, z]` or `[x, y]` | none | A box round it the grains stay in |
+| `velocity` | `[x, y, z]` or `[x, y]` | none | The grains' starting velocity |
+| `attach_to` | string | its own | The entity dormant and attached grains hold to (a bone's or a body's) |
+| `parent` | string | | An entity to place it under |
+| `overrides` | object | | A JSON Merge Patch over the recipe |
+
+```json
+{"recipe": "rubble/brick.grains.json", "id": "wall", "at": [0, 1, 0], "fill": [2, 2, 0.3]}
+```
+
+A PCG graph places grains with its `command` op calling `grains.place`, or spawns `Grains3D`
+components directly.
+
+Needs: `edit`.
+
+### grains.state
+
+Each body of grains (or those `ids` names) by ID: its `recipe`, `space`, `grains`, how many are
+`dormant`, `attached` and `free`, the glue `links` still whole and `torn`, the `wounded` grains,
+the `bounds` and `middle` of the grains, their mean `speed` and the `fastest`, the grains
+touching something (`contacts`) and the neighbor visits of the last tick (`work`, the same on
+every machine). `points` adds that many grains' places, evenly through them.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `ids` | array of strings | every body | Bodies to report |
+| `points` | integer | `0` | Grains' places to return, up to 256 |
+
+Needs: `read`.
+
+### grains.check
+
+Checks a recipe, or with none every recipe the world's grains name, under `recipes` by path: its
+schema `errors`, or its `space`, whether it is `glued` and how it `start`s and, on a `stage` of
+its own (a session apart), what a run of `seconds` made of a loose block 16 grains wide dropped
+into a box: what `grains.state` says, with `height` (the share of the block's height it kept: 1
+stands, near 0 spreads flat), `held` (the share of its glue still whole), `settled` (slower than
+20 grain radii a second at the end), `most_grains` and `most_work`; `over_budget` names what
+passed the recipe's `budget`. `problems` lists the world's bodies whose recipe can't be read or
+is of the other space, whose `attach_to`, `model` or `polygon` is missing or which are over
+their budget, and activators that name no body (with the closest) or one of the other space.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `recipe` | string | every recipe the world names | A `.grains.json` file |
+| `stage` | boolean | `true` | Run each recipe alone |
+| `seconds` | number | `2` | How long the stage runs, 0.1 to 30 |
+
+Needs: `read`.
+
+### grains.preview
+
+Runs a recipe alone on the stage `grains.check` uses in a session apart, with a camera and a
+sun, and returns under `samples` what `grains.state` says at each of `times`, with its `t`. With
+`capture`, it also draws the stage into a PNG at a time and returns its `path`, `size` and
+`covered`, the share of the frame the grains changed from the background.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `recipe` | string | | A `.grains.json` file |
+| `overrides` | object | | A merge patch over the recipe, to try a change |
+| `times` | number[] | `[0.5, 1.5]` | Seconds into the stage to sample, up to 60 |
+| `capture` | object | | `at` (seconds), `out` (default `previews/<file>.png`) and `size` (`[width, height]`, default `[320, 240]`) |
+
+```json
+{"recipe": "flesh.grains.json", "overrides": {"glue": {"break": 0.6}}, "capture": {"at": 1}}
+```
+
+Needs: `read`, `filesystem`.
+
 ## Water
 
 Oceans, lakes and rivers from `.water.json` recipes ([scene format](scene-format.md#water);

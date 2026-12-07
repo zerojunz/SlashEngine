@@ -11,6 +11,7 @@
 #include "slash/world/creature.hpp"
 #include "slash/world/fluid.hpp"
 #include "slash/world/foliage.hpp"
+#include "slash/world/grains.hpp"
 #include "slash/world/tree2d.hpp"
 #include "slash/world/tree3d.hpp"
 #include "slash/world/vehicle.hpp"
@@ -726,9 +727,13 @@ void shake_cameras(World& world, double tick_seconds) {
     }
 }
 
-// The point an event's data names ([x, y] or [x, y, z]), if it names one.
+// The point an event's data names ([x, y] or [x, y, z]) in "position", or "at" as grains' events
+// say it, if it names one.
 std::optional<Vec3> event_position(const json::Value& data) {
     const json::Value* position = data.is_object() ? data.find("position") : nullptr;
+    if (position == nullptr && data.is_object()) {
+        position = data.find("at");
+    }
     if (position == nullptr || !position->is_array()) {
         return std::nullopt;
     }
@@ -1478,6 +1483,12 @@ VfxHooks vfx_hooks_of(const World& world, entt::entity entity) {
     }
     if (const auto* m = ecs.try_get<Model3D>(entity); m != nullptr && is_character_path(m->mesh)) {
         return hooks(load_character(world, m->mesh));
+    }
+    if (const auto* g = ecs.try_get<Grains3D>(entity); g != nullptr && !g->recipe.empty()) {
+        return hooks(load_grains(world, g->recipe, g->overrides));
+    }
+    if (const auto* g = ecs.try_get<Grains2D>(entity); g != nullptr && !g->recipe.empty()) {
+        return hooks(load_grains(world, g->recipe, g->overrides));
     }
     return {};
 }
