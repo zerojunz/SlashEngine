@@ -22,14 +22,15 @@ Result<void> Frame::draw(Editor& editor, const world::World& game,
                          const canvas::CanvasOptions& window_options) {
     // The viewport's pixels at the window's density.
     const Rect viewport = editor.viewport();
+    const float view_width = to_float(viewport.size.x);
+    const float view_height = to_float(viewport.size.y);
     const float density =
         window_options.width > 0.0F && window_options.pixel_width > 0
             ? static_cast<float>(window_options.pixel_width) / window_options.width
             : 1.0F;
-    const auto width =
-        static_cast<std::uint32_t>(std::max(1.0F, std::round(viewport.size.x * density)));
+    const auto width = static_cast<std::uint32_t>(std::max(1.0F, std::round(view_width * density)));
     const auto height =
-        static_cast<std::uint32_t>(std::max(1.0F, std::round(viewport.size.y * density)));
+        static_cast<std::uint32_t>(std::max(1.0F, std::round(view_height * density)));
     if (target_ != render::TextureId::None &&
         (width != target_width_ || height != target_height_)) {
         canvas_->set_target(kViewportTarget, render::TextureId::None, 0, 0);
@@ -50,8 +51,8 @@ Result<void> Frame::draw(Editor& editor, const world::World& game,
     }
 
     game_options.target = target_;
-    game_options.width = std::max(1.0F, viewport.size.x);
-    game_options.height = std::max(1.0F, viewport.size.y);
+    game_options.width = std::max(1.0F, view_width);
+    game_options.height = std::max(1.0F, view_height);
     game_options.pixel_width = width;
     game_options.pixel_height = height;
     if (auto drawn = game_canvas.draw(game, game_options); !drawn) {
