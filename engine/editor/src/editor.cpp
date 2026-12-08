@@ -29,12 +29,14 @@ constexpr std::uint64_t kPlayRefreshTicks = 15;
 // Console lines longer than this are cut, with an ellipsis.
 constexpr std::size_t kConsoleLineLength = 240;
 
-constexpr std::string_view kLayout = R"json({
+constexpr std::string_view kLayout =
+    R"json({
   "format": 1,
   "entities": {
     "editor": {"components": {
       "Widget": {"children": ["toolbar", "scene_panel", "viewport", "code_panel",
-                               "inspector_panel", "console_panel", "prompt_panel"],
+                               "inspector_panel", "console_panel", "prompt_panel",
+                               "palette_panel"],
                   "anchor_right": 1, "anchor_bottom": 1, "pointer_mode": "pass"},
       "ColorFill": {"color": [0.09, 0.1, 0.12, 1]}}},
 
@@ -47,7 +49,7 @@ constexpr std::string_view kLayout = R"json({
       "StackBox": {},
       "Widget": {"children": ["play", "pause", "step", "undo", "redo", "save", "tools_gap",
                                "tool_select", "tool_move", "tool_rotate", "tool_scale",
-                               "view_reset", "code_toggle", "status"],
+                               "view_reset", "code_toggle", "palette_toggle", "status"],
                   "theme_constants": {"separation": 6}}}},
     "play": {"components": {"Button": {"text": "Play"},
                              "Widget": {"focus_mode": "none",
@@ -83,6 +85,9 @@ constexpr std::string_view kLayout = R"json({
     "code_toggle": {"components": {"Button": {"text": "Code", "toggles": true},
                                     "Widget": {"focus_mode": "none", "tooltip_text":
                                                 "The game's C++ in the viewport's place"}}},
+    "palette_toggle": {"components": {"Button": {"text": "Commands", "toggles": true},
+                                       "Widget": {"focus_mode": "none", "tooltip_text":
+                                                   "Run any command from a form (Ctrl+Shift+P)"}}},
     "status": {"components": {"Label": {"vertical_alignment": "center"},
                                "Widget": {"sizing_horizontal": "expand_fill"}}},
 
@@ -94,9 +99,19 @@ constexpr std::string_view kLayout = R"json({
       "PanelBox": {}}},
     "scene_column": {"components": {
       "StackBox": {"vertical": true},
-      "Widget": {"children": ["scene_title", "scene_add", "scene_scroll"],
+      "Widget": {"children": ["scene_tabs", "scene_add", "scene_scroll", "asset_query",
+                               "assets_scroll", "asset_bar"],
                   "theme_constants": {"separation": 4}}}},
-    "scene_title": {"components": {"Label": {"text": "Scene"}}},
+    "scene_tabs": {"components": {
+      "StackBox": {},
+      "Widget": {"children": ["scene_tab", "assets_tab"], "theme_constants": {"separation": 2}}}},
+    "scene_tab": {"components": {"Button": {"text": "Scene", "pressed": true},
+                                  "Widget": {"focus_mode": "none",
+                                              "sizing_horizontal": "expand_fill"}}},
+    "assets_tab": {"components": {"Button": {"text": "Assets", "flat": true},
+                                   "Widget": {"focus_mode": "none",
+                                               "sizing_horizontal": "expand_fill",
+                                               "tooltip_text": "The asset library"}}},
     "scene_add": {"components": {"Button": {"text": "Add entity"},
                                   "Widget": {"focus_mode": "none"}}},
     "scene_scroll": {"components": {
@@ -105,6 +120,24 @@ constexpr std::string_view kLayout = R"json({
     "scene_list": {"components": {
       "StackBox": {"vertical": true},
       "Widget": {"sizing_horizontal": "expand_fill", "theme_constants": {"separation": 1}}}},
+    "asset_query": {"components": {
+      "TextField": {"placeholder_text": "Find assets, such as red heart"},
+      "Widget": {"visible": false}}},
+    "assets_scroll": {"components": {
+      "ScrollBox": {"horizontal_scroll_mode": "disabled"},
+      "Widget": {"children": ["asset_list"], "sizing_vertical": "expand_fill",
+                  "visible": false}}},
+    "asset_list": {"components": {
+      "StackBox": {"vertical": true},
+      "Widget": {"sizing_horizontal": "expand_fill", "theme_constants": {"separation": 1}}}},
+    "asset_bar": {"components": {
+      "StackBox": {"vertical": true},
+      "Widget": {"children": ["assets_note", "asset_place"], "visible": false,
+                  "theme_constants": {"separation": 4}}}},
+    "assets_note": {"components": {"Label": {"wrap": "word_smart"}}},
+    "asset_place": {"components": {"Button": {"text": "Place in the middle", "disabled": true},
+                                    "Widget": {"focus_mode": "none", "tooltip_text":
+                                                "Or click in the viewport where it goes"}}},
 
     "viewport": {"components": {
       "Widget": {"children": ["viewport_picture"], "anchor_right": 1, "anchor_bottom": 1,
@@ -220,6 +253,9 @@ constexpr std::string_view kLayout = R"json({
     "console_list": {"components": {
       "StackBox": {"vertical": true},
       "Widget": {"sizing_horizontal": "expand_fill", "theme_constants": {"separation": 0}}}},
+    )json"
+    // MSVC takes string literals of at most 16 KiB (C2026), so the layout is two of them.
+    R"json(
     "prompt_panel": {"components": {
       "Widget": {"children": ["prompt_column"], "anchor_left": 1, "anchor_top": 1,
                   "anchor_right": 1, "anchor_bottom": 1, "offset_left": -560,
@@ -256,6 +292,59 @@ constexpr std::string_view kLayout = R"json({
     "prompt_new": {"components": {"Button": {"text": "New"},
                                    "Widget": {"focus_mode": "none",
                                                "tooltip_text": "Start a new conversation"}}},
+    "palette_panel": {"components": {
+      "Widget": {"children": ["palette_column"], "anchor_left": 0.5, "anchor_right": 0.5,
+                  "offset_left": -340, "offset_right": 340, "offset_top": 56,
+                  "offset_bottom": 476, "visible": false,
+                  "theme_styles": {"panel": {"background_color": [0.15, 0.16, 0.2, 0.98],
+                                             "border_width": 1,
+                                             "border_color": [0.35, 0.4, 0.5, 1],
+                                             "corner_radius": 6, "content_margin": 8}}},
+      "PanelBox": {}}},
+    "palette_column": {"components": {
+      "StackBox": {"vertical": true},
+      "Widget": {"children": ["palette_query", "palette_scroll", "palette_form"],
+                  "theme_constants": {"separation": 6}}}},
+    "palette_query": {"components": {
+      "TextField": {"placeholder_text": "Find a command by its name or what it does"},
+      "Widget": {}}},
+    "palette_scroll": {"components": {
+      "ScrollBox": {"horizontal_scroll_mode": "disabled"},
+      "Widget": {"children": ["palette_list"], "sizing_vertical": "expand_fill"}}},
+    "palette_list": {"components": {
+      "StackBox": {"vertical": true},
+      "Widget": {"sizing_horizontal": "expand_fill", "theme_constants": {"separation": 0}}}},
+    "palette_form": {"components": {
+      "StackBox": {"vertical": true},
+      "Widget": {"children": ["palette_title", "palette_about", "palette_form_scroll",
+                               "palette_bar", "palette_result"],
+                  "sizing_vertical": "expand_fill", "visible": false,
+                  "theme_constants": {"separation": 6}}}},
+    "palette_title": {"components": {"Label": {},
+                                      "Widget": {"theme_colors":
+                                                  {"font_color": [0.55, 0.75, 1, 1]}}}},
+    "palette_about": {"components": {"Label": {"wrap": "word_smart", "max_lines_visible": 3},
+                                      "Widget": {"theme_colors":
+                                                  {"font_color": [0.75, 0.78, 0.84, 1]}}}},
+    "palette_form_scroll": {"components": {
+      "ScrollBox": {"horizontal_scroll_mode": "disabled"},
+      "Widget": {"children": ["palette_fields"], "sizing_vertical": "expand_fill"}}},
+    "palette_fields": {"components": {
+      "StackBox": {"vertical": true},
+      "Widget": {"sizing_horizontal": "expand_fill", "theme_constants": {"separation": 4}}}},
+    "palette_bar": {"components": {
+      "StackBox": {},
+      "Widget": {"children": ["palette_run", "palette_back", "palette_close"],
+                  "theme_constants": {"separation": 6}}}},
+    "palette_run": {"components": {"Button": {"text": "Run"},
+                                    "Widget": {"focus_mode": "none", "tooltip_text":
+                                                "Strings as typed, the rest as JSON"}}},
+    "palette_back": {"components": {"Button": {"text": "Back"},
+                                     "Widget": {"focus_mode": "none"}}},
+    "palette_close": {"components": {"Button": {"text": "Close"},
+                                      "Widget": {"focus_mode": "none", "tooltip_text": "Escape"}}},
+    "palette_result": {"components": {"Label": {"wrap": "word_smart", "max_lines_visible": 4},
+                                       "Widget": {}}},
     "command_bar": {"components": {
       "TextField": {"placeholder_text":
                     "Run a command, such as entity.create {\"id\": \"crate\"}"},
@@ -410,6 +499,9 @@ void Editor::shortcut(const input::Event& event) {
         break;
     case input::Key::Escape:
         end_drag(false);
+        if (!armed_asset_.empty()) {
+            arm_asset({});
+        }
         break;
     case input::Key::Q:
     case input::Key::W:
@@ -485,8 +577,18 @@ void Editor::delete_selection() {
 bool Editor::handle(const input::Event& event) {
     using input::EventType;
     const bool playing = mode_ == Mode::Play;
+    // The viewport takes no input while the code panel is in its place or the palette over it.
+    const bool viewport_free = !code_shown_ && !palette_open_;
     switch (event.type) {
     case EventType::Key:
+        // Ctrl+Shift+P opens and closes the palette and Escape closes it, wherever focus is.
+        if (event.pressed && !event.echo &&
+            ((event.key == input::Key::P && event.modifiers.shift &&
+              (event.modifiers.ctrl || event.modifiers.meta)) ||
+             (event.key == input::Key::Escape && palette_open_))) {
+            open_palette(!palette_open_);
+            return true;
+        }
         // Keys go to a field being edited, then to the game while it plays, else to the
         // editor's shortcuts.
         if (editing_text()) {
@@ -504,7 +606,7 @@ bool Editor::handle(const input::Event& event) {
             drop_focus_outside(event.position);
         }
         // In Edit mode the viewport's tools and camera take its presses and their releases.
-        if (!code_shown_ && handle_viewport(event)) {
+        if (viewport_free && handle_viewport(event)) {
             if (event.pressed) {
                 input::push(world_, event); // still ends editing a field
             }
@@ -515,7 +617,7 @@ bool Editor::handle(const input::Event& event) {
                 ? 1U << static_cast<unsigned>(event.button)
                 : 1U << (16U + static_cast<unsigned>(std::clamp(event.index, 0, 15)));
         // A press over the viewport while playing is the game's, and so is its release.
-        if (event.pressed && playing && !code_shown_ && viewport_.contains(event.position)) {
+        if (event.pressed && playing && viewport_free && viewport_.contains(event.position)) {
             pressing_ |= bit;
             push_game(event);
             return true;
@@ -530,11 +632,11 @@ bool Editor::handle(const input::Event& event) {
     }
     case EventType::MouseMotion:
     case EventType::ScreenDrag:
-        if (!code_shown_ && handle_viewport(event)) {
+        if (viewport_free && handle_viewport(event)) {
             return true;
         }
         input::push(world_, event);
-        if (playing && ((!code_shown_ && viewport_.contains(event.position)) || pressing_ != 0)) {
+        if (playing && ((viewport_free && viewport_.contains(event.position)) || pressing_ != 0)) {
             push_game(event);
         }
         return true;
@@ -765,6 +867,25 @@ json::Value Editor::state() const {
         }
         code["errors"] = errors;
         code["warnings"] = static_cast<std::int64_t>(code_problems_.size()) - errors;
+    }
+    if (palette_open_) {
+        json::Value& palette = out["palette"];
+        palette["query"] = palette_query_ == "\x01" ? std::string() : palette_query_;
+        palette["matches"] = static_cast<std::int64_t>(palette_matches_.size());
+        if (!palette_command_.empty()) {
+            palette["command"] = palette_command_;
+        }
+        if (!palette_result_.empty()) {
+            palette[palette_failed_ ? "error" : "result"] = palette_result_;
+        }
+    }
+    if (assets_shown_ || !armed_asset_.empty()) {
+        json::Value& assets = out["assets"];
+        assets["shown"] = assets_shown_;
+        assets["listed"] = static_cast<std::int64_t>(asset_rows_.size());
+        if (!armed_asset_.empty()) {
+            assets["armed"] = armed_asset_;
+        }
     }
     if (prompting() || !prompt_log_.empty()) {
         json::Value& prompt = out["prompt"];
@@ -1111,6 +1232,7 @@ void Editor::apply_events() {
     if (pressed("prompt_send")) {
         send_prompt();
     }
+    apply_palette_events();
     if (pressed("prompt_stop")) {
         stop_prompt();
     }
@@ -1168,6 +1290,13 @@ void Editor::apply_events() {
             world_.ecs().get<world::TextField>(world_.find("command_bar")).text.clear();
         } else if (event.id == "prompt_field") {
             send_prompt();
+        } else if (event.id == "palette_query") {
+            if (!palette_matches_.empty()) {
+                const std::string first = palette_matches_.front();
+                (void)palette_pick(first);
+            }
+        } else if (event.id.starts_with("palette_field_")) {
+            (void)palette_run();
         } else if (event.id == "add_component") {
             if (!event.text.empty() && !inspected_.empty()) {
                 json::Value params;
@@ -1232,6 +1361,8 @@ void Editor::update(Vec2 window, double tick_seconds) {
     sync_console();
     sync_prompt();
     sync_code();
+    sync_palette();
+    sync_assets();
 }
 
 } // namespace slash::editor

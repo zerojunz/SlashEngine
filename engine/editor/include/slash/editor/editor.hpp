@@ -128,6 +128,33 @@ struct CodeProblem {
     bool operator==(const CodeProblem&) const = default;
 };
 
+// A field of the command palette's form: one param of the command picked, and the editor
+// control (a TextField) that holds its value.
+struct PaletteField {
+    std::string name;
+    std::string type; // the schema's type, such as "string" or "array"; "" when it names none
+    bool required = false;
+    std::string control;
+
+    bool operator==(const PaletteField&) const = default;
+};
+
+// An asset the library panel lists, as asset.search finds it.
+struct AssetRow {
+    std::string id;
+    std::string type; // "image", "sound", "music" or "model"
+    std::string description;
+
+    bool operator==(const AssetRow&) const = default;
+};
+
+// What place_asset made: the asset's path in the project, and the entity that shows it ("" for
+// an asset no entity shows, such as a sound).
+struct PlacedAsset {
+    std::string path;
+    std::string entity;
+};
+
 // Rounds of tool calls a prompt may take before the editor stops it.
 inline constexpr int kMaxPromptRounds = 16;
 
@@ -263,6 +290,38 @@ public:
         return code_problems_;
     }
 
+    // The command palette (Ctrl+Shift+P): every command the session has, found by its name or
+    // the words of its description, and a form made from the params' schema of the one picked.
+    // Run sends the form's values to it as the command bar would: a string param takes its text
+    // as it is, the rest JSON, and an empty field is left out.
+    void open_palette(bool open);
+    [[nodiscard]] bool palette_open() const noexcept { return palette_open_; }
+    void set_palette_query(std::string query);
+    [[nodiscard]] const std::vector<std::string>& palette_matches() const noexcept {
+        return palette_matches_;
+    }
+    Result<void> palette_pick(const std::string& command);
+    [[nodiscard]] const std::string& palette_command() const noexcept { return palette_command_; }
+    [[nodiscard]] const std::vector<PaletteField>& palette_fields() const noexcept {
+        return palette_fields_;
+    }
+    void set_palette_value(std::string_view param, std::string text);
+    command::Reply palette_run();
+
+    // The asset library panel, a tab of the scene panel: the library's assets (asset.search),
+    // found by words. One clicked is placed by the next click in the viewport, or Place puts it
+    // in the viewport's middle: place_asset copies it into the project (asset.use) and, for an
+    // image or a model, makes an entity that shows it there, as one undo step.
+    void show_assets(bool shown);
+    [[nodiscard]] bool assets_shown() const noexcept { return assets_shown_; }
+    void search_assets(std::string text);
+    [[nodiscard]] const std::vector<AssetRow>& asset_rows() const noexcept { return asset_rows_; }
+    void arm_asset(std::string id);
+    [[nodiscard]] const std::string& armed_asset() const noexcept { return armed_asset_; }
+    // Places the asset at a point of the viewport, in its pixels: an image's sprite on the 2D
+    // world there, a model on the 3D ground (y = 0) under it, then selects what it made.
+    Result<PlacedAsset> place_asset(const std::string& id, Vec2 point);
+
     // What editor.state returns: the mode, whether the game plays, the selection, the viewport
     // and the inspector's rows.
     [[nodiscard]] json::Value state() const;
@@ -314,6 +373,11 @@ private:
     [[nodiscard]] std::string prompt_context() const;
     void sync_prompt();
 
+    void sync_palette();
+    void apply_palette_events();
+    void sync_assets();
+    [[nodiscard]] Vec2 world_point(Vec2 point) const;
+    [[nodiscard]] Vec3 ground_point(Vec2 point) const;
     void check_code();
     void read_problems(const json::Value& from);
     void sync_code();
@@ -378,15 +442,30 @@ private:
     std::uint64_t prompt_serial_ = 0; // lines added so far
     std::uint64_t prompt_shown_ = ~std::uint64_t{0};
     std::string prompt_streamed_; // the reply so far, as the panel last showed it
-    bool code_shown_ = false;
     std::string code_path_;
     std::string code_saved_; // the file's text as last read or saved
     std::vector<CodeProblem> code_problems_;
     std::vector<std::string> code_files_;
     std::uint64_t code_revision_ = ~std::uint64_t{0};
     std::string code_status_;
-    std::string code_asked_;    // the file a click asked to open over unsaved changes
-    std::string code_conflict_; // the file a save found changed on disk
+    std::string code_asked_;             // the file a click asked to open over unsaved changes
+    std::string code_conflict_;          // the file a save found changed on disk
+    std::string palette_query_ = "\x01"; // what the list was made for: nothing yet
+    std::vector<std::string> palette_matches_;
+    std::string palette_command_;
+    std::vector<PaletteField> palette_fields_;
+    std::string palette_built_; // the command the form's controls were made for
+    std::string palette_result_;
+    std::string asset_query_ = "\x01";
+    std::vector<AssetRow> asset_rows_;
+    std::string armed_asset_;
+    std::string assets_note_;
+    bool code_shown_ = false;
+    bool palette_open_ = false;
+    bool palette_failed_ = false;
+    bool palette_dirty_ = true;
+    bool assets_shown_ = false;
+    bool assets_dirty_ = true;
 };
 
 // Draws the editor's frames: the game into a render target the size of the viewport (at the
@@ -425,8 +504,8 @@ private:
 };
 
 // Adds editor.state, editor.select, editor.play, editor.stop, editor.tool, editor.pick,
-// editor.camera, editor.prompt and editor.code, through which agents see and drive the editor a
-// person is using. The editor must outlive the registry's use.
+// editor.camera, editor.prompt, editor.code and editor.place, through which agents see and drive
+// the editor a person is using. The editor must outlive the registry's use.
 void register_commands(command::Registry& registry, Editor& editor);
 
 } // namespace slash::editor

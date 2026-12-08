@@ -60,3 +60,11 @@ editor.prompt {"text":"turn this a little"}
   | Turned the crate half a radian.
 undo {}
 {"can_redo":1,"can_undo":3,"undone":"prompt: turn this a little"}
+-- the command palette
+  first match: entity.create
+  field components (object)
+  field extends (string)
+  field id (string)
+  | > entity.create {"components":{"Transform2D":{"position":[120,60]}},"id":"lamp"}
+  | {"id":"lamp"}
+  editor.state's palette: {"command":"entity.create","matches":1,"query":"entity.cr","result":"{\"id\":\"lamp\"}"}

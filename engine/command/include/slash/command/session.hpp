@@ -164,6 +164,11 @@ public:
     // before is nullopt, as the command made it), and redo writes after again. Either fails and
     // changes nothing if the file changed since.
     void add_undo_file(std::string path, std::optional<std::string> before, std::string after);
+    // A file a command wrote outside the undo history (as asset.use copies an asset), made an undo
+    // step: part of the running command's step when one runs, else a step of its own, labelled
+    // label, that merge_undo can join to others.
+    void record_file_step(std::string label, std::string path, std::optional<std::string> before,
+                          std::string after);
     // Says the command running now found nothing to change, as a bake that comes out the same,
     // so no undo step is recorded for it.
     void mark_unchanged() noexcept { unchanged_ = true; }

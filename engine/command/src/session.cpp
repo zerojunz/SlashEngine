@@ -1000,6 +1000,26 @@ void Session::add_undo_file(std::string path, std::optional<std::string> before,
     }
 }
 
+void Session::record_file_step(std::string label, std::string path,
+                               std::optional<std::string> before, std::string after) {
+    if (replaying_ || before == after) {
+        return;
+    }
+    if (depth_ > 0) {
+        edited_ = true;
+        add_undo_file(std::move(path), std::move(before), std::move(after));
+        return;
+    }
+    Snapshot step{.label = std::move(label),
+                  .saved = {},
+                  .calls = {},
+                  .restores_world = false,
+                  .files = {{std::move(path), std::move(before), std::move(after)}}};
+    remember(undo_, std::move(step));
+    ++recorded_steps_;
+    redo_.clear();
+}
+
 void Session::begin_files() {
     staged_.clear();
     staging_ = true;

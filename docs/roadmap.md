@@ -1564,8 +1564,9 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
               selection as context and the asset generators for models, textures and sounds
         - [x] Code: a panel for the game's C++ with `build.check`'s errors in the gutter and hot
               reload as it is saved, and code written from a prompt
-        - [ ] Every tool in reach: a palette of every command with a form made from its params'
-              schema, and the asset library to search and drag into the viewport
+        - [x] Every tool in reach: a palette of every command with a form made from its params'
+              schema, and the asset library to search and place in the viewport, with
+              `editor.place`
         - [ ] Co-editing: agents connected to the editor's session edit with the person, their
               changes outlined as they land
 
