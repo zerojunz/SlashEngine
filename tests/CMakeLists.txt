@@ -77,6 +77,7 @@ add_executable(slash_tests
     test_canvas_layer.cpp
     test_canvas.cpp
     test_clusters.cpp
+    test_code.cpp
     test_command.cpp
     test_compositor.cpp
     test_crowd.cpp

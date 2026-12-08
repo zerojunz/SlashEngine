@@ -1,4 +1,5 @@
 add_library(slash_editor
+    src/code_panel.cpp
     src/commands.cpp
     src/editor.cpp
     src/frame.cpp

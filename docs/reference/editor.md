@@ -38,9 +38,10 @@ it isn't an option, is the scene. It starts in edit mode, with the game paused.
 
 | Panel | Where | What it does |
 | --- | --- | --- |
-| Toolbar | Top | Play and Stop, Pause and Resume while playing, Step (one tick), Undo, Redo and Save; the viewport's tools (Select, Move, Rotate, Scale) and Game view; then the mode, scene, entity count and tick |
+| Toolbar | Top | Play and Stop, Pause and Resume while playing, Step (one tick), Undo, Redo and Save; the viewport's tools (Select, Move, Rotate, Scale), Game view and Code; then the mode, scene, entity count and tick |
 | Scene | Left | Every entity with an ID, under its parent (through `Transform2D`, `Transform3D` and `Widget` `children`), roots in ID order. Click one to select it; Add entity makes one and selects it |
 | Viewport | Middle | The game, drawn at the window's pixel density into a render target the editor shows as `target:viewport` ([UI and text](ui-text.md)), through the editor camera in edit mode. Click to select, drag handles to move, turn and scale ([below](#the-viewport)). The game's controls lay out in it |
+| Code | Middle, in the viewport's place | The game's C++, with the files on the left, line numbers, and the last check's errors in the gutter and under the text ([below](#code)) |
 | Inspector | Right | The selected entity's components, each with Remove, and every field of each, defaults too, as text. Enter sets a field with `component.set`; the box below adds a component by name; Delete destroys the selection |
 | Console | Bottom | Each command the editor ran, with its params, then its result or error in red; the newest 200 lines |
 | Command bar | Bottom left | Runs any command: its name, then its params as JSON, such as `entity.create {"id": "crate"}` or `undo` |
@@ -115,6 +116,27 @@ selection.
 An agent sends one with [`editor.prompt`](commands.md#editorprompt), and reads how it went in
 `editor.state`'s `prompt`.
 
+### Code
+
+Code (the toolbar button, or [`editor.code`](commands.md#editorcode)) shows the game's C++ in
+the viewport's place: every file under `project.json`'s `gameplay.sources`
+([`code.list`](commands.md#codelist)) on the left, and the one picked on the right, with line
+numbers and C++ colors. Save (Ctrl+S while the panel shows):
+
+1. writes the file with [`code.write`](commands.md#codewrite), one undo step;
+2. compiles what changed with [`build.check`](commands.md#buildcheck): each error and warning
+   in the file gets a mark in the gutter, and the first few show under the text;
+3. when it compiles, swaps the new code into the world with
+   [`gameplay.build`](commands.md#gameplaybuild), so the game runs it at once, its entities kept.
+
+Check runs step 2 alone. Steps 2 and 3 need a compiler: `slash-cli edit` and `slash-mcp` have
+one; elsewhere Save only writes. A file changed by someone else, such as an agent's or a
+prompt's [`code.edit`](commands.md#codeedit), shows as it is now while the panel holds no
+unsaved changes. With unsaved changes, picking another file fails until they are saved, and a
+second click on that file drops them; a Save that finds the file changed on disk since it was
+opened says so, and a second Save writes over that change. Prompts can write code too: the prompt panel's model has the `code.*` commands
+and `build.check`.
+
 ### Play and Stop
 
 Play takes the snapshot `editor.play` ([`world.snapshot`](commands.md#worldsnapshot)) and plays.
@@ -134,7 +156,7 @@ button does, from a snapshot taken before the game's first tick, so Stop puts th
 | Shift+F5 | Stop, also while the game plays |
 | Ctrl+Z (Cmd+Z) | Undo |
 | Ctrl+Shift+Z, Ctrl+Y | Redo |
-| Ctrl+S | Save the scene (`scene.save`) |
+| Ctrl+S | Save the scene (`scene.save`), or the file while the code panel shows |
 | Delete, Backspace | Destroy the selected entities, as one undo step (an entity under another selected one goes with it) |
 | Q, W, E, R | The Select, Move, Rotate and Scale tools |
 | F | Center the editor camera on the selection |
@@ -157,6 +179,7 @@ the editor a person is using. Headless Mode has no editor and no `editor.*` comm
 | [`editor.pick`](commands.md#editorpick) | The entity shown at a point of the viewport, and selects it if asked |
 | [`editor.camera`](commands.md#editorcamera) | Reads, moves, focuses or resets the editor camera |
 | [`editor.prompt`](commands.md#editorprompt) | Sends a prompt from the prompt panel |
+| [`editor.code`](commands.md#editorcode) | Opens a file in the code panel, or shows or hides it |
 | [`editor.play`](commands.md#editorplay) | Plays from the world as it is, as Play does |
 | [`editor.stop`](commands.md#editorstop) | Stops and puts the world back, as Stop does |
 
@@ -187,6 +210,5 @@ placement the [watch window](watching-agents.md) outlines agents' edits with.
 ## What comes next
 
 Roadmap item 29 ([roadmap](../roadmap.md#agent-built-worlds-and-smart-npcs)) builds the rest in
-order: a prompt panel for text and image prompts on any model in `providers.json`; a code panel for gameplay C++
-with build errors inline and hot reload; a palette that gives every command a form, and the asset
-library; and co-editing with outside agents.
+order: a palette that gives every command a form, and the asset library; and co-editing with
+outside agents.

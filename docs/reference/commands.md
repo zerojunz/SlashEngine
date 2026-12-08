@@ -113,7 +113,7 @@ as `entity.get`, reject it as an unknown param.
 | Several at once | [`batch`](#batch) |
 | Observe | [`events.subscribe`](#eventssubscribe), [`events.read`](#eventsread), [`events.unsubscribe`](#eventsunsubscribe), [`log.tail`](#logtail), [`frame.capture`](#framecapture), [`frame.summary`](#framesummary), [`canvas.convert`](#canvasconvert) |
 | Display | [`display.list`](#displaylist), [`display.set`](#displayset), [`perf.stats`](#perfstats), [`debug.overlay`](#debugoverlay) |
-| Editor | [`editor.state`](#editorstate), [`editor.select`](#editorselect), [`editor.tool`](#editortool), [`editor.pick`](#editorpick), [`editor.camera`](#editorcamera), [`editor.prompt`](#editorprompt), [`editor.play`](#editorplay), [`editor.stop`](#editorstop) |
+| Editor | [`editor.state`](#editorstate), [`editor.select`](#editorselect), [`editor.tool`](#editortool), [`editor.pick`](#editorpick), [`editor.camera`](#editorcamera), [`editor.prompt`](#editorprompt), [`editor.code`](#editorcode), [`editor.play`](#editorplay), [`editor.stop`](#editorstop) |
 | Import | [`project.import`](#projectimport) |
 | Export | [`export.run`](#exportrun), [`publish.run`](#publishrun), [`texture.forms`](#textureforms), [`sdk.check`](#sdkcheck), [`sdk.add`](#sdkadd), [`sdk.lock`](#sdklock) |
 | Gameplay code | [`gameplay.build`](#gameplaybuild), [`build.check`](#buildcheck), [`api.search`](#apisearch) |
@@ -8065,8 +8065,9 @@ paused in play mode), the `selection` (the first is the one the inspector shows)
 `viewport`'s position and size in window pixels, how many `entities` the scene panel lists, the
 viewport's `tool`, the editor `camera` while it is active (as `editor.camera` returns it, without
 `active`), the `inspector`'s fields by component, each as the text it shows, and the `console`'s
-last line, and the `prompt` panel's: whether a prompt is `running` and its `last` line. `camera`,
-`inspector`, `console` and `prompt` are left out while empty. No params. Needs: `read`.
+last line, the `code` panel's (whether it is `shown`, its file's `path`, whether it is `dirty` with
+unsaved changes, and the last check's `errors` and `warnings`), and the `prompt` panel's: whether a prompt is `running` and its `last` line. `camera`,
+`inspector`, `console`, `code` and `prompt` are left out while empty. No params. Needs: `read`.
 
 ```json
 {"console":"{\"id\":\"crate\"}","entities":2,"inspector":{"Transform2D":{"children":"[]","position":"[64.0,32.0]","rotation":"0.0","scale":"[1.0,1.0]","skew":"0.0","top_level":"false"}},"mode":"edit","playing":false,"selection":["crate"],"tool":"select","viewport":{"position":[240.0,40.0],"size":[680.0,500.0]}}
@@ -8172,6 +8173,20 @@ Needs: `read`, `edit`, `filesystem`, `network`.
 ```json
 {"text": "Put a lamp beside this crate", "view": true}
 ```
+
+### editor.code
+
+Opens a C++ file in the editor's code panel, which shows in the viewport's place, or shows or
+hides the panel, as its Code button and file list do ([code](editor.md#code)). A file
+[`code.read`](#coderead) can't read fails with `-32001` and `/path`.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `path` | string | | A file to open, as `code.list` names it; opening shows the panel |
+| `discard` | bool | false | Open `path` even though the open file has unsaved changes, dropping them; without it that fails |
+| `shown` | bool | | Show the code panel, or the game again |
+
+Needs: `read`.
 
 ### editor.play
 
@@ -8612,6 +8627,66 @@ includes a header is listed once. Checks fail as `gameplay.build` does when they
 project with no `gameplay.sources` with `-32002` and `data.step` `"options"`, a build that fails
 without compiler errors with `-32004`, the end of the log in `data.tail` and the log in
 `data.log` (`.slash/gameplay/check.log`).
+
+### code.list
+
+The game's C++ files: each `.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`, `.h` and `.inl` file under
+`project.json`'s `gameplay.sources`, with its line count, and the `sources` themselves. No params.
+Needs: `read`.
+
+```json
+{"files":[{"lines":3,"path":"src/game.cpp"}],"sources":["src"]}
+```
+
+### code.read
+
+A C++ file of the project, whole or the lines asked for, with its line count (`lines`). A file a
+command in the same batch changed reads as staged. A path that isn't C++ or doesn't exist fails
+with `-32001` and `data.path` `/path`, as does one outside the project (`..`, an absolute path,
+or a link that leads out) and a whole file over 1 MB (read it in parts). Paths are read as one
+spelling: `src/./game.cpp` is `src/game.cpp`; the same holds for `code.write` and `code.edit`.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `path` | string | required | The file, relative to the project, such as `src/game.cpp` |
+| `from` | integer | 1 | The first line to return |
+| `count` | integer | to the end | How many lines to return |
+
+Needs: `read`.
+
+### code.write
+
+Writes a C++ file under `gameplay.sources`, making it if need be, as one undo step: undo puts the
+old text back, or removes a file it made, unless the file changed since. Returns `path`, `lines`,
+and `created` for a new file or `unchanged` when the text was the same. A path outside
+`gameplay.sources`, where no build would compile it, fails with `-32001` and `/path`.
+[`build.check`](#buildcheck) then compiles it and [`gameplay.build`](#gameplaybuild) swaps it in.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `path` | string | required | The file, relative to the project |
+| `text` | string | required | Its whole new text |
+
+Needs: `edit`, `filesystem`.
+
+### code.edit
+
+Changes a C++ file under `gameplay.sources` by replacing text, as one undo step: cheaper than
+`code.write` for a small change. The edits apply in order, each to the text as the ones before
+left it; a `find` that is missing or found more than once fails with `-32001` and its JSON
+Pointer (`/edits/0/find`), changing nothing; when the file's lines end in `\r\n` and `find`'s
+don't, the message says so. Returns what `code.write` returns.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `path` | string | required | The file, relative to the project |
+| `edits` | array | required | `{"find", "replace"}` pairs: the text as it is in the file, and what goes in its place |
+
+Needs: `edit`, `filesystem`.
+
+```json
+{"path": "src/game.cpp", "edits": [{"find": "return 1;", "replace": "return 2;"}]}
+```
 
 ### api.search
 

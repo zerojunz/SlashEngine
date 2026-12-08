@@ -2,7 +2,7 @@
 
 Writing and reloading a game's own C++ code.
 
-Status: current · Updated: 2026-11-26
+Status: current · Updated: 2026-12-07
 
 A game's own components and systems are plain C++ in the folders and files `project.json`'s
 `gameplay.sources` names (`src` in games `slash-cli init` makes), registered in one
@@ -14,6 +14,11 @@ tools load them as a library instead, on macOS, Linux and Windows:
 $cli build --project path/to/game     # or the gameplay.build command; compiler errors with file and line
 $cli build --check                    # or build.check: compile what changed, nothing linked; errors and fixes as data
 ```
+
+The sources are text any tool can edit. Through a session, [`code.list`](commands.md#codelist),
+[`code.read`](commands.md#coderead), [`code.write`](commands.md#codewrite) and
+[`code.edit`](commands.md#codeedit) read and change them as undoable steps, which is how the
+[editor](editor.md#code)'s code panel and its prompts change them.
 
 `exporter::build_gameplay` configures `cmake/gameplay/CMakeLists.txt` with the compiler, flags
 and include folders of the engine build the program came from (`build/<preset>/gameplay-sdk.cmake`,

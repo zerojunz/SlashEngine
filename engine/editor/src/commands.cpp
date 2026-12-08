@@ -289,6 +289,47 @@ void register_commands(command::Registry& registry, Editor& editor) {
             },
     });
 
+    json::Value code;
+    code["type"] = "object";
+    code["additionalProperties"] = false;
+    code["properties"]["path"]["type"] = "string";
+    code["properties"]["path"]["description"] =
+        "A C++ file to open in the code panel, as code.list names it.";
+    code["properties"]["discard"]["type"] = "boolean";
+    code["properties"]["discard"]["description"] =
+        "Open the path even though the open file has unsaved changes, dropping them.";
+    code["properties"]["shown"]["type"] = "boolean";
+    code["properties"]["shown"]["description"] =
+        "Show the code panel in the viewport's place, or the game again; true with a path.";
+    registry.add({
+        .name = "editor.code",
+        .description = "Opens a C++ file in the person's editor's code panel, or shows or hides "
+                       "the panel, as its Code button and file list do. Returns editor.state, "
+                       "whose code says the file, whether it has unsaved changes and how many "
+                       "errors and warnings the last check found.",
+        .capabilities = {command::Capability::Read},
+        .effect = command::Effect::Read,
+        .params = std::move(code),
+        .handler =
+            [&editor](command::Session& /*session*/, const json::Value& params) {
+                if (const json::Value* path = params.find("path"); path != nullptr) {
+                    const json::Value* discard = params.find("discard");
+                    if (auto opened = editor.open_code(path->as_string(),
+                                                       discard != nullptr && discard->as_bool());
+                        !opened) {
+                        json::Value data;
+                        data["path"] = "/path";
+                        return command::Reply::failure(-32001, opened.error().message,
+                                                       std::move(data));
+                    }
+                }
+                if (const json::Value* shown = params.find("shown"); shown != nullptr) {
+                    editor.show_code(shown->as_bool());
+                }
+                return state_reply(editor);
+            },
+    });
+
     registry.add({
         .name = "editor.play",
         .description = "Plays the game in the person's editor from the world as it is, as the "

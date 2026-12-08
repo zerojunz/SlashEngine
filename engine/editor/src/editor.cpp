@@ -33,8 +33,8 @@ constexpr std::string_view kLayout = R"json({
   "format": 1,
   "entities": {
     "editor": {"components": {
-      "Widget": {"children": ["toolbar", "scene_panel", "viewport", "inspector_panel",
-                               "console_panel", "prompt_panel"],
+      "Widget": {"children": ["toolbar", "scene_panel", "viewport", "code_panel",
+                               "inspector_panel", "console_panel", "prompt_panel"],
                   "anchor_right": 1, "anchor_bottom": 1, "pointer_mode": "pass"},
       "ColorFill": {"color": [0.09, 0.1, 0.12, 1]}}},
 
@@ -47,7 +47,7 @@ constexpr std::string_view kLayout = R"json({
       "StackBox": {},
       "Widget": {"children": ["play", "pause", "step", "undo", "redo", "save", "tools_gap",
                                "tool_select", "tool_move", "tool_rotate", "tool_scale",
-                               "view_reset", "status"],
+                               "view_reset", "code_toggle", "status"],
                   "theme_constants": {"separation": 6}}}},
     "play": {"components": {"Button": {"text": "Play"},
                              "Widget": {"focus_mode": "none",
@@ -80,6 +80,9 @@ constexpr std::string_view kLayout = R"json({
     "view_reset": {"components": {"Button": {"text": "Game view", "disabled": true},
                                    "Widget": {"focus_mode": "none", "tooltip_text":
                                                "See through the game's cameras again"}}},
+    "code_toggle": {"components": {"Button": {"text": "Code", "toggles": true},
+                                    "Widget": {"focus_mode": "none", "tooltip_text":
+                                                "The game's C++ in the viewport's place"}}},
     "status": {"components": {"Label": {"vertical_alignment": "center"},
                                "Widget": {"sizing_horizontal": "expand_fill"}}},
 
@@ -112,6 +115,66 @@ constexpr std::string_view kLayout = R"json({
       "Picture": {"texture": "target:viewport", "expand_mode": "ignore_size",
                   "stretch_mode": "scale"},
       "Widget": {"anchor_right": 1, "anchor_bottom": 1, "pointer_mode": "ignore"}}},
+
+    "code_panel": {"components": {
+      "Widget": {"children": ["code_row"], "anchor_right": 1, "anchor_bottom": 1,
+                  "offset_left": 240, "offset_top": 40, "offset_right": -360,
+                  "offset_bottom": -180, "visible": false,
+                  "theme_styles": {"panel": {"background_color": [0.1, 0.11, 0.13, 1],
+                                             "content_margin": 4}}},
+      "PanelBox": {}}},
+    "code_row": {"components": {
+      "StackBox": {},
+      "Widget": {"children": ["code_files_scroll", "code_column"],
+                  "theme_constants": {"separation": 4}}}},
+    "code_files_scroll": {"components": {
+      "ScrollBox": {"horizontal_scroll_mode": "disabled"},
+      "Widget": {"children": ["code_files"], "min_size": [150, 0]}}},
+    "code_files": {"components": {
+      "StackBox": {"vertical": true},
+      "Widget": {"sizing_horizontal": "expand_fill", "theme_constants": {"separation": 1}}}},
+    "code_column": {"components": {
+      "StackBox": {"vertical": true},
+      "Widget": {"children": ["code_bar", "code_text", "code_problems"],
+                  "sizing_horizontal": "expand_fill", "theme_constants": {"separation": 4}}}},
+    "code_bar": {"components": {
+      "StackBox": {},
+      "Widget": {"children": ["code_title", "code_save", "code_check"],
+                  "theme_constants": {"separation": 4}}}},
+    "code_title": {"components": {
+      "Label": {"text": "No file open", "vertical_alignment": "center", "clip_text": true},
+      "Widget": {"sizing_horizontal": "expand_fill"}}},
+    "code_save": {"components": {"Button": {"text": "Save"},
+                                  "Widget": {"focus_mode": "none", "tooltip_text":
+                                              "Save, check and swap the code in (Ctrl+S)"}}},
+    "code_check": {"components": {"Button": {"text": "Check"},
+                                   "Widget": {"focus_mode": "none", "tooltip_text":
+                                               "Compile what changed and list its errors"}}},
+    "code_text": {"components": {
+      "TextArea": {"placeholder_text": "Pick a file on the left", "highlight_current_line": true,
+                    "wrap_mode": "none", "language": "cpp",
+                    "gutters": [{"name": "problems", "width": 16}]},
+      "CodeEditor": {"gutters_draw_line_numbers": true, "line_length_guidelines": [100]},
+      "SyntaxColors": {
+        "number_color": [0.7, 0.85, 0.6, 1], "symbol_color": [0.8, 0.82, 0.88, 1],
+        "function_color": [0.55, 0.75, 1, 1], "member_variable_color": [0.85, 0.85, 0.9, 1],
+        "keyword_colors": {
+          "auto": [1, 0.45, 0.6, 1], "bool": [1, 0.45, 0.6, 1], "break": [1, 0.45, 0.6, 1],
+          "case": [1, 0.45, 0.6, 1], "class": [1, 0.45, 0.6, 1], "const": [1, 0.45, 0.6, 1],
+          "constexpr": [1, 0.45, 0.6, 1], "continue": [1, 0.45, 0.6, 1],
+          "double": [1, 0.45, 0.6, 1], "else": [1, 0.45, 0.6, 1], "enum": [1, 0.45, 0.6, 1],
+          "false": [1, 0.45, 0.6, 1], "float": [1, 0.45, 0.6, 1], "for": [1, 0.45, 0.6, 1],
+          "if": [1, 0.45, 0.6, 1], "int": [1, 0.45, 0.6, 1], "namespace": [1, 0.45, 0.6, 1],
+          "nullptr": [1, 0.45, 0.6, 1], "return": [1, 0.45, 0.6, 1],
+          "static": [1, 0.45, 0.6, 1], "struct": [1, 0.45, 0.6, 1], "switch": [1, 0.45, 0.6, 1],
+          "true": [1, 0.45, 0.6, 1], "using": [1, 0.45, 0.6, 1], "void": [1, 0.45, 0.6, 1],
+          "while": [1, 0.45, 0.6, 1]},
+        "color_regions": {"//": [0.5, 0.55, 0.6, 1], "/* */": [0.5, 0.55, 0.6, 1],
+                          "\" \"": [1, 0.85, 0.5, 1], "#": [0.75, 0.6, 1, 1]}},
+      "Widget": {"sizing_vertical": "expand_fill"}}},
+    "code_problems": {"components": {
+      "Label": {"wrap": "word_smart"},
+      "Widget": {"theme_colors": {"font_color": [1, 0.45, 0.4, 1]}}}},
 
     "inspector_panel": {"components": {
       "Widget": {"children": ["inspector_column"], "anchor_left": 1, "anchor_right": 1,
@@ -285,13 +348,14 @@ bool Editor::editing_text() const {
     // A text field with focus takes the keys, as Godot's line edits do: even one that isn't
     // editing yet, so that Delete or a tool's key typed into it never reaches the shortcuts.
     const entt::entity focus = ui::focus_owner(world_);
-    return focus != entt::null && world_.ecs().all_of<world::TextField>(focus);
+    return focus != entt::null && world_.ecs().any_of<world::TextField, world::TextArea>(focus);
 }
 
 void Editor::drop_focus_outside(Vec2 at) {
-    // A press away from the text field with focus gives the keys back to the shortcuts.
+    // A press away from the text field (or the code panel's text) with focus gives the keys back
+    // to the shortcuts.
     const entt::entity focus = ui::focus_owner(world_);
-    if (focus == entt::null || !world_.ecs().all_of<world::TextField>(focus)) {
+    if (focus == entt::null || !world_.ecs().any_of<world::TextField, world::TextArea>(focus)) {
         return;
     }
     const ui::Layout placed = ui::layout(world_, *ui::fonts(world_), window_);
@@ -338,7 +402,9 @@ void Editor::shortcut(const input::Event& event) {
         }
         break;
     case input::Key::S:
-        if (command) {
+        if (command && code_shown_) {
+            (void)save_code();
+        } else if (command) {
             (void)run("scene.save", json::Object{});
         }
         break;
@@ -438,7 +504,7 @@ bool Editor::handle(const input::Event& event) {
             drop_focus_outside(event.position);
         }
         // In Edit mode the viewport's tools and camera take its presses and their releases.
-        if (handle_viewport(event)) {
+        if (!code_shown_ && handle_viewport(event)) {
             if (event.pressed) {
                 input::push(world_, event); // still ends editing a field
             }
@@ -449,7 +515,7 @@ bool Editor::handle(const input::Event& event) {
                 ? 1U << static_cast<unsigned>(event.button)
                 : 1U << (16U + static_cast<unsigned>(std::clamp(event.index, 0, 15)));
         // A press over the viewport while playing is the game's, and so is its release.
-        if (event.pressed && playing && viewport_.contains(event.position)) {
+        if (event.pressed && playing && !code_shown_ && viewport_.contains(event.position)) {
             pressing_ |= bit;
             push_game(event);
             return true;
@@ -464,11 +530,11 @@ bool Editor::handle(const input::Event& event) {
     }
     case EventType::MouseMotion:
     case EventType::ScreenDrag:
-        if (handle_viewport(event)) {
+        if (!code_shown_ && handle_viewport(event)) {
             return true;
         }
         input::push(world_, event);
-        if (playing && (viewport_.contains(event.position) || pressing_ != 0)) {
+        if (playing && ((!code_shown_ && viewport_.contains(event.position)) || pressing_ != 0)) {
             push_game(event);
         }
         return true;
@@ -685,6 +751,20 @@ json::Value Editor::state() const {
     }
     if (!console_.empty()) {
         out["console"] = console_.back().text;
+    }
+    if (code_shown_ || !code_path_.empty()) {
+        json::Value& code = out["code"];
+        code["shown"] = code_shown_;
+        if (!code_path_.empty()) {
+            code["path"] = code_path_;
+            code["dirty"] = code_dirty();
+        }
+        std::int64_t errors = 0;
+        for (const CodeProblem& problem : code_problems_) {
+            errors += problem.error ? 1 : 0;
+        }
+        code["errors"] = errors;
+        code["warnings"] = static_cast<std::int64_t>(code_problems_.size()) - errors;
     }
     if (prompting() || !prompt_log_.empty()) {
         json::Value& prompt = out["prompt"];
@@ -1007,6 +1087,27 @@ void Editor::apply_events() {
     if (pressed("redo")) {
         (void)undo_or_redo("redo");
     }
+    if (pressed("code_toggle")) {
+        show_code(!code_shown_);
+    }
+    if (pressed("code_save")) {
+        (void)save_code();
+    }
+    if (pressed("code_check")) {
+        check_code();
+    }
+    for (std::size_t i = 0; i < code_files_.size(); ++i) {
+        if (pressed("code_file_" + std::to_string(i))) {
+            const std::string path = code_files_[i];
+            // A second click on the same file drops the open one's unsaved changes.
+            const bool again = code_asked_ == path;
+            if (auto opened = open_code(path, again); !opened) {
+                code_asked_ = path;
+                note(opened.error().message, true);
+            }
+            break;
+        }
+    }
     if (pressed("prompt_send")) {
         send_prompt();
     }
@@ -1130,6 +1231,7 @@ void Editor::update(Vec2 window, double tick_seconds) {
     sync_toolbar();
     sync_console();
     sync_prompt();
+    sync_code();
 }
 
 } // namespace slash::editor

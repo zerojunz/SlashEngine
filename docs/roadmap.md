@@ -1562,7 +1562,7 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
         - [x] Prompts: a panel that sends text and images to a model from `providers.json`, which
               edits the world through the engine's commands, one undo step a prompt, with the
               selection as context and the asset generators for models, textures and sounds
-        - [ ] Code: a panel for the game's C++ with `build.check`'s errors in the gutter and hot
+        - [x] Code: a panel for the game's C++ with `build.check`'s errors in the gutter and hot
               reload as it is saved, and code written from a prompt
         - [ ] Every tool in reach: a palette of every command with a form made from its params'
               schema, and the asset library to search and drag into the viewport
