@@ -4,6 +4,7 @@
 #include "slash/canvas/canvas.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/math.hpp"
+#include "slash/debug/placement.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/world.hpp"
 
@@ -83,11 +84,6 @@ private:
         bool added = false;
         double seconds = 0.0;
     };
-    // Each 3D entity's own geometry's box in the world, as navigation::world_geometry reads it.
-    struct Box3 {
-        Vec3 min;
-        Vec3 max;
-    };
 
     void lay_out(Vec2 viewport);
 
@@ -96,7 +92,7 @@ private:
     std::vector<Touch> touches_;
     std::vector<Outline> outlines_;
     std::string status_;
-    std::unordered_map<entt::entity, Box3> boxes_;
+    Placement placement_;
     std::size_t shown_ = 0; // outline controls made so far
 };
 

@@ -184,6 +184,9 @@ struct CanvasOptions {
     // Sees the 3D world through this view instead of the current camera's, as a headset's eye
     // (scene3d::Renderer::set_view).
     std::optional<scene3d::CameraView> view3d{}; // NOLINT(readability-redundant-member-init)
+    // Sees the 2D world through this transform, world pixels to the viewport's, instead of the
+    // current Camera2D's, as the editor's camera does. ScreenLayers still draw in place.
+    std::optional<world::Affine2D> view2d{}; // NOLINT(readability-redundant-member-init)
     // Whether virtualized meshes leave out the clusters the camera can't see
     // (scene3d::Renderer::set_cluster_culling); off draws their whole cuts, to compare.
     bool cull_clusters = true;

@@ -8,7 +8,8 @@
 namespace slash::editor {
 
 Frame::Frame(render::RenderDevice& device, asset::Assets& assets)
-    : device_(&device), canvas_(std::make_unique<canvas::CanvasRenderer>(device, assets)) {}
+    : device_(&device), assets_(&assets),
+      canvas_(std::make_unique<canvas::CanvasRenderer>(device, assets)) {}
 
 Frame::~Frame() {
     canvas_.reset();
@@ -55,9 +56,18 @@ Result<void> Frame::draw(Editor& editor, const world::World& game,
     game_options.height = std::max(1.0F, view_height);
     game_options.pixel_width = width;
     game_options.pixel_height = height;
+    // The editor camera's views in Edit mode, and what the frame drew, to pick and outline.
+    if (auto view = editor.view2d()) {
+        game_options.view2d = view;
+    }
+    if (auto view = editor.view3d()) {
+        game_options.view3d = view;
+    }
+    game_options.contents = &contents_;
     if (auto drawn = game_canvas.draw(game, game_options); !drawn) {
         return drawn;
     }
+    editor.frame_drawn(contents_, *assets_);
 
     canvas_->set_target(kViewportTarget, target_, width, height);
     ui::set_target_size(editor.ui(), kViewportTarget,

@@ -570,7 +570,7 @@ if(SLASH_BUILD_TOOLS)
     add_test(NAME cli_edit_headless
         COMMAND slash-cli edit ${scenes}/basic.scene.json --headless --ticks 3)
     set_tests_properties(cli_edit_headless PROPERTIES PASS_REGULAR_EXPRESSION
-        "\"editor\":{\"entities\":[0-9]+,\"mode\":\"edit\",\"playing\":false,\"selection\":\\[\\],\"viewport\":{\"position\":\\[240.0,40.0\\],\"size\":\\[680.0,500.0\\]}}")
+        "\"editor\":{\"entities\":[0-9]+,\"mode\":\"edit\",\"playing\":false,\"selection\":\\[\\],\"tool\":\"select\",\"viewport\":{\"position\":\\[240.0,40.0\\],\"size\":\\[680.0,500.0\\]}}")
     add_test(NAME cli_edit_no_autopilot COMMAND slash-cli edit --headless --ticks 3 --autopilot)
     set_tests_properties(cli_edit_no_autopilot PROPERTIES WILL_FAIL TRUE)
     # In a window drawn by the GPU where there is one: the game in the viewport's render target.

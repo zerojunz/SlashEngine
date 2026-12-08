@@ -2,7 +2,7 @@
 
 The renderer: devices, passes, materials, lighting and ray tracing.
 
-Status: current · Updated: 2026-11-27
+Status: current · Updated: 2026-12-07
 
 Parts of this area are ported from [Godot Engine](https://godotengine.org) (MIT); see [THIRD_PARTY.md](../../THIRD_PARTY.md).
 
@@ -43,6 +43,11 @@ pixels are the same on every machine. The GPU tests draw on it too, and hold bot
 same pixels; a change to how the GPU device draws goes in both. `canvas::capture` draws a world's
 frame on it at the viewport size, and backs `frame.capture` (pixel colors, a PNG or a file; MCP
 sends the PNG as an image). `examples/frame-capture` checks a HUD by its pixels.
+
+A host can draw the world through views of its own instead of the current cameras:
+`CanvasOptions::view3d` for the 3D world (a headset's eye, [XR](xr.md)) and
+`CanvasOptions::view2d`, a 2D transform from world pixels to the viewport's, for the world
+canvas (ScreenLayers still draw in place). The [editor](editor.md) camera uses both.
 
 `frame.summary` reads the same frame as data. `CanvasOptions::contents` has `CanvasRenderer::draw`
 fill a `canvas::FrameContents`: each sprite, layer, emitter and control drawn, as triangles in
