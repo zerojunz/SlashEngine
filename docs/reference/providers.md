@@ -8,7 +8,7 @@ vendor. [examples/ai-provider](../../examples/ai-provider/) has a shopkeeper who
 one, and [examples/ai-dialogue](../../examples/ai-dialogue/) a baker who talks from gameplay
 code.
 
-Status: current · Updated: 2026-11-20
+Status: current · Updated: 2026-12-07
 
 ```json
 {
@@ -101,7 +101,9 @@ A request names a role or a provider directly. With neither, it uses the `defaul
 only provider when there is one. Engine features that call a model take a `role` param the same
 way, such as [`storyboard.review`](commands.md#storyboardreview), which checks new material
 against the storyboard, and [`l10n.translate`](commands.md#l10ntranslate), which drafts
-translations; a `review` role keeps its model apart from the one a game talks with.
+translations; a `review` role keeps its model apart from the one a game talks with. The
+[editor](editor.md#prompts)'s prompt panel uses the `assistant` role, or the default without one;
+it sends images, so that model should take them.
 
 ## Requests and replies
 

@@ -52,3 +52,11 @@ editor.camera {}
 {"active":true,"center":[330.9091,235.45454],"distance":9.090909,"pitch":0.45,"target":[0.0,0.0,0.0],"yaw":0.6,"zoom":1.1}
 editor.pick {"at":[244,90]}
 {"id":"crate"}
+-- a prompt
+editor.prompt {"text":"turn this a little"}
+{"camera":{"center":[330.9091,235.45454],"distance":9.090909,"pitch":0.45,"target":[0.0,0.0,0.0],"yaw":0.6,"zoom":1.1},"console":"{\"changed\":{\"Transform2D\":{\"position\":[240.0,90.0]}},\"id\":\"crate\"}","entities":6,"inspector":{"Sprite2D":{"centered":"true","columns":"1","filter":"inherit","flip_h":"false","flip_v":"false","frame":"0","light_layers":"1","material":"","material_params":"{}","normal_texture":"","offset":"[0.0,0.0]","region":"[0.0,0.0,0.0,0.0]","rows":"1","sort_order":"0","sort_order_relative":"true","specular_color":"[1.0,1.0,1.0,1.0]","specular_shininess":"1.0","specular_texture":"","texture":"builtin:checked","tint":"[1.0,1.0,1.0,1.0]","visible":"true"},"Transform2D":{"children":"[]","position":"[240.0,90.0]","rotation":"0.0","scale":"[1.0,1.0]","skew":"0.0","top_level":"false"}},"mode":"edit","playing":false,"prompt":{"last":"turn this a little","running":true},"selection":["crate"],"tool":"move","viewport":{"position":[240.0,40.0],"size":[680.0,500.0]}}
+  | turn this a little
+  | component.set {"components":{"Transform2D":{"rotation":0.5}},"id":"crate"}
+  | Turned the crate half a radian.
+undo {}
+{"can_redo":1,"can_undo":3,"undone":"prompt: turn this a little"}

@@ -223,6 +223,17 @@ public:
     // the last edit before Play. Setting it aside again replaces what was set aside.
     void set_aside_history();
     void bring_back_history();
+    // How many undo steps commands have recorded so far (undo and redo record none), to tell how
+    // many a piece of work made.
+    [[nodiscard]] std::uint64_t recorded_steps() const noexcept { return recorded_steps_; }
+    // How many times the history moved other than by recording a step: undo, redo, a scene that
+    // cleared it, Play and Stop. While it stays the same, the last steps recorded are the last
+    // steps remembered.
+    [[nodiscard]] std::uint64_t history_changes() const noexcept { return history_changes_; }
+    // Makes the last steps undo steps one, labelled label, so undo reverts them together and redo
+    // makes them again, as the editor does with what a prompt changed. Merges fewer when fewer are
+    // remembered.
+    void merge_undo(std::size_t steps, std::string label);
 
     // Whether the world should advance in real time. Hosts that tick the world on their own clock,
     // such as slash-cli run --serve, register play and pause (register_run_commands) and step the
@@ -339,6 +350,8 @@ private:
     std::map<std::string, SavedWorld, std::less<>> snapshots_;
     int depth_ = 0; // how many commands are running (more than one inside a batch)
     std::uint64_t revision_ = 0;
+    std::uint64_t recorded_steps_ = 0;
+    std::uint64_t history_changes_ = 0;
     bool history_returned_ = false; // bring_back_history ran in the command running now
     bool edited_ = false;           // an Edit command succeeded during the outermost call
     bool unchanged_ = false;        // the command running now called mark_unchanged

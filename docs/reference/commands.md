@@ -113,7 +113,7 @@ as `entity.get`, reject it as an unknown param.
 | Several at once | [`batch`](#batch) |
 | Observe | [`events.subscribe`](#eventssubscribe), [`events.read`](#eventsread), [`events.unsubscribe`](#eventsunsubscribe), [`log.tail`](#logtail), [`frame.capture`](#framecapture), [`frame.summary`](#framesummary), [`canvas.convert`](#canvasconvert) |
 | Display | [`display.list`](#displaylist), [`display.set`](#displayset), [`perf.stats`](#perfstats), [`debug.overlay`](#debugoverlay) |
-| Editor | [`editor.state`](#editorstate), [`editor.select`](#editorselect), [`editor.tool`](#editortool), [`editor.pick`](#editorpick), [`editor.camera`](#editorcamera), [`editor.play`](#editorplay), [`editor.stop`](#editorstop) |
+| Editor | [`editor.state`](#editorstate), [`editor.select`](#editorselect), [`editor.tool`](#editortool), [`editor.pick`](#editorpick), [`editor.camera`](#editorcamera), [`editor.prompt`](#editorprompt), [`editor.play`](#editorplay), [`editor.stop`](#editorstop) |
 | Import | [`project.import`](#projectimport) |
 | Export | [`export.run`](#exportrun), [`publish.run`](#publishrun), [`texture.forms`](#textureforms), [`sdk.check`](#sdkcheck), [`sdk.add`](#sdkadd), [`sdk.lock`](#sdklock) |
 | Gameplay code | [`gameplay.build`](#gameplaybuild), [`build.check`](#buildcheck), [`api.search`](#apisearch) |
@@ -8065,7 +8065,8 @@ paused in play mode), the `selection` (the first is the one the inspector shows)
 `viewport`'s position and size in window pixels, how many `entities` the scene panel lists, the
 viewport's `tool`, the editor `camera` while it is active (as `editor.camera` returns it, without
 `active`), the `inspector`'s fields by component, each as the text it shows, and the `console`'s
-last line. `camera`, `inspector` and `console` are left out while empty. No params. Needs: `read`.
+last line, and the `prompt` panel's: whether a prompt is `running` and its `last` line. `camera`,
+`inspector`, `console` and `prompt` are left out while empty. No params. Needs: `read`.
 
 ```json
 {"console":"{\"id\":\"crate\"}","entities":2,"inspector":{"Transform2D":{"children":"[]","position":"[64.0,32.0]","rotation":"0.0","scale":"[1.0,1.0]","skew":"0.0","top_level":"false"}},"mode":"edit","playing":false,"selection":["crate"],"tool":"select","viewport":{"position":[240.0,40.0],"size":[680.0,500.0]}}
@@ -8149,6 +8150,27 @@ Needs: `read`; it changes nothing in the world.
 
 ```json
 {"active":true,"center":[0.0,0.0],"distance":10.0,"pitch":0.45,"target":[0.0,0.0,0.0],"yaw":0.6,"zoom":2.0}
+```
+
+### editor.prompt
+
+Sends a prompt from the editor's prompt panel, as the person would: the model
+`providers.json`'s `assistant` role names edits the world with the engine's commands until it
+replies, and what it changed is then one undo step ([prompts](editor.md#prompts)). It runs in the
+background; `editor.state`'s `prompt` says whether it is still `running`, and its `last` line.
+Fails with `-32002` while a prompt runs, while the game plays and with no model; an image it
+can't send fails with `-32001` and the image's JSON Pointer.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `text` | string | required | What to change; `@path.png` in it sends that project image too |
+| `images` | array of strings | `[]` | Project images to send: `.png`, `.jpg`, `.gif` or `.webp` |
+| `view` | bool | false | Also send a picture of the viewport as the next frame draws it; ignored in Headless Mode |
+
+Needs: `read`, `edit`, `filesystem`, `network`.
+
+```json
+{"text": "Put a lamp beside this crate", "view": true}
 ```
 
 ### editor.play

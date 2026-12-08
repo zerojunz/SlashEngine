@@ -29,5 +29,8 @@ output.
 - In the viewport, `editor.pick` finds the crate at its position and selects it; with the move
   tool, dragging its x handle 40 pixels right is one `component.set`; the wheel zooms the editor
   camera round the mouse, so the crate stays under it.
+- `editor.prompt` asks a model for a change. A stand-in model answers here, so it runs offline:
+  it calls `component_set` (the command `component.set` as a tool), then says what it did, and
+  one `undo` takes back everything the prompt changed.
 
 The panels, keys and commands are in [docs/reference/editor.md](../../docs/reference/editor.md).

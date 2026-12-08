@@ -238,6 +238,57 @@ void register_commands(command::Registry& registry, Editor& editor) {
             },
     });
 
+    json::Value prompt;
+    prompt["type"] = "object";
+    prompt["additionalProperties"] = false;
+    prompt["required"] = json::Array{"text"};
+    prompt["properties"]["text"]["type"] = "string";
+    prompt["properties"]["text"]["description"] =
+        "What to change, as the person would type it in the prompt panel; @path.png sends that "
+        "project image too.";
+    prompt["properties"]["images"]["type"] = "array";
+    prompt["properties"]["images"]["items"]["type"] = "string";
+    prompt["properties"]["images"]["description"] =
+        "Project images (.png, .jpg, .gif or .webp) to send with it.";
+    prompt["properties"]["view"]["type"] = "boolean";
+    prompt["properties"]["view"]["description"] =
+        "Also send a picture of the viewport as the next frame draws it.";
+    registry.add({
+        .name = "editor.prompt",
+        .description =
+            "Sends a prompt from the person's editor's prompt panel to the model providers.json's "
+            "assistant role names, which edits the world with the engine's commands until it "
+            "replies; its changes are then one undo step. It runs in the background: "
+            "editor.state's prompt says when it is done and its last line. Fails while one runs, "
+            "while the game plays, and with no model. Returns editor.state.",
+        .capabilities = {command::Capability::Read, command::Capability::Edit,
+                         command::Capability::Filesystem, command::Capability::Network},
+        .effect = command::Effect::Read,
+        .params = std::move(prompt),
+        .handler =
+            [&editor](command::Session& /*session*/, const json::Value& params) {
+                PromptOptions options;
+                if (const json::Value* images = params.find("images"); images != nullptr) {
+                    for (const json::Value& image : images->as_array()) {
+                        options.images.push_back(image.as_string());
+                    }
+                }
+                if (const json::Value* view = params.find("view"); view != nullptr) {
+                    options.view = view->as_bool();
+                }
+                if (auto sent = editor.prompt(params.find("text")->as_string(), options); !sent) {
+                    const std::string& message = sent.error().message;
+                    if (message.starts_with("/images/")) {
+                        json::Value data;
+                        data["path"] = message.substr(0, message.find(':'));
+                        return command::Reply::failure(-32001, message, std::move(data));
+                    }
+                    return command::Reply::failure(-32002, message);
+                }
+                return state_reply(editor);
+            },
+    });
+
     registry.add({
         .name = "editor.play",
         .description = "Plays the game in the person's editor from the world as it is, as the "

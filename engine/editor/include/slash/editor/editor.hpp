@@ -1,5 +1,6 @@
 #pragma once
 
+#include "slash/ai/provider.hpp"
 #include "slash/asset/assets.hpp"
 #include "slash/canvas/canvas.hpp"
 #include "slash/command/command.hpp"
@@ -99,6 +100,26 @@ struct EditorCamera {
     bool operator==(const EditorCamera&) const = default;
 };
 
+// A line of the prompt panel: what the person asked, the model's reply, a command it ran, an
+// error, or a note.
+struct PromptLine {
+    enum class Kind : std::uint8_t { Person, Reply, Command, Error, Note };
+    Kind kind = Kind::Note;
+    std::string text;
+
+    bool operator==(const PromptLine&) const = default;
+};
+
+// What goes with a prompt: project images (.png, .jpg, .gif or .webp) and the viewport as the
+// next frame draws it.
+struct PromptOptions {
+    std::vector<std::string> images;
+    bool view = false;
+};
+
+// Rounds of tool calls a prompt may take before the editor stops it.
+inline constexpr int kMaxPromptRounds = 16;
+
 class Editor {
 public:
     // The session must outlive the editor.
@@ -189,6 +210,26 @@ public:
     };
     [[nodiscard]] const std::vector<Handle>& handles() const noexcept { return handles_; }
 
+    // The prompt panel. A prompt goes to the model providers.json's "assistant" role names (its
+    // default without one), with the selection as context and the engine's commands as tools:
+    // the model edits the world with them, each call a command through the session, and the
+    // reply ends the prompt, whose changes are then one undo step. It runs in the background:
+    // update() carries it on. Fails while a prompt runs, in Play mode, with no model, and for an
+    // image it can't read.
+    Result<void> prompt(const std::string& text, PromptOptions options = {});
+    // Uses this model in place of providers.json's, as tests do with a scripted one.
+    void set_assistant(std::shared_ptr<ai::Provider> provider, std::string model);
+    [[nodiscard]] bool prompting() const noexcept;
+    // Stops the prompt running: what it changed so far stays, as one undo step.
+    void stop_prompt();
+    // Forgets the conversation, so the next prompt starts a new one.
+    void new_chat();
+    [[nodiscard]] const std::deque<PromptLine>& prompt_log() const noexcept { return prompt_log_; }
+    // Whether a prompt waits for a picture of the viewport, which editor::Frame takes after the
+    // next frame and hands to view_drawn as PNG bytes ("" when it couldn't read them).
+    [[nodiscard]] bool wants_view() const noexcept;
+    void view_drawn(std::string png);
+
     // What editor.state returns: the mode, whether the game plays, the selection, the viewport
     // and the inspector's rows.
     [[nodiscard]] json::Value state() const;
@@ -228,6 +269,17 @@ private:
         world::Affine3D global3d; // the entity's own, to move in the camera's plane
         EditorCamera camera;      // the camera's then
     };
+
+    struct Prompting;
+    command::Reply undo_or_redo(std::string_view which);
+    void send_prompt();
+    Result<std::shared_ptr<ai::Provider>> assistant();
+    void start_round();
+    void advance_prompt();
+    void finish_prompt(std::string note);
+    void prompt_note(PromptLine::Kind kind, std::string text);
+    [[nodiscard]] std::string prompt_context() const;
+    void sync_prompt();
 
     bool handle_viewport(const input::Event& event);
     void press_viewport(const input::Event& event);
@@ -284,6 +336,11 @@ private:
     std::vector<Handle> handles_;
     Drag drag_;
     std::size_t overlay_shown_ = 0; // selection outlines made
+    std::unique_ptr<Prompting> prompting_;
+    std::deque<PromptLine> prompt_log_;
+    std::uint64_t prompt_serial_ = 0; // lines added so far
+    std::uint64_t prompt_shown_ = ~std::uint64_t{0};
+    std::string prompt_streamed_; // the reply so far, as the panel last showed it
 };
 
 // Draws the editor's frames: the game into a render target the size of the viewport (at the
@@ -321,9 +378,9 @@ private:
     std::uint32_t target_height_ = 0;
 };
 
-// Adds editor.state, editor.select, editor.play, editor.stop, editor.tool, editor.pick and
-// editor.camera, through which agents see and drive the editor a person is using. The editor must
-// outlive the registry's use.
+// Adds editor.state, editor.select, editor.play, editor.stop, editor.tool, editor.pick,
+// editor.camera and editor.prompt, through which agents see and drive the editor a person is using.
+// The editor must outlive the registry's use.
 void register_commands(command::Registry& registry, Editor& editor);
 
 } // namespace slash::editor
