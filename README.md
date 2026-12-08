@@ -12,13 +12,14 @@ including the [agent-built worlds](docs/roadmap.md#agent-built-worlds-and-smart-
 the published release is what remains (see the [roadmap](docs/roadmap.md)). The engine covers
 full 2D and 3D feature sets (clustered and compatibility renderers, ray tracing, physics on
 Box2D and Jolt, navigation, animation, UI, audio, video, localization, accessibility, networking
-and XR) and tools for agents to build whole worlds: procedural graphs, foliage, wind, characters
-with faces and anatomy, animals, vehicles, NPCs with plans and stories, destruction, visual
-effects, fluids and water, each in 2D and 3D. Scenes are JSON validated against a schema the
+and XR, with netcode prediction, WebRTC and online lobbies) and tools for agents to build whole
+worlds: procedural graphs, foliage, wind, characters with faces and anatomy, animals, vehicles,
+NPCs with plans and stories, destruction, visual effects, fluids and water, and grains of sand,
+snow and flesh that tear, each in 2D and 3D. Scenes are JSON validated against a schema the
 engine generates from its own components. Agents drive it through a command API with undo,
 served over MCP (`slash-mcp`), JSON-RPC, a localhost REST API with an OpenAPI document, and the
-command line, including while the game runs. Games import from Godot, Unity and Unreal Engine
-5, and `slash-cli export` builds and signs a game for macOS, Windows, Linux, the web, Android or
+command line, including while the game runs. Games import from Godot, Unity and Unreal Engine 5,
+and `slash-cli export` builds and signs a game for macOS, Windows, Linux, the web, Android or
 iOS in one command, using presets in `export_presets.json`. One Mac builds every platform, with
 toolchains `slash-cli` downloads, and the tools themselves run on macOS, Linux and Windows.
 
