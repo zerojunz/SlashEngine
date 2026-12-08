@@ -1,0 +1,87 @@
+{
+  "format": 1,
+  "gameplay": {
+    "sources": [
+      "src"
+    ]
+  },
+  "id": "org.slashengine.fireflygarden",
+  "input": {
+    "move_down": {
+      "events": [
+        {
+          "physical_key": "S",
+          "type": "key"
+        },
+        {
+          "physical_key": "Down",
+          "type": "key"
+        },
+        {
+          "axis": "left_y",
+          "axis_value": 1,
+          "type": "joypad_motion"
+        }
+      ]
+    },
+    "move_left": {
+      "events": [
+        {
+          "physical_key": "A",
+          "type": "key"
+        },
+        {
+          "physical_key": "Left",
+          "type": "key"
+        },
+        {
+          "axis": "left_x",
+          "axis_value": -1,
+          "type": "joypad_motion"
+        }
+      ]
+    },
+    "move_right": {
+      "events": [
+        {
+          "physical_key": "D",
+          "type": "key"
+        },
+        {
+          "physical_key": "Right",
+          "type": "key"
+        },
+        {
+          "axis": "left_x",
+          "axis_value": 1,
+          "type": "joypad_motion"
+        }
+      ]
+    },
+    "move_up": {
+      "events": [
+        {
+          "physical_key": "W",
+          "type": "key"
+        },
+        {
+          "physical_key": "Up",
+          "type": "key"
+        },
+        {
+          "axis": "left_y",
+          "axis_value": -1,
+          "type": "joypad_motion"
+        }
+      ]
+    }
+  },
+  "main_scene": "scenes/main.scene.json",
+  "name": "Firefly Garden",
+  "tick_hz": 60,
+  "version": "0.1.0",
+  "window": {
+    "height": 360,
+    "width": 640
+  }
+}

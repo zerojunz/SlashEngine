@@ -12,6 +12,7 @@ together the way an agent builds one: components and a system in `src/`, the wor
 | Sample | What it shows |
 | --- | --- |
 | [paddle-rally](paddle-rally/README.md) | Two paddles and a ball: a player or the computer on each side, scoring, a label for the score, and tests that play a match |
+| [firefly-garden](firefly-garden/README.md) | A gardener catching drifting fireflies before a ghost catches the gardener: four-way movement, pickups that go dark, a chaser that wakes late, winning and losing, and tests that set up a win with `component.set` |
 
 Play one in a window, or export it:
 

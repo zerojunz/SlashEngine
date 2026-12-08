@@ -1,0 +1,305 @@
+{
+  "scene": "scenes/main.scene.json",
+  "tests": {
+    "catching_every_firefly_wins": {
+      "steps": [
+        {
+          "command": "component.set",
+          "params": {
+            "components": {
+              "Transform2D": {
+                "position": [
+                  180.0,
+                  70.0
+                ]
+              }
+            },
+            "id": "gardener"
+          }
+        },
+        {
+          "command": "step",
+          "params": {
+            "ticks": 1
+          }
+        },
+        {
+          "command": "world.query",
+          "expect": {
+            "entities": [
+              "firefly_1"
+            ]
+          },
+          "params": {
+            "where": [
+              {
+                "component": "Firefly",
+                "field": "caught",
+                "op": "==",
+                "value": true
+              },
+              {
+                "component": "Polygon2D",
+                "field": "visible",
+                "op": "==",
+                "value": false
+              }
+            ],
+            "with": [
+              "Firefly"
+            ]
+          }
+        },
+        {
+          "command": "component.set",
+          "params": {
+            "components": {
+              "Transform2D": {
+                "position": [
+                  200.0,
+                  290.0
+                ]
+              }
+            },
+            "id": "gardener"
+          }
+        },
+        {
+          "command": "step",
+          "params": {
+            "ticks": 1
+          }
+        },
+        {
+          "command": "component.set",
+          "params": {
+            "components": {
+              "Transform2D": {
+                "position": [
+                  320.0,
+                  140.0
+                ]
+              }
+            },
+            "id": "gardener"
+          }
+        },
+        {
+          "command": "step",
+          "params": {
+            "ticks": 1
+          }
+        },
+        {
+          "command": "component.set",
+          "params": {
+            "components": {
+              "Transform2D": {
+                "position": [
+                  330.0,
+                  250.0
+                ]
+              }
+            },
+            "id": "gardener"
+          }
+        },
+        {
+          "command": "step",
+          "params": {
+            "ticks": 1
+          }
+        },
+        {
+          "command": "component.set",
+          "params": {
+            "components": {
+              "Transform2D": {
+                "position": [
+                  450.0,
+                  80.0
+                ]
+              }
+            },
+            "id": "gardener"
+          }
+        },
+        {
+          "command": "step",
+          "params": {
+            "ticks": 1
+          }
+        },
+        {
+          "command": "component.set",
+          "params": {
+            "components": {
+              "Transform2D": {
+                "position": [
+                  470.0,
+                  300.0
+                ]
+              }
+            },
+            "id": "gardener"
+          }
+        },
+        {
+          "command": "step",
+          "params": {
+            "ticks": 1
+          }
+        },
+        {
+          "command": "world.query",
+          "expect": {
+            "entities": [
+              "status"
+            ]
+          },
+          "params": {
+            "where": [
+              {
+                "component": "Garden",
+                "field": "state",
+                "op": "==",
+                "value": "won"
+              },
+              {
+                "component": "Label",
+                "field": "text",
+                "op": "==",
+                "value": "Every firefly caught"
+              }
+            ],
+            "with": [
+              "Garden"
+            ]
+          }
+        }
+      ]
+    },
+    "holding_right_walks_the_gardener": {
+      "steps": [
+        {
+          "command": "input.inject",
+          "params": {
+            "events": [
+              {
+                "action": "move_right",
+                "pressed": true,
+                "type": "action"
+              }
+            ]
+          }
+        },
+        {
+          "command": "step",
+          "params": {
+            "ticks": 30
+          }
+        },
+        {
+          "command": "world.query",
+          "expect": {
+            "entities": [
+              "gardener"
+            ]
+          },
+          "params": {
+            "where": [
+              {
+                "component": "Transform2D",
+                "field": "position.x",
+                "op": ">",
+                "value": 140
+              }
+            ],
+            "with": [
+              "Gardener"
+            ]
+          }
+        }
+      ]
+    },
+    "the_ghost_catches_a_gardener_who_stands_still": {
+      "steps": [
+        {
+          "command": "run.until",
+          "expect": {
+            "entities": [
+              "status"
+            ],
+            "matched": true
+          },
+          "params": {
+            "ticks": 1200,
+            "where": [
+              {
+                "component": "Garden",
+                "field": "state",
+                "op": "==",
+                "value": "lost"
+              }
+            ],
+            "with": [
+              "Garden"
+            ]
+          }
+        },
+        {
+          "command": "world.query",
+          "expect": {
+            "entities": [
+              "status"
+            ]
+          },
+          "params": {
+            "where": [
+              {
+                "component": "Label",
+                "field": "text",
+                "op": "==",
+                "value": "The ghost got you"
+              }
+            ],
+            "with": [
+              "Garden"
+            ]
+          }
+        }
+      ]
+    },
+    "the_ghost_waits_before_it_moves": {
+      "steps": [
+        {
+          "command": "step",
+          "params": {
+            "ticks": 60
+          }
+        },
+        {
+          "command": "world.query",
+          "expect": {
+            "entities": [
+              "ghost"
+            ]
+          },
+          "params": {
+            "where": [
+              {
+                "component": "Transform2D",
+                "field": "position.x",
+                "op": "==",
+                "value": 580
+              }
+            ],
+            "with": [
+              "Ghost"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
