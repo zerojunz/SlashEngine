@@ -454,7 +454,9 @@ Result<std::int64_t> start_detached(const std::vector<std::string>& args,
                 started = -1;
             }
         }
-        (void)write(pipe_ends[1], &started, sizeof(started));
+        // GCC warns on a (void) cast of write, so the result is kept and dropped.
+        const ssize_t sent = write(pipe_ends[1], &started, sizeof(started));
+        (void)sent;
         _exit(0);
     }
     close(pipe_ends[1]);
