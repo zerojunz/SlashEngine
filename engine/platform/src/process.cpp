@@ -14,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -26,7 +27,12 @@
 #elif !defined(__EMSCRIPTEN__)
 #include <cerrno>
 #include <csignal>
+#include <fcntl.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <unistd.h>
+
+extern char** environ; // NOLINT(readability-redundant-declaration): macOS doesn't declare it
 #endif
 
 namespace slash::platform {
@@ -374,6 +380,7 @@ bool process_running(std::int64_t id) {
 
 Result<std::int64_t> start_detached(const std::vector<std::string>& args,
                                     const ProcessOptions& options) {
+#if defined(_WIN32)
     auto created = create_process(args, options, true);
     if (!created) {
         return created.error();
@@ -384,6 +391,92 @@ Result<std::int64_t> start_detached(const std::vector<std::string>& args,
     // Forgets it, which leaves it running.
     SDL_DestroyProcess(process);
     return id;
+#elif defined(__EMSCRIPTEN__)
+    (void)args;
+    (void)options;
+    return make_error(ErrorCode::PlatformFailure, "the web has no processes to start");
+#else
+    // SDL's background processes don't report their ID on macOS (it forks, and the ID is set
+    // in the child), so this forks itself: the child starts a session of its own, starts the
+    // program and sends its ID back through a pipe, then exits, leaving the program to init.
+    if (args.empty()) {
+        return make_error(ErrorCode::InvalidArgument, "a process needs a program to run");
+    }
+    std::vector<std::string> variables;
+    for (char** entry = environ; entry != nullptr && *entry != nullptr; ++entry) {
+        const std::string_view variable(*entry);
+        const std::string_view name = variable.substr(0, variable.find('='));
+        const bool replaced = std::any_of(options.environment.begin(), options.environment.end(),
+                                          [&](const auto& set) { return set.first == name; });
+        if (!replaced) {
+            variables.emplace_back(variable);
+        }
+    }
+    for (const auto& [name, value] : options.environment) {
+        std::string variable = name;
+        variable += '=';
+        variable += value;
+        variables.push_back(std::move(variable));
+    }
+    std::vector<std::string> owned = args;
+    std::vector<char*> argv;
+    argv.reserve(owned.size() + 1);
+    for (std::string& arg : owned) {
+        argv.push_back(arg.data());
+    }
+    argv.push_back(nullptr);
+    std::vector<char*> envp;
+    envp.reserve(variables.size() + 1);
+    for (std::string& variable : variables) {
+        envp.push_back(variable.data());
+    }
+    envp.push_back(nullptr);
+
+    std::array<int, 2> pipe_ends{-1, -1};
+    if (pipe(pipe_ends.data()) != 0) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not make a pipe to start \"" + args[0] + "\"");
+    }
+    for (const int end : pipe_ends) {
+        (void)fcntl(end, F_SETFD, FD_CLOEXEC); // the program keeps neither end
+    }
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_adddup2(&actions, 1, 2);
+    const pid_t child = fork();
+    if (child == 0) {
+        setsid();
+        pid_t started = -1;
+        if (options.working_directory.empty() || chdir(options.working_directory.c_str()) == 0) {
+            if (posix_spawnp(&started, argv[0], &actions, nullptr, argv.data(), envp.data()) != 0) {
+                started = -1;
+            }
+        }
+        (void)write(pipe_ends[1], &started, sizeof(started));
+        _exit(0);
+    }
+    close(pipe_ends[1]);
+    pid_t started = -1;
+    ssize_t got = -1;
+    if (child > 0) {
+        do {
+            got = read(pipe_ends[0], &started, sizeof(started));
+        } while (got < 0 && errno == EINTR);
+        int status = 0;
+        pid_t waited = -1;
+        do {
+            waited = waitpid(child, &status, 0);
+        } while (waited < 0 && errno == EINTR);
+    }
+    close(pipe_ends[0]);
+    posix_spawn_file_actions_destroy(&actions);
+    if (got != static_cast<ssize_t>(sizeof(started)) || started <= 0) {
+        return make_error(ErrorCode::PlatformFailure, "could not start \"" + args[0] + "\"");
+    }
+    return static_cast<std::int64_t>(started);
+#endif
 }
 
 std::string engine_program(std::string_view name) {
