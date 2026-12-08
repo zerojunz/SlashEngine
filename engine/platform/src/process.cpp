@@ -395,11 +395,11 @@ std::string engine_program(std::string_view name) {
     const std::filesystem::path self = executable_path();
     if (!self.empty()) {
         const std::filesystem::path folder = self.parent_path();
-        for (const std::filesystem::path& near :
+        for (const std::filesystem::path& candidate :
              {folder / file, folder.parent_path() / std::string(name) / file}) {
             std::error_code error;
-            if (std::filesystem::is_regular_file(near, error)) {
-                return near.string();
+            if (std::filesystem::is_regular_file(candidate, error)) {
+                return candidate.string();
             }
         }
     }
