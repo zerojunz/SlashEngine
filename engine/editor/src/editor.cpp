@@ -29,7 +29,8 @@ constexpr std::uint64_t kPlayRefreshTicks = 15;
 // Console lines longer than this are cut, with an ellipsis.
 constexpr std::size_t kConsoleLineLength = 240;
 
-constexpr std::string_view kLayout = R"json({
+constexpr std::string_view kLayout =
+    R"json({
   "format": 1,
   "entities": {
     "editor": {"components": {
@@ -252,6 +253,9 @@ constexpr std::string_view kLayout = R"json({
     "console_list": {"components": {
       "StackBox": {"vertical": true},
       "Widget": {"sizing_horizontal": "expand_fill", "theme_constants": {"separation": 0}}}},
+    )json"
+    // MSVC takes string literals of at most 16 KiB (C2026), so the layout is two of them.
+    R"json(
     "prompt_panel": {"components": {
       "Widget": {"children": ["prompt_column"], "anchor_left": 1, "anchor_top": 1,
                   "anchor_right": 1, "anchor_bottom": 1, "offset_left": -560,
