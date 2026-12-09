@@ -32,7 +32,7 @@ agents work, publishing to Steam, the Epic Games Store, GOG and itch.io, hooks f
 frame generation, latency reduction and denoisers, the launch gaps (from save data, WebRTC and
 netcode prediction to abilities, crowds, sound graphs, virtual textures, HLODs and a second
 sample game) and grains. Item 29, an [editor](reference/editor.md) for people beside Headless
-Mode, is being built: its shell (`slash-cli edit`) is done.
+Mode (`slash-cli edit`), is done, and opens on an agent's running session at any time.
 
 The engine builds and is tested on macOS, Linux and Windows. It covers the 2D and 3D feature
 sets, networking, XR, localization, video, accessibility, procedural generation and platform
@@ -1546,7 +1546,7 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
               model's UVs and glued links as strands
         - [x] `grains.place`, `grains.state`, `grains.check` and `grains.preview`, with PCG and
               VFX hooks
-29. [ ] The editor (2026-12-07): a window where people select, edit and tune everything in real
+29. [x] The editor (2026-12-07): a window where people select, edit and tune everything in real
         time, by hand, with text and image prompts or in code, after the workflow of prompt-driven
         world editors (an original design). It is built from the engine's own UI, as Godot's
         editor is; every edit it makes is a command through the game's session, so the tools stay
@@ -1567,8 +1567,10 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
         - [x] Every tool in reach: a palette of every command with a form made from its params'
               schema, and the asset library to search and place in the viewport, with
               `editor.place`
-        - [ ] Co-editing: agents connected to the editor's session edit with the person, their
-              changes outlined as they land
+        - [x] Co-editing: agents connected to the editor's session edit with the person; the
+              editor opens any time from Headless Mode on a running agent's session
+              (`slash-cli edit --attach`, `editor.open`), mirroring its world as the agent's
+              edits land and sending it the person's; a Scenes tab checks any project scene
 
 Console ports are not on this roadmap and never will be in this repository.
 PlayStation, Xbox and Switch support comes from licensed porting partners as private backends.

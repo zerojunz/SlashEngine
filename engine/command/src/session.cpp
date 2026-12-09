@@ -444,6 +444,12 @@ Session::~Session() {
 
 Reply Session::call(std::string_view name, const json::Value& params) {
     SLASH_PROFILE_ZONE_NAMED(name);
+    // An attached editor's session sends commands to the session it mirrors.
+    if (forward_) {
+        if (std::optional<Reply> sent = forward_(name, params); sent) {
+            return std::move(*sent);
+        }
+    }
     const bool outermost = depth_ == 0;
     const bool journal = outermost && options_.journal != nullptr && !watching_;
     const auto started = std::chrono::steady_clock::now();
@@ -454,8 +460,8 @@ Reply Session::call(std::string_view name, const json::Value& params) {
     }
     const std::uint64_t tick = world_.tick();
     Reply reply = call_command(name, params);
-    // Notes from the people watching ride on the agent's next reply.
-    if (outermost && !watching_ && !steering_.notes.empty()) {
+    // Notes from the people watching ride on the agent's next reply, not on the editor's.
+    if (outermost && !watching_ && client_ != kEditorClient && !steering_.notes.empty()) {
         json::Value& target = reply.ok ? reply.value : reply.data;
         if (target.is_null()) {
             target = json::Object{};
@@ -537,8 +543,10 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
                                   "\" is not open to watchers, who may run only commands that "
                                   "read and need nothing but the read capability");
     }
-    // While a person watching has paused the session, it runs what a watcher could: reads.
-    if (!watching_ && depth_ == 0 && !reads_only && steering_.paused.is_object()) {
+    // While a person watching has paused the session, it runs what a watcher could: reads. The
+    // person's own editor still edits.
+    if (!watching_ && depth_ == 0 && !reads_only && client_ != kEditorClient &&
+        steering_.paused.is_object()) {
         const json::Value* why = steering_.paused.find("why");
         json::Value data;
         data["paused"] = steering_.paused;
@@ -641,11 +649,13 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
     const ai::Snapshot ai_before = ai::save(world_);
     const navigation::Snapshot navigation_before = navigation::save(world_);
     const std::string path_before = scene_path_;
+    const bool unsaved_before = unsaved_;
     const world::World::Counters counters_before = world_.counters();
     world::World::EventQueues events_before = world_.event_queues();
     edited_ = false;
     replaced_ = false;
     history_returned_ = false;
+    saved_in_call_ = false;
     pending_events_.clear();
     buffering_events_ = true;
     dry_running_ = dry_run;
@@ -686,6 +696,7 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
         ai::restore(world_, ai_before);
         navigation::restore(world_, navigation_before);
         scene_path_ = path_before;
+        unsaved_ = unsaved_before;
         world_.set_counters(counters_before);
         world_.set_event_queues(std::move(events_before));
         if (!reply.ok) {
@@ -728,6 +739,8 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
         remember(undo_, std::move(before));
         ++recorded_steps_;
         redo_.clear();
+        // A batch that edits, then saves, leaves nothing unsaved.
+        unsaved_ = (unsaved_ || world_changed) && !saved_in_call_;
     }
     return reply;
 }
@@ -850,6 +863,7 @@ Reply Session::undo() {
     if (target.restores_world) {
         restore(target.saved);
         publish_changes("undo", current.saved, target.saved);
+        unsaved_ = true;
     }
     remember(redo_, std::move(current));
     json::Value result;
@@ -874,6 +888,7 @@ Reply Session::redo() {
     if (target.restores_world) {
         restore(target.saved);
         publish_changes("redo", current.saved, target.saved);
+        unsaved_ = true;
     }
     remember(undo_, std::move(current));
     json::Value result;
@@ -1306,6 +1321,24 @@ Session::SavedWorld Session::save() const {
     return {world::save_scene(world_), world_.prefab_links()};
 }
 
+Result<void> Session::mirror(const json::Value& scene) {
+    const bool muted = std::exchange(muted_events_, true);
+    world_.clear();
+    auto loaded = world::restore_scene(world_, scene, {});
+    if (!loaded) {
+        // Entities that extend prefabs read them from the project, as a scene file's do.
+        world_.clear();
+        loaded = world::load_scene(world_, scene);
+    }
+    muted_events_ = muted;
+    ++revision_;
+    if (!loaded) {
+        world_.clear();
+        return loaded.error();
+    }
+    return {};
+}
+
 void Session::restore(const SavedWorld& saved) {
     muted_events_ = true;
     world_.clear();
@@ -1470,6 +1503,8 @@ void Session::deliver(std::string_view kind, const std::vector<std::string>& ids
 
 void Session::set_aside_history() {
     ++history_changes_;
+    // Play's edits are undone by Stop, so the scene is as saved after it as before.
+    unsaved_aside_ = unsaved_;
     undo_aside_ = std::move(undo_);
     redo_aside_ = std::move(redo_);
     undo_.clear();
@@ -1478,6 +1513,7 @@ void Session::set_aside_history() {
 
 void Session::bring_back_history() {
     ++history_changes_;
+    unsaved_ = unsaved_aside_;
     // The command running now, such as editor.stop, leaves no step on the history brought back.
     history_returned_ = depth_ > 0;
     undo_ = std::move(undo_aside_);

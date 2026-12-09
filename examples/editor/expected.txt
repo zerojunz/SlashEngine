@@ -68,3 +68,8 @@ undo {}
   | > entity.create {"components":{"Transform2D":{"position":[120,60]}},"id":"lamp"}
   | {"id":"lamp"}
   editor.state's palette: {"command":"entity.create","matches":1,"query":"entity.cr","result":"{\"id\":\"lamp\"}"}
+-- the Scenes tab
+  main.scene.json
+  unsaved edits: yes
+  a new window: slash-cli edit main.scene.json
+  opened: window

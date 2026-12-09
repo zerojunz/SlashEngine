@@ -45,6 +45,10 @@ struct ServerOptions {
     // needed for the page itself; it reads the token from the link's fragment, /watch#token=...,
     // which browsers never send, and calls the commands with it).
     std::string watch_session;
+    // On a watch server, a second token for the person's editor (slash-cli edit --attach): its
+    // requests run as an ordinary client named "editor", so they may edit, and go in the journal.
+    // Empty for none.
+    std::string edit_token;
 };
 
 // Where a running server listens, as written to .slash/server.json for other tools to find.
@@ -63,6 +67,9 @@ inline constexpr std::string_view kEndpointFile = ".slash/server.json";
 
 // Reads the discovery file in a project folder.
 [[nodiscard]] Result<Endpoint> read_endpoint(std::string_view project_root);
+
+// A new bearer token: 128 random bits as 32 hex digits.
+[[nodiscard]] std::string random_token();
 
 class Server {
 public:

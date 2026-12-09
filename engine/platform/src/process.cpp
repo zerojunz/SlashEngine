@@ -1,6 +1,7 @@
 #include "slash/platform/process.hpp"
 
 #include "slash/core/log.hpp"
+#include "slash/platform/file.hpp"
 
 #include <SDL3/SDL.h>
 
@@ -8,10 +9,12 @@
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -24,7 +27,12 @@
 #elif !defined(__EMSCRIPTEN__)
 #include <cerrno>
 #include <csignal>
+#include <fcntl.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <unistd.h>
+
+extern char** environ; // NOLINT(readability-redundant-declaration): macOS doesn't declare it
 #endif
 
 namespace slash::platform {
@@ -122,7 +130,7 @@ constexpr bool kSpawnSetsFolder = true;
 // Starts a program with its stdout and stderr in one pipe this process reads, and its stdin
 // given the options' input, if any.
 Result<SDL_Process*> create_process(const std::vector<std::string>& given,
-                                    const ProcessOptions& options) {
+                                    const ProcessOptions& options, bool background = false) {
     if (given.empty()) {
         return make_error(ErrorCode::InvalidArgument, "a process needs a program to run");
     }
@@ -154,10 +162,16 @@ Result<SDL_Process*> create_process(const std::vector<std::string>& given,
         SDL_SetStringProperty(props, SDL_PROP_PROCESS_CREATE_WORKING_DIRECTORY_STRING,
                               options.working_directory.c_str());
     }
-    SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER,
-                          options.input.empty() ? SDL_PROCESS_STDIO_NULL : SDL_PROCESS_STDIO_APP);
-    SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
-    SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, true);
+    if (background) {
+        // Its own: no pipes to this process, and it outlives it.
+        SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);
+    } else {
+        SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER,
+                              options.input.empty() ? SDL_PROCESS_STDIO_NULL
+                                                    : SDL_PROCESS_STDIO_APP);
+        SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
+        SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, true);
+    }
     SDL_Process* process = SDL_CreateProcessWithProperties(props);
     SDL_DestroyProperties(props);
     SDL_DestroyEnvironment(environment);
@@ -165,7 +179,7 @@ Result<SDL_Process*> create_process(const std::vector<std::string>& given,
         return make_error(ErrorCode::PlatformFailure,
                           "could not start \"" + given[0] + "\": " + SDL_GetError());
     }
-    if (!options.input.empty()) {
+    if (!options.input.empty() && !background) {
         write_input(process, options.input);
     }
     return process;
@@ -362,6 +376,129 @@ bool process_running(std::int64_t id) {
     // Signal 0 checks the process exists; EPERM means it does, under another user.
     return kill(static_cast<pid_t>(id), 0) == 0 || errno == EPERM;
 #endif
+}
+
+Result<std::int64_t> start_detached(const std::vector<std::string>& args,
+                                    const ProcessOptions& options) {
+#if defined(_WIN32)
+    auto created = create_process(args, options, true);
+    if (!created) {
+        return created.error();
+    }
+    SDL_Process* process = created.value();
+    const std::int64_t id =
+        SDL_GetNumberProperty(SDL_GetProcessProperties(process), SDL_PROP_PROCESS_PID_NUMBER, 0);
+    // Forgets it, which leaves it running.
+    SDL_DestroyProcess(process);
+    return id;
+#elif defined(__EMSCRIPTEN__)
+    (void)args;
+    (void)options;
+    return make_error(ErrorCode::PlatformFailure, "the web has no processes to start");
+#else
+    // SDL's background processes don't report their ID on macOS (it forks, and the ID is set
+    // in the child), so this forks itself: the child starts a session of its own, starts the
+    // program and sends its ID back through a pipe, then exits, leaving the program to init.
+    if (args.empty()) {
+        return make_error(ErrorCode::InvalidArgument, "a process needs a program to run");
+    }
+    std::vector<std::string> variables;
+    for (char** entry = environ; entry != nullptr && *entry != nullptr; ++entry) {
+        const std::string_view variable(*entry);
+        const std::string_view name = variable.substr(0, variable.find('='));
+        const bool replaced = std::any_of(options.environment.begin(), options.environment.end(),
+                                          [&](const auto& set) { return set.first == name; });
+        if (!replaced) {
+            variables.emplace_back(variable);
+        }
+    }
+    for (const auto& [name, value] : options.environment) {
+        std::string variable = name;
+        variable += '=';
+        variable += value;
+        variables.push_back(std::move(variable));
+    }
+    std::vector<std::string> owned = args;
+    std::vector<char*> argv;
+    argv.reserve(owned.size() + 1);
+    for (std::string& arg : owned) {
+        argv.push_back(arg.data());
+    }
+    argv.push_back(nullptr);
+    std::vector<char*> envp;
+    envp.reserve(variables.size() + 1);
+    for (std::string& variable : variables) {
+        envp.push_back(variable.data());
+    }
+    envp.push_back(nullptr);
+
+    std::array<int, 2> pipe_ends{-1, -1};
+    if (pipe(pipe_ends.data()) != 0) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not make a pipe to start \"" + args[0] + "\"");
+    }
+    for (const int end : pipe_ends) {
+        (void)fcntl(end, F_SETFD, FD_CLOEXEC); // the program keeps neither end
+    }
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_adddup2(&actions, 1, 2);
+    const pid_t child = fork();
+    if (child == 0) {
+        setsid();
+        pid_t started = -1;
+        if (options.working_directory.empty() || chdir(options.working_directory.c_str()) == 0) {
+            if (posix_spawnp(&started, argv[0], &actions, nullptr, argv.data(), envp.data()) != 0) {
+                started = -1;
+            }
+        }
+        // GCC warns on a (void) cast of write, so the result is kept and dropped.
+        const ssize_t sent = write(pipe_ends[1], &started, sizeof(started));
+        (void)sent;
+        _exit(0);
+    }
+    close(pipe_ends[1]);
+    pid_t started = -1;
+    ssize_t got = -1;
+    if (child > 0) {
+        do {
+            got = read(pipe_ends[0], &started, sizeof(started));
+        } while (got < 0 && errno == EINTR);
+        int status = 0;
+        pid_t waited = -1;
+        do {
+            waited = waitpid(child, &status, 0);
+        } while (waited < 0 && errno == EINTR);
+    }
+    close(pipe_ends[0]);
+    posix_spawn_file_actions_destroy(&actions);
+    if (got != static_cast<ssize_t>(sizeof(started)) || started <= 0) {
+        return make_error(ErrorCode::PlatformFailure, "could not start \"" + args[0] + "\"");
+    }
+    return static_cast<std::int64_t>(started);
+#endif
+}
+
+std::string engine_program(std::string_view name) {
+#ifdef _WIN32
+    std::string file = std::string(name) + ".exe";
+#else
+    std::string file(name);
+#endif
+    const std::filesystem::path self = executable_path();
+    if (!self.empty()) {
+        const std::filesystem::path folder = self.parent_path();
+        for (const std::filesystem::path& candidate :
+             {folder / file, folder.parent_path() / std::string(name) / file}) {
+            std::error_code error;
+            if (std::filesystem::is_regular_file(candidate, error)) {
+                return candidate.string();
+            }
+        }
+    }
+    return file;
 }
 
 } // namespace slash::platform

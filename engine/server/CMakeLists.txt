@@ -1,4 +1,5 @@
 add_library(slash_server
+    src/attach.cpp
     src/client.cpp
     src/openapi.cpp
     src/server.cpp

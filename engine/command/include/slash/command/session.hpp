@@ -31,6 +31,11 @@ class Plugins;
 
 namespace slash::command {
 
+// The client name of a person's editor attached to a session (slash-cli edit --attach): its edits
+// are journaled as this client's, and the steering of people watching (pause, notes) is the
+// agent's, not the editor's.
+inline constexpr std::string_view kEditorClient = "editor";
+
 namespace work {
 class Journal;
 } // namespace work
@@ -104,6 +109,17 @@ public:
     using CallListener = std::function<void(std::string_view command, const json::Value& params,
                                             std::uint64_t tick)>;
     void set_call_listener(CallListener listener) { call_listener_ = std::move(listener); }
+
+    // Sends commands elsewhere instead of running them: an editor attached to another session
+    // (slash-cli edit --attach) forwards them to it and mirrors its world. A forward that returns
+    // nothing lets the command run here, as the editor's own editor.* commands do.
+    using Forward =
+        std::function<std::optional<Reply>(std::string_view command, const json::Value& params)>;
+    void set_forward(Forward forward) { forward_ = std::move(forward); }
+    [[nodiscard]] bool forwarding() const noexcept { return static_cast<bool>(forward_); }
+    // Replaces the world with another session's scene, as scene.get gives it, without undo or
+    // events: what a mirror shows. The panels see it as a change (revision()).
+    Result<void> mirror(const json::Value& scene);
     // How many commands are running: 0 between commands, 1 inside one, more inside a batch.
     // What the world does while it is above 0 is a command's doing.
     [[nodiscard]] int depth() const noexcept { return depth_; }
@@ -201,7 +217,14 @@ public:
 
     // The project-relative path of the open scene, or "" for an unsaved one.
     [[nodiscard]] const std::string& scene_path() const noexcept { return scene_path_; }
-    void set_scene_path(std::string path) { scene_path_ = std::move(path); }
+    // Opening, making or saving a scene sets its path, and the world then matches its file.
+    void set_scene_path(std::string path) {
+        scene_path_ = std::move(path);
+        unsaved_ = false;
+        saved_in_call_ = true;
+    }
+    // Whether the world has edits (or undos) since the scene was last opened, made or saved.
+    [[nodiscard]] bool unsaved() const noexcept { return unsaved_; }
 
     // A copy of the world's entities in scene-file form, with the prefabs they extend so it
     // restores without reading prefab files.
@@ -363,6 +386,9 @@ private:
     bool replaced_ = false;         // a Replace command succeeded during the outermost call
     bool dry_running_ = false;
     bool playing_ = false;
+    bool unsaved_ = false;
+    bool unsaved_aside_ = false; // unsaved_ when Play set the history aside
+    bool saved_in_call_ = false; // the outermost command running set the scene's path
     std::map<std::string, Subscription, std::less<>> subscriptions_;
     std::uint64_t next_subscription_ = 1;
     std::uint64_t next_event_ = 1;
@@ -381,6 +407,7 @@ private:
     json::Value journal_changes_;
     mutable std::vector<std::string> journal_files_;
     CallListener call_listener_;
+    Forward forward_;
     mutable std::mutex logs_mutex_; // the log sink may run on any thread
     std::deque<std::string> logs_;
     Steering steering_;

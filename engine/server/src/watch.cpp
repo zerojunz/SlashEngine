@@ -22,6 +22,8 @@ Result<std::unique_ptr<Watched>> Watched::start(command::Session& session, std::
     ServerOptions options;
     options.watch_only = true;
     options.watch_session = id;
+    // The person's editor may attach and edit with the agent (slash-cli edit --attach).
+    options.edit_token = random_token();
     auto server = Server::start(session, options);
     if (!server) {
         return server.error();
@@ -32,6 +34,7 @@ Result<std::unique_ptr<Watched>> Watched::start(command::Session& session, std::
     entry.pid = platform::process_id();
     entry.url = server.value()->endpoint().url();
     entry.token = server.value()->endpoint().token;
+    entry.edit_token = options.edit_token;
     entry.journal = std::move(journal);
     entry.started =
         command::work::format_time(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -149,8 +152,6 @@ bool StdinLines::ended() const {
     return shared_->ended && shared_->lines.empty();
 }
 
-namespace {
-
 // A watch server's endpoint from its sessions.json entry ("http://127.0.0.1:port").
 std::optional<Endpoint> endpoint_of(const command::work::SessionEntry& entry) {
     constexpr std::string_view kScheme = "http://";
@@ -176,8 +177,6 @@ std::optional<Endpoint> endpoint_of(const command::work::SessionEntry& entry) {
     return endpoint;
 }
 
-} // namespace
-
 Result<command::Reply> call_watched(const command::work::SessionEntry& entry,
                                     std::string_view command, const json::Value& params) {
     const std::optional<Endpoint> endpoint = endpoint_of(entry);
@@ -186,26 +185,31 @@ Result<command::Reply> call_watched(const command::work::SessionEntry& entry,
                           "session " + entry.id +
                               " serves no watchers (project.json's work.serve)");
     }
+    return call_session(*endpoint, entry.id, command, params);
+}
+
+Result<command::Reply> call_session(const Endpoint& endpoint, const std::string& id,
+                                    std::string_view command, const json::Value& params) {
     HttpRequest request;
     request.path = "/v1/commands/" + std::string(command);
     request.body =
         json::write(params.is_null() ? json::Value(json::Object{}) : params, json::Style::Compact);
-    auto response = send(*endpoint, request);
+    auto response = send(endpoint, request);
     if (!response) {
         return make_error(ErrorCode::PlatformFailure,
-                          "session " + entry.id + " doesn't answer: " + response.error().message);
+                          "session " + id + " doesn't answer: " + response.error().message);
     }
     auto body = json::parse(response.value().body);
     if (!body) {
         return make_error(ErrorCode::PlatformFailure,
-                          "session " + entry.id + " answered something other than JSON");
+                          "session " + id + " answered something other than JSON");
     }
     if (response.value().status == 200) {
         return command::Reply::success(std::move(body).value());
     }
     const json::Value* error = body.value().find("error");
     if (error == nullptr || !error->is_object()) {
-        return make_error(ErrorCode::PlatformFailure, "session " + entry.id + " answered HTTP " +
+        return make_error(ErrorCode::PlatformFailure, "session " + id + " answered HTTP " +
                                                           std::to_string(response.value().status));
     }
     const json::Value* code = error->find("code");

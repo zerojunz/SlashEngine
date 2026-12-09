@@ -294,6 +294,8 @@ int main(int argc, char** argv) {
     options.journal = work.journal();
     command::Session session(components, commands, options);
     work.watch(session);
+    // editor.open: the person opens the editor on this session whenever they ask.
+    work.add_editor_command(commands);
     // Until the code is built, its components are stand-ins, so its scenes still open.
     slash::runtime::add_stand_ins(gameplay, options.project_root);
 

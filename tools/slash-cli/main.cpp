@@ -72,6 +72,7 @@
 #include "slash/scene3d/recipe.hpp"
 #include "slash/scene3d/scene3d.hpp"
 #include "slash/scene3d/voxel_gi.hpp"
+#include "slash/server/attach.hpp"
 #include "slash/server/server.hpp"
 #include "slash/server/watch.hpp"
 #include "slash/shader_compiler/shader_compiler.hpp"
@@ -188,6 +189,9 @@ Usage:
                                      command bar, and Play, Stop, Step, Undo, Redo and Save.
                                      Takes run's options; --headless --ticks <n> runs it with
                                      no window and prints editor.state
+      --attach [<session>]           Open it on a session already running in the project
+                                     (an agent's slash-mcp, serve or run --serve), the newest
+                                     when none is named: you and the agent edit one world
   slash-cli scene validate <file>    Check a scene, prefab, model or any file `schema` names
                                      by its suffix (.frames.json, .tileset.json, .npc.json,
                                      .pcg.json, .vfx.json and the rest); lists every error
@@ -647,6 +651,8 @@ int cmd_run(const std::vector<std::string>& args) {
     bool debug_overlay = false;
     bool debug_collisions = false;
     bool editor_mode = false;
+    bool attach = false;
+    std::string attach_id;
     command::SessionOptions session_options;
     slash::server::ServerOptions server_options;
     bool autopilot = false;
@@ -757,6 +763,11 @@ int cmd_run(const std::vector<std::string>& args) {
             serve = true;
         } else if (arg == "--editor") {
             editor_mode = true;
+        } else if (arg == "--attach") {
+            attach = true;
+            if (has_value && !args[i + 1].starts_with("-")) {
+                attach_id = args[++i];
+            }
         } else if (arg == "--debug-overlay") {
             debug_overlay = true;
         } else if (arg == "--debug-collisions") {
@@ -780,6 +791,13 @@ int cmd_run(const std::vector<std::string>& args) {
     }
     if (editor_mode && autopilot) {
         return usage_error("the editor doesn't run Autopilot; use run --autopilot");
+    }
+    if (attach && !editor_mode) {
+        return usage_error("--attach opens the editor on another session: use edit --attach");
+    }
+    if (attach && (!scene_path.empty() || !record_path.empty())) {
+        return usage_error("--attach shows the session's own world; it takes no --scene or "
+                           "--record");
     }
     if (editor_mode && (debug_overlay || debug_collisions)) {
         return usage_error("the editor takes the input the debug overlay would; use run "
@@ -869,6 +887,9 @@ int cmd_run(const std::vector<std::string>& args) {
     Engine engine(session_options, /*running=*/true);
     if (serve) {
         work.watch(*engine.session);
+        if (!editor_mode) {
+            work.add_editor_command(engine.commands);
+        }
     }
     world::World& game = engine.session->world();
     if (!scene_path.empty()) {
@@ -928,6 +949,17 @@ int cmd_run(const std::vector<std::string>& args) {
     if (editor_mode) {
         editor = std::make_unique<slash::editor::Editor>(*engine.session);
         slash::editor::register_commands(engine.commands, *editor);
+    }
+    // Attached, the editor's session mirrors the other's world and sends it every command.
+    std::unique_ptr<slash::server::Attached> attached;
+    if (attach) {
+        auto found = slash::server::Attached::find(session_options.project_root, attach_id);
+        if (!found) {
+            return failure("could not attach the editor", found.error());
+        }
+        attached = std::move(found).value();
+        attached->install(*engine.session);
+        editor->set_attached(attached->entry().id);
     }
     // Keys, the mouse, touches and gamepads, queued for the next tick. Made after the platform,
     // so it closes the gamepads before SDL quits. The overlay, or the editor, sees them first.
@@ -1133,6 +1165,30 @@ int cmd_run(const std::vector<std::string>& args) {
                 server->poll();
             }
             work.poll();
+            if (attached) {
+                // The world as the session has it, often while it plays.
+                const slash::server::Attached::Update update = attached->poll(
+                    *engine.session, attached->playing() ? std::chrono::milliseconds(100)
+                                                         : std::chrono::milliseconds(500));
+                // The agent's commands in the console as they land; the person's are there.
+                for (const slash::json::Value& line : update.lines) {
+                    const slash::json::Value* client = line.find("client");
+                    if (line.find("command") != nullptr &&
+                        (client == nullptr || client->as_string() != "editor")) {
+                        editor->note("agent: " + slash::command::work::describe(line),
+                                     line.find("error") != nullptr);
+                    }
+                }
+                if (!update.error.empty()) {
+                    editor->note("could not show the session's world: " + update.error, true);
+                }
+                if (update.ended) {
+                    editor->set_attached({});
+                    attached.reset();
+                    editor->note("the session ended; the editor keeps its last world", false);
+                }
+                engine.session->set_playing(attached && attached->playing());
+            }
             if (autopilot_bridge) {
                 autopilot_bridge->poll(tick_seconds);
                 if (autopilot_bridge->finished()) {
@@ -1162,7 +1218,8 @@ int cmd_run(const std::vector<std::string>& args) {
                                 .tick_seconds = tick_seconds},
                                canvas, viewport);
             }
-            if (engine.session->playing()) {
+            // An attached editor shows the session's world as it plays there.
+            if (engine.session->playing() && !attach) {
                 game.step(tick_seconds);
             }
             // Rumbles the tick started or stopped.
@@ -2575,6 +2632,7 @@ int cmd_rpc(const std::vector<std::string>& args) {
     Engine engine(session_args.options);
     command::Session& session = *engine.session;
     work.watch(session);
+    work.add_editor_command(engine.commands);
     if (!session_args.scene.empty()) {
         if (const auto opened = open_scene_arg(session, session_args.scene); !opened.ok) {
             print(error_json(opened));
@@ -2617,6 +2675,7 @@ int cmd_serve(const std::vector<std::string>& args) {
     Engine engine(session_args.options);
     command::Session& session = *engine.session;
     work.watch(session);
+    work.add_editor_command(engine.commands);
     if (!session_args.scene.empty()) {
         if (const auto opened = open_scene_arg(session, session_args.scene); !opened.ok) {
             print(error_json(opened));

@@ -417,10 +417,23 @@ void Editor::apply_palette_events() {
         }
     }
     if (pressed("scene_tab")) {
+        show_scenes(false);
         show_assets(false);
     }
     if (pressed("assets_tab")) {
         show_assets(true);
+    }
+    if (pressed("scenes_tab")) {
+        show_scenes(true);
+    }
+    for (std::size_t i = 0; i < scene_files_.size(); ++i) {
+        if (pressed("scene_file_" + std::to_string(i))) {
+            const std::string path = scene_files_[i];
+            if (auto opened = open_scene_file(path); !opened) {
+                note(opened.error().message, true);
+            }
+            break;
+        }
     }
     for (std::size_t i = 0; i < asset_rows_.size(); ++i) {
         if (pressed("asset_row_" + std::to_string(i))) {
@@ -442,6 +455,9 @@ void Editor::apply_palette_events() {
 
 void Editor::show_assets(bool shown) {
     assets_shown_ = shown;
+    if (shown) {
+        scenes_shown_ = false;
+    }
     if (shown) {
         asset_query_ = "\x01";
     }
@@ -581,15 +597,18 @@ Result<PlacedAsset> Editor::place_asset(const std::string& id, Vec2 point) {
 
 void Editor::sync_assets() {
     auto& ecs = world_.ecs();
+    const bool entities = !assets_shown_ && !scenes_shown_;
     for (const auto& [tab, shown] :
-         {std::pair{"scene_tab", !assets_shown_}, std::pair{"assets_tab", assets_shown_}}) {
+         {std::pair{"scene_tab", entities}, std::pair{"assets_tab", assets_shown_},
+          std::pair{"scenes_tab", scenes_shown_}}) {
         auto& button = ecs.get<world::Button>(world_.find(tab));
         button.pressed = shown;
         button.flat = !shown;
     }
     for (const char* id : {"scene_add", "scene_scroll"}) {
-        ecs.get<world::Widget>(world_.find(id)).visible = !assets_shown_;
+        ecs.get<world::Widget>(world_.find(id)).visible = entities;
     }
+    sync_scenes();
     for (const char* id : {"asset_query", "assets_scroll", "asset_bar"}) {
         ecs.get<world::Widget>(world_.find(id)).visible = assets_shown_;
     }

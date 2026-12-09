@@ -1,6 +1,7 @@
 #include "slash/platform/certificates.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/platform/platform.hpp"
+#include "slash/platform/process.hpp"
 #include "slash/platform/run.hpp"
 
 #include <SDL3/SDL_hints.h>
@@ -10,11 +11,13 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 using slash::platform::Config;
@@ -188,6 +191,43 @@ TEST_CASE("the running program's executable is found") {
     CHECK(std::filesystem::path(path).stem() == "slash_tests");
     CHECK(std::filesystem::is_regular_file(path));
 }
+
+#if !defined(__EMSCRIPTEN__)
+TEST_CASE("start_detached returns the ID of a program that goes on running on its own") {
+    // The stand-in editor writes its arguments to FAKE_EDITOR_LOG, then runs until the file goes.
+    const std::filesystem::path folder = std::filesystem::absolute("detached_test");
+    std::filesystem::remove_all(folder);
+    std::filesystem::create_directories(folder);
+    const std::string log = (folder / "editor.log").string();
+    slash::platform::ProcessOptions options;
+    options.working_directory = folder.string();
+    options.environment = {{"FAKE_EDITOR_LOG", log}};
+    const auto started = slash::platform::start_detached({SLASH_FAKE_EDITOR, "edit", "x"}, options);
+    REQUIRE(started);
+    CHECK(started.value() > 0);
+    CHECK(started.value() != slash::platform::process_id());
+    std::string said;
+    for (int i = 0; i < 400 && said.empty(); ++i) {
+        if (auto text = slash::platform::read_file(log); text) {
+            said = text.value();
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    std::erase(said, '\r'); // Windows writes text files' line ends as CR LF
+    CHECK(said == "edit x\n");
+    CHECK(slash::platform::process_running(started.value()));
+    std::filesystem::remove(log); // the stand-in ends
+    bool ended = false;
+    for (int i = 0; i < 400 && !ended; ++i) {
+        ended = !slash::platform::process_running(started.value());
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(ended);
+    std::filesystem::remove_all(folder);
+
+    CHECK_FALSE(slash::platform::start_detached({(folder / "no-such-program").string()}, {}));
+}
+#endif
 
 TEST_CASE("files round-trip through write_file and read_file") {
     const std::string path = "slash_test_file.txt";

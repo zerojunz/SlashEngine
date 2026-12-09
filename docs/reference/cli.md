@@ -2,7 +2,7 @@
 
 SlashEngine has three programs, built into `build/<preset>/tools/`:
 
-Status: current · Updated: 2026-11-27
+Status: current · Updated: 2026-12-07
 
 - **`slash-cli`** runs games, checks scenes and projects, calls commands, serves them over HTTP
   and exports games.
@@ -167,6 +167,12 @@ Headless Mode.
 ```bash
 slash-cli edit [<scene>] [options]
 ```
+
+With `--attach [<session>]` it opens on a session that is already running instead, such as an
+agent's `slash-mcp`: the newest one in the project that serves an editor, or the one named
+(`slash-cli watch --list` lists them). The editor then shows that session's world as it changes,
+and sends it every edit, undo and Play; `--scene` and `--record` don't go with it. See
+[from Headless Mode](editor.md#from-headless-mode-any-time).
 
 The first argument, when it isn't an option, is the scene to open, as `--scene`. It takes
 [run](#run)'s options except the `--autopilot` ones and `--debug-overlay` and

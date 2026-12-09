@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -80,9 +81,20 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+// One of the engine's programs, such as "slash-cli": beside this one (as an install puts them),
+// else in the build tree's tools/<name> folder beside this program's, else the bare name, for
+// PATH to find. ".exe" is added on Windows.
+[[nodiscard]] std::string engine_program(std::string_view name);
+
 // Starts a program and returns at once. args[0] is found as run_process finds it.
 [[nodiscard]] Result<std::unique_ptr<ChildProcess>>
 start_process(const std::vector<std::string>& args, const ProcessOptions& options = {});
+
+// Starts a program of its own, such as another editor window, which goes on after this one ends:
+// its output goes nowhere and the options' input and log are not used. Returns its process ID,
+// for process_running.
+[[nodiscard]] Result<std::int64_t> start_detached(const std::vector<std::string>& args,
+                                                  const ProcessOptions& options = {});
 
 namespace detail {
 // args run in folder by a shell that changes to it first, as processes start where the system

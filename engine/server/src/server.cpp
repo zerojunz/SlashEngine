@@ -42,7 +42,7 @@ void exclusive_port(socket_t sock) {
 }
 
 // 128 random bits as 32 hex digits.
-std::string random_token() {
+std::string make_token() {
     constexpr std::string_view kHex = "0123456789abcdef";
     std::random_device device;
     std::string token;
@@ -157,6 +157,7 @@ struct Server::Impl {
     // A request waiting for the session's owner thread.
     struct Job {
         std::function<void()> run;
+        bool editor = false; // sent with the edit token: runs as the editor, not a watcher
         bool taken = false;
         bool done = false;
     };
@@ -179,9 +180,10 @@ struct Server::Impl {
 
     // Runs work on the owner thread and waits for it. Returns false if the server is stopping
     // or the owner did not start the work within the request timeout.
-    bool run_on_owner(std::function<void()> work) {
+    bool run_on_owner(std::function<void()> work, bool editor = false) {
         auto job = std::make_shared<Job>();
         job->run = std::move(work);
+        job->editor = editor;
         std::unique_lock lock(mutex);
         if (stopping) {
             return false;
@@ -211,10 +213,18 @@ struct Server::Impl {
             job->taken = true;
             lock.unlock();
             const bool was_watching = session->watching();
-            if (options.watch_only) {
+            if (options.watch_only && !job->editor) {
                 session->set_watching(true);
             }
-            job->run();
+            if (job->editor) {
+                // The person's edits go in the journal as theirs; the agent's name comes back.
+                const std::string agent = session->client();
+                session->set_client(std::string(command::kEditorClient));
+                job->run();
+                session->set_client(agent);
+            } else {
+                job->run();
+            }
             session->set_watching(was_watching);
             lock.lock();
             job->done = true;
@@ -279,7 +289,8 @@ struct Server::Impl {
         constexpr std::string_view kBearer = "Bearer ";
         const std::string authorization = req.get_header_value("Authorization");
         if (!authorization.starts_with(kBearer) ||
-            !same_secret(std::string_view(authorization).substr(kBearer.size()), endpoint.token)) {
+            (!same_secret(std::string_view(authorization).substr(kBearer.size()), endpoint.token) &&
+             !from_editor(req))) {
             res.set_header("WWW-Authenticate", "Bearer");
             send_json(res, 401,
                       error_body(command::code::kPermissionDenied,
@@ -289,6 +300,16 @@ struct Server::Impl {
             return false;
         }
         return true;
+    }
+
+    // Whether a request carries the edit token of a watch server that has one.
+    [[nodiscard]] bool from_editor(const httplib::Request& req) const {
+        constexpr std::string_view kBearer = "Bearer ";
+        const std::string authorization = req.get_header_value("Authorization");
+        return options.watch_only && !options.edit_token.empty() &&
+               authorization.starts_with(kBearer) &&
+               same_secret(std::string_view(authorization).substr(kBearer.size()),
+                           options.edit_token);
     }
 
     void unavailable(httplib::Response& res) const {
@@ -363,7 +384,8 @@ struct Server::Impl {
                 params = std::move(parsed).value();
             }
             command::Reply reply;
-            if (!run_on_owner([&] { reply = session->call(name->second, params); })) {
+            if (!run_on_owner([&] { reply = session->call(name->second, params); },
+                              from_editor(req))) {
                 unavailable(res);
                 return;
             }
@@ -445,7 +467,7 @@ Result<std::unique_ptr<Server>> Server::start(command::Session& session, ServerO
                           "port " + std::to_string(options.port) + " is not between 0 and 65535");
     }
     if (options.token.empty()) {
-        options.token = random_token();
+        options.token = make_token();
     }
     const std::string host = options.host == "localhost" ? "127.0.0.1" : options.host;
     const int requested = options.port;
@@ -469,6 +491,10 @@ Result<std::unique_ptr<Server>> Server::start(command::Session& session, ServerO
     impl->listener = std::thread([raw = impl.get()] { raw->http.listen_after_bind(); });
     log::info("server listening", {{"url", impl->endpoint.url()}});
     return std::unique_ptr<Server>(new Server(std::move(impl)));
+}
+
+std::string random_token() {
+    return make_token();
 }
 
 const Endpoint& Server::endpoint() const noexcept {

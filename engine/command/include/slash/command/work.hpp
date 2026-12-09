@@ -189,6 +189,9 @@ struct SessionEntry {
     // The read-only server's URL and token, or "" when it doesn't serve.
     std::string url;
     std::string token;
+    // The token that lets the person's editor (slash-cli edit --attach) edit through the same
+    // server, or "" when the session takes no edits from it.
+    std::string edit_token;
     // The journal's project path, or "" when it keeps none.
     std::string journal;
     std::string started;
