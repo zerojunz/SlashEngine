@@ -46,6 +46,7 @@ Status: current · Updated: 2026-11-27
 | `rendering.ssao` | No | `medium`, half size, 2 blur passes | The quality and cost of 3D [ambient occlusion](scene-format.md#ambient-occlusion): see [SSAO](#ssao) |
 | `rendering.ssr` | No | half size | The resolution of 3D [screen-space reflections](scene-format.md#screen-space-reflections): see [Screen-space reflections](#screen-space-reflections) |
 | `rendering.subsurface` | No | low | How meshes' [subsurface scattering](scene-format.md#subsurface-scattering) is blurred: see [Subsurface scattering](#subsurface-scattering) |
+| `rendering.mesh_blend` | No | `medium`, four profiles | How [`MeshBlend3D`](scene-format.md#mesh-blending) meshes blend where they meet: see [Mesh blending](#mesh-blending) |
 | `rendering.volumetric_fog` | No | 64 x 64 x 64, filtered | The froxels of 3D [volumetric fog](scene-format.md#volumetric-fog): see [Volumetric fog](#volumetric-fog) |
 | `rendering.ray_tracing` | No | off | 3D shadows, ambient occlusion, reflections and global illumination traced by rays: see [Ray tracing](#ray-tracing) |
 | `rendering.reflections.probe_size`, `probe_count` | No | 256 texels, 64 probes | The size of 3D [reflection probes'](scene-format.md#reflection-probes) cubes and how many a frame draws: see [Reflection probes](#reflection-probes) |
@@ -364,6 +365,48 @@ frame with no shadowed light draws none. Larger atlases make sharper shadows and
 | `quality` | `"low"` | `"disabled"` turns it off; `"low"`, `"medium"` and `"high"` blur with 11, 17 and 25 samples across |
 | `scale` | `0.05` | How wide the blur is at full strength, as a share of the screen, 0 to 1 |
 | `depth_scale` | `0.01` | How much the blur narrows with distance, from 0 (not at all) to 1 |
+
+## Mesh blending
+
+`rendering.mesh_blend` tunes how [`MeshBlend3D`](scene-format.md#mesh-blending) meshes blend
+where they cross, in the `clustered` renderer. After the opaque meshes (and subsurface
+scattering), the blending meshes draw again where they are seen, writing which one each pixel
+shows; then each pixel searches around it on screen for the nearest pixel of another blending
+mesh, and where it finds one within the seam's size, takes on that mesh's color across the seam.
+
+```json
+"rendering": {"mesh_blend": {
+  "quality": "high",
+  "noise_tile": 0.5,
+  "fade_start": 40, "fade_end": 60,
+  "profiles": {"medium": {"size": 0.15}, "moss": {"size": 0.4, "noise": 0.8, "bias": 0.6}}
+}}
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `quality` | `"medium"` | How far around each pixel it searches: `"low"` (4 directions of 4 steps), `"medium"` (8 of 6), `"high"` (12 of 8) or `"ultra"` (16 of 12); `"disabled"` turns it off |
+| `directions`, `steps` | `0` | Directions searched (up to 16) and steps along each (up to 32) in place of the quality's; `0` keeps the quality's |
+| `refine` | `2` | Halvings that place a seam found between two steps, `0` to `4` |
+| `strength` | `1` | Times every blend's weight, `0` to `1` |
+| `slope_factor` | `2` | How much a seam between surfaces at an angle narrows: a right-angled one blends over 1 / `slope_factor` of a flat one's size; `1` for none |
+| `min_pixels`, `max_pixels` | `1.5`, `64` | The blend is never narrower than `min_pixels` on screen, so far seams don't vanish, nor wider than `max_pixels`, which bounds the search |
+| `noise_tile` | `0.25` | Meters between the cells of the world-space value noise that breaks a seam's line up; it stays put as the camera moves |
+| `noise_offset` | `0` | Shifts the noise toward one side of the seam, `-1` to `1` |
+| `noise_fade` | `0.5` | How much the noise fades toward the blend's outer edge, `0` (not at all) to `1` |
+| `fade_start`, `fade_end` | `0`, `0` | Blending fades out between these distances from the camera, in meters; `fade_end` `0` never fades |
+| `depth_tolerance` | `0.5` | How far past the size, in sizes, a pixel of the other mesh may be and still count as where the two meet, not an edge in front or behind |
+| `size_rule` | `"min"` | Which of two meshes' sizes a seam takes: `"min"`, `"max"` or `"average"` |
+| `curve` | `"smooth"` | The blend's shape across a seam: `"linear"` or `"smooth"` (an S curve) |
+| `frame_dither` | `true` | Turns each pixel's search a little every frame, which [TAA](#temporal-antialiasing) averages into a smoother seam |
+| `debug` | `"none"` | Draws, to tune by: `"seams"` (the blend with its reach whitened), `"slots"` (each blending mesh in a color), `"sizes"` (each pixel's size, green small to red large) or `"weight"` (the blend's weight in gray) |
+| `profiles` | see below | Named profiles `MeshBlend3D` picks: an object of `size` (meters), `sharpness`, `noise` (`0` to `1`), `bias` (`-1` to `1`) and `strength` (`0` to `1`) by name |
+
+`small`, `medium`, `large` and `extra_large` (0.06, 0.1, 0.2 and 0.3 meters, sharpness 1, noise
+0.3, bias 0, strength 1) are there unless changed here; a profile named here keeps the fields it
+leaves out, and a new name starts from those values. Up to 511 distinct blending looks draw a
+frame; past that, meshes alike but for their entity share a look when they are too far apart to
+meet, and the rest don't blend.
 
 ## Volumetric fog
 

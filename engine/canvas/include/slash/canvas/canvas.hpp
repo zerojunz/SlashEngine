@@ -603,6 +603,8 @@ struct Settings {
     render::VolumetricFogSettings volumetric_fog{};
     // rendering.subsurface: subsurface scattering's quality and width.
     render::SubsurfaceSettings subsurface{};
+    // rendering.mesh_blend: mesh blending's search, seams and profiles.
+    render::MeshBlendSettings mesh_blend{};
     // rendering.reflections: the size and number of reflection probes' cubes.
     render::ReflectionAtlasSettings reflection_atlas{};
     // rendering.voxel_lighting.quality "high": VoxelGIs' narrower cones.

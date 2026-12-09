@@ -126,6 +126,7 @@ SlashEngine covers the feature areas of a full 2D and 3D engine at launch and ad
 | Cinematics | Sequencer | Timeline tracks for cameras and events | After launch (done before launch) |
 | Cloth and soft bodies | Chaos Cloth | Jolt soft bodies | After launch (done before launch) |
 | Destruction | Chaos Destruction | Fracture and debris on Jolt | After launch (done before launch) |
+| Mesh blending | MeshBlend plugin, Runtime Virtual Texture blending | Screen-space seam blending between any meshes, tuned by per-entity profiles, groups and blend layers | After launch (done before launch) |
 | Wind | Wind Directional Source | One world wind field of sources and areas, read by vegetation shaders, soft bodies, cloth and particles | Launch |
 | Foliage | Foliage tool, grass | Painted and scattered grass, flowers, shrubs, bushes, trees, moss and rocks kept per cell, instanced batches, impostors, wind bending and characters' interactions | Launch |
 | Light tools | IES profiles, light functions, Lumen tuning | Temperature, projectors, IES profiles, light functions and `light.tune` toward `lighting.check` targets | Launch |

@@ -998,6 +998,52 @@ each model's `parent` names it. A `parent` without its own `VisibilityRange3D` i
 [`frame.capture`](commands.md#framecapture)'s `drawn` counts the meshes a range hid as
 `out_of_range`.
 
+#### Mesh blending
+
+`MeshBlend3D` blends an entity's meshes into the other blending meshes they cross, in the
+`clustered` renderer: where two meet on screen, each one's surface fades into the other's across
+the seam instead of meeting at a hard line, so a boulder grows out of the ground, a wall meets a
+floor without a crease and road pieces run into each other. It works on any mesh an entity draws
+(a primitive, a model's surfaces, `ModelInstances3D`, `Foliage3D`, a terrain, or CSG shapes
+with it on their group's root) and
+with any other blending mesh, whatever drew it.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `true` | Whether its meshes blend |
+| `profile` | `"medium"` | The [profile](project-format.md#mesh-blending) it starts from: `small` (0.06 m), `medium` (0.1 m), `large` (0.2 m), `extra_large` (0.3 m) or one the project adds |
+| `size` | `0` | How far each side of a seam the blend reaches, in meters; `0` takes the profile's |
+| `sharpness` | `0` | How steep the blend is: `1` across the whole size, `2` across half of it; `0` takes the profile's |
+| `noise` | `-1` | How much world-space noise breaks up the seam's line, `0` to `1`; below `0` takes the profile's |
+| `bias` | `0` | Added to the profile's lean, `-1` to `1`: the side with the higher bias spreads onto the other (moss creeping up a rock) |
+| `strength` | `1` | Times the profile's strength; `0` leaves its seams hard |
+| `group` | `0` | Entities in the same group (above `0`) never blend with each other, as one entity's meshes don't; `0` is a group of its own |
+| `blend_layers`, `blend_mask` | `1`, all | The blend layers it is on, and those it blends with: two meshes blend only when each one's mask shares a bit with the other's layers |
+
+Two meshes meeting take one size between them, by the project's `size_rule` (the smaller, by
+default, as MeshBlend's plugin does, so a small pebble doesn't smear the ground around it), their
+average sharpness and noise, and the weaker strength. A seam between surfaces at an angle (a wall
+on a floor) narrows by the project's `slope_factor`. Each side mirrors the other's color across
+the seam, so the two meet halfway; blended (alpha) materials and a spatial shader with a
+`vertex()` function don't blend, and the compatibility renderer draws none.
+
+```json
+"boulder": {"components": {
+  "Transform3D": {"position": [-1, 0.15, 0]},
+  "Model3D": {}, "SphereGeometry": {"radius": 0.7, "height": 1.4},
+  "MeshBlend3D": {"profile": "large", "noise": 0.6, "bias": 0.4}
+}},
+"ground": {"components": {
+  "Model3D": {}, "BoxGeometry": {"size": [8, 0.2, 6]},
+  "MeshBlend3D": {}
+}}
+```
+
+The search, the noise's scale, the distance fade, the debug views and the profiles are
+project.json's [`rendering.mesh_blend`](project-format.md#mesh-blending), and a pipeline file's
+`mesh_blend` pass turns it off. [examples/mesh-blend-3d](../../examples/mesh-blend-3d/) blends a
+boulder and a wall into a meadow.
+
 #### Model collision
 
 A model says what it collides as with import hints on its nodes' names (an OBJ file's
@@ -4000,7 +4046,7 @@ An effect's fields:
 
 `passes` turns off what the environment and project.json would draw, by name: `ssao`, `ssr`,
 `glow`, `adjustments`, `subsurface`, `volumetric_fog`, `sdfgi`, `dof`, `auto_exposure`, `taa`,
-`decals` and `fog`. `true`, or leaving one out, leaves it to them.
+`decals`, `fog` and `mesh_blend`. `true`, or leaving one out, leaves it to them.
 
 In a compositor shader's `fragment()`:
 

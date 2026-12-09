@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "main_scene": "main.scene.json",
+  "name": "Mesh Blend 3D",
+  "rendering": {
+    "clear_color": [0.55, 0.7, 0.9, 1.0],
+    "mesh_blend": {
+      "quality": "high",
+      "profiles": {"boulder": {"size": 0.3, "noise": 0.6, "bias": 0.4}}
+    }
+  },
+  "version": "1.0.0",
+  "window": {"height": 90, "width": 160}
+}

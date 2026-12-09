@@ -34,6 +34,9 @@
 #include "grains_gpu.hpp"
 #include "grains_shaders.hpp"
 #include "material_shaders.hpp"
+#include "mesh_blend.hpp"
+#include "mesh_blend_id_shaders.hpp"
+#include "mesh_blend_shaders.hpp"
 #include "mesh_clustered_shaders.hpp"
 #include "mesh_cull.hpp"
 #include "mesh_cull_shaders.hpp"
@@ -144,6 +147,8 @@ namespace {
 constexpr WGPUTextureFormat kTextureFormat = WGPUTextureFormat_RGBA8Unorm;
 // A clustered frame's world and glow's levels are half floats.
 constexpr WGPUTextureFormat kHdrFormat = WGPUTextureFormat_RGBA16Float;
+// Mesh blending's slots: each pixel's slot, its low byte in red and its high byte in green.
+constexpr WGPUTextureFormat kMeshBlendSlotFormat = WGPUTextureFormat_RGBA8Unorm;
 // Auto exposure's luminance textures: one float a texel. WebGPU filters no floats, so passes only
 // load them.
 constexpr WGPUTextureFormat kLuminanceFormat = WGPUTextureFormat_R32Float;
@@ -646,6 +651,11 @@ public:
                 wgpuRenderPipelineRelease(pipeline);
             }
         }
+        for (const auto& [format, pipeline] : mesh_blend_pipelines_) {
+            if (pipeline != nullptr) {
+                wgpuRenderPipelineRelease(pipeline);
+            }
+        }
         for (WGPURenderPipeline pipeline : fsr2_pipelines_) {
             if (pipeline != nullptr) {
                 wgpuRenderPipelineRelease(pipeline);
@@ -818,6 +828,8 @@ public:
                                            taa_uniforms_layout_,
                                            subsurface_textures_layout_,
                                            subsurface_uniforms_layout_,
+                                           mesh_blend_id_fragment_layout_,
+                                           mesh_blend_uniforms_layout_,
                                            fsr2_uniforms_layout_,
                                            fsr2_storage_layout_,
                                            fsr2_compute_textures_layout_,
@@ -2339,6 +2351,14 @@ public:
             prepare_subsurface(scene_width_, scene_height_);
             batch.subsurface_pipeline = subsurface_pipeline_for(material.cull);
         }
+        // Mesh blending's slots pass, for a mesh that blends. A game's vertex() places corners
+        // the slots pass wouldn't.
+        if (uses_mesh_blend(*frame_.scene) && draws_mesh_blend(material) &&
+            (material.shader == ShaderId::None ||
+             game_shaders_.at(material.shader).vertex == nullptr)) {
+            make_depth_target(scene_width_, scene_height_);
+            batch.blend_pipeline = mesh_blend_id_pipeline_for(material.cull);
+        }
         const std::array<MaterialTexture, kMeshTextures> slots = mesh_texture_slots(material);
         for (std::size_t slot = 0; slot < kMeshTextures; ++slot) {
             batch.bindings.at(slot) = binding(slots.at(slot).texture, slots.at(slot).repeat);
@@ -2963,6 +2983,10 @@ private:
         MeshBindings bindings{};
         // The subsurface pass's, for a mesh whose light scatters under its surface.
         WGPURenderPipeline subsurface_pipeline = nullptr;
+        // Mesh blending's slots pass's, for a mesh that blends, and its slot in the frame's table
+        // (0 for none), which prepare_cull gives it.
+        WGPURenderPipeline blend_pipeline = nullptr;
+        std::uint32_t blend_slot = 0;
         // Where its vertices were in the frame before, which TAA's prepass reads.
         WGPUBuffer previous_vertices = nullptr;
         std::uint64_t version = 0; // its mesh's when drawn
@@ -2970,7 +2994,7 @@ private:
 
     // Which pass a mesh pipeline draws: the meshes' own, or the prepass's normals, with or
     // without motion vectors, or the subsurface pass's light.
-    enum class MeshPass : std::uint8_t { Color, Normal, Motion, Subsurface };
+    enum class MeshPass : std::uint8_t { Color, Normal, Motion, Subsurface, MeshBlend };
 
     struct MeshPipeline {
         WGPUTextureFormat format = WGPUTextureFormat_Undefined;
@@ -3085,6 +3109,10 @@ private:
         std::vector<CullRun> runs;
         std::vector<std::uint32_t> bases;
         std::array<std::uint32_t, 2> cull{};
+        // Mesh blending: each draw's surface and slot uniforms for its slots pass, then the
+        // blend pass's uniforms and table, in a frame with a draw that blends.
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> blend_draws;
+        std::optional<std::array<std::uint32_t, 2>> mesh_blend;
     };
 
     // A shadow atlas: a depth texture the shadow passes draw into and the mesh pass samples.
@@ -3528,6 +3556,11 @@ private:
             mesh_fragment[0], mesh_fragment[1], mesh_fragment[2],
             uniform_entry(3, WGPUShaderStage_Fragment, sizeof(SpatialUniforms))};
         mesh_game_fragment_layout_ = layout(mesh_game_fragment);
+        // Mesh blending's slots pass: the prepass's uniforms and the draw's slot.
+        const std::array mesh_blend_id_fragment{
+            mesh_fragment[0], mesh_fragment[1], mesh_fragment[2],
+            uniform_entry(3, WGPUShaderStage_Fragment, sizeof(MeshBlendIdUniforms))};
+        mesh_blend_id_fragment_layout_ = layout(mesh_blend_id_fragment);
         // mesh_instanced.hlsl's draws' Instances and mesh_cull.hlsl's outputs, which it finds a
         // run's draws in view in.
         const std::array mesh_instances{storage_entry(6, true, WGPUShaderStage_Vertex),
@@ -3632,6 +3665,12 @@ private:
         const std::array subsurface_entries{
             uniform_entry(0, WGPUShaderStage_Fragment, sizeof(SubsurfaceUniforms))};
         subsurface_uniforms_layout_ = layout(subsurface_entries);
+        // Mesh blending's pass loads its three textures as subsurface scattering's does
+        // (subsurface_textures_layout_), with its uniforms and its table.
+        const std::array mesh_blend_entries{
+            uniform_entry(0, WGPUShaderStage_Fragment, sizeof(MeshBlendUniforms)),
+            uniform_entry(1, WGPUShaderStage_Fragment, sizeof(MeshBlendRecords))};
+        mesh_blend_uniforms_layout_ = layout(mesh_blend_entries);
         // A compositor effect loads the screen, the depth and the prepass's normals, and samples
         // its texture params with their samplers.
         std::array<WGPUBindGroupLayoutEntry,
@@ -3886,6 +3925,12 @@ private:
         pipeline_layouts_.at(kSubsurfaceLayout) =
             pipeline_layout({empty_layout_, empty_layout_, subsurface_textures_layout_,
                              subsurface_uniforms_layout_});
+        pipeline_layouts_.at(kMeshBlendLayout) =
+            pipeline_layout({empty_layout_, empty_layout_, subsurface_textures_layout_,
+                             mesh_blend_uniforms_layout_});
+        pipeline_layouts_.at(kMeshBlendIdLayout) =
+            pipeline_layout({mesh_instances_layout_, mesh_vertex_layout_, mesh_textures_layout_,
+                             mesh_blend_id_fragment_layout_});
         for (std::size_t pass = 0; pass < kFsr2Passes; ++pass) {
             pipeline_layouts_.at(kFsr2Layout + pass) = pipeline_layout(
                 {static_cast<Fsr2Pass>(pass) == Fsr2Pass::DepthClip ? fsr2_storage_layout_
@@ -4201,6 +4246,11 @@ private:
             mesh_fragment[0], mesh_fragment[1], mesh_fragment[2],
             buffer_entry(3, uniform_buffer_, sizeof(SpatialUniforms))};
         mesh_game_fragment_group_ = bind_group(mesh_game_fragment_layout_, mesh_game_fragment);
+        const std::array mesh_blend_id_fragment{
+            mesh_fragment[0], mesh_fragment[1], mesh_fragment[2],
+            buffer_entry(3, uniform_buffer_, sizeof(MeshBlendIdUniforms))};
+        mesh_blend_id_fragment_group_ =
+            bind_group(mesh_blend_id_fragment_layout_, mesh_blend_id_fragment);
         const std::array shadow_vertex{
             buffer_entry(0, uniform_buffer_, sizeof(MeshShadowPassUniforms)),
             buffer_entry(1, uniform_buffer_, sizeof(MeshInstanceUniforms))};
@@ -4232,6 +4282,9 @@ private:
         taa_uniforms_group_ = bind_group(taa_uniforms_layout_, taa);
         const std::array subsurface{buffer_entry(0, uniform_buffer_, sizeof(SubsurfaceUniforms))};
         subsurface_uniforms_group_ = bind_group(subsurface_uniforms_layout_, subsurface);
+        const std::array mesh_blend{buffer_entry(0, uniform_buffer_, sizeof(MeshBlendUniforms)),
+                                    buffer_entry(1, uniform_buffer_, sizeof(MeshBlendRecords))};
+        mesh_blend_uniforms_group_ = bind_group(mesh_blend_uniforms_layout_, mesh_blend);
         const std::array fsr2{buffer_entry(0, uniform_buffer_, sizeof(Fsr2Uniforms))};
         fsr2_uniforms_group_ = bind_group(fsr2_uniforms_layout_, fsr2);
         fsr2_compute_uniforms_group_ = bind_group(fsr2_compute_uniforms_layout_, fsr2);
@@ -4291,6 +4344,8 @@ private:
                                      &ssr_uniforms_group_,
                                      &taa_uniforms_group_,
                                      &subsurface_uniforms_group_,
+                                     &mesh_blend_id_fragment_group_,
+                                     &mesh_blend_uniforms_group_,
                                      &fsr2_uniforms_group_,
                                      &fsr2_compute_uniforms_group_,
                                      &fsr3_uniforms_group_,
@@ -5513,7 +5568,8 @@ private:
             depth.depthStoreOp = WGPUStoreOp_Store;
         }
         const WGPUStoreOp depth_store = depth.depthStoreOp;
-        const bool split = subsurface.has_value() || between;
+        const bool blending = at.mesh_blend.has_value();
+        const bool split = subsurface.has_value() || between || blending;
         if (split || pre_opaque) {
             depth.depthStoreOp = WGPUStoreOp_Store;
         }
@@ -5590,6 +5646,23 @@ private:
                     wgpuRenderPassEncoderSetBindGroup(draw, 0, cluster_group_, 0, nullptr);
                 }
                 encode_mesh_draws(draw, at, MeshDraws::Subsurface, ssao, ssr);
+                wgpuRenderPassEncoderEnd(draw);
+                wgpuRenderPassEncoderRelease(draw);
+            });
+        }
+        if (blending) {
+            // The blending meshes again where they are seen, writing their slots, then the blend
+            // over the world.
+            encode_mesh_blend(encoder, *at.mesh_blend, [&](WGPUTextureView view) {
+                WGPURenderPassColorAttachment target = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+                target.view = view;
+                target.loadOp = WGPULoadOp_Clear;
+                target.storeOp = WGPUStoreOp_Store;
+                target.clearValue = {0.0, 0.0, 0.0, 0.0};
+                WGPURenderPassDescriptor drawn = descriptor;
+                drawn.colorAttachments = &target;
+                WGPURenderPassEncoder draw = wgpuCommandEncoderBeginRenderPass(encoder, &drawn);
+                encode_mesh_draws(draw, at, MeshDraws::MeshBlend, ssao, ssr);
                 wgpuRenderPassEncoderEnd(draw);
                 wgpuRenderPassEncoderRelease(draw);
             });
@@ -5847,6 +5920,208 @@ private:
         make_depth_target(width, height);
     }
 
+    // Mesh blending's table of the frame's blending draws the camera may see: each one's slot,
+    // which keeps draws in other slots out of its runs, its slots pass's uniforms (its surface's,
+    // with nothing cut for a game's shader, whose textures and threshold the prepass's stage
+    // doesn't read, and its slot) and the blend pass's uniforms and table.
+    void prepare_mesh_blend(MeshUniforms& at, std::span<const MeshSurfaceUniforms> surfaces) {
+        at.blend_draws.assign(mesh_draws_.size(), {0, 0});
+        at.mesh_blend.reset();
+        if (frame_.scene->method != RenderMethod::ForwardPlus || !uses_mesh_blend(*frame_.scene)) {
+            return;
+        }
+        std::vector<MeshBlendDraw> blend_draws;
+        std::vector<std::size_t> blend_at;
+        for (const std::size_t i : at.order) {
+            const MeshBatch& batch = mesh_batches_[i];
+            const MeshDraw& draw = mesh_draws_[i];
+            if (batch.blend_pipeline != nullptr && draw.shadows != ShadowCasting::ShadowsOnly) {
+                blend_draws.push_back(mesh_blend_draw(draw.material, batch.bounds.low,
+                                                      batch.bounds.high, draw.transform));
+                blend_at.push_back(i);
+            }
+        }
+        const MeshBlendTable table = mesh_blend_table(blend_draws);
+        bool any = false;
+        for (std::size_t d = 0; d < blend_at.size(); ++d) {
+            const std::size_t i = blend_at[d];
+            const std::uint32_t slot = table.slots[d];
+            mesh_batches_[i].blend_slot = slot;
+            if (slot == 0) {
+                continue;
+            }
+            any = true;
+            MeshSurfaceUniforms surface = surfaces[i];
+            if (mesh_draws_[i].material.shader != ShaderId::None) {
+                surface.options[0] &= ~(kMeshAlphaScissor | kMeshAlphaHash);
+                surface.options[3] = 0;
+            }
+            at.blend_draws[i] = {uniforms_.add(surface),
+                                 uniforms_.add(MeshBlendIdUniforms{.slot = {slot, 0, 0, 0}})};
+        }
+        if (any) {
+            at.mesh_blend = std::array<std::uint32_t, 2>{
+                uniforms_.add(
+                    mesh_blend_uniforms(*frame_.scene, scene_width_, scene_height_, table.largest)),
+                uniforms_.add(table.records)};
+        }
+    }
+
+    // The pipeline drawing blending meshes that cull as cull says into the slots' texture: the
+    // prepass's stage writing the draw's slot, where the opaque pass left its depth, writing none.
+    WGPURenderPipeline mesh_blend_id_pipeline_for(CullMode cull) {
+        for (const MeshPipeline& made : mesh_pipelines_) {
+            if (made.cull == cull && made.pass == MeshPass::MeshBlend) {
+                return made.pipeline;
+            }
+        }
+        const std::array attributes = mesh_attributes();
+        WGPUVertexBufferLayout buffer = WGPU_VERTEX_BUFFER_LAYOUT_INIT;
+        buffer.stepMode = WGPUVertexStepMode_Vertex;
+        buffer.arrayStride = sizeof(Vertex3D);
+        buffer.attributeCount = attributes.size();
+        buffer.attributes = attributes.data();
+        WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
+        color.format = kMeshBlendSlotFormat;
+        WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
+        fragment.module =
+            module(kMeshBlendIdFragmentModule, joined(shaders::kMeshBlendIdFragmentWgsl));
+        fragment.entryPoint = text_view("fs_main");
+        fragment.targetCount = 1;
+        fragment.targets = &color;
+        WGPUDepthStencilState depth = WGPU_DEPTH_STENCIL_STATE_INIT;
+        depth.format = kDepthFormat;
+        depth.depthWriteEnabled = WGPUOptionalBool_False;
+        depth.depthCompare = WGPUCompareFunction_GreaterEqual;
+        WGPURenderPipelineDescriptor info = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+        info.layout = pipeline_layouts_.at(kMeshBlendIdLayout);
+        info.vertex.module =
+            module(kMeshInstancedVertexModule, joined(shaders::kMeshInstancedVertexWgsl));
+        info.vertex.entryPoint = text_view("vs_main");
+        info.vertex.bufferCount = 1;
+        info.vertex.buffers = &buffer;
+        info.primitive.topology = WGPUPrimitiveTopology_TriangleList;
+        info.primitive.frontFace = WGPUFrontFace_CW;
+        info.primitive.cullMode = gpu_cull(cull);
+        info.depthStencil = &depth;
+        info.fragment = &fragment;
+        WGPURenderPipeline pipeline = wgpuDeviceCreateRenderPipeline(device_, &info);
+        mesh_pipelines_.push_back({.format = kMeshBlendSlotFormat,
+                                   .cull = cull,
+                                   .clustered = false,
+                                   .pass = MeshPass::MeshBlend,
+                                   .pipeline = pipeline});
+        return pipeline;
+    }
+
+    // Mesh blending's pass into a world of format, made the first time a frame needs it.
+    WGPURenderPipeline mesh_blend_pipeline(WGPUTextureFormat format) {
+        for (const auto& [made_format, pipeline] : mesh_blend_pipelines_) {
+            if (made_format == format) {
+                return pipeline;
+            }
+        }
+        WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
+        color.format = format;
+        WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
+        fragment.module = module(kMeshBlendFragmentModule, shaders::kMeshBlendFragmentWgsl);
+        fragment.entryPoint = text_view("fs_main");
+        fragment.targetCount = 1;
+        fragment.targets = &color;
+        WGPURenderPipelineDescriptor info = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+        info.layout = pipeline_layouts_.at(kMeshBlendLayout);
+        info.vertex.module = module(kMeshBlendVertexModule, shaders::kMeshBlendVertexWgsl);
+        info.vertex.entryPoint = text_view("vs_main");
+        info.primitive.topology = WGPUPrimitiveTopology_TriangleList;
+        info.primitive.cullMode = WGPUCullMode_None;
+        info.fragment = &fragment;
+        WGPURenderPipeline pipeline = wgpuDeviceCreateRenderPipeline(device_, &info);
+        mesh_blend_pipelines_.emplace_back(format, pipeline);
+        return pipeline;
+    }
+
+    // Mesh blending, as a frame graph whose textures come from the pool the post passes share,
+    // its uniforms and table at at: draw_slots draws the blending meshes' slots into the view it
+    // is handed, over the depth the opaque meshes left, then the world is copied and the blend
+    // drawn over it, reading the copy, the depth and the slots.
+    template <typename DrawSlots>
+    void encode_mesh_blend(WGPUCommandEncoder encoder, const std::array<std::uint32_t, 2>& at,
+                           const DrawSlots& draw_slots) {
+        using detail::GraphPassKind;
+        using detail::GraphResource;
+        const Scene3D& scene = *frame_.scene;
+        const WGPUTextureFormat format = world_format(scene, frame_format_);
+        WGPURenderPipeline pipeline = mesh_blend_pipeline(format);
+        if (pipeline == nullptr) {
+            return;
+        }
+        detail::FrameGraph graph;
+        const PostSize size{.width = scene_width_, .height = scene_height_};
+        const GraphResource slots =
+            graph.transient("mesh blend slots", color_shape(kMeshBlendSlotFormat, size, 4));
+        const GraphResource screen =
+            graph.transient("mesh blend world", color_shape(format, size, 8));
+        const GraphResource world = graph.import("world");
+        std::vector<WGPUTextureView> bound(graph.resource_count(), nullptr);
+        std::vector<WGPUTexture> textures;
+        bound.at(world) = world_view(scene);
+        WGPUTexture world_texture =
+            uses_fsr2(scene) ? fsr2_textures_.color.texture : forward_targets_.world.texture;
+        graph.add_pass({.name = "mesh blend slots",
+                        .kind = GraphPassKind::Render,
+                        .reads = {},
+                        .writes = {slots}},
+                       [&](const detail::GraphContext&) { draw_slots(bound.at(slots)); });
+        graph.add_pass({.name = "mesh blend copy",
+                        .kind = GraphPassKind::Copy,
+                        .reads = {world},
+                        .writes = {screen}},
+                       [&](const detail::GraphContext&) {
+                           WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+                           from.texture = world_texture;
+                           WGPUTexelCopyTextureInfo to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+                           to.texture = textures.at(screen);
+                           const WGPUExtent3D extent{.width = scene_width_,
+                                                     .height = scene_height_,
+                                                     .depthOrArrayLayers = 1};
+                           wgpuCommandEncoderCopyTextureToTexture(encoder, &from, &to, &extent);
+                       });
+        graph.add_pass({.name = "mesh blend",
+                        .kind = GraphPassKind::Render,
+                        .reads = {screen, slots},
+                        .writes = {world}},
+                       [&](const detail::GraphContext&) {
+                           const std::array<WGPUTextureView, 3> views{bound.at(screen), depth_.view,
+                                                                      bound.at(slots)};
+                           std::array<WGPUBindGroupEntry, 3> entries{};
+                           for (std::uint32_t slot = 0; slot < entries.size(); ++slot) {
+                               entries.at(slot) = WGPU_BIND_GROUP_ENTRY_INIT;
+                               entries.at(slot).binding = slot;
+                               entries.at(slot).textureView = views.at(slot);
+                           }
+                           WGPUBindGroup group = bind_group(subsurface_textures_layout_, entries);
+                           WGPURenderPassColorAttachment color =
+                               WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+                           color.view = bound.at(world);
+                           color.loadOp = WGPULoadOp_Load;
+                           color.storeOp = WGPUStoreOp_Store;
+                           WGPURenderPassDescriptor descriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+                           descriptor.colorAttachmentCount = 1;
+                           descriptor.colorAttachments = &color;
+                           WGPURenderPassEncoder draw =
+                               wgpuCommandEncoderBeginRenderPass(encoder, &descriptor);
+                           wgpuRenderPassEncoderSetPipeline(draw, pipeline);
+                           wgpuRenderPassEncoderSetBindGroup(draw, 2, group, 0, nullptr);
+                           wgpuRenderPassEncoderSetBindGroup(draw, 3, mesh_blend_uniforms_group_, 2,
+                                                             at.data());
+                           wgpuRenderPassEncoderDraw(draw, 3, 1, 0, 0);
+                           wgpuRenderPassEncoderEnd(draw);
+                           wgpuRenderPassEncoderRelease(draw);
+                           wgpuBindGroupRelease(group);
+                       });
+        run_graph(graph, bound, "mesh blending", &textures);
+    }
+
     // The pipeline drawing meshes that cull as cull says into the subsurface pass: the clustered
     // renderer's fragment stage giving each pixel's diffuse light and strength, where the opaque
     // pass left its depth, writing none.
@@ -5897,7 +6172,7 @@ private:
 
     // Which of the frame's meshes a pass draws: the opaque ones' prepass, all of them, the opaque
     // or blended ones alone around subsurface scattering, or those that scatter light.
-    enum class MeshDraws : std::uint8_t { Prepass, All, Opaque, Blended, Subsurface };
+    enum class MeshDraws : std::uint8_t { Prepass, All, Opaque, Blended, Subsurface, MeshBlend };
 
     // Records the frame's meshes in pass, in the order mesh_draw_order gives: with their prepass
     // pipelines (the opaque ones') for the normal-roughness prepass, or lit, with SSAO's
@@ -5906,13 +6181,14 @@ private:
     void encode_mesh_draws(WGPURenderPassEncoder pass, const MeshUniforms& at, MeshDraws draws,
                            bool ssao, bool ssr) {
         const bool prepass = draws == MeshDraws::Prepass;
+        const bool slots = draws == MeshDraws::MeshBlend;
         const std::uint32_t scene =
             !prepass && !ssr && uses_ssr(*frame_.scene) ? at.unreflected : at.scene;
         // The motion vectors' prepass reads where the vertices were from a second buffer.
         const bool motion = prepass && uses_motion_vectors(*frame_.scene);
         // Group 0 holds the draws' Instances and what mesh_cull.hlsl wrote; a clustered pass's
         // group (bound by the caller) holds them with the clusters.
-        if (prepass || frame_.scene->method != RenderMethod::ForwardPlus) {
+        if (prepass || slots || frame_.scene->method != RenderMethod::ForwardPlus) {
             wgpuRenderPassEncoderSetBindGroup(pass, 0, mesh_instances_group_, 0, nullptr);
         }
         WGPURenderPipeline bound = nullptr;
@@ -5925,6 +6201,8 @@ private:
                 pipeline = batch.normal_pipeline;
             } else if (draws == MeshDraws::Subsurface) {
                 pipeline = batch.subsurface_pipeline;
+            } else if (slots) {
+                pipeline = batch.blend_slot != 0 ? batch.blend_pipeline : nullptr;
             }
             const bool blended = mesh_draws_[i].material.transparency == Transparency::Alpha;
             if (mesh_draws_[i].shadows == ShadowCasting::ShadowsOnly || pipeline == nullptr ||
@@ -5938,7 +6216,8 @@ private:
             }
             // A spatial shader's draws read their own Instance, and its uniforms in the vertex
             // stage too; the rest read their run's draws in view from where InstanceBase says.
-            const bool game = mesh_draws_[i].material.shader != ShaderId::None;
+            // The slots pass draws a game's shader's meshes with the meshes' own stages.
+            const bool game = mesh_draws_[i].material.shader != ShaderId::None && !slots;
             const std::array<std::uint32_t, 3> vertex_offsets{
                 at.camera, game ? at.draws[i].first : at.bases[r], at.games[i]};
             wgpuRenderPassEncoderSetBindGroup(pass, 1,
@@ -5954,21 +6233,28 @@ private:
             bindings.at(kMeshTextures + 2) = {radiance_used(*frame_.scene) ? radiance_.filtered.view
                                                                            : no_radiance_.view,
                                               radiance_sampler_};
-            bindings.at(kMeshTextures + 3) = {(ssao || ssr || sdfgi_work_.has_value()) && !prepass
-                                                  ? screen_.view
-                                                  : no_screen_.view,
-                                              samplers_.at(sampler_index(Filter::Nearest, false))};
+            bindings.at(kMeshTextures + 3) = {
+                (ssao || ssr || sdfgi_work_.has_value()) && !prepass && !slots ? screen_.view
+                                                                               : no_screen_.view,
+                samplers_.at(sampler_index(Filter::Nearest, false))};
             const Reflections3D& reflections = frame_.scene->reflections;
-            bindings.at(kMeshTextures + 4) = {!reflections.probes.empty() && !prepass
+            bindings.at(kMeshTextures + 4) = {!reflections.probes.empty() && !prepass && !slots
                                                   ? atlases_.at(reflections.atlas).view
                                                   : no_probes_.view,
                                               radiance_sampler_};
             wgpuRenderPassEncoderSetBindGroup(pass, 2, mesh_texture_group(bindings), 0, nullptr);
-            const std::array<std::uint32_t, 4> fragment_offsets{at.draws[i].second, scene,
-                                                                at.shadows, at.games[i]};
-            wgpuRenderPassEncoderSetBindGroup(
-                pass, 3, game ? mesh_game_fragment_group_ : mesh_fragment_group_, game ? 4 : 3,
-                fragment_offsets.data());
+            if (slots) {
+                const std::array<std::uint32_t, 4> slot_offsets{
+                    at.blend_draws[i].first, scene, at.shadows, at.blend_draws[i].second};
+                wgpuRenderPassEncoderSetBindGroup(pass, 3, mesh_blend_id_fragment_group_, 4,
+                                                  slot_offsets.data());
+            } else {
+                const std::array<std::uint32_t, 4> fragment_offsets{at.draws[i].second, scene,
+                                                                    at.shadows, at.games[i]};
+                wgpuRenderPassEncoderSetBindGroup(
+                    pass, 3, game ? mesh_game_fragment_group_ : mesh_fragment_group_, game ? 4 : 3,
+                    fragment_offsets.data());
+            }
             wgpuRenderPassEncoderSetVertexBuffer(pass, 0, batch.vertices, 0, WGPU_WHOLE_SIZE);
             if (motion) {
                 wgpuRenderPassEncoderSetVertexBuffer(pass, 1, batch.previous_vertices, 0,
@@ -6011,6 +6297,7 @@ private:
                x.previous_vertices == y.previous_vertices && x.pipeline == y.pipeline &&
                x.normal_pipeline == y.normal_pipeline &&
                x.subsurface_pipeline == y.subsurface_pipeline && x.bindings == y.bindings &&
+               x.blend_pipeline == y.blend_pipeline && x.blend_slot == y.blend_slot &&
                std::ranges::equal(std::as_bytes(surfaces.subspan(a, 1)),
                                   std::as_bytes(surfaces.subspan(b, 1)));
     }
@@ -6026,6 +6313,7 @@ private:
         for (const MeshDraw& draw : mesh_draws_) {
             surfaces.push_back(mesh_surface_uniforms(draw.material, draw.layers));
         }
+        prepare_mesh_blend(at, surfaces);
         at.runs = cull_runs(std::span<const std::size_t>(at.order),
                             [&](std::size_t a, std::size_t b) { return same_run(a, b, surfaces); });
         std::vector<std::uint32_t> records;
@@ -9051,6 +9339,9 @@ private:
     static constexpr std::size_t kMeshMotionInstancedVertexModule = kMeshInstancedVertexModule + 1;
     static constexpr std::size_t kGraphModule = kMeshMotionInstancedVertexModule + 1;
     static constexpr std::size_t kGrainsModule = kGraphModule + 1;
+    static constexpr std::size_t kMeshBlendIdFragmentModule = kGrainsModule + 1;
+    static constexpr std::size_t kMeshBlendVertexModule = kMeshBlendIdFragmentModule + 1;
+    static constexpr std::size_t kMeshBlendFragmentModule = kMeshBlendVertexModule + 1;
     static constexpr std::size_t kSpriteLayout = 0;
     static constexpr std::size_t kMaterialLayout = 1;
     static constexpr std::size_t kProcessLayout = 2;
@@ -9088,6 +9379,8 @@ private:
     static constexpr std::size_t kCompositorLayout = kCullLayout + 1;
     static constexpr std::size_t kGraphLayout = kCompositorLayout + 1;
     static constexpr std::size_t kGrainsLayout = kGraphLayout + 1;
+    static constexpr std::size_t kMeshBlendLayout = kGrainsLayout + 1;
+    static constexpr std::size_t kMeshBlendIdLayout = kMeshBlendLayout + 1;
 
     WGPUInstance instance_;
     WGPUDevice device_;
@@ -9100,7 +9393,7 @@ private:
     bool can_wait_ = false; // Asyncify lets read_texture wait for the GPU
     // Which formats the GPU samples, by TextureFormat.
     std::array<bool, 4> sampled_{true, false, false, true};
-    std::array<WGPUShaderModule, kGrainsModule + 1> modules_{};
+    std::array<WGPUShaderModule, kMeshBlendFragmentModule + 1> modules_{};
     std::vector<Pipeline> pipelines_;
     std::unordered_map<ShaderId, GameShader> game_shaders_;
     std::uint32_t next_shader_ = 1;
@@ -9146,6 +9439,8 @@ private:
     WGPUBindGroupLayout taa_uniforms_layout_ = nullptr;
     WGPUBindGroupLayout subsurface_textures_layout_ = nullptr;
     WGPUBindGroupLayout subsurface_uniforms_layout_ = nullptr;
+    WGPUBindGroupLayout mesh_blend_uniforms_layout_ = nullptr;
+    WGPUBindGroupLayout mesh_blend_id_fragment_layout_ = nullptr;
     std::array<WGPUBindGroupLayout, kFsr2Passes> fsr2_textures_layouts_{};
     WGPUBindGroupLayout fsr2_uniforms_layout_ = nullptr;
     WGPUBindGroupLayout fsr2_storage_layout_ = nullptr;
@@ -9183,7 +9478,7 @@ private:
     WGPUBindGroupLayout cull_uniforms_layout_ = nullptr;
     WGPUBindGroupLayout compositor_textures_layout_ = nullptr;
     WGPUBindGroupLayout compositor_uniforms_layout_ = nullptr;
-    std::array<WGPUPipelineLayout, kGrainsLayout + 1> pipeline_layouts_{};
+    std::array<WGPUPipelineLayout, kMeshBlendIdLayout + 1> pipeline_layouts_{};
     std::array<WGPUSampler, 4> samplers_{}; // by sampler_index
     GpuTexture white_;
     std::unordered_map<TextureId, Texture> textures_;
@@ -9216,6 +9511,8 @@ private:
     WGPUBindGroup ssr_uniforms_group_ = nullptr;
     WGPUBindGroup taa_uniforms_group_ = nullptr;
     WGPUBindGroup subsurface_uniforms_group_ = nullptr;
+    WGPUBindGroup mesh_blend_uniforms_group_ = nullptr;
+    WGPUBindGroup mesh_blend_id_fragment_group_ = nullptr;
     WGPUBindGroup fsr2_uniforms_group_ = nullptr;
     WGPUBindGroup fsr2_compute_uniforms_group_ = nullptr;
     WGPUBindGroup fsr3_uniforms_group_ = nullptr;
@@ -9330,6 +9627,8 @@ private:
     // world's format, kHdrFormat in the clustered renderer); its textures are the frame graph's.
     WGPURenderPipeline subsurface_pipeline_ = nullptr;
     WGPURenderPipeline subsurface_add_pipeline_ = nullptr;
+    // Mesh blending's pass into the world, by its format (the slots pass's are mesh_pipelines_).
+    std::vector<std::pair<WGPUTextureFormat, WGPURenderPipeline>> mesh_blend_pipelines_;
     // Each target's frames before for TAA, by the target.
     std::vector<std::pair<TextureId, TaaHistory>> taa_histories_;
     // FSR 2's pipelines by Fsr2Pass, its reconstruct pass's, the textures a frame's passes draw

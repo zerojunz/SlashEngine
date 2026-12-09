@@ -106,6 +106,40 @@ struct VisibilityRange3D {
 };
 SLASH_COMPONENT(VisibilityRange3D, begin, end, parent)
 
+// Blends the entity's meshes into the other blending meshes they cross, in the clustered renderer
+// with the project's rendering.mesh_blend on: where two meet on screen, each one's surface fades
+// into the other's across the seam instead of meeting at a hard line. A profile from
+// rendering.mesh_blend.profiles gives how far and how steeply; the other fields tune it for this
+// entity alone (docs/reference/rendering.md#mesh-blending).
+struct MeshBlend3D {
+    bool enabled = true;
+    // The profile it starts from: "small", "medium", "large", "extra_large" or one the project
+    // adds.
+    std::string profile = "medium";
+    // How far each side of a seam the blend reaches, in meters; 0 takes the profile's.
+    float size = 0.0F;
+    // How steep the blend is (1 across the whole size, 2 across half of it); 0 takes the
+    // profile's.
+    float sharpness = 0.0F;
+    // How much world-space noise breaks up the seam, 0 to 1; below 0 takes the profile's.
+    float noise = -1.0F;
+    // Added to the profile's lean, -1 to 1: the side with the higher bias spreads onto the other.
+    float bias = 0.0F;
+    // Times the profile's strength: 0 leaves the seam hard.
+    float strength = 1.0F;
+    // Entities in the same group (above 0) never blend with each other, as one entity's meshes
+    // don't; 0 puts it in a group of its own.
+    std::uint32_t group = 0;
+    // The blend layers it is on, and those it blends with: two meshes blend only when each one's
+    // blend_mask shares a bit with the other's blend_layers.
+    std::uint32_t blend_layers = 1;
+    std::uint32_t blend_mask = 0xFFFFFFFFU;
+
+    friend bool operator==(const MeshBlend3D&, const MeshBlend3D&) = default;
+};
+SLASH_COMPONENT(MeshBlend3D, enabled, profile, size, sharpness, noise, bias, strength, group,
+                blend_layers, blend_mask)
+
 // One instance of a ModelInstances3D's mesh: where it is in the entity's space, as a Transform3D's
 // position, rotation (radians, YXZ order) and scale.
 struct MultiMeshInstance {

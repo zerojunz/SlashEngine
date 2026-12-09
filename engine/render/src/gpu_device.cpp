@@ -33,6 +33,9 @@
 #include "grains_shaders.hpp"
 #include "hlsl_compiler.hpp"
 #include "material_shaders.hpp"
+#include "mesh_blend.hpp"
+#include "mesh_blend_id_shaders.hpp"
+#include "mesh_blend_shaders.hpp"
 #include "mesh_clustered_shaders.hpp"
 #include "mesh_cull.hpp"
 #include "mesh_cull_shaders.hpp"
@@ -125,6 +128,8 @@ constexpr SDL_GPUTextureFormat kHdrFormat = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_F
 constexpr SDL_GPUTextureFormat kLuminanceFormat = SDL_GPU_TEXTUREFORMAT_R32_FLOAT;
 // The clustered renderer's normal-roughness prepass draws into bytes.
 constexpr SDL_GPUTextureFormat kNormalFormat = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+// Mesh blending's slots: each pixel's slot, its low byte in red and its high byte in green.
+constexpr SDL_GPUTextureFormat kMeshBlendSlotFormat = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
 // TAA's motion vectors are two half floats.
 constexpr SDL_GPUTextureFormat kVelocityFormat = SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT;
 
@@ -752,6 +757,20 @@ public:
             SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
         }
         for (const auto& [format, pipeline] : subsurface_add_pipelines_) {
+            SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
+        }
+        for (SDL_GPUShader* shader :
+             {mesh_blend_id_shader_, mesh_blend_shaders_[0], mesh_blend_shaders_[1]}) {
+            if (shader != nullptr) {
+                SDL_ReleaseGPUShader(device_, shader);
+            }
+        }
+        for (SDL_GPUGraphicsPipeline* pipeline : mesh_blend_id_pipelines_) {
+            if (pipeline != nullptr) {
+                SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
+            }
+        }
+        for (const auto& [format, pipeline] : mesh_blend_pipelines_) {
             SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
         }
         for (SDL_GPUShader* shader : ssao_shaders_) {
@@ -2879,6 +2898,19 @@ public:
             }
             batch.subsurface_pipeline = made.value();
         }
+        // Mesh blending's pipelines are made at the first draw that blends, so frames without
+        // one make none. A game's vertex() places corners the slots pass wouldn't.
+        if (uses_mesh_blend(*frame_.scene) && draws_mesh_blend(material) &&
+            !game_vertex(material)) {
+            if (auto ready = prepare_mesh_blend(); !ready) {
+                return ready;
+            }
+            auto made = mesh_blend_id_pipeline_for(material.cull);
+            if (!made) {
+                return made.error();
+            }
+            batch.blend_pipeline = made.value();
+        }
         if (material.shader != ShaderId::None && shadows != ShadowCasting::Off) {
             auto made = game_shadow_pipelines(material.shader);
             if (!made) {
@@ -3484,6 +3516,10 @@ private:
         SDL_GPUGraphicsPipeline* normal_pipeline = nullptr;
         // The subsurface pass's, for a mesh whose light scatters under its surface.
         SDL_GPUGraphicsPipeline* subsurface_pipeline = nullptr;
+        // Mesh blending's slots pass's, for a mesh that blends, and its slot in the frame's
+        // table (0 for none), which draw_meshes gives it.
+        SDL_GPUGraphicsPipeline* blend_pipeline = nullptr;
+        std::uint32_t blend_slot = 0;
         // A game's spatial shader's shadow pipelines by CullMode, where it draws its shadows.
         std::array<SDL_GPUGraphicsPipeline*, 3> shadow_pipelines{};
         std::array<SDL_GPUTextureSamplerBinding, kMeshTextures> samplers{};
@@ -5077,6 +5113,7 @@ private:
                p.range.count == q.range.count && p.pipeline == q.pipeline &&
                p.normal_pipeline == q.normal_pipeline &&
                p.subsurface_pipeline == q.subsurface_pipeline &&
+               p.blend_pipeline == q.blend_pipeline && p.blend_slot == q.blend_slot &&
                std::ranges::equal(p.samplers, q.samplers, same_sampler) &&
                std::ranges::equal(std::as_bytes(surfaces.subspan(a, 1)),
                                   std::as_bytes(surfaces.subspan(b, 1)));
@@ -5175,6 +5212,28 @@ private:
             order = mesh_draw_order(std::span<const MeshDraw>(mesh_draws_), scene,
                                     [&](std::size_t at) { return mesh_batches_[at].bounds; });
         }
+        // Mesh blending: the table of the blending draws the camera sees, and each one's slot,
+        // which keeps draws in other slots out of its runs.
+        MeshBlendTable blend_table;
+        bool blending = false;
+        if (plan != nullptr && clustered && uses_mesh_blend(scene)) {
+            std::vector<MeshBlendDraw> blend_draws;
+            std::vector<std::size_t> blend_at;
+            for (const std::size_t i : order) {
+                const MeshBatch& batch = mesh_batches_[i];
+                const MeshDraw& draw = mesh_draws_[i];
+                if (batch.blend_pipeline != nullptr && draw.shadows != ShadowCasting::ShadowsOnly) {
+                    blend_draws.push_back(mesh_blend_draw(draw.material, batch.bounds.low,
+                                                          batch.bounds.high, draw.transform));
+                    blend_at.push_back(i);
+                }
+            }
+            blend_table = mesh_blend_table(blend_draws);
+            for (std::size_t d = 0; d < blend_at.size(); ++d) {
+                mesh_batches_[blend_at[d]].blend_slot = blend_table.slots[d];
+                blending = blending || blend_table.slots[d] != 0;
+            }
+        }
         // The camera's passes draw each run of draws as instances of one indirect draw, of
         // those mesh_cull.hlsl leaves in view.
         std::vector<MeshSurfaceUniforms> surfaces;
@@ -5205,9 +5264,10 @@ private:
         // Draws the meshes in pass, with their prepass pipelines (the opaque ones') for the
         // prepass, the opaque or blended ones alone around subsurface scattering, or those that
         // scatter light with their subsurface pipelines.
-        enum class Draws : std::uint8_t { Prepass, All, Opaque, Blended, Subsurface };
+        enum class Draws : std::uint8_t { Prepass, All, Opaque, Blended, Subsurface, MeshBlend };
         const auto draw_batches = [&](SDL_GPURenderPass* pass, Draws draws) {
             const bool prepass = draws == Draws::Prepass;
+            const bool slots = draws == Draws::MeshBlend;
             SDL_PushGPUVertexUniformData(commands, 0, &camera,
                                          static_cast<std::uint32_t>(sizeof(camera)));
             SDL_PushGPUFragmentUniformData(commands, 1, lights.get(),
@@ -5215,7 +5275,7 @@ private:
             SDL_PushGPUFragmentUniformData(commands, 2, plan->uniforms.get(),
                                            static_cast<std::uint32_t>(sizeof(MeshShadowUniforms)));
             const std::size_t bound_samplers =
-                clustered && !prepass ? kMeshTextures + 5 : kMeshTextures + 3;
+                clustered && !prepass && !slots ? kMeshTextures + 5 : kMeshTextures + 3;
             SDL_GPUGraphicsPipeline* bound = nullptr;
             for (std::size_t r = 0; r < runs.size(); ++r) {
                 // A run's draws share all but their Instances, so its first speaks for it.
@@ -5227,6 +5287,8 @@ private:
                     pipeline = batch.normal_pipeline;
                 } else if (draws == Draws::Subsurface) {
                     pipeline = batch.subsurface_pipeline;
+                } else if (slots) {
+                    pipeline = batch.blend_slot != 0 ? batch.blend_pipeline : nullptr;
                 }
                 const bool blended = draw.material.transparency == Transparency::Alpha;
                 if (draw.shadows == ShadowCasting::ShadowsOnly || pipeline == nullptr ||
@@ -5237,7 +5299,7 @@ private:
                     SDL_BindGPUGraphicsPipeline(pass, pipeline);
                     bound = pipeline;
                 }
-                if (game_vertex(draw.material) && draws != Draws::Subsurface) {
+                if (game_vertex(draw.material) && draws != Draws::Subsurface && !slots) {
                     // A game's vertex() reads its one draw's Instance as uniforms.
                     const MeshInstanceUniforms instance =
                         mesh_instance_uniforms(draw.transform, draw.material, draw.previous);
@@ -5251,9 +5313,24 @@ private:
                     SDL_BindGPUVertexStorageBuffers(pass, 0, instances.data(),
                                                     static_cast<std::uint32_t>(instances.size()));
                 }
-                SDL_PushGPUFragmentUniformData(commands, 0, &surfaces[i],
-                                               static_cast<std::uint32_t>(sizeof(surfaces[i])));
-                if (draw.material.shader != ShaderId::None) {
+                if (slots) {
+                    // The slots pass cuts what the prepass's stage cuts, but for a game's
+                    // shader, whose textures and threshold the stage doesn't read, nothing.
+                    MeshSurfaceUniforms surface = surfaces[i];
+                    if (draw.material.shader != ShaderId::None) {
+                        surface.options[0] &= ~(kMeshAlphaScissor | kMeshAlphaHash);
+                        surface.options[3] = 0;
+                    }
+                    SDL_PushGPUFragmentUniformData(commands, 0, &surface,
+                                                   static_cast<std::uint32_t>(sizeof(surface)));
+                    const MeshBlendIdUniforms slot{.slot = {batch.blend_slot, 0, 0, 0}};
+                    SDL_PushGPUFragmentUniformData(commands, 3, &slot,
+                                                   static_cast<std::uint32_t>(sizeof(slot)));
+                } else {
+                    SDL_PushGPUFragmentUniformData(commands, 0, &surfaces[i],
+                                                   static_cast<std::uint32_t>(sizeof(surfaces[i])));
+                }
+                if (draw.material.shader != ShaderId::None && !slots) {
                     const SpatialUniforms game =
                         spatial_uniforms(scene, draw.transform, draw.material, scene_width_,
                                          scene_height_, draw.previous);
@@ -5400,7 +5477,7 @@ private:
                     ? SDL_GPU_STOREOP_STORE
                     : SDL_GPU_STOREOP_DONT_CARE;
             const SDL_GPUStoreOp depth_store = depth.store_op;
-            if (subsurface || effect) {
+            if (subsurface || effect || blending) {
                 depth.store_op = SDL_GPU_STOREOP_STORE;
             }
             depth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
@@ -5451,7 +5528,7 @@ private:
                 }
             };
             bind_storage(pass);
-            if (!subsurface && !effect) {
+            if (!subsurface && !effect && !blending) {
                 draw_batches(pass, Draws::All);
                 SDL_EndGPURenderPass(pass);
                 return;
@@ -5486,6 +5563,20 @@ private:
                     bind_storage(lit);
                     draw_batches(lit, Draws::Subsurface);
                     SDL_EndGPURenderPass(lit);
+                });
+            }
+            if (blending) {
+                // The blending meshes again where they are seen, writing their slots, then the
+                // blend over the world.
+                draw_mesh_blend(commands, scene, blend_table, [&](SDL_GPUTexture* slot_texture) {
+                    SDL_GPUColorTargetInfo target{};
+                    target.texture = slot_texture;
+                    target.clear_color = {0.0F, 0.0F, 0.0F, 0.0F};
+                    target.load_op = SDL_GPU_LOADOP_CLEAR;
+                    target.store_op = SDL_GPU_STOREOP_STORE;
+                    SDL_GPURenderPass* drawn = SDL_BeginGPURenderPass(commands, &target, 1, &kept);
+                    draw_batches(drawn, Draws::MeshBlend);
+                    SDL_EndGPURenderPass(drawn);
                 });
             }
             if (effect) {
@@ -7055,6 +7146,172 @@ private:
         }
         subsurface_add_pipelines_.emplace_back(format, pipeline);
         return pipeline;
+    }
+
+    // Mesh blending's pass's shaders and its pipeline into the world. Made at the first draw of a
+    // frame that blends.
+    Result<void> prepare_mesh_blend() {
+        if (mesh_blend_shaders_[0] == nullptr) {
+            const ShaderCode code{.vertex_spirv = shaders::kMeshBlendVertexSpirv,
+                                  .fragment_spirv = shaders::kMeshBlendFragmentSpirv,
+                                  .vertex_msl = shaders::kMeshBlendVertexMsl,
+                                  .fragment_msl = shaders::kMeshBlendFragmentMsl,
+                                  .hlsl = shaders::kMeshBlendHlsl};
+            auto vertex = make_gpu_shader(SDL_GPU_SHADERSTAGE_VERTEX, code, 0, 0);
+            if (!vertex) {
+                return vertex.error();
+            }
+            auto fragment = make_gpu_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, code, 3, 2);
+            if (!fragment) {
+                SDL_ReleaseGPUShader(device_, vertex.value());
+                return fragment.error();
+            }
+            mesh_blend_shaders_ = {vertex.value(), fragment.value()};
+        }
+        return {};
+    }
+
+    // The pipeline drawing blending meshes that cull as cull says into the slots' texture: the
+    // prepass's stage writing the draw's slot, where the opaque pass left its depth, writing none.
+    Result<SDL_GPUGraphicsPipeline*> mesh_blend_id_pipeline_for(CullMode cull) {
+        SDL_GPUGraphicsPipeline*& made =
+            mesh_blend_id_pipelines_.at(static_cast<std::size_t>(cull));
+        if (made != nullptr) {
+            return made;
+        }
+        if (auto ready = make_mesh_shaders(); !ready) {
+            return ready.error();
+        }
+        if (mesh_blend_id_shader_ == nullptr) {
+            const std::string fragment_msl = joined(shaders::kMeshBlendIdFragmentMsl);
+            const std::string hlsl = joined(shaders::kMeshBlendIdHlsl);
+            const ShaderCode code{.vertex_spirv = {},
+                                  .fragment_spirv = shaders::kMeshBlendIdFragmentSpirv,
+                                  .vertex_msl = {},
+                                  .fragment_msl = fragment_msl,
+                                  .hlsl = hlsl};
+            auto fragment = make_gpu_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, code,
+                                            static_cast<std::uint32_t>(kMeshTextures) + 3, 4);
+            if (!fragment) {
+                return fragment.error();
+            }
+            mesh_blend_id_shader_ = fragment.value();
+        }
+        SDL_GPUVertexBufferDescription buffer{};
+        buffer.slot = 0;
+        buffer.pitch = sizeof(Vertex3D);
+        buffer.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
+        const std::array<SDL_GPUVertexAttribute, 6> attributes = mesh_attributes();
+        SDL_GPUColorTargetDescription color{};
+        color.format = kMeshBlendSlotFormat;
+        SDL_GPUGraphicsPipelineCreateInfo info{};
+        info.vertex_shader = mesh_shaders_[0];
+        info.fragment_shader = mesh_blend_id_shader_;
+        info.vertex_input_state.vertex_buffer_descriptions = &buffer;
+        info.vertex_input_state.num_vertex_buffers = 1;
+        info.vertex_input_state.vertex_attributes = attributes.data();
+        info.vertex_input_state.num_vertex_attributes =
+            static_cast<std::uint32_t>(attributes.size());
+        info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+        info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+        info.rasterizer_state.cull_mode = gpu_cull(cull);
+        info.rasterizer_state.front_face = SDL_GPU_FRONTFACE_CLOCKWISE;
+        info.depth_stencil_state.enable_depth_test = true;
+        info.depth_stencil_state.enable_depth_write = false;
+        info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_GREATER_OR_EQUAL;
+        info.target_info.color_target_descriptions = &color;
+        info.target_info.num_color_targets = 1;
+        info.target_info.has_depth_stencil_target = true;
+        info.target_info.depth_stencil_format = depth_format_;
+        made = SDL_CreateGPUGraphicsPipeline(device_, &info);
+        if (made == nullptr) {
+            return sdl_error("creating mesh blending's slots pipeline failed");
+        }
+        return made;
+    }
+
+    // Mesh blending, as a frame graph whose textures come from the pool the post passes share:
+    // draw_slots draws the blending meshes' slots into the texture it is handed, over the depth
+    // the opaque meshes left, then the world is copied and the blend drawn over it, reading the
+    // copy, the depth and the slots.
+    template <typename DrawSlots>
+    void draw_mesh_blend(SDL_GPUCommandBuffer* commands, const Scene3D& scene,
+                         const MeshBlendTable& table, const DrawSlots& draw_slots) {
+        using detail::GraphPassKind;
+        using detail::GraphResource;
+        const SDL_GPUTextureFormat format = world_format(scene, frame_format_);
+        auto pipeline = fullscreen_pipeline(mesh_blend_pipelines_, mesh_blend_shaders_, format);
+        if (!pipeline) {
+            log::warn("mesh blending's pipeline couldn't be made",
+                      {{"error", pipeline.error().message}});
+            return;
+        }
+        detail::FrameGraph graph;
+        const PostSize size{.width = scene_width_, .height = scene_height_};
+        const GraphResource slots =
+            graph.transient("mesh blend slots",
+                            color_shape(kMeshBlendSlotFormat, size,
+                                        SDL_GPUTextureFormatTexelBlockSize(kMeshBlendSlotFormat)));
+        const GraphResource screen =
+            graph.transient("mesh blend world",
+                            color_shape(format, size, SDL_GPUTextureFormatTexelBlockSize(format)));
+        const GraphResource world = graph.import("world");
+        std::vector<SDL_GPUTexture*> bound(graph.resource_count(), nullptr);
+        bound.at(world) = world_texture(scene);
+        graph.add_pass({.name = "mesh blend slots",
+                        .kind = GraphPassKind::Render,
+                        .reads = {},
+                        .writes = {slots}},
+                       [&](const detail::GraphContext&) { draw_slots(bound.at(slots)); });
+        graph.add_pass(
+            {.name = "mesh blend copy",
+             .kind = GraphPassKind::Copy,
+             .reads = {world},
+             .writes = {screen}},
+            [&](const detail::GraphContext&) {
+                SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
+                const SDL_GPUTextureLocation from{
+                    .texture = bound.at(world), .mip_level = 0, .layer = 0, .x = 0, .y = 0, .z = 0};
+                const SDL_GPUTextureLocation to{.texture = bound.at(screen),
+                                                .mip_level = 0,
+                                                .layer = 0,
+                                                .x = 0,
+                                                .y = 0,
+                                                .z = 0};
+                SDL_CopyGPUTextureToTexture(copy, &from, &to, scene_width_, scene_height_, 1,
+                                            false);
+                SDL_EndGPUCopyPass(copy);
+            });
+        SDL_GPUSampler* nearest = samplers_.at(sampler_index(Filter::Nearest, false));
+        graph.add_pass(
+            {.name = "mesh blend",
+             .kind = GraphPassKind::Render,
+             .reads = {screen, slots},
+             .writes = {world}},
+            [&](const detail::GraphContext&) {
+                SDL_GPUColorTargetInfo color{};
+                color.texture = bound.at(world);
+                color.load_op = SDL_GPU_LOADOP_LOAD;
+                color.store_op = SDL_GPU_STOREOP_STORE;
+                SDL_GPURenderPass* render = SDL_BeginGPURenderPass(commands, &color, 1, nullptr);
+                SDL_BindGPUGraphicsPipeline(render, pipeline.value());
+                const MeshBlendUniforms uniforms =
+                    mesh_blend_uniforms(scene, scene_width_, scene_height_, table.largest);
+                SDL_PushGPUFragmentUniformData(commands, 0, &uniforms,
+                                               static_cast<std::uint32_t>(sizeof(uniforms)));
+                SDL_PushGPUFragmentUniformData(commands, 1, &table.records,
+                                               static_cast<std::uint32_t>(sizeof(table.records)));
+                const std::array<SDL_GPUTextureSamplerBinding, 3> bindings{{
+                    {.texture = bound.at(screen), .sampler = nearest},
+                    {.texture = depth_, .sampler = nearest},
+                    {.texture = bound.at(slots), .sampler = nearest},
+                }};
+                SDL_BindGPUFragmentSamplers(render, 0, bindings.data(),
+                                            static_cast<std::uint32_t>(bindings.size()));
+                SDL_DrawGPUPrimitives(render, 3, 1, 0, 0);
+                SDL_EndGPURenderPass(render);
+            });
+        run_graph(graph, bound, "mesh blending");
     }
 
     Result<void> prepare_taa(TextureId target, std::uint32_t width, std::uint32_t height) {
@@ -10231,6 +10488,12 @@ private:
     std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>> subsurface_pipelines_;
     std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>>
         subsurface_add_pipelines_;
+    // Mesh blending: the slots pass's fragment stage and pipelines (by CullMode), the blend's
+    // shaders and its pipelines (its textures are the frame graph's).
+    SDL_GPUShader* mesh_blend_id_shader_ = nullptr;
+    std::array<SDL_GPUGraphicsPipeline*, 3> mesh_blend_id_pipelines_{};
+    std::array<SDL_GPUShader*, 2> mesh_blend_shaders_{};
+    std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>> mesh_blend_pipelines_;
     // The vertex shader, then the fragment shader, or on Direct3D 12 one for each group of passes
     // (kSsaoShaderGroups), and the pipelines for each.
     std::array<SDL_GPUShader*, 1 + kSsaoShaderGroups.size()> ssao_shaders_{};
