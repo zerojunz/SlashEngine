@@ -40,7 +40,8 @@ constexpr std::string_view kSchema = R"({
         "auto_exposure": {"type": "boolean", "description": "Auto exposure."},
         "taa": {"type": "boolean", "description": "TAA."},
         "decals": {"type": "boolean", "description": "Decals."},
-        "fog": {"type": "boolean", "description": "Environment fog."}
+        "fog": {"type": "boolean", "description": "Environment fog."},
+        "mesh_blend": {"type": "boolean", "description": "Mesh blending."}
       }
     },
     "effects": {
@@ -239,6 +240,9 @@ void apply_pipeline_passes(const std::map<std::string, bool>& passes, render::Sc
     }
     if (off("subsurface")) {
         scene.subsurface.quality = render::SubsurfaceQuality::Disabled;
+    }
+    if (off("mesh_blend")) {
+        scene.mesh_blend.quality = render::MeshBlendQuality::Disabled;
     }
     if (off("volumetric_fog")) {
         scene.volumetric_fog.enabled = false;

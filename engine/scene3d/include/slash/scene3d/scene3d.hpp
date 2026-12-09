@@ -304,6 +304,11 @@ public:
     // Whether frames keep their prepass for frame generation (render::Scene3D::frame_generation),
     // their meshes given the transforms they were drawn at in the last frame, as with use_taa.
     void set_frame_generation(bool on) { frame_generation_ = on; }
+    // Gives the meshes of each entity with an enabled MeshBlend3D its blend, from the profiles of
+    // the frame's settings (render::Scene3D::mesh_blend, once the project's are in it): call it
+    // after prepare. Each entity is its own blend id, or its group's; a profile the settings
+    // don't have is a problem and its meshes don't blend.
+    void apply_mesh_blend(const world::World& world, const render::MeshBlendSettings& settings);
     // The game's frame generator those frames are made with (render::Scene3D::frame_generator);
     // empty for the engine's own.
     void set_frame_generator(std::string name) { frame_generator_ = std::move(name); }

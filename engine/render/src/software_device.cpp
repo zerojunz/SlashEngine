@@ -13,6 +13,7 @@
 #include "frame_generation.hpp"
 #include "fsr2.hpp"
 #include "fsr3.hpp"
+#include "mesh_blend.hpp"
 #include "mesh_cull.hpp"
 #include "mesh_shading.hpp"
 #include "path_trace.hpp"
@@ -2262,6 +2263,69 @@ private:
                 }
             }
         };
+        // The blending meshes again where they are seen, writing their slots in the frame's table,
+        // then the blend over the world (mesh_blend.hlsl's CPU twin) from a copy of it.
+        const auto blend_meshes = [&](std::span<float> buffer) {
+            std::vector<detail::MeshBlendDraw> blend_draws;
+            std::vector<std::size_t> blend_at;
+            for (const std::size_t index : order) {
+                const detail::MeshDraw& draw = mesh_draws_[index];
+                if (draw.shadows == ShadowCasting::ShadowsOnly ||
+                    !detail::draws_mesh_blend(draw.material)) {
+                    continue;
+                }
+                if (draw.material.shader != ShaderId::None &&
+                    shaders_.at(draw.material.shader)->vertex.has_value()) {
+                    continue; // a game's vertex() places corners the slots pass wouldn't
+                }
+                const detail::Bounds& bounds = find_mesh(draw.mesh).bounds;
+                blend_draws.push_back(detail::mesh_blend_draw(draw.material, bounds.low,
+                                                              bounds.high, draw.transform));
+                blend_at.push_back(index);
+            }
+            const detail::MeshBlendTable table = detail::mesh_blend_table(blend_draws);
+            if (std::ranges::none_of(table.slots, [](std::uint32_t slot) { return slot != 0; })) {
+                return;
+            }
+            std::vector<float> slots(pixels * 4, 0.0F);
+            for (std::size_t d = 0; d < blend_at.size(); ++d) {
+                const std::uint32_t slot = table.slots[d];
+                if (slot == 0) {
+                    continue;
+                }
+                const detail::MeshDraw& draw = mesh_draws_[blend_at[d]];
+                const detail::Float4 color = detail::mesh_blend_slot_color(slot);
+                draw_mesh(
+                    draw, camera, *lights, maps, buffer, target,
+                    [&](const MeshShader& shader, const MeshFragment& fragment, std::size_t at) {
+                        // The prepass's stage cuts what alpha scissor, alpha hash and a
+                        // terrain's holes cut, but nothing of a game's shader.
+                        if (shader.material->shader == ShaderId::None &&
+                            !shade_mesh_pixel(shader, fragment,
+                                              {static_cast<std::uint32_t>(at % target.width()),
+                                               static_cast<std::uint32_t>(at / target.width())})) {
+                            return false;
+                        }
+                        std::copy(color.begin(), color.end(),
+                                  slots.begin() + static_cast<std::ptrdiff_t>(at * 4));
+                        return false;
+                    },
+                    corners, true);
+            }
+            std::vector<float> world(pixels * 4);
+            for (std::size_t at = 0; at < pixels; ++at) {
+                const Float4 was = target.load(at);
+                std::copy(was.begin(), was.end(),
+                          world.begin() + static_cast<std::ptrdiff_t>(at * 4));
+            }
+            const std::vector<float> blended = detail::run_mesh_blend(
+                detail::mesh_blend_uniforms(scene, target.width(), target.height(), table.largest),
+                table.records, world, buffer, slots);
+            for (std::size_t at = 0; at < pixels; ++at) {
+                target.store(at, {blended[at * 4], blended[(at * 4) + 1], blended[(at * 4) + 2],
+                                  blended[(at * 4) + 3]});
+            }
+        };
         // The color pass over buffer: with subsurface scattering, Gaussian splats or compositor
         // effects, the opaque meshes, then those that scatter light under their surface again
         // where they are seen, into a texture of half floats, which is blurred across and down
@@ -2278,8 +2342,9 @@ private:
         };
         const auto draw_color = [&](std::span<float> buffer, bool with_effects) {
             const bool subsurface = target.hdr != nullptr && detail::uses_subsurface(scene);
+            const bool blending = target.hdr != nullptr && detail::uses_mesh_blend(scene);
             const bool effect = with_effects && effects;
-            if (!subsurface && !splats && !effect) {
+            if (!subsurface && !splats && !effect && !blending) {
                 draw_all(buffer, false, shade_color);
                 return;
             }
@@ -2289,6 +2354,9 @@ private:
             draw_some(buffer, true, false, shade_color);
             if (subsurface) {
                 scatter_under_surfaces(buffer);
+            }
+            if (blending) {
+                blend_meshes(buffer);
             }
             if (effect) {
                 effects_at(EffectCallback::PostOpaque, buffer);

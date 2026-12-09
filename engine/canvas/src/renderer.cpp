@@ -380,6 +380,7 @@ bool awaits_video_frame(const world::World& world, std::string_view texture) {
 void apply_settings(render::Scene3D& scene, const Settings& project) {
     scene.method = project.rendering_method;
     scene.subsurface = project.subsurface;
+    scene.mesh_blend = project.mesh_blend;
     scene.sdfgi.ray_count = project.sdfgi.probe_ray_count;
     scene.sdfgi.frames_to_converge = project.sdfgi.frames_to_converge;
     scene.sdfgi.frames_to_update_light = project.sdfgi.frames_to_update_lights;
@@ -2578,6 +2579,10 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
         apply_settings(scene->scene, settings(world));
         scene3d::apply_pipeline_passes(scene->pipeline_passes, scene->scene);
         scene->scene.path_trace = options.path_trace;
+        // Mesh blending turns its search a step each 60th of a second.
+        scene->scene.mesh_blend.frame = static_cast<std::uint32_t>(
+            static_cast<std::uint64_t>(std::max(options.time, 0.0) * 60.0) & 0xFFFFFFFFU);
+        scene3d_.apply_mesh_blend(world, scene->scene.mesh_blend);
     }
     for (const scene3d::Problem& unseen : scene3d_.problems()) {
         problem(unseen.entity, unseen.path, unseen.message);

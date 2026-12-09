@@ -25,6 +25,7 @@ if(EMSCRIPTEN)
         test_sky.cpp
         test_ssao.cpp
         test_ssr.cpp
+        test_mesh_blend.cpp
         test_subsurface.cpp
         test_taa.cpp
         test_texture_graph_gpu.cpp
@@ -253,6 +254,8 @@ add_executable(slash_tests
     test_sky.cpp
     test_ssao.cpp
     test_ssr.cpp
+    test_mesh_blend.cpp
+    test_mesh_blend_world.cpp
     test_subsurface.cpp
     test_storyboard.cpp
     test_style.cpp

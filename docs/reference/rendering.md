@@ -227,6 +227,28 @@ shadow map (`shadow_thickness`, `ShadowAtlas::depth`) by `Light3D::shadow_transm
 change to either goes in both. `tests/test_subsurface.cpp` holds every device to the software
 device; `examples/subsurface-scattering` lights a wax candle and an ear.
 
+Mesh blending softens the seams where meshes cross, in the clustered renderer
+(`Material3D::mesh_blend`, a `MeshBlendShading` that `scene3d::Renderer::apply_mesh_blend` fills
+from an entity's `MeshBlend3D` and the frame's profiles; project.json's `rendering.mesh_blend`,
+`render::MeshBlendSettings`). `src/mesh_blend.hpp` holds what devices share (`uses_mesh_blend`,
+`draws_mesh_blend`, the search per quality, the uniforms) and the frame's table
+(`mesh_blend_table`): each distinct shading gets a slot of 511, its size, sharpness, noise, bias,
+id, layers, mask and strength in a 16 KB uniform block, and past 511, draws alike but for their
+id share a slot when their bounds are out of each other's reach. After the opaque meshes and
+subsurface scattering, each device draws the blending meshes again with `mesh_blend_id.hlsl` (the
+prepass's fragment stage, so alpha scissor, hash and terrain holes cut as they do, writing the
+draw's slot into an RGBA8 texture over the kept depth, without writing depth), copies the world
+and runs `mesh_blend.hlsl` over it: each pixel steps out along the directions (turned a golden
+ratio's share each frame with `frame_dither`) for the nearest pixel of another slot, halves the
+step it was found in, checks the two are different ids on each other's layers, takes the size by
+the size rule, narrows it by the angle between the normals rebuilt from depth, and blends toward
+the color mirrored across the seam by a smoothstep of its distance moved by world-space value
+noise (whose sign flips with the slots' order, so both sides agree). `run_mesh_blend` is its CPU
+twin, which the software device runs; a change to either goes in both. `tests/test_mesh_blend.cpp`
+holds every device to the software device and `tests/test_mesh_blend_world.cpp` follows
+`MeshBlend3D` through a world; `examples/mesh-blend-3d` blends a boulder and a wall into a
+meadow.
+
 `engine/scene3d` puts 3D nodes in scenes. `Transform3D` (position, Euler rotation in radians
 in YXZ order, scale, `visible`, `top_level`, `children`) makes trees that `world::Tree3D`
 (`slash/world/tree3d.hpp`) walks, as `Tree2D` walks 2D ones. `Model3D` draws its entity's primitive

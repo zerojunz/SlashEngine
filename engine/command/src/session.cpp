@@ -275,6 +275,9 @@ canvas::Settings canvas_settings(const json::Value& project) {
         if (const json::Value* subsurface = rendering->find("subsurface"); subsurface != nullptr) {
             settings.subsurface = render::subsurface_settings_from_json(*subsurface);
         }
+        if (const json::Value* mesh_blend = rendering->find("mesh_blend"); mesh_blend != nullptr) {
+            settings.mesh_blend = render::mesh_blend_settings_from_json(*mesh_blend);
+        }
         if (const json::Value* reflections = rendering->find("reflections");
             reflections != nullptr) {
             settings.reflection_atlas = render::reflection_atlas_settings_from_json(*reflections);

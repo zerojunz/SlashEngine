@@ -4,7 +4,7 @@ This is the plan for SlashEngine from today to launch and beyond. It has no date
 order is the plan, and each item carries a status instead. It is drawn from the approved
 [design](design.md), whose milestone list and feature parity table it tracks.
 
-Status: current · Updated: 2026-12-07
+Status: current · Updated: 2026-12-09
 
 ## Status words
 
@@ -1067,6 +1067,12 @@ Once the macOS release ships:
    - [x] Destruction: fracture and debris on Jolt: `Destructible3D` bodies cut into Voronoi
          pieces with Manifold, broken by impacts past a threshold or `physics.break`, with
          debris lifetimes
+   - [x] Mesh blending, as UE5's MeshBlend plugin (the owner, 2026-12-09; Godot and Unity have
+         none built in, so it follows the 3D renderer here): `MeshBlend3D` softens the seams where
+         any blending meshes cross in the clustered renderer, by per-entity profiles of size,
+         sharpness, noise, bias and strength, groups and blend layers, with
+         `rendering.mesh_blend`'s search quality, size rule, slope narrowing, world-space noise,
+         distance fade, frame dither and debug views, on every device
 
 ## Research
 
@@ -1635,6 +1641,7 @@ are in [design.md](design.md#feature-coverage).
 | Cinematics | Timeline tracks for cameras and events | After launch | Done: bezier, animation and audio tracks, camera cuts, markers and `animation.seek` |
 | Cloth and soft bodies | Jolt soft bodies | After launch | Done: `SoftBody3D` on Jolt, with pins, attachments and pressure |
 | Destruction | Fracture and debris on Jolt | After launch | Done: Voronoi fracture of `Destructible3D` bodies, impact breaking, debris lifetimes and `physics.break` |
+| Mesh blending | Screen-space seam blending between any meshes, by per-entity profiles | After launch | Done: `MeshBlend3D` and `rendering.mesh_blend` on the software, GPU and WebGPU devices |
 | Virtualized geometry | Meshlet rendering research | Research | Research: cluster hierarchies cut per camera on the CPU (`Model3D.virtualized`) |
 | Fully dynamic GI at UE quality | Research after probe GI ships | Research | Research: field lighting on the CPU, the GPU device and WebGPU (`Environment3D.field_lighting_enabled`) |
 | Digital humans | Research; out of scope for releases | Research | Research |

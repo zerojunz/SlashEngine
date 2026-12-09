@@ -6153,6 +6153,55 @@ void Renderer::hide_out_of_range(const world::World& world, const Vec3& camera_p
     out_of_range_ = std::erase_if(draws_, [&](const Draw& draw) { return !in_range(draw.entity); });
 }
 
+void Renderer::apply_mesh_blend(const world::World& world,
+                                const render::MeshBlendSettings& settings) {
+    const auto& ecs = world.ecs();
+    if (settings.quality == render::MeshBlendQuality::Disabled ||
+        ecs.view<const world::MeshBlend3D>().empty()) {
+        return;
+    }
+    const auto shading_of = [&](entt::entity entity) -> std::optional<render::MeshBlendShading> {
+        const auto* blend = ecs.try_get<const world::MeshBlend3D>(entity);
+        if (blend == nullptr || !blend->enabled) {
+            return std::nullopt;
+        }
+        const render::MeshBlendProfile* profile = settings.profile(blend->profile);
+        if (profile == nullptr) {
+            problems_.push_back({.entity = entity,
+                                 .path = "/components/MeshBlend3D/profile",
+                                 .message = "rendering.mesh_blend has no profile named \"" +
+                                            blend->profile + "\""});
+            return std::nullopt;
+        }
+        // Ids with the top bit are groups'; the rest are entities', so the two never meet.
+        constexpr std::uint32_t kGroup = 0x80000000U;
+        const std::uint32_t id =
+            blend->group != 0
+                ? kGroup | (blend->group & ~kGroup)
+                : (static_cast<std::uint32_t>(entt::to_entity(entity)) + 1U) & ~kGroup;
+        return render::MeshBlendShading{
+            .enabled = true,
+            .id = id,
+            .layers = blend->blend_layers,
+            .mask = blend->blend_mask,
+            .size = blend->size > 0.0F ? blend->size : profile->size,
+            .sharpness = blend->sharpness > 0.0F ? blend->sharpness : profile->sharpness,
+            .noise = blend->noise >= 0.0F ? std::min(blend->noise, 1.0F) : profile->noise,
+            .bias = std::clamp(profile->bias + blend->bias, -1.0F, 1.0F),
+            .strength = std::clamp(profile->strength * blend->strength, 0.0F, 1.0F)};
+    };
+    std::unordered_map<entt::entity, std::optional<render::MeshBlendShading>> shading;
+    for (Draw& draw : draws_) {
+        auto [found, added] = shading.try_emplace(draw.entity);
+        if (added) {
+            found->second = shading_of(draw.entity);
+        }
+        if (found->second) {
+            draw.material.mesh_blend = *found->second;
+        }
+    }
+}
+
 void Renderer::cull_occluded(const world::World& world, const world::Tree3D& tree,
                              const CameraView& view, const world::Camera3D& lens, float width,
                              float height, const render::OcclusionCulling& settings) {

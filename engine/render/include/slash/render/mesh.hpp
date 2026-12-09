@@ -353,6 +353,104 @@ struct SubsurfaceSettings {
 // "depth_scale"}. What is missing or not valid keeps its default.
 [[nodiscard]] SubsurfaceSettings subsurface_settings_from_json(const json::Value& value);
 
+// How hard the clustered renderer's mesh blending searches each pixel for a seam: 4 directions of
+// 4 steps (low), 8 of 6 (medium), 12 of 8 (high) or 16 of 12 (ultra), or none (disabled).
+enum class MeshBlendQuality : std::uint8_t { Disabled, Low, Medium, High, Ultra };
+inline constexpr std::array<std::string_view, 5> kMeshBlendQualityNames{"disabled", "low", "medium",
+                                                                        "high", "ultra"};
+
+// Which size two meshes blend across: the smaller of their two (as MeshBlend for Unreal does, so a
+// pebble on a cliff blends as a pebble), the larger, or their average.
+enum class MeshBlendSizeRule : std::uint8_t { Min, Max, Average };
+inline constexpr std::array<std::string_view, 3> kMeshBlendSizeRuleNames{"min", "max", "average"};
+
+// The most directions, steps along each and halvings MeshBlendSettings may ask for.
+inline constexpr std::uint32_t kMaxMeshBlendDirections = 16;
+inline constexpr std::uint32_t kMaxMeshBlendSteps = 32;
+inline constexpr std::uint32_t kMaxMeshBlendRefine = 4;
+
+// The shape of the blend across a seam: a straight ramp, or smoothstep's S curve.
+enum class MeshBlendCurve : std::uint8_t { Linear, Smooth };
+inline constexpr std::array<std::string_view, 2> kMeshBlendCurveNames{"linear", "smooth"};
+
+// What mesh blending draws in place of the frame, to tune it by: nothing (the blend), the blend
+// with its seams' reach white, each blending mesh's slot in its own color, each pixel's size
+// (green small, blue to red large) or the blend's weight in gray.
+enum class MeshBlendDebug : std::uint8_t { None, Seams, Slots, Sizes, Weight };
+inline constexpr std::array<std::string_view, 5> kMeshBlendDebugNames{"none", "seams", "slots",
+                                                                      "sizes", "weight"};
+
+// A named set of a blending mesh's values, which MeshBlend3D's profile picks (its own fields
+// override it): size in meters, sharpness, noise, bias and strength as MeshBlendShading has them.
+struct MeshBlendProfile {
+    std::string name;
+    float size = 0.1F;
+    float sharpness = 1.0F;
+    float noise = 0.3F;
+    float bias = 0.0F;
+    float strength = 1.0F;
+
+    bool operator==(const MeshBlendProfile&) const = default;
+};
+
+// The clustered renderer's mesh blending: where two meshes with Material3D::mesh_blend meet, each
+// side takes on the other's color across the seam, so a rock grows out of the ground and a wall
+// meets a floor without a hard line (see src/mesh_blend.hpp). project.json's rendering.mesh_blend.
+struct MeshBlendSettings {
+    MeshBlendQuality quality = MeshBlendQuality::Medium;
+    // Override the quality's search: directions (up to kMaxMeshBlendDirections) and steps along
+    // each (up to kMaxMeshBlendSteps); 0 keeps the quality's.
+    std::uint32_t directions = 0;
+    std::uint32_t steps = 0;
+    // Halvings that find a seam between the last step on the pixel's mesh and the first past it,
+    // 0 to 4.
+    std::uint32_t refine = 2;
+    // Times every blend's weight, 0 to 1.
+    float strength = 1.0F;
+    // How much a seam between surfaces at an angle narrows: a 90 degree seam blends over 1 /
+    // slope_factor of a flat one's size. 1 for none.
+    float slope_factor = 2.0F;
+    // The blend is never narrower than min_pixels on screen (so far seams don't vanish) nor wider
+    // than max_pixels (which bounds the search).
+    float min_pixels = 1.5F;
+    float max_pixels = 64.0F;
+    // World-space value noise that breaks a seam's line up: one cell every noise_tile meters,
+    // shifted by noise_offset (-1 to 1), faded toward the blend's edge by noise_fade (0 for none,
+    // to 1); MeshBlendShading::noise says how much.
+    float noise_tile = 0.25F;
+    float noise_offset = 0.0F;
+    float noise_fade = 0.5F;
+    // Blending fades out from fade_start to fade_end meters from the camera; fade_end 0 never.
+    float fade_start = 0.0F;
+    float fade_end = 0.0F;
+    // How far past the size, in sizes, a pixel on the other mesh may be and still count as the
+    // seam's: farther ones are an edge in front or behind, not where the two meet.
+    float depth_tolerance = 0.5F;
+    MeshBlendSizeRule size_rule = MeshBlendSizeRule::Min;
+    MeshBlendCurve curve = MeshBlendCurve::Smooth;
+    // Turns each pixel's search by a step every frame, which TAA averages into a smoother seam.
+    bool frame_dither = true;
+    MeshBlendDebug debug = MeshBlendDebug::None;
+    // Named profiles MeshBlend3D picks from; "small", "medium", "large" and "extra_large"
+    // (0.06, 0.1, 0.2 and 0.3 meters) are there unless the project changes them.
+    std::vector<MeshBlendProfile> profiles = default_profiles();
+    // Set each frame: the frame's number, which frame_dither turns the search by.
+    std::uint32_t frame = 0;
+
+    [[nodiscard]] static std::vector<MeshBlendProfile> default_profiles();
+    // The profile named name, or null.
+    [[nodiscard]] const MeshBlendProfile* profile(std::string_view name) const;
+
+    bool operator==(const MeshBlendSettings&) const = default;
+};
+// Reads project.json's rendering.mesh_blend: {"quality", "directions", "steps", "refine",
+// "strength", "slope_factor", "min_pixels", "max_pixels", "noise_tile", "noise_offset",
+// "noise_fade", "fade_start", "fade_end", "depth_tolerance", "size_rule", "curve",
+// "frame_dither", "debug", "profiles": {name: {"size", "sharpness", "noise", "bias",
+// "strength"}}}. What is missing or not valid keeps its default; a profile of the defaults' name
+// replaces it.
+[[nodiscard]] MeshBlendSettings mesh_blend_settings_from_json(const json::Value& value);
+
 // Screen-space ambient occlusion settings.
 struct SsaoSettings {
     SsaoQuality quality = SsaoQuality::Medium;
@@ -1172,6 +1270,9 @@ struct Scene3D {
     // The clustered renderer's subsurface scattering of meshes with Material3D::subsurface, after
     // the opaque meshes and before the transparent ones.
     SubsurfaceSettings subsurface;
+    // The clustered renderer's mesh blending of meshes with Material3D::mesh_blend, after the
+    // opaque meshes and subsurface scattering and before the compositor's post_opaque effects.
+    MeshBlendSettings mesh_blend;
     // How meshes trace their VoxelGIs (Material3D::voxel_gi): four cones of 45 degrees for their
     // ambient light, or with high quality six narrower ones.
     bool voxel_gi_high_quality = false;

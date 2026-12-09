@@ -62,6 +62,7 @@ add_library(slash_render
     src/light_units.cpp
     src/material.cpp
     src/mesh.cpp
+    src/mesh_blend.cpp
     src/mesh_map_trace.cpp
     src/native_copy.cpp
     src/particle_layout.cpp
@@ -166,6 +167,7 @@ endif()
 # ones not.
 set_source_files_properties(src/clusters.cpp src/compositor.cpp src/decal.cpp src/device.cpp src/forward_post.cpp
     src/frame_generation.cpp src/fsr2.cpp src/fsr3.cpp src/ies.cpp src/material.cpp src/mesh.cpp
+    src/mesh_blend.cpp
     src/particle_layout_3d.cpp
     src/particles.cpp src/particles3d.cpp
     src/path_trace.cpp
@@ -208,14 +210,19 @@ set(slash_shader_headers "")
 # (3d_plain and depth_plain) are the mesh and shadow shaders without alpha hash, GLSL ES only.
 # mesh_instanced and mesh_motion_instanced (instanced) are the mesh and motion shaders' vertex
 # stages that read the draws of a run as instances from storage buffers, with no GLSL ES.
+# mesh_blend_id (normal_alone) is the prepass's fragment stage writing a draw's mesh blending slot,
+# and mesh_blend (post_alone) the mesh blending pass, neither with GLSL ES, as the OpenGL devices
+# draw with the compatibility renderer, which doesn't blend meshes.
 set(slash_shaders sprite:Sprite material:Material mesh:Mesh:3d
     mesh_clustered:MeshClustered:clustered mesh_normal:MeshNormal:normal
-    mesh_motion:MeshMotion:motion mesh_subsurface:MeshSubsurface:clustered shadow:Shadow:depth
+    mesh_motion:MeshMotion:motion mesh_subsurface:MeshSubsurface:clustered
+    mesh_blend_id:MeshBlendId:normal_alone shadow:Shadow:depth
     mesh_plain:MeshPlain:3d_plain shadow_plain:ShadowPlain:depth_plain
     mesh_instanced:MeshInstanced:instanced
     mesh_motion_instanced:MeshMotionInstanced:instanced
     post:Post:post sky:Sky:sky forward_post:ForwardPost:ssao ssao:Ssao:ssao ssr:Ssr:ssao
     ssr_trace:SsrTrace:ssr_trace radiance:Radiance:post taa:Taa:post subsurface:Subsurface:post
+    mesh_blend:MeshBlend:post_alone
     fsr2_luma:Fsr2Luma:fsr2 fsr2_dilate:Fsr2Dilate:fsr2
     fsr2_reconstruct:Fsr2Reconstruct:fsr2_compute fsr2_depth_clip:Fsr2DepthClip:fsr2_storage
     fsr2_lock:Fsr2Lock:fsr2 fsr2_accumulate:Fsr2Accumulate:fsr2 fsr2_rcas:Fsr2Rcas:fsr2
@@ -301,10 +308,12 @@ foreach(entry IN LISTS slash_shaders)
             set(fixup ON)
             set(glsl_only ON)
         elseif(kind STREQUAL "post" OR kind STREQUAL "post16" OR kind STREQUAL "ssao"
-               OR kind STREQUAL "ssr_trace" OR kind STREQUAL "sky")
+               OR kind STREQUAL "ssr_trace" OR kind STREQUAL "sky" OR kind STREQUAL "post_alone")
             set(include tonemap)
             set(interface v_uv)
-            if(NOT kind STREQUAL "post" AND NOT kind STREQUAL "sky")
+            if(kind STREQUAL "post_alone")
+                set(no_glsl ON)
+            elseif(NOT kind STREQUAL "post" AND NOT kind STREQUAL "sky")
                 set(sampler_shift 16)
             endif()
             if(kind STREQUAL "ssao" OR kind STREQUAL "sky")
@@ -328,6 +337,9 @@ foreach(entry IN LISTS slash_shaders)
                 set(storage_buffers ON)
             elseif(kind STREQUAL "normal")
                 set(fragment_only ON)
+            elseif(kind STREQUAL "normal_alone")
+                set(fragment_only ON)
+                set(no_glsl ON)
             elseif(kind STREQUAL "motion")
                 set(interface ${interface},v_motion_clip,v_previous_clip)
             elseif(kind STREQUAL "instanced")

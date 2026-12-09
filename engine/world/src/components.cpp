@@ -4427,6 +4427,34 @@ void register_3d_components(ComponentRegistry& registry) {
         .describe("parent", {.doc = "The stand-in drawn in its place: it draws only while the "
                                     "camera is nearer the parent than the parent's begin; null: "
                                     "none."});
+    registry.add<MeshBlend3D>()
+        .set_doc("Blends the entity's meshes into the other blending meshes they cross, in the "
+                 "clustered renderer with rendering.mesh_blend on: each one's surface fades into "
+                 "the other's across the seam instead of meeting at a hard line.")
+        .describe("enabled", {.doc = "Whether its meshes blend."})
+        .describe("profile", {.doc = "The rendering.mesh_blend profile it starts from: small, "
+                                     "medium, large, extra_large or one the project adds."})
+        .describe("size", {.doc = "How far each side of a seam the blend reaches, in meters; 0 "
+                                  "takes the profile's.",
+                           .min = 0})
+        .describe("sharpness", {.doc = "How steep the blend is: 1 across the whole size, 2 across "
+                                       "half of it; 0 takes the profile's.",
+                                .min = 0})
+        .describe("noise", {.doc = "How much world-space noise breaks up the seam, 0 to 1; below "
+                                   "0 takes the profile's.",
+                            .max = 1})
+        .describe("bias", {.doc = "Added to the profile's lean: the side with the higher bias "
+                                  "spreads onto the other.",
+                           .min = -1,
+                           .max = 1})
+        .describe("strength",
+                  {.doc = "Times the profile's strength; 0 leaves the seam hard.", .min = 0})
+        .describe("group", {.doc = "Entities in the same group (above 0) never blend with each "
+                                   "other; 0: a group of its own."})
+        .describe("blend_layers", {.doc = "The blend layers it is on."})
+        .describe("blend_mask", {.doc = "The blend layers it blends with: two meshes blend only "
+                                        "when each one's mask shares a bit with the other's "
+                                        "layers."});
     registry.add<VirtualTexture3D>()
         .set_doc("A runtime virtual texture: caches the ground of an area drawn from above in "
                  "tiles, finer near the camera, which terrains on its layers draw from in place "

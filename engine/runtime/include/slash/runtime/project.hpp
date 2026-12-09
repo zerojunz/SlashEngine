@@ -134,6 +134,8 @@ struct Project {
     render::VolumetricFogSettings volumetric_fog{};
     // Subsurface scattering.
     render::SubsurfaceSettings subsurface{};
+    // Mesh blending.
+    render::MeshBlendSettings mesh_blend{};
     // Reflection probes' cubes.
     render::ReflectionAtlasSettings reflection_atlas{};
     // How exports ship textures.

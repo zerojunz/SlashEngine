@@ -286,6 +286,126 @@ json::Value effects_schema() {
     return out;
 }
 
+// rendering.mesh_blend: mesh blending's search, seams, debug views and profiles.
+json::Value mesh_blend_schema() {
+    const render::MeshBlendSettings defaults;
+    const auto number = [](double value, double min, double max, std::string_view description) {
+        json::Value out;
+        out["type"] = "number";
+        out["minimum"] = min;
+        out["maximum"] = max;
+        out["default"] = value;
+        out["description"] = std::string(description);
+        return out;
+    };
+    const auto count = [](std::uint32_t value, std::uint32_t max, std::string_view description) {
+        json::Value out;
+        out["type"] = "integer";
+        out["minimum"] = 0;
+        out["maximum"] = static_cast<std::int64_t>(max);
+        out["default"] = static_cast<std::int64_t>(value);
+        out["description"] = std::string(description);
+        return out;
+    };
+    const auto choice = []<std::size_t N>(const std::array<std::string_view, N>& names,
+                                          std::size_t value, std::string_view description) {
+        json::Array choices;
+        for (const std::string_view name : names) {
+            choices.emplace_back(std::string(name));
+        }
+        json::Value out;
+        out["enum"] = std::move(choices);
+        out["default"] = std::string(names.at(value));
+        out["description"] = std::string(description);
+        return out;
+    };
+    json::Value out;
+    out["type"] = "object";
+    out["additionalProperties"] = false;
+    out["description"] = "The clustered renderer's mesh blending, for entities with a MeshBlend3D: "
+                         "where two meet on screen, each one's surface fades into the other's "
+                         "across the seam.";
+    json::Value& properties = out["properties"];
+    properties["quality"] = choice(
+        render::kMeshBlendQualityNames, static_cast<std::size_t>(defaults.quality),
+        "How far around each pixel the blend searches: 4 directions of 4 steps (low), 8 of 6 "
+        "(medium), 12 of 8 (high) or 16 of 12 (ultra), or none.");
+    properties["directions"] = count(defaults.directions, render::kMaxMeshBlendDirections,
+                                     "Directions searched in place of the quality's; 0 keeps "
+                                     "the quality's.");
+    properties["steps"] = count(defaults.steps, render::kMaxMeshBlendSteps,
+                                "Steps along each direction in place of the quality's; 0 keeps "
+                                "the quality's.");
+    properties["refine"] = count(defaults.refine, render::kMaxMeshBlendRefine,
+                                 "Halvings that place a seam found between two steps.");
+    properties["strength"] = number(defaults.strength, 0, 1, "Times every blend's weight.");
+    properties["slope_factor"] =
+        number(defaults.slope_factor, 1, 16,
+               "How much a seam between surfaces at an angle narrows: a right-angled one blends "
+               "over 1 / slope_factor of a flat one's size; 1 for none.");
+    properties["min_pixels"] = number(defaults.min_pixels, 0, 256,
+                                      "The blend is never narrower than this on screen, so far "
+                                      "seams don't vanish.");
+    properties["max_pixels"] = number(defaults.max_pixels, 1, 512,
+                                      "The blend is never wider than this on screen, which bounds "
+                                      "the search.");
+    properties["noise_tile"] = number(defaults.noise_tile, 0.001, 1000,
+                                      "Meters between the cells of the world-space noise that "
+                                      "breaks a seam's line up.");
+    properties["noise_offset"] =
+        number(defaults.noise_offset, -1, 1, "Shifts the noise toward one side of the seam.");
+    properties["noise_fade"] = number(defaults.noise_fade, 0, 1,
+                                      "How much the noise fades toward the blend's edge; 0 for "
+                                      "none.");
+    properties["fade_start"] = number(defaults.fade_start, 0, 1.0e6,
+                                      "Meters from the camera where blending starts fading out.");
+    properties["fade_end"] = number(defaults.fade_end, 0, 1.0e6,
+                                    "Meters from the camera where blending is gone; 0 never "
+                                    "fades.");
+    properties["depth_tolerance"] =
+        number(defaults.depth_tolerance, 0, 16,
+               "How far past the size, in sizes, a pixel on the other mesh may be and still count "
+               "as where the two meet, not an edge in front or behind.");
+    properties["size_rule"] =
+        choice(render::kMeshBlendSizeRuleNames, static_cast<std::size_t>(defaults.size_rule),
+               "Which of the two meshes' sizes a seam takes: the smaller, "
+               "the larger or their average.");
+    properties["curve"] =
+        choice(render::kMeshBlendCurveNames, static_cast<std::size_t>(defaults.curve),
+               "The blend's shape across a seam: a straight ramp or an S curve.");
+    json::Value frame_dither;
+    frame_dither["type"] = "boolean";
+    frame_dither["default"] = defaults.frame_dither;
+    frame_dither["description"] =
+        "Turns each pixel's search a little every frame, which TAA averages into a smoother seam.";
+    properties["frame_dither"] = std::move(frame_dither);
+    properties["debug"] = choice(
+        render::kMeshBlendDebugNames, static_cast<std::size_t>(defaults.debug),
+        "Draws, to tune by: the blend (none), its seams' reach in white, each blending mesh's "
+        "slot in a color, each pixel's size, or the blend's weight in gray.");
+    json::Value profile;
+    profile["type"] = "object";
+    profile["additionalProperties"] = false;
+    profile["properties"]["size"] =
+        number(0.1, 0, 1000, "How far each side of a seam the blend reaches, in meters.");
+    profile["properties"]["sharpness"] =
+        number(1, 0.01, 100, "How steep the blend is: 1 across the whole size, 2 across half.");
+    profile["properties"]["noise"] =
+        number(0.3, 0, 1, "How much world-space noise breaks up the seam.");
+    profile["properties"]["bias"] =
+        number(0, -1, 1, "Which side the blend leans to: the higher spreads onto the other.");
+    profile["properties"]["strength"] = number(1, 0, 1, "Times the blend.");
+    json::Value profiles;
+    profiles["type"] = "object";
+    profiles["description"] =
+        "Profiles MeshBlend3D picks by name; small, medium, large and extra_large (0.06, 0.1, "
+        "0.2 and 0.3 meters) are there unless changed here, and a field left out keeps the "
+        "profile's.";
+    profiles["additionalProperties"] = std::move(profile);
+    properties["profiles"] = std::move(profiles);
+    return out;
+}
+
 // rendering.reflections.
 json::Value reflections_schema() {
     const render::ReflectionAtlasSettings defaults;
@@ -739,6 +859,7 @@ json::Value project_schema() {
         rendering["properties"][name] = std::move(effect);
     }
     rendering["properties"]["reflections"] = reflections_schema();
+    rendering["properties"]["mesh_blend"] = mesh_blend_schema();
     json::Value lighting_settings = global_illumination_schema();
     for (auto& [name, lighting] : lighting_settings["properties"].as_object()) {
         rendering["properties"][name] = std::move(lighting);
@@ -1232,6 +1353,9 @@ Result<Project> parse_project(const json::Value& given) {
         }
         if (const json::Value* subsurface = rendering->find("subsurface"); subsurface != nullptr) {
             out.subsurface = render::subsurface_settings_from_json(*subsurface);
+        }
+        if (const json::Value* mesh_blend = rendering->find("mesh_blend"); mesh_blend != nullptr) {
+            out.mesh_blend = render::mesh_blend_settings_from_json(*mesh_blend);
         }
         if (const json::Value* reflections = rendering->find("reflections");
             reflections != nullptr) {

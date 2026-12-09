@@ -321,6 +321,34 @@ struct VoxelGIShading {
 
 // A Surface3D: what each pixel of a mesh is. Colors are sRGB; textures are sampled at the mesh's
 // texture coordinate times uv1_scale plus uv1_offset, and None samples white.
+// How a mesh blends where it meets other meshes, in the clustered renderer's mesh blending
+// (Scene3D::mesh_blend, src/mesh_blend.hpp). Two blending meshes blend across their seam when their
+// ids differ and each one's layers share a bit with the other's mask.
+struct MeshBlendShading {
+    bool enabled = false;
+    // Who the mesh is: draws with the same id never blend with each other, as a mesh's surfaces
+    // or a group's meshes don't. scene3d gives each entity its own, or its MeshBlend3D group's.
+    std::uint32_t id = 0;
+    // The layers it is on, and those it blends with.
+    std::uint32_t layers = 1;
+    std::uint32_t mask = 0xFFFFFFFFU;
+    // How far each side of a seam the blend reaches, in meters, before
+    // MeshBlendSettings::size_rule picks the two meshes' size.
+    float size = 0.1F;
+    // How steep the blend is: 1 across the whole size, 2 across half of it; the two meshes'
+    // average counts.
+    float sharpness = 1.0F;
+    // How much world-space noise moves the seam, in sizes, 0 to 1; the two meshes' average counts.
+    float noise = 0.3F;
+    // Which side the blend leans to, -1 to 1: the mesh with the higher bias spreads onto the other,
+    // by half their difference of the size (a bias 2 above the other's leaves its own side alone).
+    float bias = 0.0F;
+    // Times the blend, 0 to 1; the smaller of the two meshes' counts.
+    float strength = 1.0F;
+
+    bool operator==(const MeshBlendShading&) const = default;
+};
+
 struct Material3D {
     std::array<float, 4> albedo{1.0F, 1.0F, 1.0F, 1.0F};
     // Each texture may be left out. NOLINTBEGIN(readability-redundant-member-init)
@@ -378,6 +406,9 @@ struct Material3D {
     std::array<float, 4> transmittance_color{1.0F, 1.0F, 1.0F, 1.0F};
     float transmittance_depth = 0.1F;
     float transmittance_boost = 0.0F;
+    // How it blends where it meets other meshes, in the clustered renderer (an opaque or alpha
+    // scissor mesh, not a game's shader with a vertex()).
+    MeshBlendShading mesh_blend{}; // NOLINT(readability-redundant-member-init): may be left out
     // With terrain.enabled, the terrain's maps and layers give the albedo, roughness, normal and
     // holes, in place of the textures above; albedo, metallic, specular and the rest still count.
     TerrainShading terrain{}; // NOLINT(readability-redundant-member-init): may be left out

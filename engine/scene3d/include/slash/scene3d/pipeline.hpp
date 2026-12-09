@@ -33,10 +33,11 @@ inline constexpr std::string_view kPipelineSuffix = ".pipeline.json";
 [[nodiscard]] bool is_pipeline_path(std::string_view path);
 
 // The passes a pipeline file can turn off, by name: "ssao", "ssr", "glow", "adjustments",
-// "subsurface", "volumetric_fog", "sdfgi", "dof", "auto_exposure", "taa", "decals" and "fog".
-inline constexpr std::array<std::string_view, 12> kPipelinePasses{
-    "ssao",  "ssr", "glow",          "adjustments", "subsurface", "volumetric_fog",
-    "sdfgi", "dof", "auto_exposure", "taa",         "decals",     "fog"};
+// "subsurface", "volumetric_fog", "sdfgi", "dof", "auto_exposure", "taa", "decals", "fog" and
+// "mesh_blend".
+inline constexpr std::array<std::string_view, 13> kPipelinePasses{
+    "ssao", "ssr",           "glow", "adjustments", "subsurface", "volumetric_fog", "sdfgi",
+    "dof",  "auto_exposure", "taa",  "decals",      "fog",        "mesh_blend"};
 
 // One of a pipeline file's effects.
 struct PipelineEffect {
