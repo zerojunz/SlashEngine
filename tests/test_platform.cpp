@@ -213,6 +213,7 @@ TEST_CASE("start_detached returns the ID of a program that goes on running on it
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
+    std::erase(said, '\r'); // Windows writes text files' line ends as CR LF
     CHECK(said == "edit x\n");
     CHECK(slash::platform::process_running(started.value()));
     std::filesystem::remove(log); // the stand-in ends
