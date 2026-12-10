@@ -12,6 +12,8 @@ node_modules/
 /bench_live_*/
 /import_unreal*/
 /unreal_editor_lookup/
+/runtime_*/
+/process_test.log
 __pycache__/
 
 # Credentials and signing material: never commit these. Read secrets from environment variables

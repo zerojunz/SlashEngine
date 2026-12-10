@@ -1,3 +1,0 @@
-{"format": 1, "name": "G", "main_scene": "main.scene.json",
-                                     "input": {"jump": {"events": [
-                                         {"type": "key", "key": "Space"}]}}}
