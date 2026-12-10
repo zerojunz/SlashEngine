@@ -695,14 +695,14 @@ RayTracing3D ray_tracing(const json::Value& rendering) {
     if (found == nullptr || !found->is_object()) {
         return out;
     }
-    const auto flag = [&](const char* key, bool& out) {
+    const auto flag = [&](const char* key, bool& value) {
         if (const json::Value* v = found->find(key); v != nullptr && v->is_bool()) {
-            out = v->as_bool();
+            value = v->as_bool();
         }
     };
-    const auto count = [&](const char* key, std::uint32_t& out, double most) {
+    const auto count = [&](const char* key, std::uint32_t& value, double most) {
         if (const json::Value* v = found->find(key); v != nullptr && v->is_number()) {
-            out = static_cast<std::uint32_t>(std::clamp(v->as_double(), 1.0, most));
+            value = static_cast<std::uint32_t>(std::clamp(v->as_double(), 1.0, most));
         }
     };
     const auto most_samples = static_cast<double>(kMaxRayShadowSamples);

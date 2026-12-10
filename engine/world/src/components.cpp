@@ -1198,11 +1198,10 @@ void register_physics_3d_components(ComponentRegistry& registry) {
                  "body collides with nothing while they ride.")
         .describe("vehicle", {.doc = "The Vehicle3D or Vehicle2D they ride."})
         .describe("seat", {.doc = "The recipe's seat they sit in; its driver's seat drives."})
-        .describe("collision_layer", {.doc = "Their body's collision kLayerMeta, given back when "
+        .describe("collision_layer", {.doc = "Their body's collision layer, given back when "
                                              "they get out."})
-        .describe("collision_mask",
-                  {.doc = "Their body's collision kMaskMeta, given back when they "
-                          "get out."});
+        .describe("collision_mask", {.doc = "Their body's collision mask, given back when they "
+                                            "get out."});
 
     registry.add<Foliage2D>()
         .set_doc("Painted 2D plants and rocks: each group's instances draw their .foliage.json "
@@ -1568,7 +1567,7 @@ void register_physics_3d_components(ComponentRegistry& registry) {
     describe_grains(
         registry.add<Grains3D>()
             .set_doc("A body of grains from a .grains.json recipe: sand, mud, snow, rubble or "
-                     "flesh that touches with kFrictionMeta, holds by glue that tears, dents and "
+                     "flesh that touches with friction, holds by glue that tears, dents and "
                      "clumps, and wakes where it is hit.")
             .describe("model", {.doc = "With shape model: the model (a Model3D's mesh path) "
                                        "whose closed volume it fills, in the entity's space; "

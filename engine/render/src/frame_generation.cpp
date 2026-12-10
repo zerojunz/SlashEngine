@@ -648,6 +648,8 @@ struct Entry {
     float low = 0.0F;
     bool valid = false;
     bool primary = false;
+    bool in_painted = false;
+    float velocity = 0.0F;
     bool neg_outside = false;
     bool pos_outside = false;
 };
@@ -1009,9 +1011,13 @@ private:
                 }
             }
             e.motion = {filled[0], filled[1]};
+            e.high = filled[2];
+            e.low = filled[3];
+            e.in_painted = true;
         }
         e.neg_outside = !uv_inside(sub2(uv, e.motion));
         e.pos_outside = !uv_inside(add2(uv, e.motion));
+        e.velocity = length2(e.motion);
         return e;
     }
 
@@ -1102,14 +1108,19 @@ private:
                 const float weight = b.weights.at(i);
                 const Entry s = unpack_entry(flow_field_.load(at));
                 e.motion = add2(e.motion, mul2(s.motion, weight));
+                e.high += s.high * weight;
+                e.low += s.low * weight;
                 weights += weight;
             }
         }
         if (weights > 0.0F) {
             e.motion = {e.motion[0] / weights, e.motion[1] / weights};
+            e.high /= weights;
+            e.low /= weights;
         }
         e.neg_outside = !uv_inside(sub2(uv, e.motion));
         e.pos_outside = !uv_inside(add2(uv, e.motion));
+        e.velocity = length2(e.motion);
         return e;
     }
 

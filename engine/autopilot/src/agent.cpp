@@ -302,7 +302,7 @@ public:
     [[nodiscard]] std::string address() const override { return "the built-in agent"; }
 
 private:
-    enum class Phase : std::uint8_t { Hello, Thinking, Done };
+    enum class Phase : std::uint8_t { Hello, Briefing, Thinking, Acting, Done };
 
     // A request to the bridge, or with no op a step of the agent's own, run in order.
     struct Step {
@@ -409,6 +409,7 @@ private:
         write(welcome);
         const json::Value* run = frame.find("run");
         if (run == nullptr || !run->is_object()) {
+            phase_ = Phase::Briefing;
             fail("the built-in agent needs a run to play: give it one with --autopilot-run");
             return;
         }
@@ -421,6 +422,7 @@ private:
                 run_, kind_ == "explore" ? "minutes" : "time_limit_minutes", 0.0);
             play_seconds_ = minutes > 0.0 ? minutes * 60.0 : kDefaultPlaySeconds;
         }
+        phase_ = Phase::Briefing;
         log::info("autopilot agent: playing", {{"kind", kind_}, {"model", options_.model}});
 
         // What the model sees first, so its first turns go to the request.
@@ -539,6 +541,7 @@ private:
     // ---- Tools ----
 
     void act(const std::vector<ai::ToolCall>& calls) {
+        phase_ = Phase::Acting;
         answers_.clear();
         answers_.resize(calls.size());
         bool played = false;

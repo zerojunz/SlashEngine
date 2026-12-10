@@ -16,8 +16,6 @@
 
 namespace slash::physics2d::detail {
 
-namespace {} // namespace
-
 std::optional<world::PhysicsMaterial> Space::material(const world::World& world,
                                                       const std::string& path) {
     asset::Assets* assets = asset::assets_of(world.ecs());

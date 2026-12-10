@@ -287,10 +287,10 @@ struct ChainIKSetting {
 SLASH_REFLECT(ChainIKSetting, root_bone, end_bone, extend_end_bone, end_bone_direction,
               end_bone_length, target, joints)
 
-// The iterating IK solvers, FabrikIK3D, CcdIK3D and JacobianIK3D: each tick takes up to
-// max_iterations steps, each turning a bone at most angular_delta_limit radians, until the end is
-// within min_distance of the target. Unless deterministic, a chain carries on from where the last
-// tick left it, so it eases toward a target that jumps.
+// What the iterating IK solvers, FabrikIK3D, CcdIK3D and JacobianIK3D, share: each tick takes up
+// to max_iterations steps, each turning a bone at most angular_delta_limit radians, until the end
+// is within min_distance of the target. Unless deterministic, a chain carries on from where the
+// last tick left it, so it eases toward a target that jumps.
 struct IterativeIK3D {
     std::vector<ChainIKSetting> settings;
     double min_distance = 0.001;
@@ -304,18 +304,22 @@ struct IterativeIK3D {
     friend bool operator==(const IterativeIK3D&, const IterativeIK3D&) = default;
 };
 
+// An iterating IK solver that reaches forward and backward along its chains (FABRIK).
 struct FabrikIK3D : IterativeIK3D {
     friend bool operator==(const FabrikIK3D&, const FabrikIK3D&) = default;
 };
 SLASH_COMPONENT(FabrikIK3D, settings, active, influence, mutable_bone_axes, max_iterations,
                 min_distance, angular_delta_limit, deterministic)
 
+// An iterating IK solver that turns one bone at a time toward the target (cyclic coordinate
+// descent).
 struct CcdIK3D : IterativeIK3D {
     friend bool operator==(const CcdIK3D&, const CcdIK3D&) = default;
 };
 SLASH_COMPONENT(CcdIK3D, settings, active, influence, mutable_bone_axes, max_iterations,
                 min_distance, angular_delta_limit, deterministic)
 
+// An iterating IK solver that turns every bone of a chain at once, by the chain's Jacobian.
 struct JacobianIK3D : IterativeIK3D {
     friend bool operator==(const JacobianIK3D&, const JacobianIK3D&) = default;
 };

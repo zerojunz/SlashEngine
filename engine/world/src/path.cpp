@@ -424,6 +424,7 @@ Curve2D::Curve2D(const std::vector<CurvePoint2D>& points, float bake_interval) {
     if (points.size() == 1) {
         points_ = {points[0].position};
         distances_ = {0.0F};
+        forward_ = {{0.0F, 0.1F}};
         return;
     }
     const auto segment_tangent = [&](std::size_t i, float t) {
@@ -501,6 +502,7 @@ Curve3D::Curve3D(const std::vector<CurvePoint3D>& points, bool closed, float bak
         points_ = {points[0].position};
         tilts_ = {points[0].tilt};
         distances_ = {0.0F};
+        forward_ = {{0.0F, 0.0F, 1.0F}};
         if (up_vector_enabled) {
             up_ = {{0.0F, 1.0F, 0.0F}};
         }

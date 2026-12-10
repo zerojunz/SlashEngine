@@ -270,7 +270,8 @@ void read_settings(const json::Value& gui, Settings& settings) {
     }
     if (const json::Value* threshold = gui.find("drag_threshold");
         threshold != nullptr && threshold->is_number()) {
-        settings.drag_threshold = static_cast<int>(threshold->as_double());
+        settings.drag_threshold = threshold->is_int() ? static_cast<int>(threshold->as_int())
+                                                      : static_cast<int>(threshold->as_double());
     }
     const auto number = [&](std::string_view name, double low, auto& field) {
         if (const json::Value* value = gui.find(name);

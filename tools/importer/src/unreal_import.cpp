@@ -29,6 +29,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -3152,7 +3153,7 @@ private:
             return {};
         }
         const double bias =
-            parse_decimal(engine_ini_.value(kSection, "r.DefaultFeature.AutoExposure.Bias"))
+            parse_double(engine_ini_.value(kSection, "r.DefaultFeature.AutoExposure.Bias"))
                 .value_or(1.0);
         // From Unreal's luminance in candelas a square meter to the engine's sensitivity in ISO.
         const auto sensitivity = [](double luminance) {
@@ -3317,9 +3318,19 @@ private:
         }
         const std::string gravity =
             engine_ini_.value("/Script/Engine.PhysicsSettings", "DefaultGravityZ");
-        const double gravity_z = parse_decimal(gravity).value_or(-980.0);
+        const double gravity_z = parse_double(gravity).value_or(-980.0);
         project["physics_3d"]["gravity"] = tidy_number(std::abs(gravity_z) * axes_.scale);
         return project;
+    }
+
+    static std::optional<double> parse_double(std::string_view text) {
+        if (text.empty()) {
+            return std::nullopt;
+        }
+        const std::string copy(text);
+        char* end = nullptr;
+        const double value = std::strtod(copy.c_str(), &end);
+        return end == copy.c_str() + copy.size() ? std::optional<double>(value) : std::nullopt;
     }
 
     static void bind(json::Value& project, const std::string& action, json::Value binding) {
@@ -3364,7 +3375,7 @@ private:
                 fields[key] = value;
             }
             const std::string& axis = fields["AxisName"];
-            const double scale = parse_decimal(fields["Scale"]).value_or(1.0);
+            const double scale = parse_double(fields["Scale"]).value_or(1.0);
             const std::vector<Push> pushes = pushes_of(fields["Key"]);
             if (axis.empty() || pushes.empty() || scale == 0.0) {
                 problems_.add("input key " + fields["Key"], "Config/DefaultInput.ini",

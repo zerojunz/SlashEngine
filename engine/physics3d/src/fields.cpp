@@ -18,8 +18,6 @@
 
 namespace slash::physics3d {
 
-namespace {} // namespace
-
 namespace detail {
 
 std::optional<world::PhysicsMaterial> Space::material(const world::World& world,
