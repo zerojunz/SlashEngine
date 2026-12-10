@@ -93,6 +93,7 @@ jobs:
       # unzip (see the script), so ccache is put on the PATH first and the action installs none.
       - name: Install ccache (Windows)
         if: runner.os == 'Windows'
+        shell: pwsh
         run: ./.github/scripts/install-ccache.ps1
 
       # ccache keeps compiled objects between runs. Pushes to main save the cache and pull requests
@@ -318,6 +319,7 @@ jobs:
       # unzip (see the script), so ccache is put on the PATH first and the action installs none.
       - name: Install ccache (Windows)
         if: runner.os == 'Windows'
+        shell: pwsh
         run: ./.github/scripts/install-ccache.ps1
 
       # Every export job on a runner builds the same slash-cli; the one exporting for that
@@ -658,6 +660,7 @@ jobs:
       # unzip (see the script), so ccache is put on the PATH first and the action installs none.
       - name: Install ccache (Windows)
         if: runner.os == 'Windows'
+        shell: pwsh
         run: ./.github/scripts/install-ccache.ps1
 
       # The export job for each platform saves this cache; this one only reads it.
