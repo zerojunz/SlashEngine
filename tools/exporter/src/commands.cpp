@@ -1,6 +1,7 @@
 #include "slash/exporter/commands.hpp"
 
 #include "slash/command/session.hpp"
+#include "slash/core/json_schema.hpp"
 #include "slash/core/text.hpp"
 #include "slash/exporter/export.hpp"
 #include "slash/exporter/forms.hpp"
@@ -22,12 +23,7 @@ namespace {
 using command::Capability;
 using command::Reply;
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
+using json::property;
 
 Reply export_run(command::Session& session, const json::Value& params) {
     ExportOptions options;

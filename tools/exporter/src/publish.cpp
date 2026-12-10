@@ -2,6 +2,7 @@
 
 #include "steps.hpp"
 
+#include "slash/core/json_schema.hpp"
 #include "slash/core/text.hpp"
 #include "slash/exporter/export.hpp"
 #include "slash/exporter/presets.hpp"
@@ -27,12 +28,7 @@ using detail::display;
 // The longest itch.io project and channel names: generous, but enough to catch a pasted URL.
 constexpr std::int64_t kMaxStoreName = 128;
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
+using json::property;
 
 // One build a publish pushes: a preset and the channel it goes to.
 struct Build {

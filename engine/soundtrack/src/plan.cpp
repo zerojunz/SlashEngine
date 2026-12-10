@@ -1,5 +1,6 @@
 #include "slash/soundtrack/plan.hpp"
 
+#include "slash/core/json.hpp"
 #include "slash/storyboard/storyboard.hpp"
 
 #include <algorithm>
@@ -17,11 +18,6 @@ constexpr std::string_view kSceneSuffix = ".scene.json";
 
 std::string_view kind_name(std::string_view id) {
     return id.substr(0, id.find('/'));
-}
-
-std::string text_of(const json::Value& entry, std::string_view field) {
-    const json::Value* value = entry.find(field);
-    return value != nullptr && value->is_string() ? value->as_string() : std::string();
 }
 
 std::vector<std::string> strings(const json::Value& entry, std::string_view field) {
@@ -156,7 +152,7 @@ public:
                 continue;
             }
             const std::string_view name = std::string_view(id).substr(id.find('/') + 1);
-            std::string label = text_of(entry, "name");
+            std::string label = string_at(entry, "name");
             json::Value set;
             set["name"] = label.empty() ? title(name) : std::move(label);
             set["summary"] = "Plays during " + id + ".";
@@ -211,15 +207,15 @@ private:
             }
             const std::string_view kind = kind_name(id);
             if (kind == "beat") {
-                add(text_of(*entry, "place"));
+                add(string_at(*entry, "place"));
                 for (const std::string& character : strings(*entry, "characters")) {
                     add(character);
                 }
             } else if (kind == "character") {
-                add(text_of(*entry, "home"));
-                add(text_of(*entry, "faction"));
+                add(string_at(*entry, "home"));
+                add(string_at(*entry, "faction"));
             } else if (kind == "place") {
-                add(text_of(*entry, "region"));
+                add(string_at(*entry, "region"));
             }
         }
         std::ranges::stable_sort(found, {}, [](const std::string& id) { return rank(id); });

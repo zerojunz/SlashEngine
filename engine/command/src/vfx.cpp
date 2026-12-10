@@ -7,6 +7,7 @@
 
 #include "slash/canvas/canvas.hpp"
 #include "slash/canvas/particles.hpp"
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/text.hpp"
 #include "slash/render/image.hpp"
@@ -34,31 +35,6 @@ namespace slash::command {
 namespace {
 
 constexpr double kTick = 1.0 / 60.0;
-
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-json::Value point_property(std::string_view description) {
-    json::Value schema = property("array", description);
-    schema["items"]["type"] = "number";
-    schema["minItems"] = 2;
-    schema["maxItems"] = 3;
-    return schema;
-}
-
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
-}
 
 Reply unknown_id(const world::World& world, std::string_view id, const std::string& path) {
     std::string message = "no entity has the id " + quoted(id);

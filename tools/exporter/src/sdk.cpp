@@ -2,6 +2,7 @@
 
 #include "steps.hpp"
 
+#include "slash/core/json_schema.hpp"
 #include "slash/core/text.hpp"
 #include "slash/exporter/export.hpp"
 #include "slash/exporter/toolchains.hpp"
@@ -93,12 +94,7 @@ bool is_apple(std::string_view platform) {
     return platform == "macos" || platform == "ios";
 }
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
+using json::property;
 
 json::Value string_list(std::string_view description) {
     json::Value schema = property("array", description);

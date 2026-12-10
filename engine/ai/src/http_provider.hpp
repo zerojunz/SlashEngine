@@ -69,8 +69,7 @@ private:
 // A tool call's arguments as an object, for APIs that take nothing else.
 [[nodiscard]] json::Value argument_object(const json::Value& arguments);
 
-// The members a reply JSON has, read leniently: missing or mistyped members read as empty.
-[[nodiscard]] std::string string_or_empty(const json::Value& value, std::string_view key);
+// A reply JSON's integer member, read leniently: 0 where it is missing or mistyped.
 [[nodiscard]] std::int64_t int_or_zero(const json::Value& value, std::string_view key);
 
 [[nodiscard]] std::shared_ptr<Provider> make_openai(AdapterOptions options);

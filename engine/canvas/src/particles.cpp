@@ -2,6 +2,7 @@
 #include "slash/canvas/particles.hpp"
 
 #include "slash/canvas/gpu_particles.hpp"
+#include "slash/core/hash.hpp"
 #include "slash/core/jobs.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/log.hpp"
@@ -57,20 +58,10 @@ enum Value : std::uint8_t {
     kValueCount
 };
 
-// Scrambles bits, so neighboring inputs give unrelated outputs (a 32-bit hash finalizer).
-std::uint32_t mix(std::uint32_t x) {
-    x ^= x >> 16U;
-    x *= 0x7feb352dU;
-    x ^= x >> 15U;
-    x *= 0x846ca68bU;
-    x ^= x >> 16U;
-    return x;
-}
-
 // A random number from 0 up to 1: the same for the same seed, cycle, slot and value.
 float random(std::uint32_t seed, std::uint32_t cycle, std::uint32_t slot, Value value) {
-    const std::uint32_t h = mix(seed ^ mix(cycle + 0x9e3779b9U));
-    const std::uint32_t r = mix(h ^ mix((slot * 0x85ebca6bU) + value));
+    const std::uint32_t h = lowbias32(seed ^ lowbias32(cycle + 0x9e3779b9U));
+    const std::uint32_t r = lowbias32(h ^ lowbias32((slot * 0x85ebca6bU) + value));
     return static_cast<float>(r >> 8U) * (1.0F / 16777216.0F);
 }
 
@@ -947,7 +938,7 @@ std::uint32_t particle_seed(std::string_view id, int seed) {
     for (const char c : id) {
         h = (h ^ static_cast<unsigned char>(c)) * 16777619U;
     }
-    return mix(h ^ mix(static_cast<std::uint32_t>(seed)));
+    return lowbias32(h ^ lowbias32(static_cast<std::uint32_t>(seed)));
 }
 
 void add_particles_system(world::World& world) {

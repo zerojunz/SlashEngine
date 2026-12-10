@@ -2,6 +2,7 @@
 #include "slash/canvas/tilemap.hpp"
 
 #include "slash/canvas/debug_draw.hpp"
+#include "slash/core/json_schema.hpp"
 #include "slash/core/text.hpp"
 #include "slash/world/aliases.hpp"
 #include "slash/world/legend.hpp"
@@ -32,12 +33,7 @@ constexpr std::int64_t kMaxFrames = 256;
 constexpr std::int64_t kMaxCovered = 65536;
 constexpr std::array<std::string_view, 2> kAnimationModeNames = {"default", "random_start_times"};
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value out;
-    out["type"] = type;
-    out["description"] = description;
-    return out;
-}
+using json::property;
 
 json::Value pair(std::string_view description, std::int64_t minimum) {
     json::Value item;
@@ -398,10 +394,6 @@ json::Value schema() {
     out["$defs"]["navigation_layer"] = std::move(navigation_layer);
     out["$defs"]["custom_data_layer"] = std::move(custom_data_layer);
     return out;
-}
-
-std::string quoted(std::string_view text) {
-    return "\"" + std::string(text) + "\"";
 }
 
 template <typename Range>

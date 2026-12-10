@@ -1,5 +1,6 @@
 #include "slash/world/wind.hpp"
 
+#include "slash/core/hash.hpp"
 #include "slash/world/tree2d.hpp"
 #include "slash/world/tree3d.hpp"
 #include "slash/world/world.hpp"
@@ -30,15 +31,6 @@ Vec3 cross(Vec3 a, Vec3 b) {
 
 real_t length(Vec3 v) {
     return std::sqrt(dot(v, v));
-}
-
-// FNV-1a of an entity's ID, so a source's gusts follow it from session to session.
-std::uint32_t hash_id(std::string_view id) {
-    std::uint32_t hash = 2166136261U;
-    for (const char c : id) {
-        hash = (hash ^ static_cast<unsigned char>(c)) * 16777619U;
-    }
-    return hash;
 }
 
 // A whole number's value from 0 to 1, as PCG's output permutation of it with the seed.
@@ -81,7 +73,7 @@ WindField::WindField(const World& world, const Tree3D& tree) {
         sources_.push_back({.settings = world.ecs().get<const WindSource3D>(entity),
                             .origin = global.origin,
                             .direction = direction,
-                            .seed = hash_id(world.id_of(entity))});
+                            .seed = fnv1a_32(world.id_of(entity))});
     }
 }
 
@@ -141,7 +133,7 @@ WindField2D::WindField2D(const World& world, const Tree2D& tree) {
         sources_.push_back({.settings = source,
                             .origin = global.origin,
                             .direction = global.x * (1.0F / size),
-                            .seed = hash_id(world.id_of(entity))});
+                            .seed = fnv1a_32(world.id_of(entity))});
     }
 }
 

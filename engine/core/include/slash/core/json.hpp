@@ -123,6 +123,9 @@ enum class Style : std::uint8_t {
 // Writes JSON text without a trailing newline. Non-finite numbers are written as null.
 [[nodiscard]] std::string write(const Value& value, Style style = Style::Pretty);
 
+// The string `object` holds under `key`, or "" where it holds none.
+[[nodiscard]] std::string string_at(const Value& object, std::string_view key);
+
 // Escapes a key for use as one segment of a JSON Pointer (RFC 6901): "~" becomes "~0" and "/"
 // becomes "~1".
 [[nodiscard]] std::string pointer_escape(std::string_view key);

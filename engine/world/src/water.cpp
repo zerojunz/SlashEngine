@@ -2,6 +2,7 @@
 
 #include "slash/asset/assets.hpp"
 #include "slash/core/assert.hpp"
+#include "slash/core/hash.hpp"
 #include "slash/core/log.hpp"
 #include "slash/world/fluid.hpp"
 #include "slash/world/path.hpp"
@@ -178,18 +179,9 @@ Vec2f direction_of(const json::Value* value, Vec2f fallback, bool flat) {
     return n > 1e-6F ? Vec2f{x / n, z / n} : fallback;
 }
 
-std::uint32_t mix(std::uint32_t x) {
-    x ^= x >> 16U;
-    x *= 0x7FEB352DU;
-    x ^= x >> 15U;
-    x *= 0x846CA68BU;
-    x ^= x >> 16U;
-    return x;
-}
-
 // A number from 0 to 1 from a hash.
 float unit(std::uint32_t h) {
-    return static_cast<float>(mix(h) >> 8U) * (1.0F / 16777216.0F);
+    return static_cast<float>(lowbias32(h) >> 8U) * (1.0F / 16777216.0F);
 }
 
 // The waves a wind raises: a Pierson-Moskowitz sea's peak (omega_p = 0.877 g / U) and

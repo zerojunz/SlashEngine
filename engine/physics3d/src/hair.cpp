@@ -6,6 +6,7 @@
 
 #include "space.hpp"
 
+#include "slash/core/hash.hpp"
 #include "slash/world/hair.hpp"
 #include "slash/world/physics_field.hpp"
 #include "slash/world/wind.hpp"
@@ -15,17 +16,7 @@
 
 namespace slash::physics3d::detail {
 
-namespace {
-
-std::uint32_t seed_of(std::string_view id) {
-    std::uint32_t hash = 2166136261U;
-    for (const char c : id) {
-        hash = (hash ^ static_cast<unsigned char>(c)) * 16777619U;
-    }
-    return hash;
-}
-
-} // namespace
+namespace {} // namespace
 
 void Space::step_hair(world::World& world, float seconds) {
     const entt::registry& registry = world.ecs();
@@ -78,7 +69,7 @@ void Space::step_hair(world::World& world, float seconds) {
             moving && hair.collide
                 ? world::strand_colliders_3d(world, tree, world::tree_root_3d(tree, entity))
                 : std::vector<world::StrandCollider>{};
-        const std::uint32_t seed = seed_of(body->name);
+        const std::uint32_t seed = fnv1a_32(body->name);
         world::StrandStep step{
             .seconds = moving ? seconds : 0.0F,
             .steps = groom.precision,

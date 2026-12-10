@@ -5,6 +5,7 @@
 #include "slash/ai/config.hpp"
 #include "slash/ai/provider.hpp"
 #include "slash/canvas/canvas.hpp"
+#include "slash/core/json_schema.hpp"
 #include "slash/core/math.hpp"
 #include "slash/ui/ui.hpp"
 #include "slash/world/components.hpp"
@@ -44,26 +45,21 @@ float length(Vec3 v) {
     return std::sqrt((v.x * v.x) + (v.y * v.y) + (v.z * v.z));
 }
 
-json::Value text_property(std::string_view type, std::string_view description) {
-    json::Value value;
-    value["type"] = type;
-    value["description"] = description;
-    return value;
-}
+using json::property;
 
 json::Value output_schema() {
     json::Value problem;
     problem["type"] = "object";
     problem["additionalProperties"] = false;
     problem["required"] = json::Array{"view", "problem"};
-    problem["properties"]["view"] = text_property("integer", "The number of a view showing it.");
-    problem["properties"]["problem"] = text_property("string", "What is wrong, in a sentence.");
+    problem["properties"]["view"] = property("integer", "The number of a view showing it.");
+    problem["properties"]["problem"] = property("string", "What is wrong, in a sentence.");
     json::Value schema;
     schema["type"] = "object";
     schema["additionalProperties"] = false;
     schema["required"] = json::Array{"matches", "problems"};
     schema["properties"]["matches"] =
-        text_property("boolean", "Whether the model is what the request asks for.");
+        property("boolean", "Whether the model is what the request asks for.");
     schema["properties"]["problems"]["type"] = "array";
     schema["properties"]["problems"]["items"] = std::move(problem);
     return schema;

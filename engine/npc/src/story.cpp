@@ -5,6 +5,8 @@
 
 #include "facts.hpp"
 
+#include "slash/core/json_schema.hpp"
+
 #include <algorithm>
 #include <set>
 #include <span>
@@ -197,12 +199,6 @@ std::vector<Branch> branches_of(const json::Value* value, std::string_view key) 
 std::string string_of(const json::Value& doc, std::string_view key) {
     const json::Value* value = doc.find(key);
     return value != nullptr ? value->as_string() : std::string();
-}
-
-Error first_error(const std::vector<json::ValidationError>& errors) {
-    const json::ValidationError& first = errors.front();
-    return Error{ErrorCode::InvalidArgument,
-                 (first.path.empty() ? std::string("root") : first.path) + ": " + first.message};
 }
 
 } // namespace

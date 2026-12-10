@@ -244,7 +244,7 @@ std::vector<json::ValidationError> validate_gradient(const json::Value& doc,
 
 Result<Gradient> parse_gradient(const json::Value& doc) {
     if (const auto errors = validate_gradient(doc); !errors.empty()) {
-        return detail::first_error(errors);
+        return json::first_error(errors);
     }
     Gradient gradient;
     if (const json::Value* points = doc.find("points"); points != nullptr) {

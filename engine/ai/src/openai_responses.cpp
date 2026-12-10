@@ -106,16 +106,16 @@ public:
                               "the openai-responses provider's reply has no output");
         }
         Response response;
-        response.model = string_or_empty(body, "model");
+        response.model = string_at(body, "model");
         if (const json::Value* usage = body.find("usage"); usage != nullptr) {
             response.usage.input_tokens = int_or_zero(*usage, "input_tokens");
             response.usage.output_tokens = int_or_zero(*usage, "output_tokens");
         }
         response.stop = StopReason::End;
-        if (string_or_empty(body, "status") == "incomplete") {
+        if (string_at(body, "status") == "incomplete") {
             const json::Value* details = body.find("incomplete_details");
             const std::string reason =
-                details != nullptr ? string_or_empty(*details, "reason") : std::string();
+                details != nullptr ? string_at(*details, "reason") : std::string();
             response.stop = StopReason::Other;
             if (reason == "max_output_tokens") {
                 response.stop = StopReason::MaxTokens;
@@ -125,25 +125,24 @@ public:
         }
         bool refused = false;
         for (const json::Value& item : output->as_array()) {
-            const std::string type = string_or_empty(item, "type");
+            const std::string type = string_at(item, "type");
             if (type == "message") {
                 const json::Value* content = item.find("content");
                 if (content == nullptr || !content->is_array()) {
                     continue;
                 }
                 for (const json::Value& part : content->as_array()) {
-                    const std::string part_type = string_or_empty(part, "type");
+                    const std::string part_type = string_at(part, "type");
                     if (part_type == "output_text") {
-                        response.message.text += string_or_empty(part, "text");
+                        response.message.text += string_at(part, "text");
                     } else if (part_type == "refusal") {
-                        response.message.text += string_or_empty(part, "refusal");
+                        response.message.text += string_at(part, "refusal");
                         refused = true;
                     }
                 }
             } else if (type == "function_call") {
-                ToolCall call{.id = string_or_empty(item, "call_id"),
-                              .name = string_or_empty(item, "name")};
-                const std::string arguments = string_or_empty(item, "arguments");
+                ToolCall call{.id = string_at(item, "call_id"), .name = string_at(item, "name")};
+                const std::string arguments = string_at(item, "arguments");
                 // Arguments that aren't JSON stay as text, so the tool fails with a clear error
                 // the model can see and correct.
                 auto parsed = json::parse(arguments.empty() ? "{}" : arguments);
@@ -224,9 +223,9 @@ public:
                                   parsed.error().message);
         }
         const json::Value& value = parsed.value();
-        const std::string type = string_or_empty(value, "type");
+        const std::string type = string_at(value, "type");
         if (type == "response.output_text.delta" || type == "response.refusal.delta") {
-            if (const std::string delta = string_or_empty(value, "delta"); !delta.empty()) {
+            if (const std::string delta = string_at(value, "delta"); !delta.empty()) {
                 sink(delta);
             }
         } else if (type == "response.completed" || type == "response.incomplete") {
@@ -239,8 +238,8 @@ public:
             if (error == nullptr) {
                 error = value.find("error");
             }
-            const std::string message = error != nullptr ? string_or_empty(*error, "message")
-                                                         : string_or_empty(value, "message");
+            const std::string message =
+                error != nullptr ? string_at(*error, "message") : string_at(value, "message");
             return make_error(ErrorCode::PlatformFailure,
                               "the openai-responses provider's stream failed: " + message);
         }

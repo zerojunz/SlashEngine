@@ -4,6 +4,7 @@
 
 #include "internal.hpp"
 
+#include "slash/core/json_schema.hpp"
 #include "slash/core/text.hpp"
 #include "slash/world/aliases.hpp"
 
@@ -54,12 +55,7 @@ std::size_t index_of(const std::array<std::string_view, N>& list, std::string_vi
     return static_cast<std::size_t>(std::ranges::find(list, name) - list.begin());
 }
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value out;
-    out["type"] = type;
-    out["description"] = description;
-    return out;
-}
+using json::property;
 
 json::Value number(std::string_view description, double fallback) {
     json::Value out = property("number", description);

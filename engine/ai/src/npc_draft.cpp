@@ -49,12 +49,7 @@ constexpr std::string_view kInstructions =
     "the effects the game's answer stands for only when it ends at once. Reply with the whole "
     "brain as one JSON object matching the schema, and nothing else.";
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
+using json::property;
 
 Reply failure_at(int code, const std::string& path, std::string message) {
     json::Value data;

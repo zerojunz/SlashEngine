@@ -1,5 +1,6 @@
 #include "slash/command/model_cleanup.hpp"
 
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/text.hpp"
 #include "slash/scene3d/cleanup.hpp"
@@ -17,34 +18,6 @@
 
 namespace slash::command {
 namespace {
-
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-json::Value params_schema(json::Object properties, json::Array required = {}) {
-    json::Value schema;
-    schema["type"] = "object";
-    schema["additionalProperties"] = false;
-    schema["properties"] = std::move(properties);
-    if (!required.empty()) {
-        schema["required"] = std::move(required);
-    }
-    return schema;
-}
-
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
-}
 
 json::Array numbers(Vec3 v) {
     // Rounded to a tenth of a millimeter, as summaries round sizes.

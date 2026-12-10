@@ -5,6 +5,7 @@
 
 #include "slash/command/cpp_outline.hpp"
 #include "slash/command/l10n.hpp"
+#include "slash/command/schema.hpp"
 #include "slash/core/text.hpp"
 #include "slash/l10n/locale.hpp"
 #include "slash/l10n/translation.hpp"
@@ -340,13 +341,6 @@ std::string with_messages(std::string_view path, std::string text,
         text += line + '\n';
     }
     return text;
-}
-
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
 }
 
 Reply l10n_extract(Session& session, const json::Value& params) {

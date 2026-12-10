@@ -11,6 +11,7 @@
 
 #include "space.hpp"
 
+#include "slash/core/hash.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/log.hpp"
 #include "slash/physics3d/physics3d.hpp"
@@ -109,14 +110,6 @@ void copy_looks(entt::registry& ecs, entt::entity out, const world::Model3D& ins
     if (material.has_value()) {
         ecs.emplace<world::Surface3D>(out, *material);
     }
-}
-
-std::uint32_t hash_id(std::string_view id) {
-    std::uint32_t h = 2166136261U;
-    for (const char c : id) {
-        h = (h ^ static_cast<unsigned char>(c)) * 16777619U;
-    }
-    return h;
 }
 
 Vec3 scaled(Vec3 v, Vec3 by) {
@@ -545,7 +538,7 @@ Result<std::vector<entt::entity>> break_body(world::World& world, entt::entity e
     if (profile != nullptr) {
         world::FractureCut cut =
             world::damage_cut(*profile, hit_local, destructible->level,
-                              hash_id(id) ^ static_cast<std::uint32_t>(world.tick()));
+                              fnv1a_32(id) ^ static_cast<std::uint32_t>(world.tick()));
         if (!from.has_value() && own_piece == nullptr) {
             cut.at = {};
         }
@@ -903,7 +896,7 @@ std::string leave_particles(world::World& world, std::string_view body, std::str
     particles.burst = 1.0F;
     particles.randomness = 0.5F;
     particles.lifetime_randomness = 0.3F;
-    particles.seed = static_cast<int>(hash_id(world.id_of(made)) & 0x7FFFFFFFU);
+    particles.seed = static_cast<int>(fnv1a_32(world.id_of(made)) & 0x7FFFFFFFU);
     particles.direction = out;
     particles.spread = effect.spread;
     particles.initial_velocity_min = effect.speed * 0.5F;

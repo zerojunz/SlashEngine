@@ -130,10 +130,6 @@ const BackendHolder& holder_of(const world::World& world) {
     return world.ecs().ctx().get<BackendHolder>();
 }
 
-std::string quoted(std::string_view text) {
-    return "\"" + std::string(text) + "\"";
-}
-
 Error not_installed() {
     return make_error(ErrorCode::InvalidArgument, "the services are not installed");
 }

@@ -1,5 +1,6 @@
 #include "slash/command/xr.hpp"
 
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/text.hpp"
 #include "slash/world/tree3d.hpp"
@@ -18,13 +19,6 @@
 namespace slash::command {
 namespace {
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
 json::Value numbers(std::size_t count, std::string_view description) {
     json::Value schema = property("array", description);
     schema["items"]["type"] = "number";
@@ -40,14 +34,6 @@ json::Value choice(json::Array values, std::string_view description) {
     return schema;
 }
 
-json::Value object_schema(json::Object properties) {
-    json::Value schema;
-    schema["type"] = "object";
-    schema["additionalProperties"] = false;
-    schema["properties"] = std::move(properties);
-    return schema;
-}
-
 json::Value pose_properties_schema(std::string_view what) {
     json::Object properties{
         {"position", numbers(3, "Meters in the play space.")},
@@ -57,7 +43,7 @@ json::Value pose_properties_schema(std::string_view what) {
         {"tracking", property("boolean", "false loses its tracking.")},
         {"confidence", choice({"low", "high"}, "Default: high.")},
     };
-    json::Value schema = object_schema(std::move(properties));
+    json::Value schema = params_schema(std::move(properties));
     schema["description"] = what;
     return schema;
 }
@@ -95,17 +81,7 @@ json::Value tracker_schema() {
         {"blend_shapes", std::move(shapes)},
         {"remove", property("boolean", "Takes the tracker away.")},
     };
-    return object_schema(std::move(properties));
-}
-
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
+    return params_schema(std::move(properties));
 }
 
 Vec3 vec3_of(const json::Value& value) {
@@ -361,7 +337,7 @@ void register_xr_commands(Registry& registry) {
                        "nodes and whether they are tracked, haptic pulses and problems.",
         .capabilities = {Read},
         .effect = Effect::Read,
-        .params = object_schema({{"trackers", std::move(names)}}),
+        .params = params_schema({{"trackers", std::move(names)}}),
         .handler = xr_state,
     });
     json::Value trackers;
@@ -384,7 +360,7 @@ void register_xr_commands(Registry& registry) {
                        "which it returns.",
         .capabilities = {Run},
         .effect = Effect::Read,
-        .params = object_schema({
+        .params = params_schema({
             {"interface",
              choice({"test", "openxr"},
                     "Switches to the test headset or the machine's OpenXR runtime; alone.")},

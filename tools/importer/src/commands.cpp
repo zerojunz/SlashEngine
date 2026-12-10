@@ -1,6 +1,7 @@
 #include "slash/importer/commands.hpp"
 
 #include "slash/command/session.hpp"
+#include "slash/core/json_schema.hpp"
 #include "slash/importer/import.hpp"
 #include "slash/importer/unity_build.hpp"
 #include "slash/importer/unreal.hpp"
@@ -18,12 +19,7 @@ namespace {
 using command::Capability;
 using command::Reply;
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
+using json::property;
 
 Reply failure(const Error& error, std::string_view pointer) {
     Reply reply = Reply::failure(error);

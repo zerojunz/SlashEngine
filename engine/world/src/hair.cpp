@@ -2,6 +2,7 @@
 #include "slash/world/hair.hpp"
 
 #include "slash/asset/assets.hpp"
+#include "slash/core/hash.hpp"
 #include "slash/world/components.hpp"
 #include "slash/world/tree2d.hpp"
 
@@ -609,13 +610,7 @@ const HairStrands* hair_strands_2d(const World& world, entt::entity entity) {
 }
 
 std::uint32_t hair_hash(std::uint32_t value) {
-    // lowbias32, Chris Wellons's integer hash.
-    value ^= value >> 16U;
-    value *= 0x7feb352dU;
-    value ^= value >> 15U;
-    value *= 0x846ca68bU;
-    value ^= value >> 16U;
-    return value;
+    return lowbias32(value);
 }
 
 float hair_unit(std::uint32_t hash) {

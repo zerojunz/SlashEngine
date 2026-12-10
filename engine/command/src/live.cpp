@@ -4,6 +4,7 @@
 #include "slash/canvas/canvas.hpp"
 #include "slash/command/builtin.hpp"
 #include "slash/command/perf.hpp"
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/assert.hpp"
 #include "slash/core/text.hpp"
@@ -28,23 +29,6 @@ namespace {
 // Two decimals are plenty for rates and times, and keep replies short.
 double round2(double value) {
     return std::round(value * 100.0) / 100.0;
-}
-
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-json::Value params_schema(json::Object properties = {}) {
-    json::Value schema;
-    schema["type"] = "object";
-    schema["additionalProperties"] = false;
-    if (!properties.empty()) {
-        schema["properties"] = std::move(properties);
-    }
-    return schema;
 }
 
 json::Value mode_json(const platform::DisplayMode& mode) {
@@ -87,12 +71,6 @@ json::Value display_json(const platform::Display& display, bool with_modes) {
         out["modes"] = std::move(modes);
     }
     return out;
-}
-
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
 }
 
 // The settings that shape frames: V-Sync, the frame cap and the render scale, with the upscaler

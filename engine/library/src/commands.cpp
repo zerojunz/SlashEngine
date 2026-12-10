@@ -7,7 +7,10 @@
 #include "slash/asset/assets.hpp"
 #include "slash/canvas/canvas.hpp"
 #include "slash/command/model_cleanup.hpp"
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
+#include "slash/core/json.hpp"
+#include "slash/core/json_schema.hpp"
 #include "slash/core/sha256.hpp"
 #include "slash/core/text.hpp"
 #include "slash/library/generator.hpp"
@@ -80,36 +83,10 @@ constexpr float kSmallestModel = 0.01F;
 // How many files deep asset.check follows what a scene names to find the images it draws.
 constexpr int kNamedDepth = 4;
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-json::Value integer(std::string_view description, std::int64_t minimum, std::int64_t maximum) {
-    json::Value schema = property("integer", description);
-    schema["minimum"] = minimum;
-    schema["maximum"] = maximum;
-    return schema;
-}
-
-json::Value string_array(std::string_view description) {
-    json::Value schema = property("array", description);
-    schema["items"]["type"] = "string";
-    return schema;
-}
-
-json::Value params_schema(json::Object properties, json::Array required = {}) {
-    json::Value schema;
-    schema["type"] = "object";
-    schema["additionalProperties"] = false;
-    schema["properties"] = std::move(properties);
-    if (!required.empty()) {
-        schema["required"] = std::move(required);
-    }
-    return schema;
-}
+using command::integer_property;
+using command::params_schema;
+using command::string_array;
+using json::property;
 
 Reply failure_at(const Error& error, std::string_view path) {
     json::Value data;
@@ -1024,11 +1001,6 @@ Reply finish(Session& session, Libraries& libs, const Record& record, const Aske
     return libs.noted(Reply::success(std::move(out)));
 }
 
-std::string field_text(const json::Value& value, std::string_view key) {
-    const json::Value* member = value.find(key);
-    return member != nullptr && member->is_string() ? member->as_string() : std::string();
-}
-
 std::string joined(const std::vector<std::string>& parts, std::string_view separator) {
     std::string out;
     for (const std::string& part : parts) {
@@ -1073,15 +1045,15 @@ std::string prompt_context(Session& session, std::span<const Record> records, co
         std::vector<std::string> looks;
         std::set<std::string> briefed;
         for (const json::Value& item : storyboard::brief(entries, {}, paths).entries) {
-            briefed.insert(field_text(item, "id"));
-            const storyboard::Kind* kind = storyboard::kind_of(field_text(item, "id"));
+            briefed.insert(string_at(item, "id"));
+            const storyboard::Kind* kind = storyboard::kind_of(string_at(item, "id"));
             const json::Value* fields = item.find("fields");
             if (kind == nullptr || fields == nullptr) {
                 continue;
             }
-            std::string summary = field_text(*fields, "summary");
+            std::string summary = string_at(*fields, "summary");
             if (summary.empty()) {
-                summary = field_text(*fields, "name");
+                summary = string_at(*fields, "name");
             }
             if (kind->name == "tone" && !summary.empty()) {
                 tones.push_back(std::move(summary));
@@ -1089,7 +1061,7 @@ std::string prompt_context(Session& session, std::span<const Record> records, co
                 references.push_back(std::move(summary));
             } else if (kind->name == "style") {
                 // A look style.mark kept: its words, then its fingerprint in words.
-                std::string look = field_text(*fields, "text");
+                std::string look = string_at(*fields, "text");
                 if (look.empty()) {
                     look = summary;
                 }
@@ -1124,9 +1096,9 @@ std::string prompt_context(Session& session, std::span<const Record> records, co
                 })) {
                 continue;
             }
-            std::string summary = field_text(entry, "summary");
+            std::string summary = string_at(entry, "summary");
             if (summary.empty()) {
-                summary = field_text(entry, "name");
+                summary = string_at(entry, "name");
             }
             if (!summary.empty()) {
                 references.push_back(std::move(summary));
@@ -1605,7 +1577,7 @@ Reply apply_theme(Session& session, const std::string& id, Asked& asked) {
     const json::Value& theme = found->second;
     GenerateRequest& request = asked.request;
     if (request.key.empty()) {
-        if (const std::optional<Key> key = parse_key(field_text(theme, "key")); key) {
+        if (const std::optional<Key> key = parse_key(string_at(theme, "key")); key) {
             request.key = key_name(*key);
         }
     }
@@ -3808,8 +3780,8 @@ json::Object shared_properties() {
     return {
         {"generator", property("string", "A generator in providers.json, or \"test\" for "
                                          "placeholders.")},
-        {"width", integer("Image width in pixels.", 1, 4096)},
-        {"height", integer("Image height in pixels.", 1, 4096)},
+        {"width", integer_property("Image width in pixels.", 1, 4096)},
+        {"height", integer_property("Image height in pixels.", 1, 4096)},
         {"seconds", std::move(seconds)},
         {"seed", property("integer", "For a repeatable result, where the generator takes one.")},
         {"description", property("string", "A sentence for agents to read instead of the "
@@ -3840,7 +3812,7 @@ Result<std::string> asset_bytes(Session& session, std::string_view id) {
 }
 
 void register_commands(command::Registry& registry) {
-    json::Value limit = integer("Most results; default 10.", 1, 50);
+    json::Value limit = integer_property("Most results; default 10.", 1, 50);
     registry.add({
         .name = "asset.search",
         .description = "Searches the machine's asset library (generated and added images, "
@@ -3866,7 +3838,7 @@ void register_commands(command::Registry& registry) {
                                                     "close matches."));
     generate.emplace("bpm", bpm_property("Music: the tempo to ask for."));
     generate.emplace("key", property("string", "Music: the key to ask for, such as \"D minor\"."));
-    generate.emplace("bar_beats", integer("Music: beats per bar.", 2, 32));
+    generate.emplace("bar_beats", integer_property("Music: beats per bar.", 2, 32));
     generate.emplace("loop", property("boolean", "Music: ask for a loop, and loop it in the "
                                                  "settings beside path."));
     generate.emplace("theme", property("string", "Music: a storyboard theme, such as "
@@ -3880,9 +3852,10 @@ void register_commands(command::Registry& registry) {
                                                        "{\"width\": 1.2}.");
     script_parameters["additionalProperties"]["type"] = json::Array{"number", "string", "boolean"};
     generate.emplace("parameters", std::move(script_parameters));
-    generate.emplace("review", integer("A model: review each one made (asset.review) and make "
-                                       "it again with what was wrong, up to this many in all.",
-                                       1, 5));
+    generate.emplace("review",
+                     integer_property("A model: review each one made (asset.review) and make "
+                                      "it again with what was wrong, up to this many in all.",
+                                      1, 5));
     registry.add({
         .name = "asset.generate",
         .description = "Makes an image, sound, music, a model (from a concept image, or by a "
@@ -3992,8 +3965,8 @@ void register_commands(command::Registry& registry) {
 
     json::Value scenes = string_array("Scenes to look at. Default: every scene that draws one.");
     scenes["minItems"] = 1;
-    json::Value ticks =
-        integer("Ticks each scene runs before it is looked at; default 0.", 0, kMaxCheckTicks);
+    json::Value ticks = integer_property("Ticks each scene runs before it is looked at; default 0.",
+                                         0, kMaxCheckTicks);
     registry.add({
         .name = "asset.check",
         .description = "Checks the files the project took from the library as its scenes show "
@@ -4006,8 +3979,9 @@ void register_commands(command::Registry& registry) {
         .handler = asset_check,
     });
 
-    json::Value view_count = integer("How many turntable views; default 4.", 1, 8);
-    json::Value view_size = integer("Their width and height in pixels; default 256.", 64, 1024);
+    json::Value view_count = integer_property("How many turntable views; default 4.", 1, 8);
+    json::Value view_size =
+        integer_property("Their width and height in pixels; default 256.", 64, 1024);
     registry.add({
         .name = "asset.review",
         .description = "Reviews a model: its triangles, size, holes and texel density against "
@@ -4074,8 +4048,8 @@ void register_commands(command::Registry& registry) {
                 {"type", type_property("music for a track; default by the file.")},
                 {"bpm", bpm_property("Music: its tempo, as its author gives it.")},
                 {"key", property("string", "Music: its key, such as \"D minor\".")},
-                {"bar_beats", integer("Music: beats per bar.", 2, 32)},
-                {"beat_count", integer("Music: its length in beats.", 1, 100000)},
+                {"bar_beats", integer_property("Music: beats per bar.", 2, 32)},
+                {"beat_count", integer_property("Music: its length in beats.", 1, 100000)},
                 {"stems", stems_property()},
                 {"checks", property("object", "Model: what it and its versions must be, as a "
                                               "recipe's checks: size, pivot, max_triangles, "

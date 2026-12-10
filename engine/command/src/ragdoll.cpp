@@ -1,6 +1,7 @@
 #include "slash/command/ragdoll.hpp"
 
 #include "slash/asset/assets.hpp"
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/text.hpp"
 #include "slash/physics2d/ragdoll.hpp"
@@ -20,23 +21,6 @@
 // slash/physics2d/ragdoll.hpp (Ragdoll2D).
 namespace slash::command {
 namespace {
-
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
-}
 
 double rounded(double value) {
     return std::round(value * 1000.0) / 1000.0;
@@ -376,23 +360,6 @@ Reply ragdoll_tune(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-json::Value id_property(std::string_view description) {
-    json::Value id = property("string", description);
-    id["minLength"] = 1;
-    return id;
-}
-
-json::Value schema_of(json::Object properties, json::Array required) {
-    json::Value schema;
-    schema["type"] = "object";
-    schema["additionalProperties"] = false;
-    schema["properties"] = std::move(properties);
-    if (!required.empty()) {
-        schema["required"] = std::move(required);
-    }
-    return schema;
-}
-
 json::Value positive(std::string_view description) {
     json::Value out = property("number", description);
     out["exclusiveMinimum"] = 0;
@@ -421,10 +388,10 @@ void register_ragdoll_commands(Registry& registry) {
                        "tree gets a 2D profile of its tree and a Ragdoll2D.",
         .capabilities = {Read, Edit, Filesystem},
         .effect = Effect::Edit,
-        .params = schema_of(
+        .params = params_schema(
             {
-                {"id", id_property("An entity whose Model3D draws the model, or the root "
-                                   "of a 2D character's Transform2D tree.")},
+                {"id", text_property("An entity whose Model3D draws the model, or the root "
+                                     "of a 2D character's Transform2D tree.")},
                 {"model", std::move(model)},
                 {"out", std::move(out)},
                 {"fit", std::move(fit)},
@@ -455,10 +422,10 @@ void register_ragdoll_commands(Registry& registry) {
             "profile's knockdown makes it limp. Returns the state and weakness.",
         .capabilities = {Read, Edit},
         .effect = Effect::Edit,
-        .params = schema_of({{"id", id_property("An entity with a Ragdoll3D or Ragdoll2D.")},
-                             {"bone", std::move(bone)},
-                             {"impulse", std::move(impulse)}},
-                            {"id", "bone", "impulse"}),
+        .params = params_schema({{"id", text_property("An entity with a Ragdoll3D or Ragdoll2D.")},
+                                 {"bone", std::move(bone)},
+                                 {"impulse", std::move(impulse)}},
+                                {"id", "bone", "impulse"}),
         .handler = ragdoll_hit,
     });
     registry.add({
@@ -469,8 +436,8 @@ void register_ragdoll_commands(Registry& registry) {
             "returns the overrides and each bone the patch touched as it now is.",
         .capabilities = {Read, Edit},
         .effect = Effect::Edit,
-        .params = schema_of(
-            {{"id", id_property("An entity with a Ragdoll3D or Ragdoll2D.")},
+        .params = params_schema(
+            {{"id", text_property("An entity with a Ragdoll3D or Ragdoll2D.")},
              {"overrides", property("object", "Profile settings for this one, as in a "
                                               ".ragdoll.json file: {\"bones\": {\"Neck\": "
                                               "{\"stiffness\": 300}}, \"hit\": {...}}.")},

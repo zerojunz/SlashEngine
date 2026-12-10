@@ -3,6 +3,7 @@
 #include "procedural.hpp"
 #include "scatter_ground.hpp"
 
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/text.hpp"
 #include "slash/navigation/navigation.hpp"
@@ -45,31 +46,6 @@ using procedural::PcgPoint;
 
 constexpr int kMaxPoints = 100000;
 constexpr std::uint32_t kPickSalt = 0x91C4U;
-
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
-}
-
-Reply unknown_entity(const world::World& world, std::string_view id, std::string_view path) {
-    std::string message = "no entity has the id " + quoted(id);
-    if (const std::string_view hint = closest_match(id, world.ids()); !hint.empty()) {
-        message += "; did you mean " + quoted(hint) + "?";
-    }
-    return param_error(code::kNotFound, path, message);
-}
 
 // A number as replies give it: four decimals.
 double num(real_t value) {

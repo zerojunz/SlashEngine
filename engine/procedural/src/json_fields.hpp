@@ -88,14 +88,6 @@ template <typename E, std::size_t N>
     return field;
 }
 
-// The first error as a Result error: "<pointer>: <message>", or "root: ..." at the top.
-[[nodiscard]] inline Error first_error(const std::vector<json::ValidationError>& errors) {
-    const json::ValidationError& first = errors.front();
-    return make_error(ErrorCode::InvalidArgument,
-                      (first.path.empty() ? std::string("root") : first.path) + ": " +
-                          first.message);
-}
-
 // Readers for documents the schema passed: each leaves the value alone when the key is missing.
 inline void read(const json::Value& doc, std::string_view key, float& out) {
     if (const json::Value* value = doc.find(key); value != nullptr) {

@@ -378,6 +378,11 @@ std::string write(const Value& value, Style style) {
     return out;
 }
 
+std::string string_at(const Value& object, std::string_view key) {
+    const Value* value = object.find(key);
+    return value != nullptr && value->is_string() ? value->as_string() : std::string();
+}
+
 std::string pointer_escape(std::string_view key) {
     std::string out;
     out.reserve(key.size());

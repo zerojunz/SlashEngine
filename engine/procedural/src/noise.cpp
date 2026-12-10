@@ -235,7 +235,7 @@ std::vector<json::ValidationError> validate_noise(const json::Value& doc, const 
 
 Result<NoiseSettings> parse_noise(const json::Value& doc) {
     if (const auto errors = validate_noise(doc); !errors.empty()) {
-        return detail::first_error(errors);
+        return json::first_error(errors);
     }
     using detail::read;
     NoiseSettings s;

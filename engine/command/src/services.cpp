@@ -1,6 +1,8 @@
 #include "slash/command/services.hpp"
 
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
+#include "slash/core/json.hpp"
 #include "slash/core/text.hpp"
 #include "slash/services/online.hpp"
 #include "slash/services/services.hpp"
@@ -22,21 +24,6 @@ constexpr std::int64_t kMaxScores = 25;
 constexpr std::int64_t kMaxSteps = 10'000;
 constexpr std::int64_t kMaxRivals = 100;
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-json::Value integer_property(std::string_view description, std::int64_t minimum,
-                             std::int64_t maximum) {
-    json::Value schema = property("integer", description);
-    schema["minimum"] = minimum;
-    schema["maximum"] = maximum;
-    return schema;
-}
-
 json::Value enum_property(json::Array values, std::string_view description) {
     json::Value schema;
     schema["enum"] = std::move(values);
@@ -50,14 +37,6 @@ json::Value name_property(std::string_view description) {
     return schema;
 }
 
-json::Value params_schema(json::Object properties) {
-    json::Value schema;
-    schema["type"] = "object";
-    schema["additionalProperties"] = false;
-    schema["properties"] = std::move(properties);
-    return schema;
-}
-
 json::Value object_property(json::Object properties, json::Array required,
                             std::string_view description) {
     json::Value schema = params_schema(std::move(properties));
@@ -66,29 +45,7 @@ json::Value object_property(json::Object properties, json::Array required,
     return schema;
 }
 
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
-std::string escape_pointer(std::string_view key) {
-    std::string out;
-    for (const char c : key) {
-        if (c == '~') {
-            out += "~0";
-        } else if (c == '/') {
-            out += "~1";
-        } else {
-            out += c;
-        }
-    }
-    return out;
-}
-
-Reply param_error(const Error& error, std::string_view path) {
-    return param_error(Reply::failure(error).code, path, error.message);
-}
+using json::pointer_escape;
 
 services::PurchaseState parse_state(std::string_view name) {
     if (name == "pending") {
@@ -285,7 +242,7 @@ Reply test_services(world::World& world, const json::Value& params) {
                 if (const std::string_view hint = closest_match(id, ids); !hint.empty()) {
                     message += "; did you mean \"" + std::string(hint) + "\"?";
                 }
-                return param_error(code::kNotFound, "/prices/" + escape_pointer(id), message);
+                return param_error(code::kNotFound, "/prices/" + pointer_escape(id), message);
             }
             test.prices.insert_or_assign(id, price.as_double());
         }
@@ -300,7 +257,7 @@ Reply test_services(world::World& world, const json::Value& params) {
         const services::Settings* settings = services::settings(world);
         for (const auto& [leaderboard, entries] : scores->as_object()) {
             if (auto bad = check_name(settings->leaderboards, leaderboard, "leaderboard",
-                                      "/scores/" + escape_pointer(leaderboard))) {
+                                      "/scores/" + pointer_escape(leaderboard))) {
                 return std::move(*bad);
             }
             std::vector<services::Score> list;
@@ -558,7 +515,7 @@ Reply online_test(Session& session, const json::Value& params) {
             auto done = mine ? services::set_member_attribute(world, id, key, value)
                              : services::set_lobby_attribute(world, id, key, value);
             if (!done) {
-                return fail(done.error(), "/set/attributes/" + escape_pointer(key));
+                return fail(done.error(), "/set/attributes/" + pointer_escape(key));
             }
         }
     }

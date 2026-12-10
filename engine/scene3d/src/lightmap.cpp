@@ -37,12 +37,6 @@ constexpr float kPi = std::numbers::pi_v<float>;
 constexpr std::uint32_t kEnvironmentWidth = 128;
 constexpr std::uint32_t kEnvironmentHeight = 64;
 
-Error first_error(const std::vector<json::ValidationError>& errors) {
-    const json::ValidationError& first = errors.front();
-    return Error{ErrorCode::InvalidArgument,
-                 (first.path.empty() ? std::string("root") : first.path) + ": " + first.message};
-}
-
 // ---- The file
 
 json::Value count_schema(std::string_view description, std::int64_t minimum) {

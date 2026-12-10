@@ -1,6 +1,7 @@
 #include "slash/command/lighting.hpp"
 
 #include "slash/canvas/canvas.hpp"
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/result.hpp"
 #include "slash/core/text.hpp"
@@ -39,19 +40,6 @@ constexpr double kLeastLit = 0.001;
 constexpr double kMostClippedByOne = 0.02;
 constexpr double kDefaultScale = 0.25;
 constexpr std::size_t kMaxLights = 32;
-
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
 
 // A share with four decimals, so replies stay short and the same everywhere.
 double rounded(double value) {

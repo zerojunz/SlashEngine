@@ -4,6 +4,7 @@
 
 #include "procedural.hpp"
 
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/text.hpp"
 #include "slash/platform/file.hpp"
@@ -34,34 +35,6 @@ namespace {
 constexpr std::array<std::string_view, 8> kMeasures{"value", "r",   "g",    "b",
                                                     "a",     "low", "high", "contrast"};
 constexpr std::string_view kTiles = "tiles";
-
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-json::Value params_schema(json::Object properties, json::Array required = {}) {
-    json::Value schema;
-    schema["type"] = "object";
-    schema["additionalProperties"] = false;
-    schema["properties"] = std::move(properties);
-    if (!required.empty()) {
-        schema["required"] = std::move(required);
-    }
-    return schema;
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
-}
-
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
 
 // Rounded to three decimals, whole numbers without ".0".
 json::Value short_number(double value) {

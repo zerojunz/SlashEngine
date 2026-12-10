@@ -3,6 +3,7 @@
 #include "l10n_check.hpp"
 #include "l10n_extract.hpp"
 
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/l10n/l10n.hpp"
 #include "slash/l10n/locale.hpp"
@@ -19,21 +20,6 @@ namespace {
 constexpr std::int64_t kMaxMessages = 256;
 constexpr std::int64_t kMaxProblems = 50;
 constexpr std::int64_t kMaxLocale = 64;
-
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-json::Value params_schema(json::Object properties) {
-    json::Value schema;
-    schema["type"] = "object";
-    schema["additionalProperties"] = false;
-    schema["properties"] = std::move(properties);
-    return schema;
-}
 
 json::Value locale_property(std::string_view description) {
     json::Value schema = property("string", description);

@@ -6,7 +6,9 @@
 #include "slash/command/crash.hpp"
 
 #include "slash/command/cpp_outline.hpp"
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
+#include "slash/core/json.hpp"
 #include "slash/platform/crash.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/platform/process.hpp"
@@ -41,21 +43,6 @@ constexpr std::size_t kShownFrames = 8; // frames each group lists
 constexpr std::size_t kShownLog = 5;    // log lines each group lists, from its newest report
 constexpr std::size_t kShownFiles = 5;  // report files each group names
 constexpr std::int64_t kDefaultLimit = 10;
-
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-json::Value params_schema(json::Object properties) {
-    json::Value schema;
-    schema["type"] = "object";
-    schema["additionalProperties"] = false;
-    schema["properties"] = std::move(properties);
-    return schema;
-}
 
 // A file's name without its folders.
 std::string_view base_name(std::string_view path) {
@@ -279,11 +266,6 @@ struct Report {
     std::vector<std::string> log;
 };
 
-std::string string_member(const json::Value& value, std::string_view key) {
-    const json::Value* found = value.find(key);
-    return found != nullptr && found->is_string() ? found->as_string() : std::string();
-}
-
 std::optional<Report> read_report(const std::string& name, const std::string& text) {
     auto parsed = json::parse(text);
     if (!parsed || !parsed.value().is_object()) {
@@ -298,17 +280,17 @@ std::optional<Report> read_report(const std::string& name, const std::string& te
     }
     Report report;
     report.file = name;
-    report.reason = string_member(value, "reason");
-    report.time = string_member(value, "time");
-    report.game_version = string_member(value, "game_version");
-    report.platform = string_member(value, "platform");
+    report.reason = string_at(value, "reason");
+    report.time = string_at(value, "time");
+    report.game_version = string_at(value, "game_version");
+    report.platform = string_at(value, "platform");
     for (const json::Value& item : frames->as_array()) {
         if (!item.is_object()) {
             continue;
         }
         Frame frame;
-        frame.module = base_name(string_member(item, "module"));
-        frame.symbol = string_member(item, "symbol");
+        frame.module = base_name(string_at(item, "module"));
+        frame.symbol = string_at(item, "symbol");
         if (const json::Value* offset = item.find("offset");
             offset != nullptr && offset->is_int()) {
             frame.offset = static_cast<std::uint64_t>(offset->as_int());

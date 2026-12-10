@@ -1,5 +1,6 @@
 #include "slash/exporter/presets.hpp"
 
+#include "slash/core/json_schema.hpp"
 #include "slash/core/text.hpp"
 #include "slash/exporter/publish.hpp"
 #include "slash/platform/file.hpp"
@@ -15,12 +16,7 @@ namespace {
 
 constexpr std::size_t kMaxPresetName = 64;
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
+using json::property;
 
 json::Value object_schema(json::Object properties, std::string_view description) {
     json::Value schema;

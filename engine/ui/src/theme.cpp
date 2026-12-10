@@ -470,10 +470,6 @@ std::vector<std::string_view> names_of(const ThemeItems& items, std::string_view
     return names;
 }
 
-std::string quoted(std::string_view text) {
-    return "\"" + std::string(text) + "\"";
-}
-
 std::string with_hint(std::string message, std::string_view name,
                       const std::vector<std::string_view>& candidates) {
     if (const std::string_view hint = closest_match(name, candidates); !hint.empty()) {

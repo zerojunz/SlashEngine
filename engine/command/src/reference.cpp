@@ -2,6 +2,8 @@
 
 #include "slash/command/reference.hpp"
 
+#include "slash/core/json.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -20,11 +22,6 @@ const json::Array& array_of(const json::Value& value, std::string_view key) {
     static const json::Array kEmpty;
     const json::Value* found = value.find(key);
     return found != nullptr && found->is_array() ? found->as_array() : kEmpty;
-}
-
-std::string string_of(const json::Value& value, std::string_view key) {
-    const json::Value* found = value.find(key);
-    return found != nullptr && found->is_string() ? found->as_string() : std::string();
 }
 
 // Text for a table cell: one line, its pipes escaped.
@@ -177,7 +174,7 @@ void property_rows(const json::Value& schema, const std::string& prefix, std::st
             default_text = code(json::write(*value, json::Style::Compact));
         }
         out += "| " + code(path) + " | " + cell(type_text(property, owner)) + " | " +
-               cell(default_text) + " | " + cell(string_of(property, "description")) + " |\n";
+               cell(default_text) + " | " + cell(string_at(property, "description")) + " |\n";
         property_rows(property, path + ".", owner, with_required, depth + 1, out);
         const json::Value* items = property.find("items");
         if (items != nullptr && items->is_object()) {
@@ -195,14 +192,14 @@ std::vector<const json::Value*> by_name(const json::Value& describe, std::string
         }
     }
     std::ranges::sort(out, [](const json::Value* a, const json::Value* b) {
-        return string_of(*a, "name") < string_of(*b, "name");
+        return string_at(*a, "name") < string_at(*b, "name");
     });
     return out;
 }
 
 std::string version_line(const json::Value& describe) {
     const json::Value* engine = describe.find("engine");
-    const std::string version = engine != nullptr ? string_of(*engine, "version") : std::string();
+    const std::string version = engine != nullptr ? string_at(*engine, "version") : std::string();
     return version.empty() ? std::string() : " (SlashEngine " + version + ")";
 }
 
@@ -210,7 +207,7 @@ std::string version_line(const json::Value& describe) {
 std::string index_of(const std::vector<const json::Value*>& items) {
     std::string out;
     for (std::size_t i = 0; i < items.size(); ++i) {
-        const std::string name = string_of(*items[i], "name");
+        const std::string name = string_at(*items[i], "name");
         out += (i > 0 ? " · " : "") + std::string("[") + name + "](#" + anchor(name) + ")";
     }
     return out + "\n";
@@ -225,8 +222,8 @@ std::string components_page(const json::Value& describe) {
            "[scene-format.md](../reference/scene-format.md) tells how they work together.\n\n";
     out += index_of(components);
     for (const json::Value* component : components) {
-        const std::string name = string_of(*component, "name");
-        out += "\n## " + name + "\n\n" + string_of(*component, "doc") + "\n";
+        const std::string name = string_at(*component, "name");
+        out += "\n## " + name + "\n\n" + string_at(*component, "doc") + "\n";
         const json::Value* schema = component->find("schema");
         const json::Value* defs = schema != nullptr ? schema->find("$defs") : nullptr;
         if (defs == nullptr || !defs->is_object()) {
@@ -248,7 +245,7 @@ std::string components_page(const json::Value& describe) {
             out += " ";
             out += def;
             out += "\n\n";
-            if (const std::string doc = string_of(def_schema, "description"); !doc.empty()) {
+            if (const std::string doc = string_at(def_schema, "description"); !doc.empty()) {
                 out += doc + "\n\n";
             }
             if (def_schema.find("properties") != nullptr) {
@@ -272,8 +269,8 @@ std::string commands_page(const json::Value& describe) {
            "examples.\n\n";
     out += index_of(commands);
     for (const json::Value* command : commands) {
-        const std::string name = string_of(*command, "name");
-        out += "\n## " + name + "\n\n" + string_of(*command, "description") + "\n";
+        const std::string name = string_at(*command, "name");
+        out += "\n## " + name + "\n\n" + string_at(*command, "description") + "\n";
         std::string needs;
         for (const json::Value& capability : array_of(*command, "capabilities")) {
             if (capability.is_string()) {
@@ -315,7 +312,7 @@ std::string systems_page(const json::Value& describe) {
     for (const json::Value* system : systems) {
         const json::Value* priority = system->find("priority");
         out += "| " + (priority != nullptr && priority->is_number() ? number_text(*priority) : "") +
-               " | " + code(string_of(*system, "name")) + " | " + cell(string_of(*system, "doc")) +
+               " | " + code(string_at(*system, "name")) + " | " + cell(string_at(*system, "doc")) +
                " |\n";
     }
     return out;
@@ -354,7 +351,7 @@ void undocumented_properties(const json::Value& schema, const std::string& prefi
     }
     for (const auto& [name, property] : properties->as_object()) {
         const std::string path = prefix + name;
-        if (string_of(property, "description").empty()) {
+        if (string_at(property, "description").empty()) {
             out.push_back(std::string(kind) + " " + path);
         }
         undocumented_properties(property, path + ".", kind, depth + 1, out);
@@ -379,8 +376,8 @@ std::vector<ReferencePage> reference_pages(const json::Value& describe) {
 std::vector<std::string> undocumented(const json::Value& describe) {
     std::vector<std::string> out;
     for (const json::Value* component : by_name(describe, "components")) {
-        const std::string name = string_of(*component, "name");
-        if (string_of(*component, "doc").empty()) {
+        const std::string name = string_at(*component, "name");
+        if (string_at(*component, "doc").empty()) {
             out.push_back("component " + name);
         }
         const json::Value* schema = component->find("schema");
@@ -393,8 +390,8 @@ std::vector<std::string> undocumented(const json::Value& describe) {
         }
     }
     for (const json::Value* command : by_name(describe, "commands")) {
-        const std::string name = string_of(*command, "name");
-        if (string_of(*command, "description").empty()) {
+        const std::string name = string_at(*command, "name");
+        if (string_at(*command, "description").empty()) {
             out.push_back("command " + name);
         }
         if (const json::Value* params = command->find("params")) {

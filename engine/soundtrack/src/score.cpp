@@ -328,10 +328,6 @@ std::string units_text(std::int64_t units, int grid) {
     return std::to_string(top) + "/" + std::to_string(bottom);
 }
 
-std::string quoted(std::string_view text) {
-    return "\"" + std::string(text) + "\"";
-}
-
 json::Value whole_or_real(double value) {
     if (value == std::floor(value) && std::abs(value) < 1.0e9) {
         return static_cast<std::int64_t>(value);

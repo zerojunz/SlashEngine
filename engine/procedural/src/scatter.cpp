@@ -432,7 +432,7 @@ std::vector<json::ValidationError> validate_scatter(const json::Value& doc, cons
 
 Result<ScatterRules> parse_scatter(const json::Value& doc) {
     if (const auto errors = validate_scatter(doc); !errors.empty()) {
-        return detail::first_error(errors);
+        return json::first_error(errors);
     }
     ScatterRules rules;
     if (const json::Value* space = doc.find("space"); space != nullptr) {

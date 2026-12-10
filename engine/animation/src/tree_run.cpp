@@ -2,6 +2,8 @@
 
 #include "tree_run.hpp"
 
+#include "slash/core/json.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -87,11 +89,6 @@ struct Playback {
     }
 };
 
-std::string text_of(const json::Value& value, std::string_view key) {
-    const json::Value* found = value.find(key);
-    return found != nullptr && found->is_string() ? found->as_string() : std::string();
-}
-
 bool bool_of(const json::Value& value, std::string_view key) {
     const json::Value* found = value.find(key);
     return found != nullptr && found->is_bool() && found->as_bool();
@@ -107,8 +104,8 @@ Playback playback_of(const json::Value& value) {
     if (!value.is_object()) {
         return out;
     }
-    out.current = text_of(value, "current");
-    out.fading_from = text_of(value, "fading_from");
+    out.current = string_at(value, "current");
+    out.fading_from = string_at(value, "fading_from");
     out.fading_time = number_of(value, "fading_time");
     out.fading_pos = number_of(value, "fading_pos");
     if (const json::Value* path = value.find("path"); path != nullptr && path->is_array()) {
@@ -129,8 +126,8 @@ Playback playback_of(const json::Value& value) {
             }
         }
     }
-    out.start_request = text_of(value, "start_request");
-    out.travel_request = text_of(value, "travel_request");
+    out.start_request = string_at(value, "start_request");
+    out.travel_request = string_at(value, "travel_request");
     out.reset_request = bool_of(value, "reset_request");
     out.reset_request_on_teleport = bool_of(value, "reset_request_on_teleport");
     out.reset_request_for_fading_from = bool_of(value, "reset_request_for_fading_from");

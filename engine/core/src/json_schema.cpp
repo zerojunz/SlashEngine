@@ -476,4 +476,17 @@ std::vector<ValidationError> validate(const Value& instance, const Value& schema
     return errors;
 }
 
+Error first_error(const std::vector<ValidationError>& errors) {
+    const ValidationError& first = errors.front();
+    return Error{ErrorCode::InvalidArgument,
+                 (first.path.empty() ? std::string("root") : first.path) + ": " + first.message};
+}
+
+Value property(std::string_view type, std::string_view description) {
+    Value schema;
+    schema["type"] = type;
+    schema["description"] = description;
+    return schema;
+}
+
 } // namespace slash::json

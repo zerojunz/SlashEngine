@@ -3,7 +3,9 @@
 #include "internal.hpp"
 
 #include "slash/command/session.hpp"
+#include "slash/core/hash.hpp"
 #include "slash/core/json.hpp"
+#include "slash/core/json_schema.hpp"
 #include "slash/core/text.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/soundtrack/arrange.hpp"
@@ -35,12 +37,7 @@ using command::Session;
 
 constexpr int kMaxGrid = 96;
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
+using json::property;
 
 json::Value params_schema(json::Object properties, json::Array required) {
     json::Value schema;
@@ -308,14 +305,6 @@ std::string stem_file(const std::string& out, const std::string& name, std::stri
     return file;
 }
 
-std::uint32_t serial_of(std::string_view name) {
-    std::uint32_t hash = 2166136261U;
-    for (const char c : name) {
-        hash = (hash ^ static_cast<std::uint8_t>(c)) * 16777619U;
-    }
-    return hash;
-}
-
 Reply soundtrack_render(Session& session, const json::Value& params) {
     const std::string path = text(params, "path");
     if (!path.ends_with(kScoreSuffix)) {
@@ -427,7 +416,7 @@ Reply soundtrack_render(Session& session, const json::Value& params) {
         }
         std::string bytes;
         if (ogg) {
-            auto encoded = encode_ogg(stem.samples, options.rate, quality, serial_of(track.name));
+            auto encoded = encode_ogg(stem.samples, options.rate, quality, fnv1a_32(track.name));
             if (!encoded) {
                 return Reply::failure(encoded.error());
             }

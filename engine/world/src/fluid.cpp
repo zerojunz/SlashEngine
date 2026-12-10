@@ -2,6 +2,7 @@
 
 #include "slash/asset/assets.hpp"
 #include "slash/core/assert.hpp"
+#include "slash/core/hash.hpp"
 #include "slash/core/log.hpp"
 #include "slash/world/particle_sim.hpp"
 #include "slash/world/physics_field.hpp"
@@ -181,14 +182,6 @@ std::uint32_t mix(std::uint32_t x) {
 // A value from 0 to 1 from a hash.
 float unit(std::uint32_t h) {
     return static_cast<float>(mix(h) >> 8U) * (1.0F / 16777216.0F);
-}
-
-std::uint32_t hash_text(std::string_view text) {
-    std::uint32_t h = 2166136261U;
-    for (const char c : text) {
-        h = (h ^ static_cast<unsigned char>(c)) * 16777619U;
-    }
-    return h;
 }
 
 // The kernels over a support of h: poly6 for densities, the spiky kernel's gradient for
@@ -681,7 +674,7 @@ void run_fluid(World& world, FluidStore& store, entt::entity entity, bool flat, 
     FluidParticles& particles = store.fluids[id];
     particles.work = 0;
     const std::size_t limit = std::min(recipe.max_particles, kMaxFluidParticles);
-    const std::uint32_t seed = hash_text(id);
+    const std::uint32_t seed = fnv1a_32(id);
     // Fill once.
     if (!particles.filled) {
         particles.filled = true;
@@ -761,7 +754,7 @@ void run_fluid(World& world, FluidStore& store, entt::entity entity, bool flat, 
         const double owed = (static_cast<double>(emitter.rate) * tick_seconds) + state.owed;
         const auto whole = static_cast<std::size_t>(std::floor(owed));
         state.owed = owed - static_cast<double>(whole);
-        const std::uint32_t emitter_seed = hash_text(emitter_id);
+        const std::uint32_t emitter_seed = fnv1a_32(emitter_id);
         for (std::size_t k = 0; k < whole && particles.size() < limit; ++k) {
             const std::uint32_t h = mix(emitter_seed ^ (particles.next_id * 0x27D4EB2FU));
             const Vec3f way = spread_direction(world_dir, emitter.spread, h, flat);

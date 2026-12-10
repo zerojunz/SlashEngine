@@ -1,6 +1,7 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/command/place.hpp"
 
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/math.hpp"
 #include "slash/core/text.hpp"
@@ -39,14 +40,7 @@ constexpr float kMinStep = 0.05F;
 constexpr std::int64_t kMaxEntities = 256;
 constexpr int kMaxCells = 256; // per side of the grid finding what is below a point
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-json::Value point_property(std::string_view description) {
+json::Value point_3d_property(std::string_view description) {
     json::Value schema = property("array", description);
     schema["items"]["type"] = "number";
     schema["minItems"] = 3;
@@ -54,27 +48,9 @@ json::Value point_property(std::string_view description) {
     return schema;
 }
 
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
-}
-
 std::string name_of(const world::World& world, entt::entity entity) {
     const std::string_view id = world.id_of(entity);
     return id.empty() ? std::string("an entity with no id") : quoted(id);
-}
-
-Reply unknown_entity(const world::World& world, std::string_view id, std::string_view path) {
-    std::string message = "no entity has the id " + quoted(id);
-    if (const std::string_view hint = closest_match(id, world.ids()); !hint.empty()) {
-        message += "; did you mean " + quoted(hint) + "?";
-    }
-    return param_error(code::kNotFound, path, message);
 }
 
 // A number rounded to four decimals, with no ".0" on whole ones, so replies stay short.
@@ -593,8 +569,8 @@ void register_place_commands(Registry& registry) {
     entry["required"] = json::Array{"id"};
     entry["properties"]["id"] = id;
     entry["properties"]["at"] =
-        point_property("Where its origin goes, [x, y, z] in the world, before it is dropped. "
-                       "Default where it is.");
+        point_3d_property("Where its origin goes, [x, y, z] in the world, before it is dropped. "
+                          "Default where it is.");
     json::Value item;
     item["oneOf"] = json::Array{id, std::move(entry)};
     json::Value entities = property("array", "Entities to place, in order: each keeps clear of "

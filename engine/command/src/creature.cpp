@@ -3,6 +3,7 @@
 #include "animation_layers.hpp"
 
 #include "slash/canvas/canvas.hpp"
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/text.hpp"
 #include "slash/navigation/navigation.hpp"
@@ -33,51 +34,9 @@
 namespace slash::command {
 namespace {
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-json::Value text_property(std::string_view description) {
-    json::Value out = property("string", description);
-    out["minLength"] = 1;
-    return out;
-}
-
-json::Value schema_of(json::Object properties, json::Array required) {
-    json::Value schema;
-    schema["type"] = "object";
-    schema["additionalProperties"] = false;
-    schema["properties"] = std::move(properties);
-    if (!required.empty()) {
-        schema["required"] = std::move(required);
-    }
-    return schema;
-}
-
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
-}
-
 double rounded(double value, double places = 1000.0) {
     // Adding zero turns a rounded -0 into 0.
     return (std::round(value * places) / places) + 0.0;
-}
-
-Reply unknown_entity(const world::World& world, std::string_view id, std::string_view path) {
-    std::string message = "no entity has the id " + quoted(id);
-    if (const std::string_view hint = closest_match(id, world.ids()); !hint.empty()) {
-        message += "; did you mean " + quoted(hint) + "?";
-    }
-    return param_error(code::kNotFound, path, message);
 }
 
 // The recipe a param names, or the reply that says why it can't be read.
@@ -1289,14 +1248,6 @@ json::Value motion_property(std::string_view description) {
     return out;
 }
 
-json::Value point_property(std::string_view description) {
-    json::Value at = property("array", description);
-    at["items"]["type"] = "number";
-    at["minItems"] = 2;
-    at["maxItems"] = 3;
-    return at;
-}
-
 } // namespace
 
 void register_creature_commands(Registry& registry) {
@@ -1311,17 +1262,18 @@ void register_creature_commands(Registry& registry) {
                        "children. The fauna system then runs it.",
         .capabilities = {Read, Edit},
         .effect = Effect::Edit,
-        .params = schema_of({{"recipe", text_property("A .creature.json file.")},
-                             {"id", text_property("The new entity's ID.")},
-                             {"at", point_property("Where: [x, y] pixels in 2D, [x, y, z] "
-                                                   "meters in 3D.")},
-                             {"parent", text_property("An entity to place it under.")},
-                             {"yaw", property("number", "3D: radians it is turned about y.")},
-                             {"pixels_per_meter", ppm},
-                             {"flip_h", property("boolean", "2D: face left.")},
-                             {"motion", motion_property("Its own motion: a merge patch over the "
-                                                        "recipe's motion block.")}},
-                            {"recipe", "id", "at"}),
+        .params =
+            params_schema({{"recipe", text_property("A .creature.json file.")},
+                           {"id", text_property("The new entity's ID.")},
+                           {"at", point_property("Where: [x, y] pixels in 2D, [x, y, z] "
+                                                 "meters in 3D.")},
+                           {"parent", text_property("An entity to place it under.")},
+                           {"yaw", property("number", "3D: radians it is turned about y.")},
+                           {"pixels_per_meter", ppm},
+                           {"flip_h", property("boolean", "2D: face left.")},
+                           {"motion", motion_property("Its own motion: a merge patch over the "
+                                                      "recipe's motion block.")}},
+                          {"recipe", "id", "at"}),
         .handler = creature_place,
     });
     json::Value count = property("integer", "How many. Default 5.");
@@ -1340,16 +1292,17 @@ void register_creature_commands(Registry& registry) {
                        "along at's line. IDs are <prefix>_<n>.",
         .capabilities = {Read, Edit},
         .effect = Effect::Edit,
-        .params = schema_of({{"recipe", text_property("A .creature.json file.")},
-                             {"at", point_property("The middle: [x, y] pixels in 2D, [x, y, z] "
-                                                   "meters in 3D.")},
-                             {"count", std::move(count)},
-                             {"radius", std::move(radius)},
-                             {"prefix", text_property("IDs start with it. Default the species.")},
-                             {"parent", text_property("An entity to place them under.")},
-                             {"pixels_per_meter", ppm},
-                             {"seed", std::move(seed)}},
-                            {"recipe", "at"}),
+        .params =
+            params_schema({{"recipe", text_property("A .creature.json file.")},
+                           {"at", point_property("The middle: [x, y] pixels in 2D, [x, y, z] "
+                                                 "meters in 3D.")},
+                           {"count", std::move(count)},
+                           {"radius", std::move(radius)},
+                           {"prefix", text_property("IDs start with it. Default the species.")},
+                           {"parent", text_property("An entity to place them under.")},
+                           {"pixels_per_meter", ppm},
+                           {"seed", std::move(seed)}},
+                          {"recipe", "at"}),
         .handler = creature_populate,
     });
     json::Value action = property("string", "feed (by, food; tames it once fed enough), ride "
@@ -1363,7 +1316,7 @@ void register_creature_commands(Registry& registry) {
                        "feeding tamed it.",
         .capabilities = {Read, Edit},
         .effect = Effect::Edit,
-        .params = schema_of(
+        .params = params_schema(
             {{"creature", text_property("The creature's ID.")},
              {"action", std::move(action)},
              {"by", text_property("Who does it.")},
@@ -1392,13 +1345,13 @@ void register_creature_commands(Registry& registry) {
     size["items"]["maximum"] = 512;
     size["minItems"] = 2;
     size["maxItems"] = 2;
-    json::Value strip =
-        schema_of({{"out", text_property("A .png file. Default previews/<animation>.png.")},
-                   {"frames", std::move(frames)},
-                   {"size", std::move(size)},
-                   {"two_d", property("boolean", "Draw the 2D cut-out. Default: a Creature2D's is, "
-                                                 "a recipe's 3D model.")}},
-                  {});
+    json::Value strip = params_schema(
+        {{"out", text_property("A .png file. Default previews/<animation>.png.")},
+         {"frames", std::move(frames)},
+         {"size", std::move(size)},
+         {"two_d", property("boolean", "Draw the 2D cut-out. Default: a Creature2D's is, "
+                                       "a recipe's 3D model.")}},
+        {});
     strip["description"] = "Draws frames side by side on a stage of its own and writes a PNG.";
     const auto who = [](json::Object more) {
         more.emplace("creature", text_property("A creature's ID: its recipe with its own motion."));
@@ -1424,7 +1377,7 @@ void register_creature_commands(Registry& registry) {
                        "draw a filmstrip. motion tries a change without making it.",
         .capabilities = {Read, Filesystem},
         .effect = Effect::Read,
-        .params = schema_of(
+        .params = params_schema(
             who({{"motion", motion_property("A merge patch over its motion block to try.")},
                  {"set", library_set},
                  {"layer", library_layer},
@@ -1458,15 +1411,15 @@ void register_creature_commands(Registry& registry) {
                        "before and after.",
         .capabilities = {Read, Edit, Filesystem},
         .effect = Effect::Edit,
-        .params = schema_of(who({{"set", std::move(set)},
-                                 {"layer", std::move(library_layer)},
-                                 {"slide", std::move(slide)},
-                                 {"ranges", std::move(ranges)},
-                                 {"move_speed", std::move(move)},
-                                 {"samples", std::move(samples)},
-                                 {"into", std::move(into)},
-                                 {"bones", std::move(bones)}}),
-                            {"animation"}),
+        .params = params_schema(who({{"set", std::move(set)},
+                                     {"layer", std::move(library_layer)},
+                                     {"slide", std::move(slide)},
+                                     {"ranges", std::move(ranges)},
+                                     {"move_speed", std::move(move)},
+                                     {"samples", std::move(samples)},
+                                     {"into", std::move(into)},
+                                     {"bones", std::move(bones)}}),
+                                {"animation"}),
         .handler = animation_tune,
     });
     detail::register_animation_edit(registry);
@@ -1476,7 +1429,8 @@ void register_creature_commands(Registry& registry) {
                        "hunger, position and speed, of one or every creature by ID.",
         .capabilities = {Read},
         .effect = Effect::Read,
-        .params = schema_of({{"creature", text_property("One creature's ID. Default all.")}}, {}),
+        .params =
+            params_schema({{"creature", text_property("One creature's ID. Default all.")}}, {}),
         .handler = creature_state,
     });
 }

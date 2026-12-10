@@ -1,6 +1,7 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/scene3d/gridmap.hpp"
 
+#include "slash/core/json_schema.hpp"
 #include "slash/core/text.hpp"
 #include "slash/world/aliases.hpp"
 #include "slash/world/component_registry.hpp"
@@ -25,16 +26,6 @@ namespace {
 
 constexpr std::string_view kNavigationMeshSuffix = ".navmesh.json";
 constexpr std::size_t kMaxItemName = 64;
-
-std::string quoted(std::string_view text) {
-    return "\"" + std::string(text) + "\"";
-}
-
-Error first_error(const std::vector<json::ValidationError>& errors) {
-    const json::ValidationError& first = errors.front();
-    return Error{ErrorCode::InvalidArgument,
-                 (first.path.empty() ? std::string("root") : first.path) + ": " + first.message};
-}
 
 // The engine's own components, whose schemas items' primitives, materials and shapes follow.
 const world::ComponentRegistry& builtin_components() {

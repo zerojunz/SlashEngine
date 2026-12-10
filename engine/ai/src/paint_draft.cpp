@@ -44,12 +44,7 @@ constexpr std::string_view kInstructions =
     "part and material names given. Reply with the whole stack as one JSON object matching the "
     "schema, and nothing else.";
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
+using json::property;
 
 Reply failure_at(int code, const std::string& path, std::string message) {
     json::Value data;

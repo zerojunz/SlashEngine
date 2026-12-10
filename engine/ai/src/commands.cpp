@@ -5,6 +5,8 @@
 #include "slash/ai/adapters.hpp"
 #include "slash/ai/config.hpp"
 #include "slash/command/mcp.hpp"
+#include "slash/command/schema.hpp"
+#include "slash/core/json_schema.hpp"
 #include "slash/core/text.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/platform/process.hpp"
@@ -52,26 +54,9 @@ using command::Capability;
 using command::Reply;
 using command::Session;
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-json::Value string_array(std::string_view description) {
-    json::Value schema = property("array", description);
-    schema["items"]["type"] = "string";
-    return schema;
-}
-
-json::Value params_schema(json::Object properties) {
-    json::Value schema;
-    schema["type"] = "object";
-    schema["additionalProperties"] = false;
-    schema["properties"] = std::move(properties);
-    return schema;
-}
+using command::params_schema;
+using command::string_array;
+using json::property;
 
 json::Value message_schema() {
     json::Value role = property("string", "Who says it.");

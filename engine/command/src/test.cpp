@@ -1,5 +1,6 @@
 #include "slash/command/test.hpp"
 
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/json_schema.hpp"
@@ -27,23 +28,12 @@ constexpr std::size_t kQuoteLength = 60;
 // In the world of a session that runs a test, so a test can't run tests.
 struct RunningTest {};
 
-json::Value typed(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
 json::Value names_schema(std::string_view description) {
-    json::Value schema = typed("array", description);
+    json::Value schema = property("array", description);
     schema["items"]["type"] = "string";
     schema["items"]["minLength"] = 1;
     schema["minItems"] = 1;
     return schema;
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
 }
 
 // A value as a message quotes it: compact JSON, cut short when it is long.
@@ -563,23 +553,23 @@ std::optional<Mismatch> mismatch(const json::Value& expected, const json::Value&
 }
 
 json::Value test_schema() {
-    json::Value step = typed("object", "A command call, and what its reply must hold.");
+    json::Value step = property("object", "A command call, and what its reply must hold.");
     step["additionalProperties"] = false;
     step["required"] = json::Array{"command"};
-    step["properties"]["command"] = typed("string", "The command, such as \"run.until\".");
+    step["properties"]["command"] = property("string", "The command, such as \"run.until\".");
     step["properties"]["command"]["minLength"] = 1;
-    step["properties"]["params"] = typed("object", "Its params.");
+    step["properties"]["params"] = property("object", "Its params.");
     step["properties"]["expect"]["description"] =
         "What its reply must hold: objects need only the members given, arrays the same number "
         "of items, and other values must be equal, numbers by value.";
 
-    json::Value test = typed("object", "One test: the steps it runs from its scene.");
+    json::Value test = property("object", "One test: the steps it runs from its scene.");
     test["additionalProperties"] = false;
     test["required"] = json::Array{"steps"};
     test["properties"]["scene"] =
-        typed("string", "The scene file it starts from, in place of the file's scene.");
+        property("string", "The scene file it starts from, in place of the file's scene.");
     test["properties"]["scene"]["minLength"] = 1;
-    test["properties"]["steps"] = typed("array", "Command calls, run in order.");
+    test["properties"]["steps"] = property("array", "Command calls, run in order.");
     test["properties"]["steps"]["items"] = std::move(step);
     test["properties"]["steps"]["minItems"] = 1;
 
@@ -593,12 +583,12 @@ json::Value test_schema() {
     schema["type"] = "object";
     schema["additionalProperties"] = false;
     schema["required"] = json::Array{"tests"};
-    schema["properties"]["scene"] = typed(
+    schema["properties"]["scene"] = property(
         "string", "The scene file tests start from, relative to the project; with none, an empty "
                   "world.");
     schema["properties"]["scene"]["minLength"] = 1;
     json::Value& tests = schema["properties"]["tests"];
-    tests = typed("object", "Tests by name.");
+    tests = property("object", "Tests by name.");
     tests["minProperties"] = 1;
     tests["propertyNames"]["minLength"] = 1;
     tests["additionalProperties"] = std::move(test);

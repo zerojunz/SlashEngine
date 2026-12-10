@@ -3,6 +3,7 @@
 #include "slash/asset/assets.hpp"
 #include "slash/core/assert.hpp"
 #include "slash/core/expression.hpp"
+#include "slash/core/hash.hpp"
 #include "slash/core/log.hpp"
 #include "slash/world/camera2d.hpp"
 #include "slash/world/character.hpp"
@@ -264,14 +265,6 @@ float shake_noise(double x, std::uint32_t seed) {
     const float b = lattice(at + 1, seed);
     const float eased = t * t * (3.0F - (2.0F * t));
     return ((a + ((b - a) * eased)) * 2.0F) - 1.0F;
-}
-
-std::uint32_t hash_id(std::string_view id) {
-    std::uint32_t hash = 2166136261U;
-    for (const char c : id) {
-        hash = (hash ^ static_cast<unsigned char>(c)) * 16777619U;
-    }
-    return hash;
 }
 
 // What the system keeps between ticks outside components: the camera offsets shakes last wrote,
@@ -661,7 +654,7 @@ void shake_cameras(World& world, double tick_seconds) {
         if (shake.radius > 0.0F) {
             reach = std::max(0.0F, 1.0F - (distance / shake.radius));
         }
-        const std::uint32_t seed = hash_id(world.id_of(entity));
+        const std::uint32_t seed = fnv1a_32(world.id_of(entity));
         const double phase = state.seconds * static_cast<double>(shake.frequency);
         const float strength = shake.strength * reach;
         return Vec2{shake_noise(phase, seed) * strength,

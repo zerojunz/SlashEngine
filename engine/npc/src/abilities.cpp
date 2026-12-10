@@ -1,6 +1,7 @@
 #include "slash/npc/abilities.hpp"
 
 #include "slash/asset/assets.hpp"
+#include "slash/core/json.hpp"
 #include "slash/core/math.hpp"
 #include "slash/core/text.hpp"
 #include "slash/world/components.hpp"
@@ -24,10 +25,6 @@ constexpr float kTimeSlack = 1e-4F;
 struct AbilityAssets {
     asset::Assets* assets = nullptr;
 };
-
-std::string quote(std::string_view text) {
-    return "\"" + std::string(text) + "\"";
-}
 
 // A number as people write it: 2, 1.5 or 0.25.
 std::string number(float value) {
@@ -212,11 +209,6 @@ float number_of(const json::Value& object, std::string_view key, float fallback)
     const json::Value* value = object.find(key);
     return value != nullptr && value->is_number() ? static_cast<float>(value->as_double())
                                                   : fallback;
-}
-
-std::string text_of(const json::Value& object, std::string_view key) {
-    const json::Value* value = object.find(key);
-    return value != nullptr && value->is_string() ? value->as_string() : std::string();
 }
 
 // Which of add, multiply and override a modifier gives, or "" for none or more than one.
@@ -488,12 +480,12 @@ public:
     static std::string blocked(const world::AbilitySystem& target, const EffectDef& effect) {
         for (const std::string& tag : effect.needs) {
             if (!has_tag(target.owned, tag)) {
-                return "the target needs the tag " + quote(tag);
+                return "the target needs the tag " + slash::quoted(tag);
             }
         }
         for (const std::string& tag : effect.blocked_by) {
             if (has_tag(target.owned, tag)) {
-                return "the target's tag " + quote(tag) + " blocks it";
+                return "the target's tag " + slash::quoted(tag) + " blocks it";
             }
         }
         return "";
@@ -680,7 +672,8 @@ Result<AbilityOutcome> run_ability(world::World& world, entt::entity user, std::
     const AbilitySet& set = *own.value().set;
     const auto found = set.abilities.find(name);
     if (found == set.abilities.end()) {
-        return make_error(ErrorCode::NotFound, system.set + " has no ability " + quote(name) +
+        return make_error(ErrorCode::NotFound, system.set + " has no ability " +
+                                                   slash::quoted(name) +
                                                    did_you_mean(name, keys_of(set.abilities)));
     }
     const AbilityDef& ability = found->second;
@@ -702,12 +695,12 @@ Result<AbilityOutcome> run_ability(world::World& world, entt::entity user, std::
     }
     for (const std::string& tag : ability.needs) {
         if (!has_tag(system.owned, tag)) {
-            return fail("needs the tag " + quote(tag));
+            return fail("needs the tag " + slash::quoted(tag));
         }
     }
     for (const std::string& tag : ability.blocked_by) {
         if (has_tag(system.owned, tag)) {
-            return fail("blocked by its tag " + quote(tag));
+            return fail("blocked by its tag " + slash::quoted(tag));
         }
     }
     for (const auto& [attribute, cost] : ability.cost) {
@@ -734,12 +727,12 @@ Result<AbilityOutcome> run_ability(world::World& world, entt::entity user, std::
         }
         for (const std::string& tag : ability.target_needs) {
             if (!has_tag(other->owned, tag)) {
-                return fail("the target needs the tag " + quote(tag));
+                return fail("the target needs the tag " + slash::quoted(tag));
             }
         }
         for (const std::string& tag : ability.target_blocked_by) {
             if (has_tag(other->owned, tag)) {
-                return fail("the target's tag " + quote(tag) + " blocks it");
+                return fail("the target's tag " + slash::quoted(tag) + " blocks it");
             }
         }
         if (ability.range > 0.0F && to != user) {
@@ -833,7 +826,7 @@ std::vector<json::ValidationError> validate_abilities(const json::Value& doc) {
     const std::vector<std::string> effect_names = keys_of(effects);
     const auto attribute = [&](const json::Value& name, const std::string& at) {
         if (std::ranges::find(attribute_names, name.as_string()) == attribute_names.end()) {
-            errors.push_back({at, "no attribute is named " + quote(name.as_string()) +
+            errors.push_back({at, "no attribute is named " + slash::quoted(name.as_string()) +
                                       did_you_mean(name.as_string(), attribute_names)});
             return false;
         }
@@ -847,9 +840,9 @@ std::vector<json::ValidationError> validate_abilities(const json::Value& doc) {
         for (std::size_t i = 0; i < list->as_array().size(); ++i) {
             const std::string& name = list->as_array()[i].as_string();
             if (std::ranges::find(effect_names, name) == effect_names.end()) {
-                errors.push_back(
-                    {at + "/" + key + "/" + std::to_string(i),
-                     "no effect is named " + quote(name) + did_you_mean(name, effect_names)});
+                errors.push_back({at + "/" + key + "/" + std::to_string(i),
+                                  "no effect is named " + slash::quoted(name) +
+                                      did_you_mean(name, effect_names)});
             }
         }
     };
@@ -906,7 +899,7 @@ std::vector<json::ValidationError> validate_abilities(const json::Value& doc) {
             if (duration != nullptr && duration->is_string() &&
                 duration->as_string() != "infinite") {
                 errors.push_back({at + "/duration", "expected seconds or \"infinite\", got " +
-                                                        quote(duration->as_string())});
+                                                        slash::quoted(duration->as_string())});
             }
             if (duration != nullptr && duration->is_number() && duration->as_double() < 0.0) {
                 errors.push_back({at + "/duration", "expected seconds, at least 0"});
@@ -991,8 +984,8 @@ Result<AbilitySet> parse_abilities(const json::Value& doc) {
                     def.max = static_cast<float>(most->as_double());
                 }
             }
-            def.empty_tag = text_of(spec, "empty_tag");
-            def.doc = text_of(spec, "doc");
+            def.empty_tag = string_at(spec, "empty_tag");
+            def.doc = string_at(spec, "doc");
             out.attributes.emplace(name, std::move(def));
         }
     }
@@ -1018,7 +1011,7 @@ Result<AbilitySet> parse_abilities(const json::Value& doc) {
                     modifier.magnitude.value = number_of(item, op, 0.0F);
                     if (const json::Value* by = item.find("by"); by != nullptr) {
                         modifier.magnitude.attribute = by->find("attribute")->as_string();
-                        modifier.magnitude.of_source = text_of(*by, "of") != "target";
+                        modifier.magnitude.of_source = string_at(*by, "of") != "target";
                         modifier.magnitude.scale = number_of(*by, "scale", 1.0F);
                     }
                     def.modifiers.push_back(std::move(modifier));
@@ -1028,7 +1021,7 @@ Result<AbilitySet> parse_abilities(const json::Value& doc) {
             def.needs = strings_of(spec, "needs");
             def.blocked_by = strings_of(spec, "blocked_by");
             def.removes = strings_of(spec, "removes");
-            const std::string stacking = text_of(spec, "stacking");
+            const std::string stacking = string_at(spec, "stacking");
             if (stacking == "stack") {
                 def.stacking = EffectDef::Stacking::Stack;
             } else if (stacking == "separate") {
@@ -1037,7 +1030,7 @@ Result<AbilitySet> parse_abilities(const json::Value& doc) {
             if (const json::Value* most = spec.find("max_stacks"); most != nullptr) {
                 def.max_stacks = static_cast<int>(most->as_int());
             }
-            def.doc = text_of(spec, "doc");
+            def.doc = string_at(spec, "doc");
             out.effects.emplace(name, std::move(def));
         }
     }
@@ -1050,8 +1043,8 @@ Result<AbilitySet> parse_abilities(const json::Value& doc) {
                 }
             }
             def.cooldown = number_of(spec, "cooldown", 0.0F);
-            def.target = text_of(spec, "target") == "other" ? AbilityDef::Target::Other
-                                                            : AbilityDef::Target::Self;
+            def.target = string_at(spec, "target") == "other" ? AbilityDef::Target::Other
+                                                              : AbilityDef::Target::Self;
             def.range = number_of(spec, "range", 0.0F);
             def.effects = strings_of(spec, "effects");
             def.self_effects = strings_of(spec, "self_effects");
@@ -1059,7 +1052,7 @@ Result<AbilitySet> parse_abilities(const json::Value& doc) {
             def.blocked_by = strings_of(spec, "blocked_by");
             def.target_needs = strings_of(spec, "target_needs");
             def.target_blocked_by = strings_of(spec, "target_blocked_by");
-            def.doc = text_of(spec, "doc");
+            def.doc = string_at(spec, "doc");
             out.abilities.emplace(name, std::move(def));
         }
     }
@@ -1104,7 +1097,7 @@ Result<AbilityOutcome> apply_effect(world::World& world, entt::entity target,
     const auto found = from->effects.find(effect);
     if (found == from->effects.end()) {
         return make_error(ErrorCode::NotFound, (path.empty() ? system.set : path) +
-                                                   " has no effect " + quote(effect) +
+                                                   " has no effect " + slash::quoted(effect) +
                                                    did_you_mean(effect, keys_of(from->effects)));
     }
     AbilityOutcome out;
@@ -1183,7 +1176,8 @@ Result<void> set_attribute(world::World& world, entt::entity entity, std::string
     const AbilitySet& set = *own.value().set;
     const auto def = set.attributes.find(name);
     if (def == set.attributes.end()) {
-        return make_error(ErrorCode::NotFound, system.set + " has no attribute " + quote(name) +
+        return make_error(ErrorCode::NotFound, system.set + " has no attribute " +
+                                                   slash::quoted(name) +
                                                    did_you_mean(name, keys_of(set.attributes)));
     }
     system.base[std::string(name)] = bounded(def->second, base, system.attributes);
@@ -1198,7 +1192,7 @@ Result<std::shared_ptr<const AbilitySet>> load_ability_set(world::World& world,
     }
     if (!path.ends_with(kAbilitiesSuffix)) {
         return make_error(ErrorCode::InvalidArgument,
-                          quote(path) + " is not a .abilities.json file");
+                          slash::quoted(path) + " is not a .abilities.json file");
     }
     const auto* holder = world.ecs().ctx().find<AbilityAssets>();
     if (holder == nullptr || holder->assets == nullptr) {

@@ -1,5 +1,6 @@
 #include "slash/command/character.hpp"
 
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/text.hpp"
 #include "slash/platform/file.hpp"
@@ -33,23 +34,6 @@ namespace {
 constexpr float kDefaultSilhouette = 0.05F;
 constexpr float kDefaultColor = 5.0F;
 constexpr std::string_view kRulesKind = "character_rules/";
-
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
-}
 
 double rounded(double value, double places = 1000.0) {
     return std::round(value * places) / places;
@@ -1228,23 +1212,6 @@ Reply flesh_get(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-json::Value schema_of(json::Object properties, json::Array required) {
-    json::Value schema;
-    schema["type"] = "object";
-    schema["additionalProperties"] = false;
-    schema["properties"] = std::move(properties);
-    if (!required.empty()) {
-        schema["required"] = std::move(required);
-    }
-    return schema;
-}
-
-json::Value text_property(std::string_view description) {
-    json::Value out = property("string", description);
-    out["minLength"] = 1;
-    return out;
-}
-
 } // namespace
 
 void register_character_commands(Registry& registry) {
@@ -1265,14 +1232,14 @@ void register_character_commands(Registry& registry) {
                        "other and how far apart they are.",
         .capabilities = {Read, Edit, Filesystem},
         .effect = Effect::Edit,
-        .params = schema_of({{"name", text_property("Who it is.")},
-                             {"role", std::move(role)},
-                             {"faction", text_property("A storyboard faction's ID.")},
-                             {"out", text_property("The file to write. Default "
-                                                   "characters/<name>.character.json.")},
-                             {"seed", std::move(seed)},
-                             {"candidates", std::move(candidates)}},
-                            {"name"}),
+        .params = params_schema({{"name", text_property("Who it is.")},
+                                 {"role", std::move(role)},
+                                 {"faction", text_property("A storyboard faction's ID.")},
+                                 {"out", text_property("The file to write. Default "
+                                                       "characters/<name>.character.json.")},
+                                 {"seed", std::move(seed)},
+                                 {"candidates", std::move(candidates)}},
+                                {"name"}),
         .handler = character_generate,
     });
     json::Value paths = property("array", "Recipes to check, against every other. Default all.");
@@ -1285,10 +1252,10 @@ void register_character_commands(Registry& registry) {
                        "Returns errors with their file and JSON Pointer.",
         .capabilities = {Read, Filesystem},
         .effect = Effect::Read,
-        .params = schema_of({{"paths", std::move(paths)},
-                             {"measures", property("boolean", "Also return how far apart each "
-                                                              "pair is. Default false.")}},
-                            {}),
+        .params = params_schema({{"paths", std::move(paths)},
+                                 {"measures", property("boolean", "Also return how far apart each "
+                                                                  "pair is. Default false.")}},
+                                {}),
         .handler = character_check,
     });
     json::Value at = property("array", "Where: [x, y] pixels puts a Character2D in 2D, "
@@ -1307,18 +1274,18 @@ void register_character_commands(Registry& registry) {
                        "system keeps as <id>_<bone> children.",
         .capabilities = {Read, Edit},
         .effect = Effect::Edit,
-        .params = schema_of({{"recipe", text_property("A .character.json file.")},
-                             {"id", text_property("The new entity's ID.")},
-                             {"at", std::move(at)},
-                             {"parent", text_property("An entity to place it under.")},
-                             {"yaw", property("number", "3D: radians it is turned about y.")},
-                             {"pixels_per_meter", std::move(ppm)},
-                             {"flip_h", property("boolean", "2D: face left.")},
-                             {"look_at", text_property("An entity its eyes follow.")},
-                             {"flesh", property("boolean", "Adds a Flesh3D or Flesh2D: muscles "
-                                                           "under its skin that bulge and "
-                                                           "jiggle.")}},
-                            {"recipe", "id", "at"}),
+        .params = params_schema({{"recipe", text_property("A .character.json file.")},
+                                 {"id", text_property("The new entity's ID.")},
+                                 {"at", std::move(at)},
+                                 {"parent", text_property("An entity to place it under.")},
+                                 {"yaw", property("number", "3D: radians it is turned about y.")},
+                                 {"pixels_per_meter", std::move(ppm)},
+                                 {"flip_h", property("boolean", "2D: face left.")},
+                                 {"look_at", text_property("An entity its eyes follow.")},
+                                 {"flesh", property("boolean", "Adds a Flesh3D or Flesh2D: muscles "
+                                                               "under its skin that bulge and "
+                                                               "jiggle.")}},
+                                {"recipe", "id", "at"}),
         .handler = character_place,
     });
     json::Value only = property("array", "Muscles by name, kind or group. Default all.");
@@ -1330,10 +1297,10 @@ void register_character_commands(Registry& registry) {
                        "bones, the skeleton's bones and the rig bone moving each.",
         .capabilities = {Read},
         .effect = Effect::Read,
-        .params = schema_of({{"id", text_property("An entity with Flesh3D or Flesh2D.")},
-                             {"muscles", std::move(only)},
-                             {"bones", property("boolean", "Also list the anatomy's bones.")}},
-                            {"id"}),
+        .params = params_schema({{"id", text_property("An entity with Flesh3D or Flesh2D.")},
+                                 {"muscles", std::move(only)},
+                                 {"bones", property("boolean", "Also list the anatomy's bones.")}},
+                                {"id"}),
         .handler = flesh_get,
     });
 }

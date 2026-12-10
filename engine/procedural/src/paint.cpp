@@ -44,10 +44,6 @@ constexpr std::array<std::string_view, 3> kAxes{"x", "y", "z"};
 constexpr std::array<std::string_view, 5> kGrayMaps{"ao", "curvature", "thickness", "sky",
                                                     "height"};
 
-std::string quoted(std::string_view text) {
-    return "\"" + std::string(text) + "\"";
-}
-
 template <typename Range>
 bool contains(const Range& range, std::string_view name) {
     return std::ranges::find(range, name) != std::ranges::end(range);

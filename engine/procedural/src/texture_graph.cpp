@@ -34,10 +34,6 @@ constexpr std::int64_t kDefaultSize = 512;
 
 std::atomic<render::RenderDevice*> g_graph_device{nullptr};
 
-std::string quoted(std::string_view text) {
-    return "\"" + std::string(text) + "\"";
-}
-
 // ---- Ops ----
 
 struct OpSpec {
@@ -1203,7 +1199,7 @@ Result<CompiledGraph> compile_texture_graph(const json::Value& doc, const GraphR
     Graph graph(graph_doc, errors);
     graph.check(overrides, true);
     if (!errors.empty()) {
-        return detail::first_error(errors);
+        return json::first_error(errors);
     }
     render::TextureGraphProgram& program = out.program;
     const auto size = [&](std::string_view key) {
@@ -1427,7 +1423,7 @@ Result<json::Value> describe_texture_graph(const json::Value& doc, const GraphRe
     Graph graph(graph_doc, errors);
     graph.check({}, true);
     if (!errors.empty()) {
-        return detail::first_error(errors);
+        return json::first_error(errors);
     }
     json::Value out;
     const json::Value* width = graph_doc.find("width");

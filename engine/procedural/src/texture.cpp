@@ -482,7 +482,7 @@ std::vector<json::ValidationError> validate_texture(const json::Value& doc) {
 
 Result<ProceduralTexture> parse_texture(const json::Value& doc) {
     if (const auto errors = validate_texture(doc); !errors.empty()) {
-        return detail::first_error(errors);
+        return json::first_error(errors);
     }
     if (is_texture_graph(doc)) {
         return make_error(ErrorCode::InvalidArgument,

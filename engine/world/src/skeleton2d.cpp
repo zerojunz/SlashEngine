@@ -1,5 +1,6 @@
 #include "slash/world/skeleton2d.hpp"
 
+#include "slash/core/text.hpp"
 #include "slash/world/world.hpp"
 
 #include <algorithm>
@@ -40,10 +41,6 @@ Affine2D rest_affine(const Bone2D& bone) {
     rest.rotation = bone.rest_rotation;
     rest.scale = bone.rest_scale;
     return affine(rest);
-}
-
-std::string quoted(std::string_view text) {
-    return "\"" + std::string(text) + "\"";
 }
 
 } // namespace

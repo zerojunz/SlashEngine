@@ -1,5 +1,6 @@
 #include "slash/command/physics_debug.hpp"
 
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/text.hpp"
 #include "slash/world/components.hpp"
@@ -22,23 +23,6 @@
 // physics.cache, simulations recorded as animations as Chaos Cache records them.
 namespace slash::command {
 namespace {
-
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
-}
 
 // To a thousandth, without a minus sign on zero.
 double rounded(double value) {

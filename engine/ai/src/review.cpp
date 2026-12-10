@@ -5,6 +5,7 @@
 
 #include "slash/ai/config.hpp"
 #include "slash/ai/provider.hpp"
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/json_schema.hpp"
 #include "slash/core/text.hpp"
@@ -49,18 +50,8 @@ struct Item {
     std::string media_type; // an image's, or "" for text
 };
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-json::Value string_array(std::string_view description) {
-    json::Value schema = property("array", description);
-    schema["items"]["type"] = "string";
-    return schema;
-}
+using command::string_array;
+using json::property;
 
 Reply failure_at(const Error& error, std::string path) {
     Reply reply = Reply::failure(error);

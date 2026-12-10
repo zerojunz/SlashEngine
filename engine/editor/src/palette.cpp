@@ -1,5 +1,6 @@
 // The command palette, which runs any command the session has from a form made from its params'
 // schema, and the asset library panel, which places the library's assets in the viewport.
+#include "slash/core/json.hpp"
 #include "slash/editor/editor.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/ui/ui.hpp"
@@ -99,11 +100,6 @@ std::string slug(std::string_view description, std::string_view fallback) {
         out.pop_back();
     }
     return out.empty() ? std::string(fallback) : out;
-}
-
-std::string text_of(const json::Value& value, std::string_view key) {
-    const json::Value* found = value.find(key);
-    return found != nullptr && found->is_string() ? found->as_string() : std::string();
 }
 
 } // namespace
@@ -373,7 +369,7 @@ void Editor::sync_palette() {
         label["Label"]["clip_text"] = true;
         label["Widget"]["min_size"] = json::Array{150.0, 0.0};
         if (schema != nullptr) {
-            label["Widget"]["tooltip_text"] = text_of(*schema, "description");
+            label["Widget"]["tooltip_text"] = string_at(*schema, "description");
         }
         const entt::entity name = make("palette_name_" + index, label);
         json::Value input;
@@ -486,9 +482,9 @@ void Editor::search_assets(std::string text) {
     if (const json::Value* assets = found.value.find("assets");
         assets != nullptr && assets->is_array()) {
         for (const json::Value& asset : assets->as_array()) {
-            asset_rows_.push_back({.id = text_of(asset, "id"),
-                                   .type = text_of(asset, "type"),
-                                   .description = text_of(asset, "description")});
+            asset_rows_.push_back({.id = string_at(asset, "id"),
+                                   .type = string_at(asset, "type"),
+                                   .description = string_at(asset, "description")});
         }
     }
     assets_note_ = asset_rows_.empty() ? "No assets match" : std::string();
@@ -537,11 +533,11 @@ Result<PlacedAsset> Editor::place_asset(const std::string& id, Vec2 point) {
     if (!info.ok) {
         return make_error(ErrorCode::NotFound, info.message);
     }
-    const std::string full = text_of(info.value, "id");
-    const std::string type = text_of(info.value, "type");
-    const std::string format = text_of(info.value, "format");
+    const std::string full = string_at(info.value, "id");
+    const std::string type = string_at(info.value, "type");
+    const std::string format = string_at(info.value, "format");
     PlacedAsset placed;
-    placed.path = "assets/" + slug(text_of(info.value, "description"), type) + "-" +
+    placed.path = "assets/" + slug(string_at(info.value, "description"), type) + "-" +
                   full.substr(0, 6) + (format.empty() ? std::string() : "." + format);
 
     // The copy and the entity are one step to undo. A copy already there is used as it is, as
@@ -583,7 +579,7 @@ Result<PlacedAsset> Editor::place_asset(const std::string& id, Vec2 point) {
             // The copy stays, as its own undo step.
             return make_error(ErrorCode::InvalidArgument, created.message);
         }
-        placed.entity = text_of(created.value, "id");
+        placed.entity = string_at(created.value, "id");
     }
     const std::uint64_t steps = session_->recorded_steps() - steps_before;
     if (steps > 1) {

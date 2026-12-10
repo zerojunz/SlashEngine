@@ -279,10 +279,6 @@ std::optional<std::size_t> index_of(const std::array<std::string_view, N>& names
     return static_cast<std::size_t>(found - names.begin());
 }
 
-std::string quoted(std::string_view text) {
-    return "\"" + std::string(text) + "\"";
-}
-
 // Names a short list of choices when none is close.
 constexpr std::size_t kMaxListedNames = 24;
 

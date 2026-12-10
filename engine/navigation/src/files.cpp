@@ -1,3 +1,4 @@
+#include "slash/core/json_schema.hpp"
 #include "slash/navigation/navigation.hpp"
 #include "slash/world/aliases.hpp"
 
@@ -304,12 +305,6 @@ std::vector<json::ValidationError> validate(const json::Value& doc, bool three_d
         return errors;
     }
     return check_polygons(doc, three_d);
-}
-
-Error first_error(const std::vector<json::ValidationError>& errors) {
-    const json::ValidationError& first = errors.front();
-    return Error{ErrorCode::InvalidArgument,
-                 (first.path.empty() ? std::string("root") : first.path) + ": " + first.message};
 }
 
 std::vector<std::vector<int>> polygons_of(const json::Value& doc) {

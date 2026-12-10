@@ -49,12 +49,7 @@ constexpr std::string_view kInstructions =
     "Keep line breaks. A message with a plural gets one translation per plural form, in the "
     "order the plural rule numbers them; otherwise give one.";
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
+using json::property;
 
 Reply failure_at(int code, const std::string& path, std::string message) {
     json::Value data;

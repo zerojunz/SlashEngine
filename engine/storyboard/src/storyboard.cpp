@@ -1,5 +1,7 @@
 #include "slash/storyboard/storyboard.hpp"
 
+#include "slash/core/json.hpp"
+#include "slash/core/json_schema.hpp"
 #include "slash/core/text.hpp"
 #include "slash/storyboard/fingerprint.hpp"
 
@@ -16,45 +18,37 @@ namespace {
 
 using enum FieldType;
 
-std::string quoted(std::string_view text) {
-    return "\"" + std::string(text) + "\"";
-}
-
-json::Value typed(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
+using json::property;
 
 // A style entry's capture: what style.mark measured and how, which style.check repeats.
 json::Value capture_schema() {
-    json::Value schema = typed("object", "How style.mark captured it, which style.check repeats.");
+    json::Value schema =
+        property("object", "How style.mark captured it, which style.check repeats.");
     schema["additionalProperties"] = false;
     schema["required"] = json::Array{"what"};
     json::Value& properties = schema["properties"];
-    properties["what"] = typed("string", "What was marked.");
+    properties["what"] = property("string", "What was marked.");
     properties["what"]["enum"] = json::Array{"scene", "world", "image", "model", "material"};
     properties["path"] =
-        typed("string", "The scene, image, model or material file; for the world, the scene it "
-                        "opened, if any.");
-    properties["camera"] = typed("string", "The camera it was seen through, by entity ID.");
-    json::Value side = typed("integer", "Pixels.");
+        property("string", "The scene, image, model or material file; for the world, the scene it "
+                           "opened, if any.");
+    properties["camera"] = property("string", "The camera it was seen through, by entity ID.");
+    json::Value side = property("integer", "Pixels.");
     side["minimum"] = 1;
     side["maximum"] = 4096;
-    properties["size"] = typed("array", "The frame's [width, height].");
+    properties["size"] = property("array", "The frame's [width, height].");
     properties["size"]["items"] = std::move(side);
     properties["size"]["minItems"] = 2;
     properties["size"]["maxItems"] = 2;
-    properties["ticks"] = typed("integer", "Ticks the world stepped before it was captured.");
+    properties["ticks"] = property("integer", "Ticks the world stepped before it was captured.");
     properties["ticks"]["minimum"] = 0;
-    properties["frame"] = typed("string", "The captured frame, a PNG in storyboard/style/.");
+    properties["frame"] = property("string", "The captured frame, a PNG in storyboard/style/.");
     return schema;
 }
 
 json::Value settings_schema() {
-    return typed("object", "What made it: lights, environment, cameras, materials and the "
-                           "project's rendering settings.");
+    return property("object", "What made it: lights, environment, cameras, materials and the "
+                              "project's rendering settings.");
 }
 
 // face_rules' controls: each sculpt control's lowest and highest value.
@@ -64,7 +58,7 @@ json::Value face_controls_schema() {
     range["items"] = json::Object{{"type", "number"}, {"minimum", -1}, {"maximum", 1}};
     range["minItems"] = 2;
     range["maxItems"] = 2;
-    json::Value schema = typed("object", "Sculpt controls by name, each [lowest, highest].");
+    json::Value schema = property("object", "Sculpt controls by name, each [lowest, highest].");
     schema["additionalProperties"] = std::move(range);
     return schema;
 }
@@ -522,11 +516,6 @@ bool has_word(std::string_view text, std::string_view word) {
         }
     }
     return false;
-}
-
-std::string text_of(const json::Value& entry, std::string_view field) {
-    const json::Value* value = entry.find(field);
-    return value != nullptr && value->is_string() ? value->as_string() : std::string();
 }
 
 std::string pad(std::int64_t value, std::size_t width) {
@@ -1035,8 +1024,8 @@ CheckResult check(const json::Object& entries,
         if (const json::Value* words = entry.find("avoid"); words != nullptr && words->is_array()) {
             for (const json::Value& word : words->as_array()) {
                 if (word.is_string()) {
-                    avoided.push_back(
-                        {lowered(word.as_string()), word.as_string(), id, text_of(entry, "name")});
+                    avoided.push_back({lowered(word.as_string()), word.as_string(), id,
+                                       string_at(entry, "name")});
                 }
             }
         }
@@ -1386,7 +1375,7 @@ Brief brief(const json::Object& entries, const std::vector<std::string>& ids,
     // A cue's theme in full: its key, tempo, instruments and mood are what its music is made from.
     for (const auto& [id, entry] : entries) {
         if (chosen.contains(id) && kind_of(id)->name == "cue") {
-            if (const std::string theme = text_of(entry, "theme"); entries.contains(theme)) {
+            if (const std::string theme = string_at(entry, "theme"); entries.contains(theme)) {
                 chosen.insert(theme);
             }
         }
@@ -1398,7 +1387,7 @@ Brief brief(const json::Object& entries, const std::vector<std::string>& ids,
         if (kind == nullptr || !is_work(*kind) || chosen.contains(id)) {
             continue;
         }
-        const std::string status = text_of(entry, "status");
+        const std::string status = string_at(entry, "status");
         if (status == (kind->name == "task" ? "done" : "superseded")) {
             continue;
         }

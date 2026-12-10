@@ -1969,10 +1969,6 @@ json::Value coordinate(float value) {
     return value;
 }
 
-std::string quoted(std::string_view text) {
-    return "\"" + std::string(text) + "\"";
-}
-
 // Whether data matches one of a DragAndDrop's can_drop patterns: an object needs the pattern's
 // members, each matching; anything else must be equal.
 bool drop_matches(const json::Value& pattern, const json::Value& data) {

@@ -1,5 +1,7 @@
 #include "slash/soundtrack/arrange.hpp"
 
+#include "slash/core/json.hpp"
+
 #include <algorithm>
 #include <cstddef>
 #include <initializer_list>
@@ -26,11 +28,6 @@ std::vector<std::string> strings(const json::Value& entry, std::string_view fiel
         }
     }
     return out;
-}
-
-std::string text_of(const json::Value& entry, std::string_view field) {
-    const json::Value* value = entry.find(field);
-    return value != nullptr && value->is_string() ? value->as_string() : std::string();
 }
 
 std::string name_of(std::string_view id) {
@@ -218,7 +215,7 @@ private:
         }
         const std::string name = slug(name_of(id));
         const std::vector<std::string> layers = strings(entry, "layers");
-        if (text_of(entry, "plays") == "once") {
+        if (string_at(entry, "plays") == "once") {
             const std::string clip = add_clip(name, id, {}, stream_for(name, streams));
             stings_.emplace_back(id, clip);
             return;

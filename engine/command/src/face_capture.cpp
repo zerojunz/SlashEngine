@@ -1,4 +1,5 @@
 #include "slash/animation/animation.hpp"
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/command/xr.hpp"
 #include "slash/core/text.hpp"
@@ -23,22 +24,11 @@
 namespace slash::command {
 namespace {
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
 Reply param_error(std::string_view path, const std::string& message) {
     json::Value data;
     data["path"] = path;
     return Reply::failure(code::kInvalidParams, std::string(path) + ": " + message,
                           std::move(data));
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
 }
 
 std::string_view trimmed(std::string_view text) {

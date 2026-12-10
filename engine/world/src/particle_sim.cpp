@@ -1,5 +1,6 @@
 #include "slash/world/particle_sim.hpp"
 
+#include "slash/core/hash.hpp"
 #include "slash/core/json.hpp"
 
 #include <algorithm>
@@ -33,21 +34,12 @@ std::uint64_t spread(std::uint32_t v) {
     return x;
 }
 
-std::uint32_t hash(std::uint32_t x) {
-    x ^= x >> 16U;
-    x *= 0x7FEB352DU;
-    x ^= x >> 15U;
-    x *= 0x846CA68BU;
-    x ^= x >> 16U;
-    return x;
-}
-
 // A lattice point's value from -1 to 1.
 float lattice(std::int32_t x, std::int32_t y, std::int32_t z, std::uint32_t seed) {
-    std::uint32_t h = hash(seed ^ 0x9E3779B9U);
-    h = hash(h ^ static_cast<std::uint32_t>(x));
-    h = hash(h ^ static_cast<std::uint32_t>(y));
-    h = hash(h ^ static_cast<std::uint32_t>(z));
+    std::uint32_t h = lowbias32(seed ^ 0x9E3779B9U);
+    h = lowbias32(h ^ static_cast<std::uint32_t>(x));
+    h = lowbias32(h ^ static_cast<std::uint32_t>(y));
+    h = lowbias32(h ^ static_cast<std::uint32_t>(z));
     return (static_cast<float>(h >> 8U) * (2.0F / 16777216.0F)) - 1.0F;
 }
 
@@ -290,7 +282,7 @@ Vec3f curl_noise(Vec3f p, float time, std::uint32_t seed, bool flat) {
 }
 
 float sim_random(std::uint32_t seed, std::uint32_t a, std::uint32_t b) {
-    const std::uint32_t h = hash(hash(hash(seed) ^ a) ^ (b * 0x85EBCA6BU));
+    const std::uint32_t h = lowbias32(lowbias32(lowbias32(seed) ^ a) ^ (b * 0x85EBCA6BU));
     return static_cast<float>(h >> 8U) / 16777216.0F;
 }
 

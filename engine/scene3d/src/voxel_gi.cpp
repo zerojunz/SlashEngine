@@ -51,12 +51,6 @@ constexpr std::size_t kMaxLevels = 10;
 constexpr int kScan = 4;
 constexpr int kMaterialSize = static_cast<int>(kVoxelGIMaterialSize);
 
-Error first_error(const std::vector<json::ValidationError>& errors) {
-    const json::ValidationError& first = errors.front();
-    return Error{ErrorCode::InvalidArgument,
-                 (first.path.empty() ? std::string("root") : first.path) + ": " + first.message};
-}
-
 template <typename T>
 std::string encode_values(const std::vector<T>& values) {
     std::string bytes(values.size() * sizeof(T), '\0');

@@ -648,7 +648,7 @@ std::vector<json::ValidationError> validate_pcg(const json::Value& doc, const st
 
 Result<PcgGraph> parse_pcg(const json::Value& doc) {
     if (const auto errors = validate_pcg(doc); !errors.empty()) {
-        return detail::first_error(errors);
+        return json::first_error(errors);
     }
     PcgGraph graph;
     if (const json::Value* space = doc.find("space"); space != nullptr) {

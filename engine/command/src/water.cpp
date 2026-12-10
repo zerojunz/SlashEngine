@@ -4,6 +4,7 @@
 
 #include "procedural.hpp"
 
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/text.hpp"
 #include "slash/world/components.hpp"
@@ -26,13 +27,6 @@ namespace {
 
 constexpr std::size_t kMaxPoints = 64;
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
 json::Value numbers_property(std::string_view description, int least, int most) {
     json::Value schema = property("array", description);
     schema["items"]["type"] = "number";
@@ -46,10 +40,6 @@ Reply param_error(std::string_view path, const std::string& message) {
     data["path"] = path;
     return Reply::failure(code::kInvalidParams, std::string(path) + ": " + message,
                           std::move(data));
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
 }
 
 Reply unknown_id(const world::World& world, std::string_view id, const std::string& path) {

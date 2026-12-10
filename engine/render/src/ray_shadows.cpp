@@ -2,6 +2,7 @@
 
 #include "forward_post.hpp"
 
+#include "slash/core/hash.hpp"
 #include "slash/core/jobs.hpp"
 #include "slash/core/math.hpp"
 
@@ -60,16 +61,6 @@ Float3 normalize(const Float3& a) {
     return size > 0.0F ? scale(a, 1.0F / size) : a;
 }
 
-// A 32-bit integer hash with good avalanche (Chris Wellons' lowbias32), as the path tracer's.
-std::uint32_t mix(std::uint32_t x) {
-    x ^= x >> 16U;
-    x *= 0x7FEB352DU;
-    x ^= x >> 15U;
-    x *= 0x846CA68BU;
-    x ^= x >> 16U;
-    return x;
-}
-
 // From 0 up to but not including 1, in steps of 2^-24.
 float unit(std::uint32_t bits) {
     return static_cast<float>(bits >> 8U) * (1.0F / 16777216.0F);
@@ -103,9 +94,9 @@ Float3 disk_point(const Float3& n, float r, float u, float v) {
 // point of the unit disk lifted onto the half sphere.
 Float3 cosine_ray(const Float3& normal, std::uint32_t x, std::uint32_t y, std::uint32_t width,
                   std::uint32_t sample, std::uint32_t seed) {
-    const std::uint32_t hashed = mix(((y * width) + x) ^ mix(seed));
+    const std::uint32_t hashed = lowbias32(((y * width) + x) ^ lowbias32(seed));
     const float u = fraction(unit(hashed) + (static_cast<float>(sample) * kR2X));
-    const float v = fraction(unit(mix(hashed)) + (static_cast<float>(sample) * kR2Y));
+    const float v = fraction(unit(lowbias32(hashed)) + (static_cast<float>(sample) * kR2Y));
     const Float3 across = disk_point(normal, 1.0F, u, v);
     const float up = std::sqrt(std::max(0.0F, 1.0F - u));
     return normalize(add(across, scale(normal, up)));
@@ -225,9 +216,9 @@ std::optional<Float3> ray_shadow_origin(const RayShadowFrame& frame, std::uint32
 std::optional<ShadowRay> ray_shadow_ray(const RayShadowFrame& frame, const RayShadowLight& light,
                                         const Float3& origin, std::uint32_t x, std::uint32_t y,
                                         std::uint32_t sample) {
-    const std::uint32_t seed = mix(((y * frame.width) + x) ^ mix(light.slot));
+    const std::uint32_t seed = lowbias32(((y * frame.width) + x) ^ lowbias32(light.slot));
     const float u = fraction(unit(seed) + (static_cast<float>(sample) * kR2X));
-    const float v = fraction(unit(mix(seed)) + (static_cast<float>(sample) * kR2Y));
+    const float v = fraction(unit(lowbias32(seed)) + (static_cast<float>(sample) * kR2Y));
     if (light.directional) {
         Float3 way = light.toward;
         if (light.size > 0.0F) {
@@ -275,8 +266,8 @@ std::vector<float> run_ray_shadows(const PathScene& scene, const PathTextures* t
                     if (!ray) {
                         continue;
                     }
-                    const std::uint32_t seed =
-                        mix(static_cast<std::uint32_t>(at) ^ mix((light.slot << 16U) ^ s));
+                    const std::uint32_t seed = lowbias32(static_cast<std::uint32_t>(at) ^
+                                                         lowbias32((light.slot << 16U) ^ s));
                     if (path_blocked(scene, textures, *origin, ray->direction, ray->distance,
                                      light.caster_mask, seed)) {
                         ++blocked;
@@ -336,8 +327,8 @@ std::vector<float> run_ray_occlusion(const PathScene& scene, const PathTextures*
             for (std::uint32_t s = 0; s < occlusion.samples; ++s) {
                 const Float3 way = occlusion_ray(surface->normal, x, static_cast<std::uint32_t>(y),
                                                  frame.width, s);
-                const std::uint32_t seed =
-                    mix(static_cast<std::uint32_t>(at) ^ mix((kOcclusionSeed << 16U) ^ s));
+                const std::uint32_t seed = lowbias32(static_cast<std::uint32_t>(at) ^
+                                                     lowbias32((kOcclusionSeed << 16U) ^ s));
                 if (path_blocked(scene, textures, surface->origin, way, occlusion.radius,
                                  0xFFFFFFFFU, seed)) {
                     ++blocked;
@@ -376,9 +367,9 @@ Float3 ray_view(const RayShadowFrame& frame, std::uint32_t x, std::uint32_t y,
 
 Float3 reflection_ray(const Float3& normal, const Float3& view, float roughness, std::uint32_t x,
                       std::uint32_t y, std::uint32_t width, std::uint32_t sample) {
-    const std::uint32_t seed = mix(((y * width) + x) ^ mix(kReflectionSeed));
+    const std::uint32_t seed = lowbias32(((y * width) + x) ^ lowbias32(kReflectionSeed));
     const float u = fraction(unit(seed) + (static_cast<float>(sample) * kR2X));
-    const float v = fraction(unit(mix(seed)) + (static_cast<float>(sample) * kR2Y));
+    const float v = fraction(unit(lowbias32(seed)) + (static_cast<float>(sample) * kR2Y));
     return path_reflection_ray(normal, view, roughness, u, v);
 }
 
@@ -410,8 +401,8 @@ std::vector<float> run_ray_reflections(const PathScene& scene, const PathTexture
                 if (dot(way, surface->normal) <= 0.0F) {
                     continue; // into the surface: the environment's reflection stays
                 }
-                const std::uint32_t seed =
-                    mix(static_cast<std::uint32_t>(at) ^ mix((kReflectionSeed << 16U) ^ s));
+                const std::uint32_t seed = lowbias32(static_cast<std::uint32_t>(at) ^
+                                                     lowbias32((kReflectionSeed << 16U) ^ s));
                 const std::optional<Float3> light =
                     path_reflection(scene, textures, surface->origin, way, seed);
                 if (light) {
@@ -483,7 +474,7 @@ std::vector<float> run_ray_gi(const PathScene& scene, const PathTextures& textur
                 const Float3 way =
                     light_ray(surface->normal, x, static_cast<std::uint32_t>(y), frame.width, s);
                 const std::uint32_t seed =
-                    mix(static_cast<std::uint32_t>(at) ^ mix((kLightSeed << 16U) ^ s));
+                    lowbias32(static_cast<std::uint32_t>(at) ^ lowbias32((kLightSeed << 16U) ^ s));
                 const std::optional<Float3> light =
                     path_reflection(scene, textures, surface->origin, way, seed);
                 sum = add(sum, light ? *light : path_environment(scene, textures, way));

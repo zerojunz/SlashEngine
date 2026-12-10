@@ -7,6 +7,7 @@
 #include "space.hpp"
 
 #include "slash/asset/assets.hpp"
+#include "slash/core/hash.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/log.hpp"
 #include "slash/physics2d/physics2d.hpp"
@@ -42,14 +43,6 @@ using Polygon = std::vector<Vec2>;
 
 constexpr int kClipperPrecision = 3; // decimals of a pixel Clipper2 keeps
 constexpr float kPixelsPerMeter = 64.0F;
-
-std::uint32_t hash_id(std::string_view id) {
-    std::uint32_t h = 2166136261U;
-    for (const char c : id) {
-        h = (h ^ static_cast<unsigned char>(c)) * 16777619U;
-    }
-    return h;
-}
 
 real_t area_of(const Polygon& polygon) {
     real_t twice = 0.0F;
@@ -928,7 +921,7 @@ Result<std::vector<entt::entity>> break_body_2d(world::World& world, entt::entit
                            .carves = {}};
     if (profile != nullptr) {
         cut = world::damage_cut(*profile, {hit_local.x, hit_local.y, 0.0F}, destructible->level,
-                                hash_id(id) ^ static_cast<std::uint32_t>(world.tick()));
+                                fnv1a_32(id) ^ static_cast<std::uint32_t>(world.tick()));
     }
     const std::vector<Piece2D> pieces = cut_outline(*outline, cut);
     if (pieces.empty()) {
@@ -1213,7 +1206,7 @@ std::string leave_particles(world::World& world, std::string_view body, std::str
     particles.burst = 1.0F;
     particles.randomness = 0.5F;
     particles.lifetime_randomness = 0.3F;
-    particles.seed = static_cast<int>(hash_id(world.id_of(made)) & 0x7FFFFFFFU);
+    particles.seed = static_cast<int>(fnv1a_32(world.id_of(made)) & 0x7FFFFFFFU);
     particles.direction = out;
     particles.spread = effect.spread;
     particles.initial_velocity_min = effect.speed * 0.5F * kPixelsPerMeter;

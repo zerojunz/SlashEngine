@@ -1,6 +1,7 @@
 #include "animation_layers.hpp"
 
 #include "slash/animation/animation.hpp"
+#include "slash/command/schema.hpp"
 #include "slash/core/text.hpp"
 #include "slash/scene3d/model.hpp"
 #include "slash/scene3d/skeleton.hpp"
@@ -27,29 +28,6 @@
 // -ffp-contract=off, so measures are the same everywhere.
 namespace slash::command::detail {
 namespace {
-
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-json::Value text_property(std::string_view description) {
-    json::Value out = property("string", description);
-    out["minLength"] = 1;
-    return out;
-}
-
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
-}
 
 double rounded(double value, double places = 1000.0) {
     // Adding zero turns a rounded -0 into 0.

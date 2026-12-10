@@ -1,5 +1,6 @@
 #include "slash/command/npc.hpp"
 
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/text.hpp"
 #include "slash/npc/abilities.hpp"
@@ -25,23 +26,6 @@
 
 namespace slash::command {
 namespace {
-
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
-}
 
 template <typename Range>
 std::string did_you_mean(std::string_view name, const Range& names) {
@@ -775,31 +759,14 @@ Reply dialogue_state(Session& session, const json::Value& params) {
     return line_reply(session, std::get<entt::entity>(listener));
 }
 
-json::Value object_schema(json::Object properties, json::Array required) {
-    json::Value schema;
-    schema["type"] = "object";
-    schema["additionalProperties"] = false;
-    schema["properties"] = std::move(properties);
-    if (!required.empty()) {
-        schema["required"] = std::move(required);
-    }
-    return schema;
-}
-
-json::Value id_property(std::string_view description) {
-    json::Value id = property("string", description);
-    id["minLength"] = 1;
-    return id;
-}
-
 void register_story_commands(Registry& registry) {
     using enum Capability;
     json::Value facts = property("object", "Story facts to set, by name.");
     facts["additionalProperties"]["anyOf"] =
         json::Array{json::Object{{"type", "integer"}}, json::Object{{"type", "boolean"}}};
     const json::Value log =
-        id_property("The entity whose QuestLog it is, usually the player; one is added if it "
-                    "has none.");
+        text_property("The entity whose QuestLog it is, usually the player; one is added if it "
+                      "has none.");
     registry.add({
         .name = "quest.start",
         .description = "Starts a .quest.json quest in an entity's QuestLog and moves it on as "
@@ -807,7 +774,7 @@ void register_story_commands(Registry& registry) {
                        "moved.",
         .capabilities = {Edit},
         .effect = Effect::Edit,
-        .params = object_schema({{"id", log}, {"quest", id_property("The .quest.json file.")}},
+        .params = params_schema({{"id", log}, {"quest", text_property("The .quest.json file.")}},
                                 json::Array{"id", "quest"}),
         .handler = quest_start,
     });
@@ -818,7 +785,7 @@ void register_story_commands(Registry& registry) {
         .capabilities = {Edit},
         .effect = Effect::Edit,
         .params =
-            object_schema({{"id", log}, {"facts", std::move(facts)}}, json::Array{"id", "facts"}),
+            params_schema({{"id", log}, {"facts", std::move(facts)}}, json::Array{"id", "facts"}),
         .handler = quest_set,
     });
     registry.add({
@@ -827,7 +794,7 @@ void register_story_commands(Registry& registry) {
                        "stage, journal text and the current objectives, translated.",
         .capabilities = {Read},
         .effect = Effect::Read,
-        .params = object_schema({{"id", id_property("The entity with the QuestLog.")},
+        .params = params_schema({{"id", text_property("The entity with the QuestLog.")},
                                  {"quest", property("string", "Only this .quest.json quest.")}},
                                 json::Array{"id"}),
         .handler = quest_state,
@@ -842,7 +809,7 @@ void register_story_commands(Registry& registry) {
                        "any file sets each story fact to. Returns errors and warnings.",
         .capabilities = {Read},
         .effect = Effect::Read,
-        .params = object_schema({{"paths", std::move(paths)}}, {}),
+        .params = params_schema({{"paths", std::move(paths)}}, {}),
         .handler = quest_check,
     });
     registry.add({
@@ -851,11 +818,11 @@ void register_story_commands(Registry& registry) {
                        "line, translated, with the choices shown.",
         .capabilities = {Edit},
         .effect = Effect::Edit,
-        .params = object_schema(
-            {{"id", id_property("The listener, whose QuestLog the facts are.")},
-             {"speaker", id_property("The NPC talking, whose facts are self.<name>.")},
-             {"dialogue", id_property("The .dialogue.json file.")},
-             {"line", id_property("Start at this line rather than the file's start.")}},
+        .params = params_schema(
+            {{"id", text_property("The listener, whose QuestLog the facts are.")},
+             {"speaker", text_property("The NPC talking, whose facts are self.<name>.")},
+             {"dialogue", text_property("The .dialogue.json file.")},
+             {"line", text_property("Start at this line rather than the file's start.")}},
             json::Array{"id", "dialogue"}),
         .handler = dialogue_start,
     });
@@ -869,7 +836,7 @@ void register_story_commands(Registry& registry) {
         .capabilities = {Edit},
         .effect = Effect::Edit,
         .params =
-            object_schema({{"id", id_property("The listener.")}, {"choice", std::move(choice)}},
+            params_schema({{"id", text_property("The listener.")}, {"choice", std::move(choice)}},
                           json::Array{"id"}),
         .handler = dialogue_choose,
     });
@@ -878,7 +845,7 @@ void register_story_commands(Registry& registry) {
         .description = "The line a listener is hearing, translated, with the choices shown.",
         .capabilities = {Read},
         .effect = Effect::Read,
-        .params = object_schema({{"id", id_property("The listener.")}}, json::Array{"id"}),
+        .params = params_schema({{"id", text_property("The listener.")}}, json::Array{"id"}),
         .handler = dialogue_state,
     });
 }
@@ -972,8 +939,8 @@ void register_npc_commands(Registry& registry) {
                        "the angle from its forward in degrees.",
         .capabilities = {Read},
         .effect = Effect::Read,
-        .params = object_schema({{"id", id_property("The entity with the Perceiver.")},
-                                 {"target", id_property("The entity it should see.")}},
+        .params = params_schema({{"id", text_property("The entity with the Perceiver.")},
+                                 {"target", text_property("The entity it should see.")}},
                                 json::Array{"id", "target"}),
         .handler = perception_check,
     });
@@ -992,11 +959,11 @@ void register_npc_commands(Registry& registry) {
                        "stone. Returns how many noises wait for that tick.",
         .capabilities = {Edit},
         .effect = Effect::Edit,
-        .params = object_schema(
+        .params = params_schema(
             {{"position", std::move(position)},
              {"loudness", std::move(loudness)},
-             {"source", id_property("Who made it: not heard by itself, and its group is the "
-                                    "source's PerceptionSource group.")},
+             {"source", text_property("Who made it: not heard by itself, and its group is the "
+                                      "source's PerceptionSource group.")},
              {"group", property("string", "The noise's group, for Perceivers' groups.")}},
             {}),
         .handler = perception_noise,
@@ -1011,11 +978,11 @@ void register_npc_commands(Registry& registry) {
             "whether it could be, changing nothing.",
         .capabilities = {Edit},
         .effect = Effect::Edit,
-        .params = object_schema(
-            {{"id", id_property("The entity with the AbilitySystem using it.")},
+        .params = params_schema(
+            {{"id", text_property("The entity with the AbilitySystem using it.")},
              {"ability", property("string", "The ability's name in its .abilities.json file.")},
-             {"target", id_property("Whom an ability whose target is \"other\" is used on; "
-                                    "default its user.")},
+             {"target", text_property("Whom an ability whose target is \"other\" is used on; "
+                                      "default its user.")},
              {"check", property("boolean", "Only say whether it could be used. Default "
                                            "false.")}},
             json::Array{"id", "ability"}),
@@ -1030,10 +997,10 @@ void register_npc_commands(Registry& registry) {
             "and tags after.",
         .capabilities = {Edit},
         .effect = Effect::Edit,
-        .params = object_schema(
-            {{"id", id_property("The entity with the AbilitySystem.")},
+        .params = params_schema(
+            {{"id", text_property("The entity with the AbilitySystem.")},
              {"effect", property("string", "The effect's name.")},
-             {"source", id_property("Who applies it, whose attributes an effect's by reads.")},
+             {"source", text_property("Who applies it, whose attributes an effect's by reads.")},
              {"set", property("string", "The .abilities.json file the effect is from; default "
                                         "the entity's.")},
              {"remove", property("boolean", "Remove the effect instead. Default false.")},
@@ -1050,10 +1017,10 @@ void register_npc_commands(Registry& registry) {
             "ability: \"ready\" or why it can't be used (on target when given).",
         .capabilities = {Read},
         .effect = Effect::Read,
-        .params = object_schema(
-            {{"id", id_property("The entity with the AbilitySystem.")},
-             {"target", id_property("An entity to check abilities against; default each "
-                                    "ability's user.")}},
+        .params = params_schema(
+            {{"id", text_property("The entity with the AbilitySystem.")},
+             {"target", text_property("An entity to check abilities against; default each "
+                                      "ability's user.")}},
             json::Array{"id"}),
         .handler = ability_get,
     });
@@ -1065,8 +1032,8 @@ void register_npc_commands(Registry& registry) {
             "the box round them, and the first agents (position, velocity, goal) when asked.",
         .capabilities = {Read},
         .effect = Effect::Read,
-        .params = object_schema(
-            {{"id", id_property("The entity with the Crowd3D.")},
+        .params = params_schema(
+            {{"id", text_property("The entity with the Crowd3D.")},
              {"agents", property("integer", "How many agents to list, from the first; default "
                                             "0, at most 1000.")}},
             json::Array{"id"}),

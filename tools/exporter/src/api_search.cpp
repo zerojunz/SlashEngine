@@ -5,6 +5,7 @@
 // writes calls that compile instead of guessing names.
 #include "slash/command/cpp_outline.hpp"
 #include "slash/command/session.hpp"
+#include "slash/core/json_schema.hpp"
 #include "slash/core/text.hpp"
 #include "slash/exporter/commands.hpp"
 #include "slash/exporter/export.hpp"
@@ -984,12 +985,7 @@ Reply api_search(command::Session& session, const json::Value& params) {
     return Reply::success(std::move(out));
 }
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
+using json::property;
 
 } // namespace
 

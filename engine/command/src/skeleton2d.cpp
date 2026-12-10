@@ -1,5 +1,6 @@
 #include "skeleton2d.hpp"
 
+#include "slash/command/schema.hpp"
 #include "slash/core/text.hpp"
 #include "slash/world/components.hpp"
 #include "slash/world/skeleton2d.hpp"
@@ -15,23 +16,6 @@
 // skeleton.bind, and skeleton.get of a Skeleton2D, over slash/world/skeleton2d.hpp.
 namespace slash::command::detail {
 namespace {
-
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
-}
 
 double rounded(double value) {
     return std::round(value * 1000.0) / 1000.0;
@@ -149,12 +133,6 @@ Reply skeleton_bind(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-json::Value id_property(std::string_view description) {
-    json::Value id = property("string", description);
-    id["minLength"] = 1;
-    return id;
-}
-
 } // namespace
 
 Reply skeleton_get_2d(Session& session, entt::entity skeleton, const json::Value& params) {
@@ -205,7 +183,7 @@ void register_skeleton2d_commands(Registry& registry) {
     schema["type"] = "object";
     schema["additionalProperties"] = false;
     schema["properties"] = json::Object{
-        {"id", id_property("An entity with a Skeleton2D.")},
+        {"id", text_property("An entity with a Skeleton2D.")},
         {"polygons", std::move(polygons)},
         {"rest", property("boolean", "Sets each Bone2D's rest to its pose first. Default true.")},
         {"weights", property("boolean", "Weights each polygon's points to the bones nearest "

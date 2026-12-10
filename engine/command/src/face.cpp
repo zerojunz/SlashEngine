@@ -1,6 +1,7 @@
 #include "slash/command/face.hpp"
 
 #include "slash/canvas/canvas.hpp"
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/math.hpp"
 #include "slash/core/text.hpp"
@@ -47,40 +48,6 @@ constexpr float kLongitudeLow = -80.0F;
 constexpr float kLongitudeSpan = 160.0F;
 // The rows the side profile's front is measured along, from under the chin to the crown.
 constexpr std::size_t kProfileRows = 96;
-
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-json::Value text_property(std::string_view description) {
-    json::Value out = property("string", description);
-    out["minLength"] = 1;
-    return out;
-}
-
-json::Value schema_of(json::Object properties, json::Array required) {
-    json::Value schema;
-    schema["type"] = "object";
-    schema["additionalProperties"] = false;
-    schema["properties"] = std::move(properties);
-    if (!required.empty()) {
-        schema["required"] = std::move(required);
-    }
-    return schema;
-}
-
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
-}
 
 double rounded(double value, double places = 1000.0) {
     return std::round(value * places) / places;
@@ -2012,10 +1979,10 @@ void register_face_commands(Registry& registry) {
                        "palette. Returns errors with their file and JSON Pointer.",
         .capabilities = {Read, Filesystem},
         .effect = Effect::Read,
-        .params = schema_of({{"paths", std::move(paths)},
-                             {"measures", property("boolean", "Also return how far apart each "
-                                                              "pair is. Default false.")}},
-                            {}),
+        .params = params_schema({{"paths", std::move(paths)},
+                                 {"measures", property("boolean", "Also return how far apart each "
+                                                                  "pair is. Default false.")}},
+                                {}),
         .handler = face_check,
     });
     json::Value style = property("string", "How it is sculpted. Default the brief's, else the "
@@ -2039,15 +2006,15 @@ void register_face_commands(Registry& registry) {
                        "face.",
         .capabilities = {Read, Edit, Filesystem},
         .effect = Effect::Edit,
-        .params = schema_of({{"name", text_property("Whose face.")},
-                             {"brief", property("string", "What it looks like, in words.")},
-                             {"out", text_property("The file to write. Default "
-                                                   "faces/<name>.face.json.")},
-                             {"style", std::move(style)},
-                             {"controls", std::move(controls)},
-                             {"seed", std::move(seed)},
-                             {"candidates", std::move(candidates)}},
-                            {"name"}),
+        .params = params_schema({{"name", text_property("Whose face.")},
+                                 {"brief", property("string", "What it looks like, in words.")},
+                                 {"out", text_property("The file to write. Default "
+                                                       "faces/<name>.face.json.")},
+                                 {"style", std::move(style)},
+                                 {"controls", std::move(controls)},
+                                 {"seed", std::move(seed)},
+                                 {"candidates", std::move(candidates)}},
+                                {"name"}),
         .handler = face_generate,
     });
     json::Value view = property("string", "front, three_quarter (default) or side in 3D; cutout "
@@ -2073,14 +2040,14 @@ void register_face_commands(Registry& registry) {
                        "as its 2D cut-out, with expressions. Returns the file and its size.",
         .capabilities = {Read, Filesystem},
         .effect = Effect::Read,
-        .params = schema_of({{"face", text_property("A .face.json or .character.json file.")},
-                             {"out", text_property("The PNG to write. Default "
-                                                   "portraits/<file>.png.")},
-                             {"view", std::move(view)},
-                             {"size", std::move(size)},
-                             {"background", std::move(background)},
-                             {"expressions", std::move(expressions)}},
-                            {"face"}),
+        .params = params_schema({{"face", text_property("A .face.json or .character.json file.")},
+                                 {"out", text_property("The PNG to write. Default "
+                                                       "portraits/<file>.png.")},
+                                 {"view", std::move(view)},
+                                 {"size", std::move(size)},
+                                 {"background", std::move(background)},
+                                 {"expressions", std::move(expressions)}},
+                                {"face"}),
         .handler = face_portrait,
     });
 }
