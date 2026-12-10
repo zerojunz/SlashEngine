@@ -951,7 +951,7 @@ private:
         // SceneState::get_node_path, simplified as the text saver writes it.
         const auto node_path = [&](std::size_t index, bool for_parent) -> std::string {
             if (no_parent(nodes[index].parent)) {
-                return std::string(for_parent ? "" : ".");
+                return {for_parent ? "" : "."};
             }
             std::vector<std::string> parts;
             std::string base;

@@ -89,6 +89,13 @@ jobs:
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
 
+      # The ccache action can't unpack its own Windows download on runner images without Git's
+      # unzip (see the script), so ccache is put on the PATH first and the action installs none.
+      - name: Install ccache (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./.github/scripts/install-ccache.ps1
+
       # ccache keeps compiled objects between runs. Pushes to main save the cache and pull requests
       # start from main's. MSVC's debug info goes in the objects (/Z7), which ccache can keep.
       - name: Cache compiled objects
@@ -307,6 +314,13 @@ jobs:
       - name: Set up MSVC (Windows)
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
+
+      # The ccache action can't unpack its own Windows download on runner images without Git's
+      # unzip (see the script), so ccache is put on the PATH first and the action installs none.
+      - name: Install ccache (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./.github/scripts/install-ccache.ps1
 
       # Every export job on a runner builds the same slash-cli; the one exporting for that
       # runner's own platform saves the cache.
@@ -641,6 +655,13 @@ jobs:
       - name: Set up MSVC (Windows)
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
+
+      # The ccache action can't unpack its own Windows download on runner images without Git's
+      # unzip (see the script), so ccache is put on the PATH first and the action installs none.
+      - name: Install ccache (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./.github/scripts/install-ccache.ps1
 
       # The export job for each platform saves this cache; this one only reads it.
       - name: Cache compiled objects

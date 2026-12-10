@@ -50,10 +50,8 @@ std::uint8_t to_byte(float channel) {
 }
 
 std::array<std::uint8_t, 4> tinted_bytes(Vec4 color, Vec4 tint) {
-    return {to_byte(static_cast<float>(color.x * tint.x)),
-            to_byte(static_cast<float>(color.y * tint.y)),
-            to_byte(static_cast<float>(color.z * tint.z)),
-            to_byte(static_cast<float>(color.w * tint.w))};
+    return {to_byte(color.x * tint.x), to_byte(color.y * tint.y), to_byte(color.z * tint.z),
+            to_byte(color.w * tint.w)};
 }
 
 void ensure_disc_image(asset::Assets& assets) {

@@ -597,11 +597,12 @@ struct PlayerState {
             std::vector<Passed> passed;
             for (std::size_t i = 0; i < animation.tracks.size(); ++i) {
                 const Track& track = animation.tracks[i];
-                if (track.event.empty() || !sources[i]) {
+                const std::optional<std::string>& sender = sources[i];
+                if (track.event.empty() || !sender) {
                     continue;
                 }
                 for (const Key* key : span.keys_of(track)) {
-                    passed.push_back({key, &track, &*sources[i]});
+                    passed.push_back({key, &track, &*sender});
                 }
             }
             std::ranges::stable_sort(passed, [&span](const Passed& a, const Passed& b) {

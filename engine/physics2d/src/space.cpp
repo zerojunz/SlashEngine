@@ -661,8 +661,8 @@ void Space::build_shapes(world::World& world, Body& body, const ShapeKey& key) {
             }
         }
 
-        if (source.polygon && !source.polygon->disabled) {
-            const PolygonCollider2D& polygon = *source.polygon;
+        if (const auto& traced = source.polygon; traced && !traced->disabled) {
+            const PolygonCollider2D& polygon = *traced;
             const ShapePlacement place{.rotation = b2Rot_identity,
                                        .position = {},
                                        .scale = key.scale,
