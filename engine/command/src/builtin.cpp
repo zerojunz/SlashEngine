@@ -1,8 +1,10 @@
 #include "slash/command/builtin.hpp"
 
+#include "params.hpp"
 #include "playtest.hpp"
 #include "procedural.hpp"
 #include "project_map.hpp"
+#include "schemas.hpp"
 #include "selection.hpp"
 #include "skeleton2d.hpp"
 
@@ -41,6 +43,7 @@
 #include "slash/command/ragdoll.hpp"
 #include "slash/command/replay.hpp"
 #include "slash/command/save.hpp"
+#include "slash/command/schema.hpp"
 #include "slash/command/services.hpp"
 #include "slash/command/session.hpp"
 #include "slash/command/style.hpp"
@@ -51,6 +54,7 @@
 #include "slash/command/work.hpp"
 #include "slash/command/xr.hpp"
 #include "slash/core/assert.hpp"
+#include "slash/core/json.hpp"
 #include "slash/core/json_schema.hpp"
 #include "slash/core/log.hpp"
 #include "slash/core/text.hpp"
@@ -155,30 +159,11 @@ constexpr std::int64_t kMaxZIndex = 4096;
 
 // ---- Params schemas ----
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-json::Value any_property(std::string_view description) {
-    json::Value schema;
-    schema["description"] = description;
-    return schema;
-}
-
 // An entity ID: up to 64 characters, or 255 for one an instanced scene brings ("hero/sprite").
 json::Value id_property(std::string_view description) {
     json::Value schema = property("string", description);
     schema["minLength"] = 1;
     schema["maxLength"] = 255;
-    return schema;
-}
-
-json::Value names_property(std::string_view description) {
-    json::Value schema = property("array", description);
-    schema["items"]["type"] = "string";
     return schema;
 }
 
@@ -191,31 +176,15 @@ json::Value integer_property(std::string_view description, std::int64_t minimum,
     return schema;
 }
 
-json::Value components_property(std::string_view description) {
-    json::Value schema = property("object", description);
-    schema["additionalProperties"]["type"] = "object";
-    return schema;
-}
-
-json::Value params_schema(json::Object properties = {}, json::Array required = {}) {
+// The params schema of a command that takes none.
+json::Value no_params() {
     json::Value schema;
     schema["type"] = "object";
     schema["additionalProperties"] = false;
-    if (!properties.empty()) {
-        schema["properties"] = std::move(properties);
-    }
-    if (!required.empty()) {
-        schema["required"] = std::move(required);
-    }
     return schema;
 }
 
 // ---- Params access ----
-
-bool flag(const json::Value& params, std::string_view key) {
-    const json::Value* value = params.find(key);
-    return value != nullptr && value->is_bool() && value->as_bool();
-}
 
 std::int64_t integer(const json::Value& params, std::string_view key, std::int64_t fallback) {
     const json::Value* value = params.find(key);
@@ -223,16 +192,7 @@ std::int64_t integer(const json::Value& params, std::string_view key, std::int64
                                                   : fallback;
 }
 
-std::string text(const json::Value& params, std::string_view key) {
-    const json::Value* value = params.find(key);
-    return value != nullptr && value->is_string() ? value->as_string() : std::string();
-}
-
 // ---- Errors ----
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
-}
 
 template <typename Range>
 void add_hint(std::string& message, std::string_view name, const Range& candidates) {
@@ -241,21 +201,14 @@ void add_hint(std::string& message, std::string_view name, const Range& candidat
     }
 }
 
-// An error about one value in the params, located by its JSON Pointer.
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
-Reply param_error(const Error& error, std::string_view path) {
-    return param_error(Reply::failure(error).code, path, error.message);
+std::string unknown_entity_message(const world::World& world, std::string_view id) {
+    std::string message = "no entity has the id " + quoted(id);
+    add_hint(message, id, world.ids());
+    return message;
 }
 
 Reply unknown_entity(const world::World& world, std::string_view id, std::string_view path) {
-    std::string message = "no entity has the id " + quoted(id);
-    add_hint(message, id, world.ids());
-    return param_error(code::kNotFound, path, message);
+    return param_error(code::kNotFound, path, unknown_entity_message(world, id));
 }
 
 Reply unknown_component(const world::ComponentRegistry& components, std::string_view name,
@@ -469,8 +422,8 @@ Reply engine_describe(Session& session, const json::Value& params) {
 }
 
 Reply schema_get(Session& session, const json::Value& params) {
-    const std::string kind = text(params, "kind");
-    const std::string name = text(params, "name");
+    const std::string kind = string_at(params, "kind");
+    const std::string name = string_at(params, "name");
     if (kind == "scene") {
         return Reply::success(world::scene_schema(session.components()));
     }
@@ -640,7 +593,7 @@ Reply scene_get(Session& session, const json::Value& /*params*/) {
 }
 
 Reply scene_new(Session& session, const json::Value& params) {
-    const std::string path = text(params, "path");
+    const std::string path = string_at(params, "path");
     if (!path.empty()) {
         if (auto file = scene_file(session, path); !file) {
             return param_error(file.error(), "/path");
@@ -654,7 +607,7 @@ Reply scene_new(Session& session, const json::Value& params) {
 }
 
 Reply scene_open(Session& session, const json::Value& params) {
-    const std::string path = text(params, "path");
+    const std::string path = string_at(params, "path");
     auto file = scene_file(session, path);
     if (!file) {
         return param_error(file.error(), "/path");
@@ -696,7 +649,7 @@ Reply scene_open(Session& session, const json::Value& params) {
 }
 
 Reply scene_save(Session& session, const json::Value& params) {
-    std::string path = text(params, "path");
+    std::string path = string_at(params, "path");
     if (path.empty()) {
         path = session.scene_path();
     }
@@ -753,7 +706,7 @@ Reply entity_create(Session& session, const json::Value& params) {
     } else {
         entity = world.create();
     }
-    if (const std::string extends = text(params, "extends"); !extends.empty()) {
+    if (const std::string extends = string_at(params, "extends"); !extends.empty()) {
         if (auto made = world::instantiate_prefab(world, entity, extends); !made) {
             return param_error(made.error(), "/extends");
         }
@@ -779,7 +732,7 @@ json::Value rounded(const json::Value& value);
 
 Reply entity_destroy(Session& session, const json::Value& params) {
     world::World& world = session.world();
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     const entt::entity entity = world.find(id);
     if (entity == entt::null) {
         return unknown_entity(world, id, "/id");
@@ -852,7 +805,7 @@ Reply entity_destroy(Session& session, const json::Value& params) {
 
 Reply entity_get(Session& session, const json::Value& params) {
     const world::World& world = session.world();
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     const entt::entity entity = world.find(id);
     if (entity == entt::null) {
         return unknown_entity(world, id, "/id");
@@ -887,7 +840,7 @@ Reply entity_get(Session& session, const json::Value& params) {
 // ---- Prefabs ----
 
 Reply prefab_save(Session& session, const json::Value& params) {
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     const entt::entity entity = session.world().find(id);
     if (entity == entt::null) {
         return unknown_entity(session.world(), id, "/id");
@@ -903,7 +856,7 @@ Reply prefab_save(Session& session, const json::Value& params) {
                            quoted(id) + " is an instance of " + quoted(link->path) +
                                ", which brings other entities; a prefab file holds one");
     }
-    const std::string path = text(params, "path");
+    const std::string path = string_at(params, "path");
     if (!path.ends_with(world::kPrefabSuffix) || path.size() == world::kPrefabSuffix.size()) {
         return param_error(
             code::kInvalidArgument, "/path",
@@ -955,7 +908,7 @@ Reply prefab_save(Session& session, const json::Value& params) {
 // ---- Assets ----
 
 Reply asset_list(Session& session, const json::Value& params) {
-    const std::string type = text(params, "type");
+    const std::string type = string_at(params, "type");
     // A prefab's references are the entities that extend it.
     std::map<std::string, std::size_t, std::less<>> instances;
     for (const auto [entity, link] : session.world().ecs().view<const world::PrefabLink>().each()) {
@@ -998,8 +951,8 @@ std::array<float, N> floats(const json::Value& array) {
 }
 
 Reply material_eval(Session& session, const json::Value& params) {
-    const std::string id = text(params, "id");
-    std::string path = text(params, "path");
+    const std::string id = string_at(params, "id");
+    std::string path = string_at(params, "path");
     if (id.empty() == path.empty()) {
         return param_error(code::kInvalidParams, "",
                            "give id (an entity with a Sprite2D) or path (a .material.json file)");
@@ -1149,9 +1102,9 @@ json::Value rounded(const json::Value& value) {
 }
 
 Reply animation_eval(Session& session, const json::Value& params) {
-    const std::string id = text(params, "id");
-    std::string path = text(params, "path");
-    std::string name = text(params, "animation");
+    const std::string id = string_at(params, "id");
+    std::string path = string_at(params, "path");
+    std::string name = string_at(params, "animation");
     if (id.empty() == path.empty()) {
         return param_error(code::kInvalidParams, "",
                            "give id (an entity with an Animator) or path (a .anim.json "
@@ -1282,7 +1235,7 @@ Reply animation_eval(Session& session, const json::Value& params) {
 }
 
 Reply animation_seek(Session& session, const json::Value& params) {
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     world::World& world = session.world();
     const entt::entity entity = world.find(id);
     if (entity == entt::null) {
@@ -1294,12 +1247,12 @@ Reply animation_seek(Session& session, const json::Value& params) {
             code::kInvalidParams, "/id",
             quoted(id) + (player == nullptr ? " has no Animator" : "'s Animator has no library"));
     }
-    const std::string marker = text(params, "marker");
+    const std::string marker = string_at(params, "marker");
     const json::Value* time_param = params.find("time");
     if ((time_param == nullptr) == marker.empty()) {
         return param_error(code::kInvalidParams, "", "give time (seconds) or marker");
     }
-    std::string name = text(params, "animation");
+    std::string name = string_at(params, "animation");
     if (name.empty()) {
         name = player->animation;
     }
@@ -1390,8 +1343,8 @@ std::optional<Reply> find_tree(Session& session, const std::string& id, TreeTarg
 }
 
 Reply animation_tree(Session& session, const json::Value& params) {
-    const std::string id = text(params, "id");
-    const std::string path = text(params, "path");
+    const std::string id = string_at(params, "id");
+    const std::string path = string_at(params, "path");
     if (id.empty() == path.empty()) {
         return param_error(code::kInvalidParams, "",
                            "give id (an entity with an AnimationGraph) or path (a .animtree.json "
@@ -1460,7 +1413,7 @@ Reply animation_tree(Session& session, const json::Value& params) {
 }
 
 Reply animation_set_parameters(Session& session, const json::Value& params) {
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     TreeTarget target;
     if (auto failed = find_tree(session, id, target)) {
         return std::move(*failed);
@@ -1604,8 +1557,21 @@ json::Value changed_json(const std::string& id, std::size_t changed) {
     return result;
 }
 
+// Sets a cell to a tile, or erases it when there is none, and says how many cells changed.
+std::size_t put_cell(canvas::Cells& cells, Vec2i cell, const std::optional<canvas::TileRef>& tile) {
+    if (!tile) {
+        return cells.erase(cell);
+    }
+    const auto it = cells.find(cell);
+    if (it == cells.end() || !(it->second == *tile)) {
+        cells.insert_or_assign(cell, *tile);
+        return 1;
+    }
+    return 0;
+}
+
 Reply tilemap_set(Session& session, const json::Value& params) {
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     LayerTarget target;
     if (auto failed = find_layer(session, id, target)) {
         return std::move(*failed);
@@ -1625,60 +1591,12 @@ Reply tilemap_set(Session& session, const json::Value& params) {
     }
     std::size_t changed = 0;
     for (const Vec2i cell : cells) {
-        if (!ref) {
-            changed += target.cells.erase(cell);
-            continue;
-        }
-        const auto it = target.cells.find(cell);
-        if (it == target.cells.end() || !(it->second == *ref)) {
-            target.cells.insert_or_assign(cell, *ref);
-            ++changed;
-        }
+        changed += put_cell(target.cells, cell, ref);
     }
     if (changed > 0) {
         store_cells(session, target);
     }
     return Reply::success(changed_json(id, changed));
-}
-
-Reply tilemap_paint(Session& session, const json::Value& params) {
-    const std::string id = text(params, "id");
-    LayerTarget target;
-    if (auto failed = find_layer(session, id, target)) {
-        return std::move(*failed);
-    }
-    std::vector<Vec2i> cells;
-    if (auto failed = target_cells(params, cells)) {
-        return std::move(*failed);
-    }
-    const canvas::TileSet& set = *target.set;
-    const json::Value& name = *params.find("terrain");
-    int terrain = -1;
-    if (!name.is_null()) {
-        terrain = set.terrain(name.as_string());
-        if (terrain < 0) {
-            if (set.terrains.empty()) {
-                return param_error(code::kNotFound, "/terrain",
-                                   "the tile set has no terrains; its terrain_sets name them");
-            }
-            std::vector<std::string_view> names;
-            names.reserve(set.terrains.size());
-            for (const canvas::Terrain& each : set.terrains) {
-                names.emplace_back(each.name);
-            }
-            std::string message = "the tile set has no terrain " + quoted(name.as_string());
-            add_hint(message, name.as_string(), names);
-            return param_error(code::kNotFound, "/terrain", message);
-        }
-    }
-    auto changed = canvas::paint_terrain(target.cells, set, cells, terrain);
-    if (!changed) {
-        return param_error(changed.error(), "/terrain");
-    }
-    if (changed.value() > 0) {
-        store_cells(session, target);
-    }
-    return Reply::success(changed_json(id, changed.value()));
 }
 
 // The terrain a band of tilemap.generate paints, by name, or the reply to fail with.
@@ -1706,11 +1624,37 @@ std::optional<Reply> band_terrain(const canvas::TileSet& set, const json::Value&
     return param_error(code::kNotFound, at, message);
 }
 
+Reply tilemap_paint(Session& session, const json::Value& params) {
+    const std::string id = string_at(params, "id");
+    LayerTarget target;
+    if (auto failed = find_layer(session, id, target)) {
+        return std::move(*failed);
+    }
+    std::vector<Vec2i> cells;
+    if (auto failed = target_cells(params, cells)) {
+        return std::move(*failed);
+    }
+    const canvas::TileSet& set = *target.set;
+    const json::Value& name = *params.find("terrain");
+    int terrain = -1;
+    if (auto failed = band_terrain(set, name, "/terrain", terrain)) {
+        return std::move(*failed);
+    }
+    auto changed = canvas::paint_terrain(target.cells, set, cells, terrain);
+    if (!changed) {
+        return param_error(changed.error(), "/terrain");
+    }
+    if (changed.value() > 0) {
+        store_cells(session, target);
+    }
+    return Reply::success(changed_json(id, changed.value()));
+}
+
 // Fills a rect of a TileLayer2D by noise: each cell takes the first band whose "below" its
 // noise value, 0 to 1, is under, and each band's terrain is painted on its cells in turn, as
 // tilemap.paint paints, or its tile set.
 Reply tilemap_generate(Session& session, const json::Value& params) {
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     LayerTarget target;
     if (auto failed = find_layer(session, id, target)) {
         return std::move(*failed);
@@ -1798,15 +1742,7 @@ Reply tilemap_generate(Session& session, const json::Value& params) {
             continue;
         }
         for (const Vec2i cell : band.cells) {
-            if (!band.tile) {
-                changed += target.cells.erase(cell);
-                continue;
-            }
-            const auto it = target.cells.find(cell);
-            if (it == target.cells.end() || !(it->second == *band.tile)) {
-                target.cells.insert_or_assign(cell, *band.tile);
-                ++changed;
-            }
+            changed += put_cell(target.cells, cell, band.tile);
         }
     }
     if (changed > 0) {
@@ -1818,7 +1754,7 @@ Reply tilemap_generate(Session& session, const json::Value& params) {
 }
 
 Reply tilemap_get(Session& session, const json::Value& params) {
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     LayerTarget target;
     if (auto failed = find_layer(session, id, target)) {
         return std::move(*failed);
@@ -1918,7 +1854,7 @@ Reply tilemap_get(Session& session, const json::Value& params) {
 // Cells to the points at their centers, or points to the cells they are in, through the layer's
 // transform.
 Reply tilemap_convert(Session& session, const json::Value& params) {
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     LayerTarget target;
     if (auto failed = find_layer(session, id, target)) {
         return std::move(*failed);
@@ -2009,6 +1945,20 @@ std::optional<Reply> query_filter(const world::World& world, const json::Value& 
 }
 
 // physics.raycast with [x, y, z] points, in 3D physics.
+// The "hit" of a raycast reply with the fields both dimensions give.
+template <typename Hit>
+json::Value& hit_json(const world::World& world, json::Value& result, const Hit& hit) {
+    json::Value& found = result["hit"];
+    found["id"] = world.id_of(hit.entity);
+    found["point"] = point_value(hit.point);
+    found["normal"] = point_value(hit.normal);
+    found["fraction"] = rounded(hit.fraction);
+    if (!hit.surface.empty()) {
+        found["surface"] = hit.surface;
+    }
+    return found;
+}
+
 Reply physics_raycast_3d(Session& session, const json::Value& params) {
     world::World& world = session.world();
     physics3d::QueryFilter filter;
@@ -2022,14 +1972,7 @@ Reply physics_raycast_3d(Session& session, const json::Value& params) {
         result["hit"] = nullptr;
         return Reply::success(std::move(result));
     }
-    json::Value& found = result["hit"];
-    found["id"] = world.id_of(hit->entity);
-    found["point"] = point_value(hit->point);
-    found["normal"] = point_value(hit->normal);
-    found["fraction"] = rounded(hit->fraction);
-    if (!hit->surface.empty()) {
-        found["surface"] = hit->surface;
-    }
+    json::Value& found = hit_json(world, result, *hit);
     // A Foliage3D's instance hit, as its group and index.
     if (hit->cell && world.ecs().all_of<world::Foliage3D>(hit->entity)) {
         found["instance"] = json::Array{hit->cell->x, hit->cell->y};
@@ -2068,14 +2011,7 @@ Reply physics_raycast(Session& session, const json::Value& params) {
         result["hit"] = nullptr;
         return Reply::success(std::move(result));
     }
-    json::Value& found = result["hit"];
-    found["id"] = world.id_of(hit->entity);
-    found["point"] = point_value(hit->point);
-    found["normal"] = point_value(hit->normal);
-    found["fraction"] = rounded(hit->fraction);
-    if (!hit->surface.empty()) {
-        found["surface"] = hit->surface;
-    }
+    json::Value& found = hit_json(world, result, *hit);
     // A Foliage2D's instance hit, as its group and index, or a TileLayer2D's cell.
     if (hit->cell && world.ecs().all_of<world::Foliage2D>(hit->entity) &&
         !world.ecs().all_of<world::TileLayer2D>(hit->entity)) {
@@ -2207,7 +2143,7 @@ Reply physics_overlap(Session& session, const json::Value& params) {
 
 Reply physics_contacts(Session& session, const json::Value& params) {
     world::World& world = session.world();
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     const entt::entity entity = world.find(id);
     if (entity == entt::null) {
         return unknown_entity(world, id, "/id");
@@ -2339,7 +2275,7 @@ Reply soft_body_reply(std::string_view id, const std::vector<Point>& points, boo
 
 Reply physics_soft_body(Session& session, const json::Value& params) {
     world::World& world = session.world();
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     const entt::entity entity = world.find(id);
     if (entity == entt::null) {
         return unknown_entity(world, id, "/id");
@@ -2366,7 +2302,7 @@ Reply physics_soft_body(Session& session, const json::Value& params) {
 
 Reply physics_break(Session& session, const json::Value& params) {
     world::World& world = session.world();
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     const entt::entity entity = world.find(id);
     if (entity == entt::null) {
         return unknown_entity(world, id, "/id");
@@ -2410,6 +2346,19 @@ Reply physics_break(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
+// A body's gravity as physics.gravity reports it.
+template <typename G>
+json::Value gravity_json(const world::World& world, const G& found) {
+    json::Value body;
+    body["gravity"] = point_value(found.gravity);
+    body["linear_damp"] = rounded(found.linear_damp);
+    body["angular_damp"] = rounded(found.angular_damp);
+    if (!found.areas.empty()) {
+        body["areas"] = id_array(world, found.areas);
+    }
+    return body;
+}
+
 Reply physics_gravity(Session& session, const json::Value& params) {
     world::World& world = session.world();
     json::Object bodies;
@@ -2426,14 +2375,7 @@ Reply physics_gravity(Session& session, const json::Value& params) {
                 return param_error(code::kInvalidParams, item_path("/ids", i),
                                    quoted(id) + " is no physics body");
             }
-            json::Value body;
-            body["gravity"] = point_value(found->gravity);
-            body["linear_damp"] = rounded(found->linear_damp);
-            body["angular_damp"] = rounded(found->angular_damp);
-            if (!found->areas.empty()) {
-                body["areas"] = id_array(world, found->areas);
-            }
-            bodies[id] = std::move(body);
+            bodies[id] = gravity_json(world, *found);
             continue;
         }
         const std::optional<physics2d::Gravity> found = physics2d::gravity(world, entity);
@@ -2441,14 +2383,7 @@ Reply physics_gravity(Session& session, const json::Value& params) {
             return param_error(code::kInvalidParams, item_path("/ids", i),
                                quoted(id) + " is no physics body");
         }
-        json::Value body;
-        body["gravity"] = point_value(found->gravity);
-        body["linear_damp"] = rounded(found->linear_damp);
-        body["angular_damp"] = rounded(found->angular_damp);
-        if (!found->areas.empty()) {
-            body["areas"] = id_array(world, found->areas);
-        }
-        bodies[id] = std::move(body);
+        bodies[id] = gravity_json(world, *found);
     }
     json::Value result;
     result["bodies"] = std::move(bodies);
@@ -2514,7 +2449,7 @@ render::ParticleStages3D gpu_stages_of(const world::World& world, entt::entity e
 // meters.
 Reply particles_eval_3d(Session& session, entt::entity entity, const json::Value& params) {
     const world::World& world = session.world();
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     const world::Affine3D transform = world::Tree3D(world).global(entity);
     const json::Value* time = params.find("time");
     const json::Value* seconds = params.find("tick_seconds");
@@ -2594,7 +2529,7 @@ Reply particles_eval_3d(Session& session, entt::entity entity, const json::Value
 
 Reply particles_eval(Session& session, const json::Value& params) {
     const world::World& world = session.world();
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     const entt::entity entity = world.find(id);
     if (entity == entt::null) {
         return unknown_entity(world, id, "/id");
@@ -2804,7 +2739,7 @@ json::Value line_edit_json(const world::World& world, entt::entity entity,
 
 // A rect of a control's on screen: the bounds of its corners, turned and scaled as it draws, as
 // [x, y, w, h].
-json::Value screen_rect(const ui::Transform& transform, Vec2 position, Vec2 size) {
+std::pair<Vec2, Vec2> screen_bounds(const ui::Transform& transform, Vec2 position, Vec2 size) {
     const std::array<Vec2, 4> corners{
         transform.apply(position),
         transform.apply(position + Vec2{size.x, 0.0F}),
@@ -2817,6 +2752,11 @@ json::Value screen_rect(const ui::Transform& transform, Vec2 position, Vec2 size
         low = {std::min(low.x, corner.x), std::min(low.y, corner.y)};
         high = {std::max(high.x, corner.x), std::max(high.y, corner.y)};
     }
+    return {low, high};
+}
+
+json::Value screen_rect(const ui::Transform& transform, Vec2 position, Vec2 size) {
+    const auto [low, high] = screen_bounds(transform, position, size);
     return rounded(json::Array{low.x, low.y, high.x - low.x, high.y - low.y});
 }
 
@@ -2926,18 +2866,7 @@ Reply ui_layout(Session& session, const json::Value& params) {
             continue;
         }
         // The rect's bounds on screen, turned and scaled as it draws.
-        const std::array<Vec2, 4> corners{
-            placed.transform.apply({0.0F, 0.0F}),
-            placed.transform.apply({placed.size.x, 0.0F}),
-            placed.transform.apply({0.0F, placed.size.y}),
-            placed.transform.apply({placed.size.x, placed.size.y}),
-        };
-        Vec2 low = corners[0];
-        Vec2 high = corners[0];
-        for (const Vec2 corner : corners) {
-            low = {std::min(low.x, corner.x), std::min(low.y, corner.y)};
-            high = {std::max(high.x, corner.x), std::max(high.y, corner.y)};
-        }
+        const auto [low, high] = screen_bounds(placed.transform, {0.0F, 0.0F}, placed.size);
         json::Value item;
         item["id"] = id;
         item["rect"] = rounded(json::Array{low.x, low.y, high.x - low.x, high.y - low.y});
@@ -3117,7 +3046,7 @@ Reply ui_theme(Session& session, const json::Value& params) {
     const world::World& world = session.world();
     text::Fonts* fonts = ui::fonts(world);
     SLASH_ASSERT(fonts != nullptr, "sessions install ui");
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     const entt::entity entity = world.find(id);
     if (entity == entt::null) {
         return unknown_entity(world, id, "/id");
@@ -3168,15 +3097,15 @@ Reply ui_theme(Session& session, const json::Value& params) {
 Reply text_measure(Session& session, const json::Value& params) {
     text::Fonts* fonts = ui::fonts(session.world());
     SLASH_ASSERT(fonts != nullptr, "sessions install ui");
-    const std::string source = text(params, "text");
+    const std::string source = string_at(params, "text");
     const json::Value* width = params.find("width");
     const text::Autowrap autowrap =
-        text::parse_autowrap(text(params, "autowrap_mode")).value_or(text::Autowrap::Off);
+        text::parse_autowrap(string_at(params, "autowrap_mode")).value_or(text::Autowrap::Off);
     if (autowrap != text::Autowrap::Off && width == nullptr) {
         return param_error(code::kInvalidParams, "/width",
                            "autowrap_mode needs a width to wrap to");
     }
-    const std::string language = text(params, "language");
+    const std::string language = string_at(params, "language");
     if (!language.empty() && !text::is_language_code(language)) {
         return param_error(code::kInvalidParams, "/language",
                            quoted(language) +
@@ -3184,12 +3113,12 @@ Reply text_measure(Session& session, const json::Value& params) {
     }
     auto measured = fonts->layout(
         source,
-        {.font = text(params, "font"),
+        {.font = string_at(params, "font"),
          .font_size = static_cast<int>(integer(params, "font_size", text::kDefaultFontSize)),
          .autowrap = autowrap,
          .width = width != nullptr ? static_cast<float>(width->as_double()) : 0.0F,
          .direction =
-             text::parse_direction(text(params, "direction")).value_or(text::Direction::Auto),
+             text::parse_direction(string_at(params, "direction")).value_or(text::Direction::Auto),
          .language = language});
     if (!measured) {
         return param_error(code::kInvalidParams, "/font", measured.error().message);
@@ -3276,7 +3205,7 @@ json::Value brief_model(const scene3d::ModelSummary& summary) {
 // How a SplineMesh3D bends its model along its path: where on the curve, in how many copies, and
 // the bounds it takes in the path's space.
 Reply spline_mesh_get(Session& session, const json::Value& params) {
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     const world::World& world = session.world();
     const entt::entity entity = world.find(id);
     if (entity == entt::null) {
@@ -3332,7 +3261,7 @@ Reply spline_mesh_get(Session& session, const json::Value& params) {
 
 // A MotionMatcher3D's database and what its search finds now, or for another velocity or facing.
 Reply motion_matching_get(Session& session, const json::Value& params) {
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     const world::World& world = session.world();
     const entt::entity entity = world.find(id);
     if (entity == entt::null) {
@@ -3415,9 +3344,22 @@ Reply motion_matching_get(Session& session, const json::Value& params) {
 }
 
 // A glTF model's meshes, materials, images and parts, as a Model3D draws them.
+// The fields of a Surface3D that differ from the defaults, rounded.
+json::Value changed_surface_fields(const world::World& world, const world::Surface3D& surface,
+                                   const json::Value& defaults) {
+    json::Value standard = world::to_json(world, surface);
+    json::Object changed;
+    for (auto& [field, value] : standard.as_object()) {
+        if (value != *defaults.find(field)) {
+            changed.emplace(field, std::move(value));
+        }
+    }
+    return rounded(json::Value(std::move(changed)));
+}
+
 Reply model_inspect(Session& session, const json::Value& params) {
-    const std::string id = text(params, "id");
-    std::string path = text(params, "path");
+    const std::string id = string_at(params, "id");
+    std::string path = string_at(params, "path");
     if (id.empty() == path.empty()) {
         return param_error(code::kInvalidParams, "",
                            "give id (an entity whose Model3D draws a model) or path (a "
@@ -3494,16 +3436,9 @@ Reply model_inspect(Session& session, const json::Value& params) {
     const json::Value defaults = world::to_json(world, world::Surface3D{});
     result["materials"] = json::Array{};
     for (const scene3d::ModelMaterial& material : model.materials) {
-        json::Value standard = world::to_json(world, material.standard);
-        json::Object changed;
-        for (auto& [field, value] : standard.as_object()) {
-            if (value != *defaults.find(field)) {
-                changed.emplace(field, std::move(value));
-            }
-        }
         json::Value out;
         out["name"] = material.name;
-        out["standard"] = rounded(json::Value(std::move(changed)));
+        out["standard"] = changed_surface_fields(world, material.standard, defaults);
         const auto texture = [&](std::string_view name, int image) {
             if (image >= 0) {
                 out["textures"][name] = image;
@@ -3572,7 +3507,7 @@ Reply model_inspect(Session& session, const json::Value& params) {
 // animation its Animator plays from a model, then its Skeleton3D.
 Reply skeleton_get(Session& session, const json::Value& params) {
     const world::World& world = session.world();
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     const entt::entity entity = world.find(id);
     if (entity == entt::null) {
         return unknown_entity(world, id, "/id");
@@ -3679,7 +3614,7 @@ Reply skeleton_get(Session& session, const json::Value& params) {
 // What a solid root shape makes: its size, its surfaces by material and what couldn't be made.
 Reply solid_get(Session& session, const json::Value& params) {
     const world::World& world = session.world();
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     const entt::entity entity = world.find(id);
     if (entity == entt::null) {
         return unknown_entity(world, id, "/id");
@@ -3732,14 +3667,7 @@ Reply solid_get(Session& session, const json::Value& params) {
         out["triangles"] = surface.indices.size() / 3;
         const scene3d::SurfaceMaterial& material = surface.material;
         if (material.standard) {
-            json::Value standard = world::to_json(world, *material.standard);
-            json::Object changed;
-            for (auto& [field, value] : standard.as_object()) {
-                if (value != *defaults.find(field)) {
-                    changed.emplace(field, std::move(value));
-                }
-            }
-            out["material"] = rounded(json::Value(std::move(changed)));
+            out["material"] = changed_surface_fields(world, *material.standard, defaults);
         } else if (material.model != nullptr) {
             out["model"] = material.model_path;
             out["model_material"] = material.model_material;
@@ -3764,7 +3692,7 @@ Reply solid_get(Session& session, const json::Value& params) {
 // it goes there, and the point of it nearest to another.
 Reply path_get(Session& session, const json::Value& params) {
     const world::World& world = session.world();
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     const entt::entity entity = world.find(id);
     if (entity == entt::null) {
         return unknown_entity(world, id, "/id");
@@ -3942,7 +3870,7 @@ std::optional<Reply> target_grid_cells(const json::Value& params, std::vector<Ve
 
 // Sets cells to one item, or erases them.
 Reply blockmap_set(Session& session, const json::Value& params) {
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     GridTarget target;
     if (auto failed = find_gridmap(session, id, target)) {
         return std::move(*failed);
@@ -3996,7 +3924,7 @@ Reply blockmap_set(Session& session, const json::Value& params) {
 // A BlockMap3D's cells as its legend and floors, with its library's items and the problems making
 // them; or given cells' items and centers; or the cells points are in.
 Reply blockmap_get(Session& session, const json::Value& params) {
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     GridTarget target;
     if (auto failed = find_gridmap(session, id, target)) {
         return std::move(*failed);
@@ -4085,7 +4013,7 @@ Reply blockmap_get(Session& session, const json::Value& params) {
 
 Reply ui_press(Session& session, const json::Value& params) {
     world::World& world = session.world();
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     const entt::entity entity = world.find(id);
     if (entity == entt::null) {
         return unknown_entity(world, id, "/id");
@@ -4320,7 +4248,7 @@ Reply ui_accessibility(Session& session, const json::Value& params) {
 
 Reply ui_accessibility_action(Session& session, const json::Value& params) {
     world::World& world = session.world();
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     const entt::entity entity = world.find(id);
     if (entity == entt::null) {
         return unknown_entity(world, id, "/id");
@@ -4328,7 +4256,7 @@ Reply ui_accessibility_action(Session& session, const json::Value& params) {
     const json::Value* item = params.find("item");
     const json::Value* value = params.find("value");
     const Result<void> done = ui::accessibility_action(
-        world, entity, text(params, "action"), value != nullptr ? *value : json::Value(),
+        world, entity, string_at(params, "action"), value != nullptr ? *value : json::Value(),
         item != nullptr ? static_cast<int>(item->as_double()) : -1);
     if (!done) {
         return param_error(code::kInvalidParams, item != nullptr ? "/item" : "/action",
@@ -4344,9 +4272,7 @@ Reply ui_accessibility_action(Session& session, const json::Value& params) {
 Result<entt::entity> popup_owner(const world::World& world, const std::string& id) {
     const entt::entity entity = world.find(id);
     if (entity == entt::null) {
-        std::string message = "no entity has the id " + quoted(id);
-        add_hint(message, id, world.ids());
-        return make_error(ErrorCode::NotFound, std::move(message));
+        return make_error(ErrorCode::NotFound, unknown_entity_message(world, id));
     }
     if (!world.ecs().any_of<world::PopupList, world::Dropdown, world::MenuButton>(entity)) {
         return make_error(ErrorCode::InvalidArgument,
@@ -4358,7 +4284,7 @@ Result<entt::entity> popup_owner(const world::World& world, const std::string& i
 
 Reply ui_popup(Session& session, const json::Value& params) {
     world::World& world = session.world();
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     const auto owner = popup_owner(world, id);
     if (!owner) {
         return param_error(owner.error(), "/id");
@@ -4383,7 +4309,7 @@ Reply ui_popup(Session& session, const json::Value& params) {
 
 Reply ui_select(Session& session, const json::Value& params) {
     world::World& world = session.world();
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     const auto owner = popup_owner(world, id);
     if (!owner) {
         return param_error(owner.error(), "/id");
@@ -4461,9 +4387,7 @@ Reply ui_select(Session& session, const json::Value& params) {
 Result<entt::entity> control_named(const world::World& world, const std::string& id) {
     const entt::entity entity = world.find(id);
     if (entity == entt::null) {
-        std::string message = "no entity has the id " + quoted(id);
-        add_hint(message, id, world.ids());
-        return make_error(ErrorCode::NotFound, std::move(message));
+        return make_error(ErrorCode::NotFound, unknown_entity_message(world, id));
     }
     if (!ui::is_control(world, entity)) {
         return make_error(ErrorCode::InvalidArgument,
@@ -4474,11 +4398,11 @@ Result<entt::entity> control_named(const world::World& world, const std::string&
 
 Reply ui_drag(Session& session, const json::Value& params) {
     world::World& world = session.world();
-    const auto from = control_named(world, text(params, "from"));
+    const auto from = control_named(world, string_at(params, "from"));
     if (!from) {
         return param_error(from.error(), "/from");
     }
-    const auto to = control_named(world, text(params, "to"));
+    const auto to = control_named(world, string_at(params, "to"));
     if (!to) {
         return param_error(to.error(), "/to");
     }
@@ -4492,7 +4416,7 @@ Reply ui_tooltip(Session& session, const json::Value& params) {
     world::World& world = session.world();
     const json::Value* show = params.find("show");
     if (show == nullptr || show->as_bool()) {
-        const auto control = control_named(world, text(params, "id"));
+        const auto control = control_named(world, string_at(params, "id"));
         if (!control) {
             return param_error(control.error(), "/id");
         }
@@ -4514,7 +4438,7 @@ Reply ui_tooltip(Session& session, const json::Value& params) {
 // ui.search: TextEdit::search, or every place the text occurs.
 Reply ui_search(Session& session, const json::Value& params) {
     const world::World& world = session.world();
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     const entt::entity entity = world.find(id);
     if (entity == entt::null) {
         return unknown_entity(world, id, "/id");
@@ -4943,9 +4867,9 @@ Reply audio_state(Session& session, const json::Value& params) {
 }
 
 Reply audio_capture(Session& session, const json::Value& params) {
-    const std::string bus = params.find("bus") != nullptr ? text(params, "bus") : "Master";
+    const std::string bus = params.find("bus") != nullptr ? string_at(params, "bus") : "Master";
     const json::Value* seconds = params.find("seconds");
-    const std::string path = text(params, "path");
+    const std::string path = string_at(params, "path");
     if (!path.empty()) {
         if (!session.allowed(Capability::Filesystem)) {
             json::Value data;
@@ -5274,7 +5198,8 @@ Reply effect_error(const Error& error) {
 
 Reply audio_spectrum(Session& session, const json::Value& params) {
     audio::Server& server = audio_server(session);
-    const std::string bus_name = params.find("bus") != nullptr ? text(params, "bus") : "Master";
+    const std::string bus_name =
+        params.find("bus") != nullptr ? string_at(params, "bus") : "Master";
     auto bus = find_bus(server, bus_name);
     if (!bus) {
         return param_error(bus.error(), "/bus");
@@ -5288,7 +5213,7 @@ Reply audio_spectrum(Session& session, const json::Value& params) {
     if (analyzer == nullptr) {
         return param_error(code::kInvalidArgument, "/effect", "that spectrum analyzer can't run");
     }
-    const auto mode = text(params, "mode") == "average"
+    const auto mode = string_at(params, "mode") == "average"
                           ? audio::SpectrumAnalyzerInstance::MagnitudeMode::Average
                           : audio::SpectrumAnalyzerInstance::MagnitudeMode::Max;
     std::vector<std::array<double, 2>> ranges;
@@ -5324,7 +5249,7 @@ Reply audio_spectrum(Session& session, const json::Value& params) {
 
 Reply audio_record(Session& session, const json::Value& params) {
     audio::Server& server = audio_server(session);
-    const std::string path = text(params, "path");
+    const std::string path = string_at(params, "path");
     if (!path.empty()) {
         if (!session.allowed(Capability::Filesystem)) {
             json::Value data;
@@ -5340,7 +5265,8 @@ Reply audio_record(Session& session, const json::Value& params) {
                                R"(recordings are .wav files, e.g. "build/take.wav")");
         }
     }
-    const std::string bus_name = params.find("bus") != nullptr ? text(params, "bus") : "Master";
+    const std::string bus_name =
+        params.find("bus") != nullptr ? string_at(params, "bus") : "Master";
     auto bus = find_bus(server, bus_name);
     if (!bus) {
         return param_error(bus.error(), "/bus");
@@ -5413,7 +5339,7 @@ Result<entt::entity> audio_player(const world::World& world, std::string_view id
 
 Reply audio_play_or_stop(Session& session, const json::Value& params, bool play) {
     world::World& world = session.world();
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     auto entity = audio_player(world, id);
     if (!entity) {
         return entity.error().code == ErrorCode::NotFound
@@ -5471,7 +5397,7 @@ Reply audio_input(Session& session, const json::Value& params) {
                               "microphone input is off; turn on audio.input_enabled in "
                               "project.json");
     }
-    if (auto set = audio::set_input_stream(world, text(params, "stream")); !set) {
+    if (auto set = audio::set_input_stream(world, string_at(params, "stream")); !set) {
         return param_error(set.error(), "/stream");
     }
     json::Value result;
@@ -5481,7 +5407,7 @@ Reply audio_input(Session& session, const json::Value& params) {
 
 Reply audio_set_bus(Session& session, const json::Value& params) {
     audio::Server& server = audio_server(session);
-    auto found = find_bus(server, text(params, "bus"));
+    auto found = find_bus(server, string_at(params, "bus"));
     if (!found) {
         return param_error(found.error(), "/bus");
     }
@@ -5493,7 +5419,7 @@ Reply audio_set_bus(Session& session, const json::Value& params) {
             server.layout().buses[static_cast<std::size_t>(bus)].effects.size());
         if (effect->as_int() >= count) {
             return param_error(code::kInvalidArgument, "/effect",
-                               quoted(text(params, "bus")) + " has " + std::to_string(count) +
+                               quoted(string_at(params, "bus")) + " has " + std::to_string(count) +
                                    (count == 1 ? " effect" : " effects"));
         }
         if (enabled == nullptr) {
@@ -5532,7 +5458,7 @@ json::Value color_value(double channel) {
 
 Reply light_sample(Session& session, const json::Value& params) {
     const world::World& world = session.world();
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     const json::Value* points = params.find("points");
     if (id.empty() == (points == nullptr)) {
         return param_error(code::kInvalidParams, "",
@@ -5724,7 +5650,7 @@ render::Image crop(const render::Image& image, std::uint32_t x, std::uint32_t y,
 }
 
 Reply frame_capture(Session& session, const json::Value& params) {
-    const std::string path = text(params, "path");
+    const std::string path = string_at(params, "path");
     if (!path.empty()) {
         if (!session.allowed(Capability::Filesystem)) {
             json::Value data;
@@ -5913,7 +5839,7 @@ Reply frame_capture(Session& session, const json::Value& params) {
 Reply canvas_convert(Session& session, const json::Value& params) {
     const world::World& world = session.world();
     entt::entity in = entt::null;
-    if (const std::string id = text(params, "id"); !id.empty()) {
+    if (const std::string id = string_at(params, "id"); !id.empty()) {
         in = world.find(id);
         if (in == entt::null) {
             return unknown_entity(world, id, "/id");
@@ -5923,7 +5849,7 @@ Reply canvas_convert(Session& session, const json::Value& params) {
     const world::Canvases canvases = world::canvases(world, tree, ui::settings(world).viewport);
     const world::Affine2D to_screen = world::screen_transform(world, canvases, in);
     const world::Affine2D transform =
-        text(params, "to") == "world" ? to_screen.inverse() : to_screen;
+        string_at(params, "to") == "world" ? to_screen.inverse() : to_screen;
     json::Array points;
     for (const json::Value& point : params.find("points")->as_array()) {
         const auto at = floats<2>(point);
@@ -6390,9 +6316,9 @@ Reply storyboard_query(Session& session, const json::Value& params) {
         reply.code = code::kNotFound;
         return reply;
     }
-    query.kind = text(params, "kind");
-    query.text = text(params, "text");
-    query.linked = text(params, "linked");
+    query.kind = string_at(params, "kind");
+    query.text = string_at(params, "text");
+    query.linked = string_at(params, "linked");
     query.full = flag(params, "full");
     auto seq = journal_seq(session);
     if (!seq) {
@@ -6689,8 +6615,8 @@ Reply storyboard_edit(Session& session, const json::Value& params) {
             return Reply::failure(staged.error());
         }
     }
-    const std::string why = text(params, "why");
-    std::string by = text(params, "by");
+    const std::string why = string_at(params, "why");
+    std::string by = string_at(params, "by");
     if (by.empty()) {
         by = session.client().empty() ? "unknown" : session.client();
     }
@@ -6725,7 +6651,7 @@ Reply storyboard_edit(Session& session, const json::Value& params) {
 
 Reply component_set(Session& session, const json::Value& params) {
     world::World& world = session.world();
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     const entt::entity entity = world.find(id);
     if (entity == entt::null) {
         return unknown_entity(world, id, "/id");
@@ -6769,7 +6695,7 @@ Reply component_set(Session& session, const json::Value& params) {
 
 Reply component_remove(Session& session, const json::Value& params) {
     world::World& world = session.world();
-    const std::string id = text(params, "id");
+    const std::string id = string_at(params, "id");
     const entt::entity entity = world.find(id);
     if (entity == entt::null) {
         return unknown_entity(world, id, "/id");
@@ -6889,12 +6815,12 @@ std::optional<Reply> parse_selection(const world::ComponentRegistry& components,
             const json::Value& item = where->as_array()[i];
             const std::string base = item_path("/where", i);
             Condition condition;
-            const std::string name = text(item, "component");
+            const std::string name = string_at(item, "component");
             condition.type = components.find(name);
             if (condition.type == nullptr) {
                 return unknown_component(components, name, base + "/component");
             }
-            condition.segments = split_field(text(item, "field"));
+            condition.segments = split_field(string_at(item, "field"));
             const std::string& field = condition.segments.front();
             const auto names = condition.type->fields();
             if (std::ranges::find(names, field) == names.end()) {
@@ -6902,7 +6828,7 @@ std::optional<Reply> parse_selection(const world::ComponentRegistry& components,
                 add_hint(message, field, names);
                 return param_error(code::kInvalidParams, base + "/field", message);
             }
-            condition.op = item.find("op") != nullptr ? text(item, "op") : "==";
+            condition.op = item.find("op") != nullptr ? string_at(item, "op") : "==";
             condition.value = *item.find("value");
             if (condition.op != "==" && condition.op != "!=" && !condition.value.is_number() &&
                 !condition.value.is_string()) {
@@ -7067,7 +6993,7 @@ Reply run_until(Session& session, const json::Value& params) {
     if (auto failed = parse_selection(session.world().components(), params, selection)) {
         return std::move(*failed);
     }
-    const bool until_none = text(params, "until") == "none";
+    const bool until_none = string_at(params, "until") == "none";
     const std::int64_t max_ticks = integer(params, "ticks", kDefaultUntilTicks);
     const json::Value* seconds = params.find("tick_seconds");
     const double tick_seconds = seconds != nullptr ? seconds->as_double() : kDefaultTickSeconds;
@@ -7119,7 +7045,7 @@ Reply batch(Session& session, const json::Value& params) {
     results.reserve(commands.size());
     for (std::size_t i = 0; i < commands.size(); ++i) {
         const json::Value& item = commands[i];
-        const std::string name = text(item, "command");
+        const std::string name = string_at(item, "command");
         const std::string base = item_path("/commands", i);
         const Command* command = session.commands().find(name);
         if (command != nullptr &&
@@ -7164,7 +7090,7 @@ Reply batch(Session& session, const json::Value& params) {
 // ---- Snapshots ----
 
 std::string snapshot_name(const json::Value& params, std::string_view key) {
-    const std::string name = text(params, key);
+    const std::string name = string_at(params, key);
     return name.empty() ? std::string(kDefaultSnapshot) : name;
 }
 
@@ -7274,7 +7200,7 @@ Reply events_subscribe(Session& session, const json::Value& params) {
 }
 
 Reply events_read(Session& session, const json::Value& params) {
-    const std::string name = text(params, "subscription");
+    const std::string name = string_at(params, "subscription");
     auto batch = session.read_events(
         name, static_cast<std::size_t>(integer(params, "limit", kDefaultEventLimit)));
     if (!batch) {
@@ -7288,7 +7214,7 @@ Reply events_read(Session& session, const json::Value& params) {
 }
 
 Reply events_unsubscribe(Session& session, const json::Value& params) {
-    const std::string name = text(params, "subscription");
+    const std::string name = string_at(params, "subscription");
     if (!session.unsubscribe(name)) {
         return unknown_subscription(session, name);
     }
@@ -7307,7 +7233,7 @@ int level_rank(std::string_view level) {
 
 Reply log_tail(Session& session, const json::Value& params) {
     const auto wanted = static_cast<std::size_t>(integer(params, "lines", kDefaultLogLines));
-    const int minimum = level_rank(text(params, "level"));
+    const int minimum = level_rank(string_at(params, "level"));
     json::Array lines;
     // Filter from the newest line back, so the count applies after filtering.
     const std::vector<std::string> recent = session.recent_logs(SIZE_MAX);
@@ -7319,7 +7245,7 @@ Reply log_tail(Session& session, const json::Value& params) {
             }
             continue;
         }
-        if (level_rank(text(parsed.value(), "level")) >= minimum) {
+        if (level_rank(string_at(parsed.value(), "level")) >= minimum) {
             lines.push_back(std::move(parsed).value());
         }
     }
@@ -7367,8 +7293,8 @@ json::Value include_schema() {
 
 json::Object detail::selection_properties() {
     return {
-        {"with", names_property("Only entities with all of these components.")},
-        {"without", names_property("Only entities with none of these components.")},
+        {"with", string_array("Only entities with all of these components.")},
+        {"without", string_array("Only entities with none of these components.")},
         {"where", where_schema()},
         {"include", include_schema()},
         {"omit_defaults", property("boolean", "Leave out fields equal to their defaults.")},
@@ -7476,7 +7402,7 @@ void register_builtin_commands(Registry& registry) {
                        "left out. Prefer world.query or entity.get for parts of it.",
         .capabilities = {Read},
         .effect = Effect::Read,
-        .params = params_schema(),
+        .params = no_params(),
         .handler = scene_get,
     });
 
@@ -7564,7 +7490,7 @@ void register_builtin_commands(Registry& registry) {
         .params = params_schema(
             {
                 {"id", id_property("Entity ID.")},
-                {"components", names_property("Only these components. All if left out.")},
+                {"components", string_array("Only these components. All if left out.")},
                 {"omit_defaults", omit_defaults},
             },
             {"id"}),
@@ -8003,7 +7929,7 @@ void register_builtin_commands(Registry& registry) {
              property("boolean", "Add each one's contrast with what is around its edge, 1 to "
                                  "21, and list those under 1.5 as hard_to_see. Draws the frame, "
                                  "so costs more.")},
-            {"ids", names_property("Only these entities. Default: all.")},
+            {"ids", string_array("Only these entities. Default: all.")},
             {"limit", integer_property("At most this many entries in each list. Default: 100.", 1,
                                        1000, kDefaultSummaryLimit)},
             {"map", std::move(summary_map)},
@@ -8044,7 +7970,7 @@ void register_builtin_commands(Registry& registry) {
     const auto with_filter = [&](json::Object properties) {
         properties["collision_mask"] =
             integer_property("Layers to look in, as bits; default all.", 0, 0xFFFFFFFF, 0xFFFFFFFF);
-        properties["exclude"] = names_property("Entity IDs to leave out.");
+        properties["exclude"] = string_array("Entity IDs to leave out.");
         json::Value bodies = property("boolean", "Find bodies. Default true.");
         properties["collide_with_bodies"] = std::move(bodies);
         json::Value areas = property("boolean", "Find areas. Default false.");
@@ -8127,7 +8053,7 @@ void register_builtin_commands(Registry& registry) {
                        "and how many sources are enabled.",
         .capabilities = {Read},
         .effect = Effect::Read,
-        .params = params_schema(),
+        .params = no_params(),
         .handler = streaming_state,
     });
     json::Value wind_points =
@@ -8172,7 +8098,7 @@ void register_builtin_commands(Registry& registry) {
                                 {"id"}),
         .handler = physics_break,
     });
-    json::Value gravity_ids = names_property("Bodies to ask about.");
+    json::Value gravity_ids = string_array("Bodies to ask about.");
     gravity_ids["minItems"] = 1;
     gravity_ids["maxItems"] = 256;
     registry.add({
@@ -8237,7 +8163,7 @@ void register_builtin_commands(Registry& registry) {
         .capabilities = {Read},
         .effect = Effect::Read,
         .params = params_schema({
-            {"ids", names_property("Only these controls. Default: all.")},
+            {"ids", string_array("Only these controls. Default: all.")},
             {"viewport", std::move(viewport)},
         }),
         .handler = ui_layout,
@@ -8252,8 +8178,8 @@ void register_builtin_commands(Registry& registry) {
         .params = params_schema(
             {
                 {"id", property("string", "The control.")},
-                {"items", names_property("Only these: kinds such as \"styles\" or items such "
-                                         "as \"constants/separation\". Default: all.")},
+                {"items", string_array("Only these: kinds such as \"styles\" or items such "
+                                       "as \"constants/separation\". Default: all.")},
             },
             {"id"}),
         .handler = ui_theme,
@@ -8362,8 +8288,8 @@ void register_builtin_commands(Registry& registry) {
         .capabilities = {Read},
         .effect = Effect::Read,
         .params = params_schema({
-            {"ids", names_property("Only these controls, with what is under them. Default: "
-                                   "all.")},
+            {"ids", string_array("Only these controls, with what is under them. Default: "
+                                 "all.")},
             {"viewport", std::move(access_viewport)},
             {"hidden", property("boolean", "Include hidden controls. Default false.")},
         }),
@@ -8518,8 +8444,8 @@ void register_builtin_commands(Registry& registry) {
         .params = params_schema(
             {
                 {"id", id_property("An entity whose Model3D draws a model, or a Skeleton2D.")},
-                {"bones", names_property("Bones to pose (2D: their IDs). Default: the tree, "
-                                         "without poses.")},
+                {"bones", string_array("Bones to pose (2D: their IDs). Default: the tree, "
+                                       "without poses.")},
             },
             {"id"}),
         .handler = skeleton_get,
@@ -8672,9 +8598,9 @@ void register_builtin_commands(Registry& registry) {
         .capabilities = {Read},
         .effect = Effect::Read,
         .params = params_schema(
-            {{"actions", names_property("Only these actions, pressed or not. Default: the ones "
-                                        "pressed or just released, except text editing "
-                                        "actions.")}}),
+            {{"actions", string_array("Only these actions, pressed or not. Default: the ones "
+                                      "pressed or just released, except text editing "
+                                      "actions.")}}),
         .handler = input_state,
     });
     registry.add({
@@ -8686,7 +8612,7 @@ void register_builtin_commands(Registry& registry) {
         .capabilities = {Read},
         .effect = Effect::Read,
         .params = params_schema(
-            {{"names", names_property("Only these actions. Default: all.")},
+            {{"names", string_array("Only these actions. Default: all.")},
              {"prompt",
               property("string", "Adds each action's prompt, {label, glyph} or null: for the "
                                  "input the player last used (\"last\"), the keyboard and "
@@ -8707,7 +8633,7 @@ void register_builtin_commands(Registry& registry) {
                        "peak dB.",
         .capabilities = {Read},
         .effect = Effect::Read,
-        .params = params_schema({{"ids", names_property("Only these players. Default: all.")}}),
+        .params = params_schema({{"ids", string_array("Only these players. Default: all.")}}),
         .handler = audio_state,
     });
     json::Value capture_seconds = property("number", "How far back, in seconds. Default: 1.");
@@ -8909,7 +8835,7 @@ void register_builtin_commands(Registry& registry) {
         .capabilities = {Read},
         .effect = Effect::Read,
         .params = params_schema({
-            {"ids", names_property("Only these entries, e.g. [\"character/mira\"].")},
+            {"ids", string_array("Only these entries, e.g. [\"character/mira\"].")},
             {"kind", std::move(story_kind)},
             {"text", property("string", "Only entries with this text in a field, ignoring "
                                         "case.")},
@@ -8928,11 +8854,11 @@ void register_builtin_commands(Registry& registry) {
         .capabilities = {Read},
         .effect = Effect::Read,
         .params = params_schema({
-            {"scenes", names_property("Scene files, e.g. [\"scenes/main.scene.json\"]; their "
-                                      "entities' StoryRef entries count too.")},
-            {"entities", names_property("Entity IDs in the open scene.")},
-            {"files", names_property("Other project files: assets, prefabs, source.")},
-            {"ids", names_property("Storyboard entry IDs.")},
+            {"scenes", string_array("Scene files, e.g. [\"scenes/main.scene.json\"]; their "
+                                    "entities' StoryRef entries count too.")},
+            {"entities", string_array("Entity IDs in the open scene.")},
+            {"files", string_array("Other project files: assets, prefabs, source.")},
+            {"ids", string_array("Storyboard entry IDs.")},
             {"since", integer_property("Also list entries changed after this journal seq "
                                        "(from an earlier result).",
                                        0, std::numeric_limits<std::int32_t>::max(), 0)},
@@ -8948,7 +8874,7 @@ void register_builtin_commands(Registry& registry) {
                        "no cue once there are cues, are warnings.",
         .capabilities = {Read},
         .effect = Effect::Read,
-        .params = params_schema(),
+        .params = no_params(),
         .handler = storyboard_check,
     });
 
@@ -9001,7 +8927,7 @@ void register_builtin_commands(Registry& registry) {
         .handler = component_set,
     });
 
-    json::Value remove_names = names_property("Component types to remove.");
+    json::Value remove_names = string_array("Component types to remove.");
     remove_names["minItems"] = 1;
     registry.add({
         .name = "component.remove",
@@ -9075,7 +9001,7 @@ void register_builtin_commands(Registry& registry) {
         .description = "Reverts the last change to the scene.",
         .capabilities = {Edit},
         .effect = Effect::History,
-        .params = params_schema(),
+        .params = no_params(),
         .handler = [](Session& session, const json::Value& /*params*/) { return session.undo(); },
     });
 
@@ -9084,7 +9010,7 @@ void register_builtin_commands(Registry& registry) {
         .description = "Reapplies the last change that undo reverted.",
         .capabilities = {Edit},
         .effect = Effect::History,
-        .params = params_schema(),
+        .params = no_params(),
         .handler = [](Session& session, const json::Value& /*params*/) { return session.redo(); },
     });
 
@@ -9094,7 +9020,7 @@ void register_builtin_commands(Registry& registry) {
                        "name. The last undo entry and the first redo entry are next.",
         .capabilities = {Read},
         .effect = Effect::Read,
-        .params = params_schema(),
+        .params = no_params(),
         .handler = history_get,
     });
 
@@ -9149,10 +9075,10 @@ void register_builtin_commands(Registry& registry) {
         .capabilities = {Read},
         .effect = Effect::Read,
         .params = params_schema({
-            {"kinds", names_property("Only these kinds: \"entity.created\", "
-                                     "\"entity.destroyed\", \"command\" (a change to the "
-                                     "world) or the game's own. All if left out.")},
-            {"ids", names_property("Only events about these entity IDs.")},
+            {"kinds", string_array("Only these kinds: \"entity.created\", "
+                                   "\"entity.destroyed\", \"command\" (a change to the "
+                                   "world) or the game's own. All if left out.")},
+            {"ids", string_array("Only events about these entity IDs.")},
         }),
         .handler = events_subscribe,
     });
@@ -9249,7 +9175,7 @@ void register_run_commands(Registry& registry) {
         .description = "Starts the game ticking in real time, running every system each tick.",
         .capabilities = {Run},
         .effect = Effect::Read,
-        .params = params_schema(),
+        .params = no_params(),
         .handler = [](Session& session,
                       const json::Value& /*params*/) { return run_state(session, true); },
     });
@@ -9259,7 +9185,7 @@ void register_run_commands(Registry& registry) {
                        "edit it. step still advances it.",
         .capabilities = {Run},
         .effect = Effect::Read,
-        .params = params_schema(),
+        .params = no_params(),
         .handler = [](Session& session,
                       const json::Value& /*params*/) { return run_state(session, false); },
     });

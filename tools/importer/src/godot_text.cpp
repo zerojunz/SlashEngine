@@ -166,7 +166,6 @@ public:
     explicit Parser(std::string_view text) : text_(text) {}
 
     [[nodiscard]] const Error& error() const { return error_; }
-    [[nodiscard]] bool failed() const { return failed_; }
 
     bool fail(std::string message) {
         if (!failed_) {
@@ -528,11 +527,7 @@ private:
             } else if (lead != 0) {
                 return fail("unpaired UTF-16 surrogate in a string");
             }
-            if (code < 0x80 && next != 'u' && next != 'U') {
-                out += static_cast<char>(code);
-            } else {
-                append_utf8(out, code);
-            }
+            append_utf8(out, code);
         }
         if (lead != 0) {
             return fail("unpaired UTF-16 surrogate in a string");

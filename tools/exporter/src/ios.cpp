@@ -1,5 +1,6 @@
 #include "ios.hpp"
 
+#include "slash/core/json.hpp"
 #include "slash/core/log.hpp"
 #include "slash/exporter/ios.hpp"
 #include "slash/platform/file.hpp"
@@ -24,6 +25,7 @@ namespace slash::exporter {
 namespace {
 
 namespace fs = std::filesystem;
+using detail::trimmed;
 
 constexpr std::string_view kRuntimePrefix = "SimRuntime.iOS-";
 constexpr int kMinimumIosMajor = 14;
@@ -35,13 +37,6 @@ constexpr std::string_view kHostArchitecture = "x86_64";
 #else
 constexpr std::string_view kHostArchitecture = "arm64";
 #endif
-
-std::string trimmed(std::string text) {
-    while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) {
-        text.pop_back();
-    }
-    return text;
-}
 
 // Runs a tool and returns its trimmed output, or nullopt if it failed.
 std::optional<std::string> run_tool(const std::vector<std::string>& args, int lines = 1) {
@@ -91,11 +86,6 @@ std::vector<int> runtime_version(std::string_view key) {
         parts.push_back(value);
     }
     return parts;
-}
-
-std::string string_field(const json::Value& object, std::string_view key) {
-    const json::Value* value = object.find(key);
-    return value != nullptr && value->is_string() ? value->as_string() : std::string();
 }
 
 // The current time as ExpirationDate appears in provisioning profiles: 2026-10-14T09:30:00Z.
@@ -161,11 +151,11 @@ std::optional<Simulator> pick_simulator(const json::Value& list) {
             if (!device.is_object()) {
                 continue;
             }
-            const std::string name = string_field(device, "name");
-            const std::string type = string_field(device, "deviceTypeIdentifier");
+            const std::string name = string_at(device, "name");
+            const std::string type = string_at(device, "deviceTypeIdentifier");
             const json::Value* available = device.find("isAvailable");
-            Simulator candidate{string_field(device, "udid"), name,
-                                string_field(device, "state") == "Booted"};
+            Simulator candidate{string_at(device, "udid"), name,
+                                string_at(device, "state") == "Booted"};
             if (candidate.udid.empty() ||
                 (type.find("iPhone") == std::string::npos && !name.starts_with("iPhone")) ||
                 (available != nullptr && available->is_bool() && !available->as_bool())) {

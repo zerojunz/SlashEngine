@@ -1,6 +1,7 @@
 #pragma once
 
 #include "slash/core/result.hpp"
+#include "slash/core/text.hpp"
 #include "slash/importer/godot_text.hpp"
 
 #include <array>
@@ -17,6 +18,46 @@
 // like, resource_format_binary.cpp), values as marshalls.cpp encodes them (project.binary,
 // GDScript constants), and UIDs (resource_uid.cpp).
 namespace slash::importer::godot {
+
+// --- Value builders ---
+
+// A value of one kind with nothing else set.
+inline Value make_kind(Value::Kind kind) {
+    Value value;
+    value.kind = kind;
+    return value;
+}
+
+// An integer value.
+inline Value make_int(std::int64_t number) {
+    Value value = make_kind(Value::Kind::Int);
+    value.integer = number;
+    return value;
+}
+
+// A string value, or another kind that keeps its text.
+inline Value make_string(std::string text, Value::Kind kind = Value::Kind::String) {
+    Value value = make_kind(kind);
+    value.text = std::move(text);
+    return value;
+}
+
+// A call value, such as Vector2(1, 2), with its arguments.
+inline Value make_call(std::string name, std::vector<Value> items = {}) {
+    Value value = make_kind(Value::Kind::Call);
+    value.text = std::move(name);
+    value.items = std::move(items);
+    return value;
+}
+
+// A PackedByteArray as Godot 4.3 and later write it, its bytes in base64.
+inline Value byte_array(std::string_view bytes) {
+    Value out = make_call("PackedByteArray");
+    if (!bytes.empty()) {
+        out.items.push_back(make_string(base64_encode(bytes)));
+    }
+    return out;
+}
 
 // --- Binary resources (core/io/resource_format_binary.cpp) ---
 
@@ -170,7 +211,6 @@ public:
 
     void set_big_endian(bool big) noexcept { big_endian_ = big; }
     [[nodiscard]] std::size_t position() const noexcept { return at_; }
-    [[nodiscard]] std::size_t size() const noexcept { return bytes_.size(); }
     [[nodiscard]] std::size_t left() const noexcept { return bytes_.size() - at_; }
     [[nodiscard]] bool ok() const noexcept { return !failed_; }
 

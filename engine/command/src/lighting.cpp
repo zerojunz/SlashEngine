@@ -1,6 +1,7 @@
 #include "slash/command/lighting.hpp"
 
 #include "slash/canvas/canvas.hpp"
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/result.hpp"
 #include "slash/core/text.hpp"
@@ -12,7 +13,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -39,19 +39,6 @@ constexpr double kLeastLit = 0.001;
 constexpr double kMostClippedByOne = 0.02;
 constexpr double kDefaultScale = 0.25;
 constexpr std::size_t kMaxLights = 32;
-
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
 
 // A share with four decimals, so replies stay short and the same everywhere.
 double rounded(double value) {
@@ -283,6 +270,21 @@ std::string percent(double share) {
     return text + "%";
 }
 
+// The frame drawn with one light's energy at 0.
+Result<Pixels> capture_without(Session& session, const canvas::CaptureOptions& options,
+                               const Light& light) {
+    world::World& world = session.world();
+    float& energy = energy_of(world, light);
+    const float kept = energy;
+    energy = 0.0F;
+    auto without = canvas::capture(world, session.assets(), options);
+    energy_of(world, light) = kept;
+    if (!without) {
+        return without.error();
+    }
+    return pixels_of(without.value().image);
+}
+
 Reply lighting_check(Session& session, const json::Value& params) {
     world::World& world = session.world();
     const json::Value* scale_param = params.find("scale");
@@ -370,15 +372,11 @@ Reply lighting_check(Session& session, const json::Value& params) {
     if (per_light) {
         json::Array measured;
         for (const Light& light : lights) {
-            float& energy = energy_of(world, light);
-            const float kept = energy;
-            energy = 0.0F;
-            auto without = canvas::capture(world, session.assets(), options);
-            energy_of(world, light) = kept;
+            auto without = capture_without(session, options, light);
             if (!without) {
                 return Reply::failure(without.error());
             }
-            const Pixels dark = pixels_of(without.value().image);
+            const Pixels& dark = without.value();
             std::size_t lit = 0;
             std::size_t clips = 0;
             double added = 0.0;
@@ -423,16 +421,11 @@ Reply lighting_check(Session& session, const json::Value& params) {
 // A light's share of the frame's brightness: what it adds to the frame over the frame's sum.
 Result<double> share_of(Session& session, const canvas::CaptureOptions& options, const Pixels& base,
                         const Light& light) {
-    world::World& world = session.world();
-    float& energy = energy_of(world, light);
-    const float kept = energy;
-    energy = 0.0F;
-    auto without = canvas::capture(world, session.assets(), options);
-    energy_of(world, light) = kept;
+    auto without = capture_without(session, options, light);
     if (!without) {
         return without.error();
     }
-    const Pixels dark = pixels_of(without.value().image);
+    const Pixels& dark = without.value();
     double sum = 0.0;
     double added = 0.0;
     for (std::size_t i = 0; i < base.brightness.size(); ++i) {

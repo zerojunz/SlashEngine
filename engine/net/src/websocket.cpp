@@ -624,7 +624,6 @@ public:
         return enet_socket_accept(socket_, nullptr);
     }
 
-    [[nodiscard]] bool listening() const { return socket_ != ENET_SOCKET_NULL; }
     [[nodiscard]] int port() const { return port_; }
 
     void stop() {
@@ -1483,8 +1482,6 @@ struct WebSocketPeer::State {
             destroy_socket();
         }
     }
-
-    void accept_stream() {}
 
     Result<void> send(std::span<const std::uint8_t> message, bool text) {
         if (outbound_buffer_size > 0 &&

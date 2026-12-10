@@ -72,14 +72,8 @@ Rules:
 - When a request is about how something looks, read what the game tells first (look, ui), but only the picture settles it: before you take a screenshot, write down what true would look like and what false would.
 - In the report call the player "the agent", and keep it short: what happened, and the observations it rests on with their game times.)";
 
-[[nodiscard]] std::string string_of(const json::Value& object, std::string_view key) {
-    const json::Value* value = object.find(key);
-    return value != nullptr && value->is_string() ? value->as_string() : std::string();
-}
-
-[[nodiscard]] double number_of(const json::Value& object, std::string_view key, double fallback) {
-    const json::Value* value = object.find(key);
-    return value != nullptr && value->is_number() ? value->as_double() : fallback;
+[[nodiscard]] std::string failure_text(const json::Value& value) {
+    return value.is_string() ? value.as_string() : std::string("failed");
 }
 
 [[nodiscard]] std::string cut(std::string text, std::size_t most) {
@@ -236,7 +230,7 @@ Rules:
 // Tools that run the game.
 [[nodiscard]] bool plays(std::string_view tool, const json::Value& args) {
     if (tool == "key" || tool == "action") {
-        return string_of(args, "mode") != "release";
+        return string_at(args, "mode") != "release";
     }
     return tool == "move" || tool == "wait" || tool == "watch" || tool == "ui_act" ||
            tool == "restart";
@@ -286,9 +280,7 @@ public:
         }
     }
 
-    [[nodiscard]] State state() const override {
-        return phase_ == Phase::Closed ? State::Closed : State::Open;
-    }
+    [[nodiscard]] State state() const override { return State::Open; }
 
     std::optional<std::string> receive() override {
         if (outbox_.empty()) {
@@ -304,13 +296,13 @@ public:
         if (frame.ok() && frame.value().is_object()) {
             inbox_.push_back(std::move(frame.value()));
         }
-        return phase_ != Phase::Closed;
+        return true;
     }
 
     [[nodiscard]] std::string address() const override { return "the built-in agent"; }
 
 private:
-    enum class Phase : std::uint8_t { Hello, Briefing, Thinking, Acting, Done, Closed };
+    enum class Phase : std::uint8_t { Hello, Briefing, Thinking, Acting, Done };
 
     // A request to the bridge, or with no op a step of the agent's own, run in order.
     struct Step {
@@ -332,7 +324,7 @@ private:
     }
 
     void handle(const json::Value& frame) {
-        const std::string type = string_of(frame, "type");
+        const std::string type = string_at(frame, "type");
         if (type == "hello" && phase_ == Phase::Hello) {
             hello(frame);
         } else if (type == "response") {
@@ -350,7 +342,7 @@ private:
             if (const json::Value* events = frame.find("events");
                 events != nullptr && events->is_array()) {
                 for (const json::Value& event : events->as_array()) {
-                    if (string_of(event, "kind") == "finding") {
+                    if (string_at(event, "kind") == "finding") {
                         if (const json::Value* found = event.find("finding"); found != nullptr) {
                             new_findings_.push_back(*found);
                             findings_.push_back(*found);
@@ -375,7 +367,7 @@ private:
     }
 
     void pump() {
-        while (!waiting_ && !steps_.empty() && phase_ != Phase::Done && phase_ != Phase::Closed) {
+        while (!waiting_ && !steps_.empty() && phase_ != Phase::Done) {
             Step step = std::move(steps_.front());
             steps_.pop_front();
             if (step.op.empty()) {
@@ -401,7 +393,7 @@ private:
     void clock() {
         ask("ping", json::Object{}, [this](bool ok, const json::Value& value) {
             if (ok) {
-                game_time_ = number_of(value, "game_time", game_time_);
+                game_time_ = detail::number_arg(value, "game_time", game_time_);
             }
         });
     }
@@ -409,7 +401,7 @@ private:
     // ---- The run ----
 
     void hello(const json::Value& frame) {
-        project_ = string_of(frame, "project");
+        project_ = string_at(frame, "project");
         json::Value welcome;
         welcome["type"] = "welcome";
         welcome["protocol"] = kProtocol;
@@ -422,12 +414,12 @@ private:
             return;
         }
         run_ = *run;
-        kind_ = string_of(run_, "kind");
-        prompt_ = string_of(run_, prompt_field(kind_));
+        kind_ = string_at(run_, "kind");
+        prompt_ = string_at(run_, prompt_field(kind_));
         play_seconds_ = options_.play_seconds;
         if (!(play_seconds_ > 0.0)) {
-            const double minutes =
-                number_of(run_, kind_ == "explore" ? "minutes" : "time_limit_minutes", 0.0);
+            const double minutes = detail::number_arg(
+                run_, kind_ == "explore" ? "minutes" : "time_limit_minutes", 0.0);
             play_seconds_ = minutes > 0.0 ? minutes * 60.0 : kDefaultPlaySeconds;
         }
         phase_ = Phase::Briefing;
@@ -577,7 +569,7 @@ private:
         return [this, i, key = std::move(key)](bool ok, const json::Value& value) {
             Answer& answer = answers_[i];
             if (!ok) {
-                const std::string error = value.is_string() ? value.as_string() : "failed";
+                const std::string error = failure_text(value);
                 if (key.empty()) {
                     answer.error = error;
                 } else {
@@ -595,7 +587,7 @@ private:
 
     // Seconds a tool may play: what it asks, within what is left.
     [[nodiscard]] double take(const json::Value& args, std::size_t i) {
-        const double asked = std::clamp(number_of(args, "seconds", 1.0), 0.05, kMaxStep);
+        const double asked = std::clamp(detail::number_arg(args, "seconds", 1.0), 0.05, kMaxStep);
         if (planned_ <= 0.0) {
             answers_[i].error = "play time is up: call report";
             return 0.0;
@@ -608,7 +600,7 @@ private:
     void use(const ai::ToolCall& call, std::size_t i) {
         const std::string& name = call.name;
         const json::Value& args = call.arguments;
-        const bool is3d = string_of(context_, "dimension") == "3d";
+        const bool is3d = string_at(context_, "dimension") == "3d";
         if (name == "look") {
             ask("pose", json::Object{}, into(i, "pose"));
             ask("screen", json::Object{{"ui", true}}, into(i, "screen"));
@@ -635,7 +627,7 @@ private:
             move["direction"] = args.find("direction") != nullptr ? *args.find("direction")
                                                                   : json::Value(json::Object{});
             move["seconds"] = seconds;
-            move["scale"] = number_of(args, "scale", 1.0);
+            move["scale"] = detail::number_arg(args, "scale", 1.0);
             ask("move", std::move(move), into(i));
         } else if (name == "wait" || name == "watch") {
             const double seconds = take(args, i);
@@ -658,20 +650,20 @@ private:
         } else if (name == "files") {
             ask("codex_manifest", json::Object{}, [this, i](bool ok, const json::Value& value) {
                 if (!ok) {
-                    answers_[i].error = value.is_string() ? value.as_string() : "failed";
+                    answers_[i].error = failure_text(value);
                     return;
                 }
                 json::Array files;
                 if (const json::Value* listed = value.find("files");
                     listed != nullptr && listed->is_array()) {
                     for (const json::Value& file : listed->as_array()) {
-                        std::string path = string_of(file, "path");
+                        std::string path = string_at(file, "path");
                         if (path.starts_with(detail::kCodexPrefix)) {
                             path.erase(0, detail::kCodexPrefix.size());
                         }
                         files.emplace_back(path + " (" +
                                            std::to_string(static_cast<std::int64_t>(
-                                               number_of(file, "size", 0.0))) +
+                                               detail::number_arg(file, "size", 0.0))) +
                                            " bytes)");
                     }
                 }
@@ -694,7 +686,7 @@ private:
             }
             ask("codex_read", std::move(read), [this, i](bool ok, const json::Value& value) {
                 if (!ok) {
-                    answers_[i].error = value.is_string() ? value.as_string() : "failed";
+                    answers_[i].error = failure_text(value);
                     return;
                 }
                 json::Value out = value;
@@ -717,12 +709,12 @@ private:
         } else if (name == "restart") {
             json::Value restart;
             restart["action"] = "restart";
-            if (const std::string scene = string_of(args, "scene"); !scene.empty()) {
+            if (const std::string scene = string_at(args, "scene"); !scene.empty()) {
                 restart["map"] = scene;
             }
             ask("session", std::move(restart), into(i));
         } else if (name == "note") {
-            note(string_of(args, "text"), i);
+            note(string_at(args, "text"), i);
         } else if (name == "report") {
             report_ = args;
             answers_[i].value = json::Object{{"reported", true}};
@@ -735,9 +727,9 @@ private:
         const bool is_key = name == "key";
         const std::string op = is_key ? "key" : "input";
         const std::string mode =
-            string_of(args, "mode").empty() ? "press" : string_of(args, "mode");
+            string_at(args, "mode").empty() ? "press" : string_at(args, "mode");
         json::Value base;
-        base[is_key ? "key" : "action"] = string_of(args, is_key ? "key" : "action");
+        base[is_key ? "key" : "action"] = string_at(args, is_key ? "key" : "action");
         if (const json::Value* value = args.find("value"); value != nullptr && value->is_number()) {
             base["value"] = *value;
         }
@@ -765,7 +757,7 @@ private:
         }
         ask(op, std::move(hold), [this, i, seconds](bool ok, const json::Value& value) {
             if (!ok) {
-                answers_[i].error = value.is_string() ? value.as_string() : "failed";
+                answers_[i].error = failure_text(value);
                 return;
             }
             answers_[i].value = json::Object{{"held_seconds", round1(seconds)}};
@@ -789,36 +781,36 @@ private:
         capture["quality"] = kPictureQuality;
         ask("capture", std::move(capture), [this, i](bool ok, const json::Value& value) {
             if (!ok) {
-                answers_[i].error = value.is_string() ? value.as_string() : "failed";
+                answers_[i].error = failure_text(value);
                 return;
             }
-            std::optional<std::string> bytes = base64_decode(string_of(value, "jpeg"));
+            std::optional<std::string> bytes = base64_decode(string_at(value, "jpeg"));
             if (!bytes) {
                 answers_[i].error = "the picture could not be read";
                 return;
             }
             answers_[i].image = ai::Image{.media_type = "image/jpeg", .data = std::move(*bytes)};
             json::Value out;
-            out["width"] = number_of(value, "width", 0.0);
-            out["height"] = number_of(value, "height", 0.0);
+            out["width"] = detail::number_arg(value, "width", 0.0);
+            out["height"] = detail::number_arg(value, "height", 0.0);
             out["picture"] = "attached after the results";
             answers_[i].value = std::move(out);
         });
     }
 
     void rc(const json::Value& args, std::size_t i) {
-        const std::string verb = string_of(args, "verb");
+        const std::string verb = string_at(args, "verb");
         const json::Value* body = args.find("body");
         if (body == nullptr || !body->is_object()) {
             answers_[i].error = "rc needs a body";
             return;
         }
-        const std::string access = string_of(*body, "access");
+        const std::string access = string_at(*body, "access");
         const bool changes =
             verb == "call" || (verb == "property" && (access.starts_with("WRITE") ||
                                                       body->find("propertyValue") != nullptr));
         if (changes) {
-            const std::string why = string_of(args, "why");
+            const std::string why = string_at(args, "why");
             if (why.empty()) {
                 answers_[i].error = "a write or a call needs why";
                 return;
@@ -900,8 +892,8 @@ private:
         if (!new_findings_.empty()) {
             out += "\n\nThe detectors found:";
             for (const json::Value& finding : new_findings_) {
-                out += "\n- " + string_of(finding, "summary") + " (" +
-                       string_of(finding, "detector") + ")";
+                out += "\n- " + string_at(finding, "summary") + " (" +
+                       string_at(finding, "detector") + ")";
             }
             new_findings_.clear();
         }
@@ -922,7 +914,7 @@ private:
     // ---- The end ----
 
     void finish(const json::Value& report) {
-        const std::string outcome = string_of(report, "outcome");
+        const std::string outcome = string_at(report, "outcome");
         json::Value result;
         std::string kind = kind_;
         if (kind.empty() || kind == "auto") {
@@ -948,7 +940,7 @@ private:
         if (kind == "verify") {
             result["verdict"] = outcome;
         }
-        result["summary"] = string_of(report, "summary");
+        result["summary"] = string_at(report, "summary");
         result["evidence"] =
             evidence != nullptr && evidence->is_array() ? *evidence : json::Value(json::Array{});
         result["bugs"] = bugs ? *found : json::Value(json::Array{});
@@ -1012,10 +1004,10 @@ private:
             }
             return out;
         };
-        std::string out = "# " + kind_title(string_of(result, "kind")) + ": " +
+        std::string out = "# " + kind_title(string_at(result, "kind")) + ": " +
                           (prompt_.empty() ? std::string("explore the game") : prompt_) + "\n\n";
-        out += "**Outcome: " + string_of(result, "outcome") + "**\n\n";
-        out += string_of(result, "summary") + "\n";
+        out += "**Outcome: " + string_at(result, "outcome") + "**\n\n";
+        out += string_at(result, "summary") + "\n";
         if (const std::string evidence = list(result.find("evidence")); !evidence.empty()) {
             out += "\n## Evidence\n\n" + evidence;
         }
@@ -1025,20 +1017,20 @@ private:
         if (!findings_.empty()) {
             out += "\n## What the detectors found\n\n";
             for (const json::Value& finding : findings_) {
-                out += "- " + string_of(finding, "summary") + " (" +
-                       string_of(finding, "detector") + ")\n";
+                out += "- " + string_at(finding, "summary") + " (" +
+                       string_at(finding, "detector") + ")\n";
             }
         }
         if (!changes_.empty()) {
             out += "\n## Direct changes to the game\n\n";
             for (const json::Value& change : changes_) {
-                out += "- " + string_of(change, "verb") + " " +
+                out += "- " + string_at(change, "verb") + " " +
                        json::write(*change.find("body"), json::Style::Compact) + ": " +
-                       string_of(change, "why") + "\n";
+                       string_at(change, "why") + "\n";
             }
         }
         const json::Value& agent = *result.find("agent");
-        out += "\nPlayed by " + string_of(agent, "model") + " in " +
+        out += "\nPlayed by " + string_at(agent, "model") + " in " +
                std::to_string(agent.find("turns")->as_int()) + " turns and " +
                json::write(*agent.find("play_seconds"), json::Style::Compact) +
                " seconds of play, with " +

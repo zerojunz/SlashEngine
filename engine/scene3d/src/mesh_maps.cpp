@@ -357,23 +357,22 @@ std::uint8_t unorm8(float v) {
     return static_cast<std::uint8_t>(std::lround(v * 255.0F));
 }
 
-// Grows the covered texels (alpha 255) into the empty ones around them, a texel a round: each
-// empty texel next to covered ones takes the first of them, left, right, up, down, then the
-// corners, as the round before left them.
-void dilate(render::Image& image, std::uint32_t rounds) {
-    const auto w = static_cast<int>(image.width);
-    const auto h = static_cast<int>(image.height);
+// Grows filled texels into the empty ones around them, a texel a round: each empty texel next to
+// filled ones takes the first of them, left, right, up, down, then the corners, as the round
+// before left them. filled(at) reads the state a round started with; take(at, from) copies.
+template <class Snapshot, class Filled, class Take>
+void grow_texels(int w, int h, std::uint32_t rounds, Snapshot&& snapshot, Filled&& filled,
+                 Take&& take) {
     constexpr std::array<std::array<int, 2>, 8> kAround{
         {{-1, 0}, {1, 0}, {0, -1}, {0, 1}, {-1, -1}, {1, -1}, {-1, 1}, {1, 1}}};
-    std::vector<std::uint8_t> before;
     for (std::uint32_t round = 0; round < rounds; ++round) {
-        before = image.pixels;
+        snapshot();
         bool grew = false;
         for (int y = 0; y < h; ++y) {
             for (int x = 0; x < w; ++x) {
-                const std::size_t at =
-                    ((static_cast<std::size_t>(y) * image.width) + static_cast<std::size_t>(x)) * 4;
-                if (before[at + 3] != 0) {
+                const std::size_t at = (static_cast<std::size_t>(y) * static_cast<std::size_t>(w)) +
+                                       static_cast<std::size_t>(x);
+                if (filled(at)) {
                     continue;
                 }
                 for (const auto& d : kAround) {
@@ -382,11 +381,11 @@ void dilate(render::Image& image, std::uint32_t rounds) {
                     if (nx < 0 || ny < 0 || nx >= w || ny >= h) {
                         continue;
                     }
-                    const std::size_t from = ((static_cast<std::size_t>(ny) * image.width) +
-                                              static_cast<std::size_t>(nx)) *
-                                             4;
-                    if (before[from + 3] != 0) {
-                        std::memcpy(&image.pixels[at], &before[from], 4);
+                    const std::size_t from =
+                        (static_cast<std::size_t>(ny) * static_cast<std::size_t>(w)) +
+                        static_cast<std::size_t>(nx);
+                    if (filled(from)) {
+                        take(at, from);
                         grew = true;
                         break;
                     }
@@ -397,6 +396,17 @@ void dilate(render::Image& image, std::uint32_t rounds) {
             return;
         }
     }
+}
+
+// Grows the covered texels (alpha 255) into the empty ones around them.
+void dilate(render::Image& image, std::uint32_t rounds) {
+    std::vector<std::uint8_t> before;
+    grow_texels(
+        static_cast<int>(image.width), static_cast<int>(image.height), rounds,
+        [&] { before = image.pixels; }, [&](std::size_t at) { return before[(at * 4) + 3] != 0; },
+        [&](std::size_t at, std::size_t from) {
+            std::memcpy(&image.pixels[at * 4], &before[from * 4], 4);
+        });
 }
 
 struct Box {
@@ -947,47 +957,18 @@ Result<MeshMapSurface> mesh_map_surface(const MeshMapMesh& low, std::uint32_t wi
         area > 0.0 ? static_cast<float>(std::sqrt(uv_area * static_cast<double>(texels) / area))
                    : 0.0F;
 
-    // Padding, as dilate grows the baked maps: each empty texel next to filled ones takes the
-    // first of them, left, right, up, down, then the corners, a texel a round.
-    const auto w = static_cast<int>(width);
-    const auto h = static_cast<int>(height);
-    constexpr std::array<std::array<int, 2>, 8> kAround{
-        {{-1, 0}, {1, 0}, {0, -1}, {0, 1}, {-1, -1}, {1, -1}, {-1, 1}, {1, 1}}};
+    // Padding, as dilate grows the baked maps.
     std::vector<std::uint8_t> before;
-    for (std::uint32_t round = 0; round < padding; ++round) {
-        before = out.covered;
-        bool grew = false;
-        for (int y = 0; y < h; ++y) {
-            for (int x = 0; x < w; ++x) {
-                const std::size_t at =
-                    (static_cast<std::size_t>(y) * width) + static_cast<std::size_t>(x);
-                if (before[at] != 0) {
-                    continue;
-                }
-                for (const auto& d : kAround) {
-                    const int nx = x + d[0];
-                    const int ny = y + d[1];
-                    if (nx < 0 || ny < 0 || nx >= w || ny >= h) {
-                        continue;
-                    }
-                    const std::size_t from =
-                        (static_cast<std::size_t>(ny) * width) + static_cast<std::size_t>(nx);
-                    if (before[from] != 0) {
-                        out.covered[at] = 2;
-                        out.position[at] = out.position[from];
-                        out.normal[at] = out.normal[from];
-                        out.part[at] = out.part[from];
-                        out.material[at] = out.material[from];
-                        grew = true;
-                        break;
-                    }
-                }
-            }
-        }
-        if (!grew) {
-            break;
-        }
-    }
+    grow_texels(
+        static_cast<int>(width), static_cast<int>(height), padding, [&] { before = out.covered; },
+        [&](std::size_t at) { return before[at] != 0; },
+        [&](std::size_t at, std::size_t from) {
+            out.covered[at] = 2;
+            out.position[at] = out.position[from];
+            out.normal[at] = out.normal[from];
+            out.part[at] = out.part[from];
+            out.material[at] = out.material[from];
+        });
     return out;
 }
 

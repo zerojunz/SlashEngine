@@ -8,6 +8,7 @@
 
 #include "mesh_shading.hpp"
 #include "post_shading.hpp"
+#include "vector_math.hpp"
 
 #include "slash/core/json.hpp"
 #include "slash/core/math.hpp"
@@ -54,10 +55,6 @@ float dot3(const Float3& a, const Float3& b) {
     return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]);
 }
 
-float dot4(const Float4& a, const Float4& b) {
-    return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]) + (a[3] * b[3]);
-}
-
 Float3 xyz(const Float4& v) {
     return {v[0], v[1], v[2]};
 }
@@ -81,18 +78,6 @@ Float3 cross(const Float3& a, const Float3& b) {
 
 Float3 normalize(const Float3& a) {
     return scale(a, 1.0F / std::sqrt(dot3(a, a)));
-}
-
-float lerp(float a, float b, float t) {
-    return a + ((b - a) * t);
-}
-
-Float3 lerp3(const Float3& a, const Float3& b, float t) {
-    return {lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)};
-}
-
-Float4 lerp4(const Float4& a, const Float4& b, float t) {
-    return {lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t), lerp(a[3], b[3], t)};
 }
 
 float smoothstep(float edge0, float edge1, float x) {
@@ -504,10 +489,6 @@ DecalAtlas pack_images(std::vector<std::shared_ptr<const Image>> images) {
 
 DecalAtlas pack_decal_atlas(const Decals3D& decals) {
     return pack_images(decal_images(decals));
-}
-
-DecalAtlas pack_decal_atlas(const Scene3D& scene) {
-    return pack_images(decal_images(scene));
 }
 
 bool DecalAtlasCache::update(std::vector<std::shared_ptr<const Image>> images) {

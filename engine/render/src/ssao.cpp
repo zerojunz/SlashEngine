@@ -2,6 +2,7 @@
 #include "ssao.hpp"
 
 #include "forward_post.hpp"
+#include "vector_math.hpp"
 
 #include "slash/core/math.hpp"
 
@@ -172,10 +173,6 @@ float bilinear(const SsaoImage& image, Float2 uv, std::uint32_t channel = 0) {
 
 float dot3(const Float3& a, const Float3& b) {
     return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]);
-}
-
-float dot4(const Float4& a, const Float4& b) {
-    return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]) + (a[3] * b[3]);
 }
 
 // ss_effects_downsample.glsl's screen_space_to_view_space_depth: a depth buffer value as the

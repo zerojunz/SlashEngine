@@ -4,6 +4,8 @@
 #include "slash/canvas/sprite_frames.hpp"
 #include "slash/canvas/sprite_sheet.hpp"
 #include "slash/command/command.hpp"
+#include "slash/command/schema.hpp"
+#include "slash/core/json_schema.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/render/image.hpp"
 
@@ -24,30 +26,9 @@ using command::Session;
 
 constexpr int kMaxFrames = 64;
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-json::Value integer(std::string_view description, std::int64_t minimum, std::int64_t maximum) {
-    json::Value schema = property("integer", description);
-    schema["minimum"] = minimum;
-    schema["maximum"] = maximum;
-    return schema;
-}
-
-json::Value object_schema(json::Object properties, json::Array required = {}) {
-    json::Value schema;
-    schema["type"] = "object";
-    schema["additionalProperties"] = false;
-    schema["properties"] = std::move(properties);
-    if (!required.empty()) {
-        schema["required"] = std::move(required);
-    }
-    return schema;
-}
+using command::integer_property;
+using command::params_schema;
+using json::property;
 
 Reply invalid_at(std::string_view path, const std::string& message) {
     return Reply::failure(command::code::kInvalidParams, std::string(path) + ": " + message,
@@ -447,13 +428,13 @@ void register_sprite_commands(command::Registry& registry) {
     frames["minItems"] = 1;
     frames["maxItems"] = kMaxFrames;
 
-    json::Value sheet = object_schema(
+    json::Value sheet = params_schema(
         {{"path", property("string", "The sheet, as a texture path.")},
-         {"columns", integer("Cells across; or cell_width.", 1, 256)},
-         {"rows", integer("Cells down; or cell_height.", 1, 256)},
-         {"cell_width", integer("A cell's width in pixels; or columns.", 1, 8192)},
-         {"cell_height", integer("A cell's height in pixels; or rows.", 1, 8192)},
-         {"count", integer("Frames to keep, from the first.", 1, kMaxFrames)},
+         {"columns", integer_property("Cells across; or cell_width.", 1, 256)},
+         {"rows", integer_property("Cells down; or cell_height.", 1, 256)},
+         {"cell_width", integer_property("A cell's width in pixels; or columns.", 1, 8192)},
+         {"cell_height", integer_property("A cell's height in pixels; or rows.", 1, 8192)},
+         {"count", integer_property("Frames to keep, from the first.", 1, kMaxFrames)},
          {"skip_empty", property("boolean", "Leave out cells with no opaque pixel; default "
                                             "true.")}},
         {"path"});
@@ -465,17 +446,18 @@ void register_sprite_commands(command::Registry& registry) {
     prompts["items"] = property("string", "A frame's prompt.");
     prompts["minItems"] = 1;
     prompts["maxItems"] = kMaxFrames;
-    json::Value generate = object_schema(
+    json::Value generate = params_schema(
         {{"reference",
           property("string", "The library image of the character (its ID or the start of it), "
                              "whose palette and outline every frame keeps.")},
          {"prompts", std::move(prompts)},
          {"prompt", property("string", "The motion, for count frames; or prompts.")},
-         {"count", integer("Frames, with prompt; default 4.", 1, kMaxFrames)},
+         {"count", integer_property("Frames, with prompt; default 4.", 1, kMaxFrames)},
          {"generator", property("string", "The generator in providers.json; default the "
                                           "default image generator.")},
          {"colors",
-          integer("Most colors kept from the reference, most used first; default 32.", 2, 256)},
+          integer_property("Most colors kept from the reference, most used first; default 32.", 2,
+                           256)},
          {"outline", property("boolean", "Redraw each frame's edge in the reference's outline "
                                          "color, when it has one; default true.")}},
         {"reference"});
@@ -496,14 +478,15 @@ void register_sprite_commands(command::Registry& registry) {
             "generated assets' IDs, and sprite.check's measure of the frames.",
         .capabilities = {command::Capability::Read, command::Capability::Filesystem},
         .effect = command::Effect::Read,
-        .params = object_schema(
+        .params = params_schema(
             {{"path", property("string", "The atlas to write, a .png project path.")},
              {"animation", property("string", "The animation's name in the .frames.json.")},
              {"frames_file", property("string", "The .frames.json to add it to; default path's "
                                                 "name with .frames.json.")},
              {"fps", std::move(fps)},
              {"loop", property("boolean", "Whether it loops; default true.")},
-             {"columns", integer("Atlas columns; default as square as it can be.", 1, 256)},
+             {"columns",
+              integer_property("Atlas columns; default as square as it can be.", 1, 256)},
              {"frames", std::move(frames)},
              {"sheet", std::move(sheet)},
              {"generate", std::move(generate)}},
@@ -522,15 +505,16 @@ void register_sprite_commands(command::Registry& registry) {
             "50%, a jump over 15% of the cell, a size change over 25%, drift over 10%).",
         .capabilities = {command::Capability::Read},
         .effect = command::Effect::Read,
-        .params = object_schema(
+        .params = params_schema(
             {{"path", property("string", "The animations: a .frames.json or an Aseprite file.")},
              {"animation", property("string", "Only this one; default every animation.")},
              {"reference", property("string", "A library image (its ID or the start of it) "
                                               "whose palette drift is measured from; default "
                                               "each animation's first frame.")},
-             {"colors", integer("With reference: most of its colors kept, most used first; "
-                                "default 32.",
-                                2, 256)}},
+             {"colors",
+              integer_property("With reference: most of its colors kept, most used first; "
+                               "default 32.",
+                               2, 256)}},
             {"path"}),
         .handler = sprite_check,
     });

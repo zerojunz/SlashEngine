@@ -167,7 +167,6 @@ private:
 
     float time_step_ = 0.0F;
     std::vector<Obstacle2D> obstacles_;
-    std::size_t original_obstacles_ = 0; // those added, before the tree splits any
     std::vector<std::size_t> tree_agents_;
     std::vector<AgentTreeNode> agent_tree_;
     std::vector<ObstacleTreeNode> obstacle_tree_;
@@ -244,7 +243,6 @@ struct Agent3D {
     V3 pref_velocity;
     V3 velocity;
     V3 new_velocity;
-    float height = 1.0F;
     std::uint32_t avoidance_layers = 1;
     std::uint32_t avoidance_mask = 1;
     float avoidance_priority = 1.0F;

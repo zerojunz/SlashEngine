@@ -30,7 +30,6 @@ struct Field {
 // A plugin component type, kept for the whole process, since plugins are never unloaded.
 struct Layout {
     std::string name;
-    std::string plugin;
     SlashComponent id = 0;
     entt::id_type hash = 0;
     std::uint32_t size = 0;
@@ -72,7 +71,6 @@ bool remove(world::World& world, const Layout& layout, entt::entity entity);
 
 // What a plugin registers while its entry function runs.
 struct Registration {
-    std::string plugin;
     world::ComponentRegistry* components = nullptr;
     std::vector<const Layout*> layouts;
     std::vector<PluginSystem> systems;

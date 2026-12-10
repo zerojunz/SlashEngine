@@ -235,25 +235,6 @@ json::Value number(float fallback, std::string_view description) {
     return detail::number_field(fallback, description);
 }
 
-json::Value range_field(Vec2 fallback, std::string_view description) {
-    json::Value field;
-    field["type"] = "array";
-    field["items"]["type"] = "number";
-    field["minItems"] = 2;
-    field["maxItems"] = 2;
-    field["default"] = json::Array{fallback.x, fallback.y};
-    field["description"] = description;
-    return field;
-}
-
-json::Value names_field(std::string_view description) {
-    json::Value field;
-    field["type"] = "array";
-    field["items"]["type"] = "string";
-    field["description"] = description;
-    return field;
-}
-
 json::Value layer_schema() {
     const ScatterLayer d;
     json::Value schema;
@@ -273,9 +254,10 @@ json::Value layer_schema() {
     p["as"]["default"] = d.as;
     p["as"]["description"] = "An entity a place, or one ModelInstances3D drawing mesh at "
                              "every place (3D, with mesh).";
-    p["on"] = names_field("IDs of the entities to scatter over, with those under them: in 3D "
-                          "their meshes, CSG, terrains, grid maps and static bodies' shapes; in 2D "
-                          "TileMapLayers' cells. Without, the area (on y = 0 in 3D).");
+    p["on"] = detail::names_field(
+        "IDs of the entities to scatter over, with those under them: in 3D "
+        "their meshes, CSG, terrains, grid maps and static bodies' shapes; in 2D "
+        "TileMapLayers' cells. Without, the area (on y = 0 in 3D).");
     p["area"]["type"] = "array";
     p["area"]["items"]["type"] = "number";
     p["area"]["minItems"] = 4;
@@ -283,7 +265,7 @@ json::Value layer_schema() {
     p["area"]["description"] =
         "[min x, min z, max x, max z] in 3D or [min x, min y, max x, max y] in 2D, in world space: "
         "only within it.";
-    p["tiles"] = names_field("2D: only cells whose legend key or tile is one of these.");
+    p["tiles"] = detail::names_field("2D: only cells whose legend key or tile is one of these.");
     p["count"]["type"] = "integer";
     p["count"]["minimum"] = 0;
     p["count"]["maximum"] = kMaxPlaces;
@@ -294,8 +276,9 @@ json::Value layer_schema() {
     p["spacing"] = number(d.spacing, "Least distance across the ground between two places of the "
                                      "layer, and from those of the layers it avoids.");
     p["spacing"]["minimum"] = 0;
-    p["avoid"] = names_field("Earlier layers whose places keep spacing away.");
-    p["slope"] = range_field(d.slope, "3D: [min, max] degrees of the ground's slope from flat.");
+    p["avoid"] = detail::names_field("Earlier layers whose places keep spacing away.");
+    p["slope"] =
+        detail::range_field(d.slope, "3D: [min, max] degrees of the ground's slope from flat.");
     p["height"]["type"] = "array";
     p["height"]["items"]["type"] = "number";
     p["height"]["minItems"] = 2;
@@ -305,7 +288,7 @@ json::Value layer_schema() {
     p["noise"]["description"] = "Noise sampled at (x, z) in 3D or (x, y) in 2D: only where it is "
                                 "within noise_range.";
     p["noise_range"] =
-        range_field(d.noise_range, "[min, max] of the noise, which runs about -1 to 1.");
+        detail::range_field(d.noise_range, "[min, max] of the noise, which runs about -1 to 1.");
     p["align_to_normal"] = detail::boolean_field(
         d.align_to_normal, "3D: stand along the ground's normal; else upright.");
     p["rotate_random"] = number(d.rotate_random, "Turn about the up axis by up to this many half "
@@ -432,7 +415,7 @@ std::vector<json::ValidationError> validate_scatter(const json::Value& doc, cons
 
 Result<ScatterRules> parse_scatter(const json::Value& doc) {
     if (const auto errors = validate_scatter(doc); !errors.empty()) {
-        return detail::first_error(errors);
+        return json::first_error(errors);
     }
     ScatterRules rules;
     if (const json::Value* space = doc.find("space"); space != nullptr) {

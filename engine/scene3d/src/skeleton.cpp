@@ -1,6 +1,8 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/scene3d/skeleton.hpp"
 
+#include "small_helpers.hpp"
+
 #include "slash/core/json.hpp"
 #include "slash/core/text.hpp"
 #include "slash/scene3d/creature.hpp"
@@ -78,10 +80,7 @@ float determinant(const world::Affine3D& m) {
            (m.z.x * ((m.x.y * m.y.z) - (m.y.y * m.x.z)));
 }
 
-std::array<float, 4> array_of(const Quat& q) {
-    return {static_cast<float>(q.x), static_cast<float>(q.y), static_cast<float>(q.z),
-            static_cast<float>(q.w)};
-}
+using detail::array_of;
 
 Quat quat_of(const std::array<float, 4>& v) {
     return {v[0], v[1], v[2], v[3]};

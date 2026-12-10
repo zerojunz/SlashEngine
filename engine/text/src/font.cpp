@@ -1,3 +1,5 @@
+#include "utf8.hpp"
+
 #include "slash/core/text.hpp"
 #include "slash/text/text.hpp"
 
@@ -117,59 +119,6 @@ T parse_choice(const json::Value* value, const std::array<std::pair<std::string_
         }
     }
     return fallback;
-}
-
-// One UTF-8 character's length from its first byte; a stray continuation byte counts as one.
-std::size_t utf8_length(unsigned char first) {
-    if (first >= 0xF0U) {
-        return 4;
-    }
-    if (first >= 0xE0U) {
-        return 3;
-    }
-    if (first >= 0xC0U) {
-        return 2;
-    }
-    return 1;
-}
-
-// The next character of UTF-8 text from i, which moves past it. Malformed bytes read as U+FFFD.
-char32_t next_char(std::string_view text, std::size_t& i) {
-    const auto first = static_cast<unsigned char>(text[i]);
-    const std::size_t length = utf8_length(first);
-    if (length == 1 || i + length > text.size()) {
-        ++i;
-        return first < 0x80U ? char32_t{first} : char32_t{0xFFFD};
-    }
-    char32_t code = first & (0xFFU >> (length + 1));
-    for (std::size_t k = 1; k < length; ++k) {
-        const auto byte = static_cast<unsigned char>(text[i + k]);
-        if ((byte & 0xC0U) != 0x80U) {
-            ++i;
-            return 0xFFFD;
-        }
-        code = (code << 6U) | (byte & 0x3FU);
-    }
-    i += length;
-    return code;
-}
-
-void append_utf8(std::string& out, char32_t code) {
-    if (code < 0x80U) {
-        out += static_cast<char>(code);
-    } else if (code < 0x800U) {
-        out += static_cast<char>(0xC0U | (code >> 6U));
-        out += static_cast<char>(0x80U | (code & 0x3FU));
-    } else if (code < 0x10000U) {
-        out += static_cast<char>(0xE0U | (code >> 12U));
-        out += static_cast<char>(0x80U | ((code >> 6U) & 0x3FU));
-        out += static_cast<char>(0x80U | (code & 0x3FU));
-    } else {
-        out += static_cast<char>(0xF0U | (code >> 18U));
-        out += static_cast<char>(0x80U | ((code >> 12U) & 0x3FU));
-        out += static_cast<char>(0x80U | ((code >> 6U) & 0x3FU));
-        out += static_cast<char>(0x80U | (code & 0x3FU));
-    }
 }
 
 // Unicode's simple upper-case mapping for Latin, Greek and Cyrillic letters.
@@ -458,7 +407,7 @@ std::string to_upper(std::string_view text) {
     out.reserve(text.size());
     std::size_t i = 0;
     while (i < text.size()) {
-        append_utf8(out, upper_of(next_char(text, i)));
+        append_utf8(out, upper_of(next_utf8(text, i)));
     }
     return out;
 }

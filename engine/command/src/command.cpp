@@ -29,10 +29,11 @@ std::string_view to_string(Capability capability) noexcept {
     return "read";
 }
 
+constexpr std::array kAll{Capability::Read,       Capability::Edit,  Capability::Run,
+                          Capability::Filesystem, Capability::Build, Capability::Network};
+
 std::optional<Capability> capability_from_string(std::string_view name) noexcept {
-    for (const Capability capability :
-         {Capability::Read, Capability::Edit, Capability::Run, Capability::Filesystem,
-          Capability::Build, Capability::Network}) {
+    for (const Capability capability : kAll) {
         if (to_string(capability) == name) {
             return capability;
         }
@@ -41,8 +42,6 @@ std::optional<Capability> capability_from_string(std::string_view name) noexcept
 }
 
 Result<std::vector<Capability>> parse_capabilities(std::string_view list) {
-    constexpr std::array kAll{Capability::Read,       Capability::Edit,  Capability::Run,
-                              Capability::Filesystem, Capability::Build, Capability::Network};
     if (list == "all") {
         return std::vector<Capability>(kAll.begin(), kAll.end());
     }

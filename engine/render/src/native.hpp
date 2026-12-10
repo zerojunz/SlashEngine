@@ -10,13 +10,15 @@
 // What cmake/patches/sdl-native-handles.cmake adds to SDL3's GPU API, which doesn't show the
 // native API's objects: the device's, the image an SDL texture draws into now and an SDL command
 // buffer's, each unretained and null where the device's backend has none; and binding SDL's own
-// Direct3D 12 descriptor heaps again after other code set its own.
+// Direct3D 12 descriptor heaps again after other code set its own. SDL_SlashGPUNativeBuffer, the
+// buffer an SDL buffer holds now, is cmake/patches/sdl-ray-tracing.cmake's.
 extern "C" {
 bool SDL_SlashGPUNativeDevice(SDL_GPUDevice* device, void** instance, void** physical_device,
                               void** logical_device, void** queue, Uint32* queue_family);
 void* SDL_SlashGPUNativeTexture(SDL_GPUDevice* device, SDL_GPUTexture* texture, void** view,
                                 Uint32* format);
 void* SDL_SlashGPUNativeCommandBuffer(SDL_GPUCommandBuffer* commands);
+void* SDL_SlashGPUNativeBuffer(SDL_GPUDevice* device, SDL_GPUBuffer* buffer);
 void SDL_SlashGPURestoreState(SDL_GPUCommandBuffer* commands);
 }
 

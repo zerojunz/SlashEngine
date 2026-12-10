@@ -3,11 +3,13 @@
 #include "slash/accessibility/accessibility.hpp"
 #include "slash/core/json.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 
@@ -18,6 +20,18 @@ namespace slash::accessibility::detail {
 
 inline std::string id_text(std::uint64_t id) {
     return std::to_string(id);
+}
+
+inline bool takes(const Node& node, std::string_view action) {
+    return std::ranges::find(node.actions, action) != node.actions.end();
+}
+
+inline bool has_flag(const Node& node, std::string_view flag) {
+    return std::ranges::find(node.flags, flag) != node.flags.end();
+}
+
+inline bool is_field(const Node& node) {
+    return node.role == "text_field" || node.role == "multiline_text_field";
 }
 
 // A number as ARIA's attributes and VoiceOver's values take it: whole numbers without a point.

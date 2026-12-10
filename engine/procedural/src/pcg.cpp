@@ -184,7 +184,6 @@ public:
         }
         return std::sqrt(best);
     }
-    [[nodiscard]] bool empty() const { return cells_.empty(); }
 
 private:
     [[nodiscard]] std::pair<std::int64_t, std::int64_t> cell_of(Vec2 p) const {
@@ -214,21 +213,6 @@ json::Value numbers(int count, std::string_view description) {
     return field;
 }
 
-json::Value names(std::string_view description) {
-    json::Value field;
-    field["type"] = "array";
-    field["items"]["type"] = "string";
-    field["description"] = description;
-    return field;
-}
-
-json::Value text(std::string_view description) {
-    json::Value field;
-    field["type"] = "string";
-    field["description"] = description;
-    return field;
-}
-
 json::Value node_schema() {
     json::Value schema;
     schema["type"] = "object";
@@ -251,9 +235,10 @@ json::Value node_schema() {
         "density, prune, difference, near, transform and merge. Spawners place things at them: "
         "spawn (an entity a point), multimesh, foliage (instances of a .foliage.json type), "
         "command (any command, its params written per point) and route (a path through them).";
-    p["from"] = names("Earlier nodes whose points this one takes, one after another. Every op but "
-                      "the samplers needs it.");
-    p["description"] = text("What the node is for, for whoever reads the graph.");
+    p["from"] = detail::names_field(
+        "Earlier nodes whose points this one takes, one after another. Every op but "
+        "the samplers needs it.");
+    p["description"] = detail::text_field("What the node is for, for whoever reads the graph.");
     json::Value& expect = p["expect"];
     expect["type"] = "object";
     expect["additionalProperties"] = false;
@@ -273,12 +258,14 @@ json::Value node_schema() {
         "Every point can be walked to from pcg.check's reach_from, by the navigation map.";
 
     // Samplers.
-    p["on"] = names("surface, grid: IDs of the entities whose ground to sample, with those under "
-                    "them: in 3D their meshes, CSG, terrains, grid maps and static bodies' "
-                    "shapes; in 2D TileMapLayers' cells.");
+    p["on"] = detail::names_field(
+        "surface, grid: IDs of the entities whose ground to sample, with those under "
+        "them: in 3D their meshes, CSG, terrains, grid maps and static bodies' "
+        "shapes; in 2D TileMapLayers' cells.");
     p["area"] = numbers(4, "[min x, min z, max x, max z] in 3D or [min x, min y, max x, max y] in "
                            "2D, in world space: a grid's cells, or only points within it.");
-    p["tiles"] = names("surface, grid (2D): only cells whose legend key or tile is one of these.");
+    p["tiles"] = detail::names_field(
+        "surface, grid (2D): only cells whose legend key or tile is one of these.");
     p["count"]["type"] = "integer";
     p["count"]["minimum"] = 0;
     p["count"]["maximum"] = kMaxPoints;
@@ -304,13 +291,15 @@ json::Value node_schema() {
     point_list["items"]["maxItems"] = 3;
     point_list["maxItems"] = kMaxPoints;
     point_list["description"] = "points: [x, y, z] in 3D or [x, y] in 2D, in world space.";
-    p["path"] = text("path: ID of the Spline3D or Spline2D entity whose curve to follow.");
+    p["path"] =
+        detail::text_field("path: ID of the Spline3D or Spline2D entity whose curve to follow.");
     p["side"] = number("path: move each point this far to the curve's side (right in 3D, the "
                        "curve's left-hand normal in 2D).");
-    p["ids"] = names("entities: these entities.");
-    p["with"] = names("entities: entities that have all these components.");
-    p["story"] = names("entities, difference, near: entities whose StoryRef names one of these "
-                       "storyboard entries, such as \"place/harbor\".");
+    p["ids"] = detail::names_field("entities: these entities.");
+    p["with"] = detail::names_field("entities: entities that have all these components.");
+    p["story"] = detail::names_field(
+        "entities, difference, near: entities whose StoryRef names one of these "
+        "storyboard entries, such as \"place/harbor\".");
 
     // Modifiers.
     p["noise"] = noise_schema();
@@ -327,8 +316,8 @@ json::Value node_schema() {
     p["limit"]["description"] = "filter: keep at most this many, the first in order.";
     p["multiply"] = detail::boolean_field(false, "density: multiply the density the points have "
                                                  "instead of setting it.");
-    p["to"] = names("difference, near: earlier nodes whose points to measure from.");
-    p["targets"] = names("difference, near: entities to measure from.");
+    p["to"] = detail::names_field("difference, near: earlier nodes whose points to measure from.");
+    p["targets"] = detail::names_field("difference, near: entities to measure from.");
     p["distance"]["type"] = "number";
     p["distance"]["minimum"] = 0;
     p["distance"]["description"] = "difference: drop the points closer than this to any.";
@@ -355,14 +344,18 @@ json::Value node_schema() {
                                                         "the ground's normal first.");
 
     // Spawners.
-    p["prefab"] = text("spawn: project path of the .prefab.json each entity extends.");
+    p["prefab"] =
+        detail::text_field("spawn: project path of the .prefab.json each entity extends.");
     p["components"]["type"] = "object";
     p["components"]["description"] =
         "spawn, route: components each entity has, by name, over the prefab's; their values may "
         "use the same $ names as command params.";
-    p["mesh"] = text("multimesh (3D): project path of the model drawn at every point.");
-    p["type"] = text("foliage: project path of the .foliage.json type painted at the points.");
-    p["command"] = text("command: the command called once a point, such as \"creature.place\".");
+    p["mesh"] =
+        detail::text_field("multimesh (3D): project path of the model drawn at every point.");
+    p["type"] = detail::text_field(
+        "foliage: project path of the .foliage.json type painted at the points.");
+    p["command"] =
+        detail::text_field("command: the command called once a point, such as \"creature.place\".");
     p["params"]["type"] = "object";
     p["params"]["description"] =
         "command: its params. Strings that are a $ name become the point's: $position, $local "
@@ -422,7 +415,7 @@ json::Value pcg_schema() {
     json::Value& p = schema["properties"];
     p["format"]["const"] = 1;
     p["format"]["description"] = "Format version. Must be 1.";
-    p["description"] = text("What the graph makes, for whoever reads it.");
+    p["description"] = detail::text_field("What the graph makes, for whoever reads it.");
     p["space"]["type"] = "string";
     p["space"]["enum"] = json::Array{"3d", "2d"};
     p["space"]["default"] = "3d";
@@ -648,7 +641,7 @@ std::vector<json::ValidationError> validate_pcg(const json::Value& doc, const st
 
 Result<PcgGraph> parse_pcg(const json::Value& doc) {
     if (const auto errors = validate_pcg(doc); !errors.empty()) {
-        return detail::first_error(errors);
+        return json::first_error(errors);
     }
     PcgGraph graph;
     if (const json::Value* space = doc.find("space"); space != nullptr) {

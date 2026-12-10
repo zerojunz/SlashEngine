@@ -1331,7 +1331,6 @@ private:
                 r.position = rvo_point(position);
                 r.pref_velocity = rvo_point(agent.preferred_velocity);
                 r.velocity = rvo_point(agent.rvo_velocity);
-                r.height = a.height;
                 r.avoidance_layers = a.avoidance_layers;
                 r.avoidance_mask = a.avoidance_mask;
                 r.avoidance_priority = a.avoidance_priority;
@@ -1442,7 +1441,6 @@ private:
                 r.position = rvo_point(position);
                 r.pref_velocity = rvo_point(velocity);
                 r.velocity = rvo_point(kept.rvo_velocity);
-                r.height = height;
                 r.avoidance_layers = obstacle.avoidance_layers;
                 r.avoidance_mask = 0;
                 entries_3d_.push_back(

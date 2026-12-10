@@ -5,6 +5,7 @@
 #include "slash/net/multiplayer.hpp"
 
 #include "properties.hpp"
+#include "sys_command.hpp"
 
 #include "slash/core/log.hpp"
 #include "slash/core/sha256.hpp"
@@ -15,13 +16,10 @@
 #include "slash/world/world.hpp"
 
 #include <algorithm>
-#include <charconv>
 #include <chrono>
 #include <cstdlib>
-#include <cstring>
 #include <entt/entity/registry.hpp>
 #include <map>
-#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -44,18 +42,6 @@ enum Command : std::uint8_t {
 };
 constexpr std::uint8_t kCommandMask = 7;
 
-// SceneMultiplayer::SysCommands.
-enum SysCommand : std::uint8_t {
-    kSysAuth,
-    kSysAddPeer,
-    kSysDelPeer,
-    kSysRelay,
-    // Prediction (prediction.cpp), each with compact JSON after the peer ID: a controller's
-    // inputs, the server's state of a predicted entity, and the tick a client shows.
-    kSysPredictInput,
-    kSysPredictState,
-    kSysPredictSeen,
-};
 constexpr int kSysCommandSize = 6; // command, sys command, peer ID
 
 // SceneRPCInterface's meta byte: the command, then the node ID's and name ID's sizes and whether
@@ -146,11 +132,6 @@ struct Multiplayer::State {
         RpcConfig config;
         RpcFunction function;
     };
-    // An entity's remote procedures, sorted by name, as SceneRPCInterface's RPCConfigCache.
-    struct RpcTable {
-        std::vector<std::string_view> names;
-    };
-
     explicit State(world::World& w) : world(w), peer(std::make_shared<OfflinePeer>()) {}
 
     world::World& world;
@@ -172,7 +153,6 @@ struct Multiplayer::State {
     std::map<int, std::string> assigned_ids;
     std::map<int, PeerInfo> peers_info;
     int last_send_cache_id = 1;
-    std::size_t events_seen = 0; // of world.events(), for entities destroyed
 
     // What it keeps outside components, for World::memory: caches, tracking and raw packets.
     [[nodiscard]] world::MemoryPart memory() const;
@@ -1179,22 +1159,13 @@ struct Multiplayer::State {
     // ------------------------------------------------------------------------------------------
     // Properties: "Component/field[/part...]" on an entity (properties.hpp).
 
-    Result<json::Value> get_property(entt::entity entity, std::string_view path) const {
-        return detail::get_property(world, entity, path);
-    }
-
-    Result<void> set_property(entt::entity entity, std::string_view path,
-                              const json::Value& value) {
-        return detail::set_property(world, entity, path, value);
-    }
-
     // As MultiplayerSynchronizer::get_state and set_state.
     Result<json::Array> get_state(const std::vector<std::string>& props,
                                   std::string_view root) const {
         const entt::entity entity = world.find(root);
         json::Array values;
         for (const std::string& prop : props) {
-            auto value = get_property(entity, prop);
+            auto value = detail::get_property(world, entity, prop);
             if (!value) {
                 return value.error();
             }
@@ -1207,7 +1178,7 @@ struct Multiplayer::State {
                            const json::Array& values, std::size_t first = 0) {
         const entt::entity entity = world.find(root);
         for (std::size_t i = 0; i < props.size(); ++i) {
-            if (auto set = set_property(entity, props[i], values[first + i]); !set) {
+            if (auto set = detail::set_property(world, entity, props[i], values[first + i]); !set) {
                 return set;
             }
         }
@@ -1535,6 +1506,15 @@ struct Multiplayer::State {
         return nullptr;
     }
 
+    // Places an entity under a spawner's spawn_path, as add_child.
+    void add_spawn_child(entt::entity parent, entt::entity child) {
+        if (auto* transform = world.ecs().try_get<world::Transform2D>(parent)) {
+            transform->children.push_back(child);
+        } else if (auto* transform3 = world.ecs().try_get<world::Transform3D>(parent)) {
+            transform3->children.push_back(child);
+        }
+    }
+
     void process_spawn(int from, const std::uint8_t* packet, int length) {
         if (length < 18) {
             log::error("invalid spawn packet", {{"peer", from}});
@@ -1687,11 +1667,7 @@ struct Multiplayer::State {
 
         // Placed under the spawn path, as add_child.
         const entt::entity parent = spawner->spawn_path;
-        if (auto* transform = world.ecs().try_get<world::Transform2D>(parent)) {
-            transform->children.push_back(entity);
-        } else if (auto* transform3 = world.ecs().try_get<world::Transform3D>(parent)) {
-            transform3->children.push_back(entity);
-        }
+        add_spawn_child(parent, entity);
         if (state.enter_function) {
             state.enter_function(world, entity);
         }
@@ -2007,7 +1983,7 @@ struct Multiplayer::State {
         sync.watchers.resize(props.size());
         const entt::entity root = world.find(sync.root);
         for (std::size_t i = 0; i < props.size(); ++i) {
-            auto value = get_property(root, props[i]);
+            auto value = detail::get_property(world, root, props[i]);
             if (!value) {
                 log::error("a synchronizer's property wasn't found",
                            {{"synchronizer", sync_id}, {"property", props[i]}});
@@ -2557,11 +2533,7 @@ Result<entt::entity> Multiplayer::spawn(std::string_view spawner_id, std::string
     const entt::entity entity = made.value();
     // Placed under the spawn path, its synchronizers started, then spawned on the peers.
     const entt::entity parent = spawner->spawn_path;
-    if (auto* transform = s.world.ecs().try_get<world::Transform2D>(parent)) {
-        transform->children.push_back(entity);
-    } else if (auto* transform3 = s.world.ecs().try_get<world::Transform3D>(parent)) {
-        transform3->children.push_back(entity);
-    }
+    s.add_spawn_child(parent, entity);
     s.start_synchronizers();
     s.on_spawn(std::string(spawner_id), std::string(id), data, State::kInvalidSceneId);
     return entity;

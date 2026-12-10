@@ -359,13 +359,6 @@ std::string find_device(const AndroidTools& tools) {
     return {};
 }
 
-std::string trimmed(std::string text) {
-    while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) {
-        text.pop_back();
-    }
-    return text;
-}
-
 } // namespace
 
 Result<AndroidTools> find_android_tools(const AndroidSearch& search) {
@@ -739,14 +732,15 @@ json::Value test_apk(const AndroidTools& tools, const fs::path& apk, const std::
     // take a moment to appear, so its absence only counts once it has run or the grace is over.
     const auto launched = std::chrono::steady_clock::now();
     std::optional<json::Value> summary;
-    bool seen_running = false;
-    while (std::chrono::steady_clock::now() < launched + kTestTimeout) {
+    const auto read_summary = [&] {
         const std::optional<std::string> lines =
             adb(tools, serial, {"logcat", "-d", "-v", "raw", "-s", std::string(kLogTag) + ":I"},
                 200, 0);
-        if (lines) {
-            summary = detail::find_summary(*lines);
-        }
+        return lines ? detail::find_summary(*lines) : std::optional<json::Value>();
+    };
+    bool seen_running = false;
+    while (std::chrono::steady_clock::now() < launched + kTestTimeout) {
+        summary = read_summary();
         if (summary) {
             break;
         }
@@ -760,11 +754,7 @@ json::Value test_apk(const AndroidTools& tools, const fs::path& apk, const std::
     }
     if (!summary) {
         // One more look, in case the game wrote its summary and exited between checks.
-        if (const auto lines =
-                adb(tools, serial, {"logcat", "-d", "-v", "raw", "-s", std::string(kLogTag) + ":I"},
-                    200, 0)) {
-            summary = detail::find_summary(*lines);
-        }
+        summary = read_summary();
     }
     const bool passed =
         summary.has_value() && summary->find("ticks")->is_int() &&

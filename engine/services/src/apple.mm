@@ -88,22 +88,6 @@ NSDictionary<NSString*, id>* to_dictionary(const json::Value& params) {
     return out;
 }
 
-services::PurchaseState parse_state(std::string_view name) {
-    if (name == "pending") {
-        return services::PurchaseState::Pending;
-    }
-    if (name == "cancelled") {
-        return services::PurchaseState::Cancelled;
-    }
-    if (name == "failed") {
-        return services::PurchaseState::Failed;
-    }
-    if (name == "restored") {
-        return services::PurchaseState::Restored;
-    }
-    return services::PurchaseState::Purchased;
-}
-
 NSString* consent_text(services::Consent consent) {
     return to_ns(services::consent_name(consent));
 }
@@ -204,7 +188,7 @@ NSString* consent_text(services::Consent consent) {
     if (const auto reports = _reports.lock()) {
         reports->purchase({.product = to_std(product),
                            .transaction = to_std(transaction),
-                           .state = parse_state(to_std(state)),
+                           .state = services::parse_purchase_state(to_std(state)),
                            .receipt = to_std(receipt),
                            .error = to_std(error)});
     }
@@ -372,15 +356,9 @@ public:
         }
     }
     void set_consent(const services::ConsentState& consent) override {
-        if (object_.get() != nil) {
-            object_.set_consent(consent);
-        }
+        object_.set_consent(consent);
     }
-    void poll() override {
-        if (object_.get() != nil) {
-            object_.poll();
-        }
-    }
+    void poll() override { object_.poll(); }
     void load(const services::AdUnit& unit) override {
         if (object_.get() == nil) {
             fail(unit);
@@ -449,15 +427,9 @@ public:
         }
     }
     void set_consent(const services::ConsentState& consent) override {
-        if (object_.get() != nil) {
-            object_.set_consent(consent);
-        }
+        object_.set_consent(consent);
     }
-    void poll() override {
-        if (object_.get() != nil) {
-            object_.poll();
-        }
-    }
+    void poll() override { object_.poll(); }
     void log_event(std::string_view event, const json::Value& params) override {
         if (object_.get() != nil) {
             [object_.get() logEvent:to_ns(event) parameters:to_dictionary(params)];
@@ -497,15 +469,9 @@ public:
         }
     }
     void set_consent(const services::ConsentState& consent) override {
-        if (object_.get() != nil) {
-            object_.set_consent(consent);
-        }
+        object_.set_consent(consent);
     }
-    void poll() override {
-        if (object_.get() != nil) {
-            object_.poll();
-        }
-    }
+    void poll() override { object_.poll(); }
     void fetch_products(std::span<const services::Product> catalog) override {
         if (object_.get() == nil) {
             if (const auto reports = reports_.lock()) {
@@ -561,15 +527,9 @@ public:
         }
     }
     void set_consent(const services::ConsentState& consent) override {
-        if (object_.get() != nil) {
-            object_.set_consent(consent);
-        }
+        object_.set_consent(consent);
     }
-    void poll() override {
-        if (object_.get() != nil) {
-            object_.poll();
-        }
-    }
+    void poll() override { object_.poll(); }
     void sign_in(bool interactive) override {
         if (object_.get() != nil) {
             [object_.get() signIn:static_cast<BOOL>(interactive)];

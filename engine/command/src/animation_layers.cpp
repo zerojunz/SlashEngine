@@ -1,6 +1,9 @@
 #include "animation_layers.hpp"
 
+#include "params.hpp"
+
 #include "slash/animation/animation.hpp"
+#include "slash/command/schema.hpp"
 #include "slash/core/text.hpp"
 #include "slash/scene3d/model.hpp"
 #include "slash/scene3d/skeleton.hpp"
@@ -27,29 +30,6 @@
 // -ffp-contract=off, so measures are the same everywhere.
 namespace slash::command::detail {
 namespace {
-
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-json::Value text_property(std::string_view description) {
-    json::Value out = property("string", description);
-    out["minLength"] = 1;
-    return out;
-}
-
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
-}
 
 double rounded(double value, double places = 1000.0) {
     // Adding zero turns a rounded -0 into 0.
@@ -384,23 +364,6 @@ float swing_of(const Measure& m, std::string_view bone) {
         }
     }
     return most;
-}
-
-std::vector<std::string> names_in(const json::Value* list) {
-    std::vector<std::string> out;
-    if (list != nullptr) {
-        for (const json::Value& each : list->as_array()) {
-            out.push_back(each.as_string());
-        }
-    }
-    return out;
-}
-
-std::optional<double> number_in(const json::Value& params, std::string_view key) {
-    if (const json::Value* given = params.find(key); given != nullptr) {
-        return given->as_double();
-    }
-    return std::nullopt;
 }
 
 int samples_of(const json::Value& params) {

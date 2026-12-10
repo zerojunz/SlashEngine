@@ -2,6 +2,8 @@
 #include "slash/scene3d/occlusion.hpp"
 
 #include "geometry.hpp"
+#include "small_helpers.hpp"
+#include "world_access.hpp"
 
 #include "slash/core/math.hpp"
 #include "slash/scene3d/csg.hpp"
@@ -28,7 +30,10 @@ namespace {
 
 using detail::cross;
 using detail::dot;
+using detail::grow;
+using detail::made;
 using detail::normalized;
+using detail::opaque;
 
 constexpr float kPi = std::numbers::pi_v<float>;
 // SphereOccluder3D's RINGS and RADIAL_SEGMENTS.
@@ -40,17 +45,6 @@ constexpr int kMaxSamples = 512;
 constexpr std::uint64_t kOcclusionTimeout = 9;
 
 static_assert(sizeof(Vec3f) == 3 * sizeof(float), "meshoptimizer reads points as three floats");
-
-// The entities with a component in the order they were made.
-template <typename T>
-std::vector<entt::entity> made(const world::World& world) {
-    std::vector<entt::entity> out;
-    for (const entt::entity entity : world.ecs().view<const T>()) {
-        out.push_back(entity);
-    }
-    std::ranges::sort(out, {}, [](entt::entity entity) { return entt::to_entity(entity); });
-    return out;
-}
 
 // The CLAMP macro, which compares as written.
 template <typename T>
@@ -114,11 +108,6 @@ Bounds empty_bounds() {
     return {.min = {FLT_MAX, FLT_MAX, FLT_MAX}, .max = {-FLT_MAX, -FLT_MAX, -FLT_MAX}};
 }
 
-void grow(Bounds& box, Vec3 p) {
-    box.min = {std::min(box.min.x, p.x), std::min(box.min.y, p.y), std::min(box.min.z, p.z)};
-    box.max = {std::max(box.max.x, p.x), std::max(box.max.y, p.y), std::max(box.max.z, p.z)};
-}
-
 // Where a ray enters and leaves a box, from near to far: false when it misses. A ray along a
 // box's face counts as inside it.
 bool crosses(const Bounds& box, Vec3 origin, Vec3 dir, float near, float far) {
@@ -173,11 +162,6 @@ float hit(const std::array<Vec3, 3>& triangle, Vec3 origin, Vec3 dir) {
         return -1.0F;
     }
     return dot(e2, q) * inverse;
-}
-
-// The StandardMaterial3D check for baking occluders.
-bool bakes(const world::Surface3D* material) {
-    return material == nullptr || material->transparency == "disabled";
 }
 
 // SurfaceTool::TriangleHasher.
@@ -758,7 +742,7 @@ OccluderMesh bake_occluder(const world::World& world, entt::entity occluder,
             continue;
         }
         const auto* override_material = ecs.try_get<const world::Surface3D>(entity);
-        if (!bakes(override_material)) {
+        if (!opaque(override_material)) {
             continue;
         }
         const world::Affine3D place = to_local * tree.global(entity);
@@ -798,7 +782,7 @@ OccluderMesh bake_occluder(const world::World& world, entt::entity occluder,
                     material =
                         &model.materials[static_cast<std::size_t>(surface.material)].standard;
                 }
-                if (bakes(material)) {
+                if (opaque(material)) {
                     bake_surface(part_place, surface.vertices, surface.indices, simplification,
                                  out);
                 }

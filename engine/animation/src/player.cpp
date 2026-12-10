@@ -16,8 +16,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdint>
-#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -70,6 +68,17 @@ struct Span {
 struct Step {
     std::vector<Span> spans;
     bool finished = false;
+
+    // The last key of a track that any span passed, or null.
+    [[nodiscard]] const Key* last_key(const Track& track) const {
+        const Key* last = nullptr;
+        for (const Span& span : spans) {
+            if (const auto keys = span.keys_of(track); !keys.empty()) {
+                last = keys.back();
+            }
+        }
+        return last;
+    }
 };
 
 // Moves a player on by one tick: time runs at speed_scale,
@@ -161,17 +170,6 @@ Step advance(world::Animator& player, const Animation& animation, double tick_se
     return step;
 }
 
-// The names of a map's keys, for "did you mean".
-template <typename Map>
-std::vector<std::string_view> names_of(const Map& map) {
-    std::vector<std::string_view> names;
-    names.reserve(map.size());
-    for (const auto& [name, value] : map) {
-        names.emplace_back(name);
-    }
-    return names;
-}
-
 // The entity a track acts on: the player's own, or the one its targets name; null, with why in
 // error, for a target that names none.
 entt::entity track_entity(const world::World& world, entt::entity entity,
@@ -182,7 +180,8 @@ entt::entity track_entity(const world::World& world, entt::entity entity,
     const auto it = player.targets.find(track.target);
     if (it == player.targets.end()) {
         error = "no entity for target \"" + track.target + "\" in the Animator's targets";
-        if (const std::string_view hint = closest_match(track.target, names_of(player.targets));
+        if (const std::string_view hint =
+                closest_match(track.target, detail::names_of(player.targets));
             !hint.empty()) {
             error += "; did you mean \"" + std::string(hint) + "\"?";
         }
@@ -203,7 +202,7 @@ const Animation* find_animation(const AnimationLibrary& library, const std::stri
         return &found->second;
     }
     error = path + " has no animation \"" + name + "\"";
-    if (const std::string_view hint = closest_match(name, names_of(library.animations));
+    if (const std::string_view hint = closest_match(name, detail::names_of(library.animations));
         !hint.empty()) {
         error += "; did you mean \"" + std::string(hint) + "\"?";
     }
@@ -511,12 +510,7 @@ struct PlayerState {
                                    (track.update == UpdateMode::Auto && target.discrete));
             json::Value value;
             if (discrete) {
-                const Key* last = nullptr;
-                for (const Span& span : step.spans) {
-                    if (const auto keys = span.keys_of(track); !keys.empty()) {
-                        last = keys.back();
-                    }
-                }
+                const Key* last = step.last_key(track);
                 if (last == nullptr) {
                     continue;
                 }
@@ -541,12 +535,7 @@ struct PlayerState {
             if (track.type != TrackType::Animation) {
                 continue;
             }
-            const Key* last = nullptr;
-            for (const Span& span : step.spans) {
-                if (const auto keys = span.keys_of(track); !keys.empty()) {
-                    last = keys.back();
-                }
-            }
+            const Key* last = step.last_key(track);
             if (last == nullptr || !last->value.is_string()) {
                 continue;
             }
@@ -578,11 +567,7 @@ struct PlayerState {
             tick.time = player.time;
             tick.backward = backward;
             tick.polyphony = player.audio_max_polyphony;
-            for (const Span& span : step.spans) {
-                if (const auto keys = span.keys_of(track); !keys.empty()) {
-                    tick.key = keys.back();
-                }
-            }
+            tick.key = step.last_key(track);
             if (tick.key != nullptr) {
                 tick.on = entity_of(track);
             }
@@ -612,11 +597,12 @@ struct PlayerState {
             std::vector<Passed> passed;
             for (std::size_t i = 0; i < animation.tracks.size(); ++i) {
                 const Track& track = animation.tracks[i];
-                if (track.event.empty() || !sources[i]) {
+                const std::optional<std::string>& sender = sources[i];
+                if (track.event.empty() || !sender) {
                     continue;
                 }
                 for (const Key* key : span.keys_of(track)) {
-                    passed.push_back({key, &track, &*sources[i]});
+                    passed.push_back({key, &track, &*sender});
                 }
             }
             std::ranges::stable_sort(passed, [&span](const Passed& a, const Passed& b) {

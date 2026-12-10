@@ -1,6 +1,5 @@
 #include "slash/render/shader.hpp"
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <list>

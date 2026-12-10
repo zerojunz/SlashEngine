@@ -15,7 +15,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <numbers>
 #include <optional>
 #include <span>
 #include <vector>
@@ -878,10 +877,11 @@ Float4 shadow_clip(const MeshShadowPassUniforms& pass, const Float4& world) {
     return clip;
 }
 
-float ShadowAtlas::compare(float u, float v, float reference) const {
-    if (size == 0) {
-        return 1.0F;
-    }
+namespace {
+
+// Filters the four texels around a point bilinearly, each fetched by clamped column and row.
+template <class Fetch>
+float bilinear_atlas(std::uint32_t size, float u, float v, const Fetch& fetch) {
     const auto s = static_cast<float>(size);
     const float x = (std::clamp(u, -1.0F, 2.0F) * s) - 0.5F;
     const float y = (std::clamp(v, -1.0F, 2.0F) * s) - 0.5F;
@@ -893,10 +893,7 @@ float ShadowAtlas::compare(float u, float v, float reference) const {
     const auto texel = [&](float column, float row) {
         const auto cx = std::clamp(static_cast<std::int64_t>(column), std::int64_t{0}, last);
         const auto cy = std::clamp(static_cast<std::int64_t>(row), std::int64_t{0}, last);
-        return reference >=
-                       depths[(static_cast<std::size_t>(cy) * size) + static_cast<std::size_t>(cx)]
-                   ? 1.0F
-                   : 0.0F;
+        return fetch((static_cast<std::size_t>(cy) * size) + static_cast<std::size_t>(cx));
     };
     const float top = texel(x0, y0) + ((texel(x0 + 1.0F, y0) - texel(x0, y0)) * fx);
     const float bottom =
@@ -904,27 +901,21 @@ float ShadowAtlas::compare(float u, float v, float reference) const {
     return top + ((bottom - top) * fy);
 }
 
+} // namespace
+
+float ShadowAtlas::compare(float u, float v, float reference) const {
+    if (size == 0) {
+        return 1.0F;
+    }
+    return bilinear_atlas(size, u, v,
+                          [&](std::size_t at) { return reference >= depths[at] ? 1.0F : 0.0F; });
+}
+
 float ShadowAtlas::depth(float u, float v) const {
     if (size == 0) {
         return 0.0F;
     }
-    const auto s = static_cast<float>(size);
-    const float x = (std::clamp(u, -1.0F, 2.0F) * s) - 0.5F;
-    const float y = (std::clamp(v, -1.0F, 2.0F) * s) - 0.5F;
-    const float x0 = std::floor(x);
-    const float y0 = std::floor(y);
-    const float fx = x - x0;
-    const float fy = y - y0;
-    const auto last = static_cast<std::int64_t>(size) - 1;
-    const auto texel = [&](float column, float row) {
-        const auto cx = std::clamp(static_cast<std::int64_t>(column), std::int64_t{0}, last);
-        const auto cy = std::clamp(static_cast<std::int64_t>(row), std::int64_t{0}, last);
-        return depths[(static_cast<std::size_t>(cy) * size) + static_cast<std::size_t>(cx)];
-    };
-    const float top = texel(x0, y0) + ((texel(x0 + 1.0F, y0) - texel(x0, y0)) * fx);
-    const float bottom =
-        texel(x0, y0 + 1.0F) + ((texel(x0 + 1.0F, y0 + 1.0F) - texel(x0, y0 + 1.0F)) * fx);
-    return top + ((bottom - top) * fy);
+    return bilinear_atlas(size, u, v, [&](std::size_t at) { return depths[at]; });
 }
 
 bool shadow_keeps(const MeshSurfaceUniforms& surface, const Float4& albedo_texel,

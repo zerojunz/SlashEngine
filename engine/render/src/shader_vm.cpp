@@ -7,6 +7,8 @@
 // branch apart, each goes on alone to the end of the run, with derivatives of 0 from then on: a
 // GPU's derivatives are undefined there anyway.
 
+#include "mesh_shading.hpp"
+
 #include "slash/render/shader.hpp"
 
 #include <algorithm>
@@ -16,7 +18,6 @@
 #include <limits>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <utility>
 
 namespace slash::render {
@@ -332,11 +333,9 @@ enum class Kind : std::uint8_t {
 
 struct TypeInfo {
     Kind kind = Kind::None;
-    bool is_signed = false;
     std::uint32_t element = 0; // vector, matrix and array elements; a pointer's pointee
     std::uint32_t count = 0;   // components, columns or array length
     std::uint32_t words = 0;   // 32-bit words in a value, every component flattened
-    std::uint32_t storage = 0; // a pointer's storage class
     std::vector<std::uint32_t> members;
     std::vector<std::uint32_t> member_words; // where each member starts among the words
 };
@@ -401,15 +400,7 @@ std::string literal_string(std::span<const std::uint32_t> words) {
     return out;
 }
 
-// A value's bits as another type of the same size. std::bit_cast would do, but the glibc 2.31
-// sysroot Linux exports build against has libstdc++ 10, which lacks it.
-template <typename To, typename From>
-To same_bits(From value) {
-    static_assert(sizeof(To) == sizeof(From));
-    To out{};
-    std::memcpy(&out, &value, sizeof(out));
-    return out;
-}
+using detail::same_bits;
 
 float to_float(std::uint32_t bits) {
     return same_bits<float>(bits);
@@ -934,7 +925,6 @@ Result<void> ShaderVm::Module::add_type(std::uint16_t op, std::span<const std::u
                        "-bit integers; the CPU runs 32-bit ones only");
         }
         type.kind = Kind::Int;
-        type.is_signed = ops[2] != 0;
         type.words = 1;
         break;
     case spv::TypeFloat:
@@ -999,7 +989,6 @@ Result<void> ShaderVm::Module::add_type(std::uint16_t op, std::span<const std::u
             return ok;
         }
         type.kind = Kind::Pointer;
-        type.storage = ops[1];
         type.element = ops[2];
         type.words = 1;
         break;
@@ -1716,6 +1705,18 @@ void ShaderVm::Module::ext(const Inst& inst, const std::uint32_t* o, std::uint8_
             }
         }
     };
+    // Writes one word through the pointer in the second operand.
+    const auto store_through_pointer = [&](std::size_t lane, std::uint32_t w, std::uint32_t bits) {
+        const std::uint32_t target = reg(args[1], 0, lane);
+        const std::uint32_t index = target >> kPointerShift;
+        if (index != 0 && index < variables.size()) {
+            const VariableInfo& variable = variables[index];
+            const std::uint32_t word = (target & kPointerMask) + w;
+            if (word < variable.words && variable.storage != spv::Uniform) {
+                memory[((std::size_t{variable.base} + word) * kLanes) + lane] = bits;
+            }
+        }
+    };
     const auto unary = [&](auto&& op) {
         each_lane([&](std::size_t lane) {
             for (std::uint32_t w = 0; w < words; ++w) {
@@ -1928,16 +1929,7 @@ void ShaderVm::Module::ext(const Inst& inst, const std::uint32_t* o, std::uint8_
                     reg(result, parts + w, lane) = from_float(whole);
                 } else {
                     // The whole part goes through the pointer argument.
-                    const std::uint32_t target = reg(args[1], 0, lane);
-                    const std::uint32_t index = target >> kPointerShift;
-                    if (index != 0 && index < variables.size()) {
-                        const VariableInfo& variable = variables[index];
-                        const std::uint32_t word = (target & kPointerMask) + w;
-                        if (word < variable.words && variable.storage != spv::Uniform) {
-                            memory[((std::size_t{variable.base} + word) * kLanes) + lane] =
-                                from_float(whole);
-                        }
-                    }
+                    store_through_pointer(lane, w, from_float(whole));
                 }
             }
         });
@@ -2007,16 +1999,7 @@ void ShaderVm::Module::ext(const Inst& inst, const std::uint32_t* o, std::uint8_
                 if (instruction == spv::FrexpStruct) {
                     reg(result, parts + w, lane) = from_int(exponent);
                 } else {
-                    const std::uint32_t target = reg(args[1], 0, lane);
-                    const std::uint32_t index = target >> kPointerShift;
-                    if (index != 0 && index < variables.size()) {
-                        const VariableInfo& variable = variables[index];
-                        const std::uint32_t word = (target & kPointerMask) + w;
-                        if (word < variable.words && variable.storage != spv::Uniform) {
-                            memory[((std::size_t{variable.base} + word) * kLanes) + lane] =
-                                from_int(exponent);
-                        }
-                    }
+                    store_through_pointer(lane, w, from_int(exponent));
                 }
             }
         });

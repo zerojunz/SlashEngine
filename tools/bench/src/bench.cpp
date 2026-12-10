@@ -2,6 +2,7 @@
 
 #include "slash/command/mcp.hpp"
 #include "slash/command/test.hpp"
+#include "slash/core/json_schema.hpp"
 #include "slash/core/text.hpp"
 #include "slash/platform/file.hpp"
 
@@ -47,12 +48,7 @@ std::int64_t round_up(std::size_t count, std::int64_t per) {
     return (static_cast<std::int64_t>(count) + per - 1) / per;
 }
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value out;
-    out["type"] = std::string(type);
-    out["description"] = std::string(description);
-    return out;
-}
+using json::property;
 
 // What a tool call came back with, for the model and for checks: its text, and the reply as data.
 struct Answer {

@@ -4,6 +4,7 @@
 
 #include "procedural.hpp"
 
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/text.hpp"
 #include "slash/world/hair.hpp"
@@ -21,23 +22,6 @@
 namespace slash::command {
 
 namespace {
-
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
-}
 
 double rounded(real_t v) {
     return std::round(static_cast<double>(v) * 1000.0) / 1000.0;
@@ -97,7 +81,7 @@ void describe_guides(json::Value& out, const std::vector<Vec3>& guides,
     out["tip_moved"]["mean"] = rounded(count > 0 ? sum / static_cast<real_t>(count) : 0.0F);
     out["tips"] = std::move(tips);
     if (every_point) {
-        out["points"] = std::move(all);
+        out["guide_points"] = std::move(all);
     }
 }
 
@@ -135,16 +119,8 @@ Reply hair_get_3d(world::World& world, entt::entity entity, bool every_point) {
         guides = scene3d::hair_targets(growth, frames);
     }
     out["simulated"] = stepped;
-    json::Value where;
-    describe_guides(where, guides, scene3d::hair_targets(growth, frames),
+    describe_guides(out, guides, scene3d::hair_targets(growth, frames),
                     static_cast<std::size_t>(growth.points), false, every_point);
-    for (auto& [key, value] : where.as_object()) {
-        if (key == "points") {
-            out["guide_points"] = std::move(value);
-        } else {
-            out[key] = std::move(value);
-        }
-    }
     return Reply::success(std::move(out));
 }
 
@@ -176,16 +152,8 @@ Reply hair_get_2d(world::World& world, entt::entity entity, bool every_point) {
     const world::HairStrands* simulated = world::hair_strands_2d(world, entity);
     const bool stepped = simulated != nullptr && simulated->current.size() == targets.size();
     out["simulated"] = stepped;
-    json::Value where;
-    describe_guides(where, stepped ? simulated->current : targets, targets, points, true,
+    describe_guides(out, stepped ? simulated->current : targets, targets, points, true,
                     every_point);
-    for (auto& [key, value] : where.as_object()) {
-        if (key == "points") {
-            out["guide_points"] = std::move(value);
-        } else {
-            out[key] = std::move(value);
-        }
-    }
     return Reply::success(std::move(out));
 }
 

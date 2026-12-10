@@ -228,4 +228,8 @@ std::optional<std::string> base64_decode(std::string_view text) {
     return out;
 }
 
+std::string quoted(std::string_view text) {
+    return "\"" + std::string(text) + "\"";
+}
+
 } // namespace slash

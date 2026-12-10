@@ -2,6 +2,7 @@
 
 #include "steps.hpp"
 
+#include "slash/core/json_schema.hpp"
 #include "slash/core/text.hpp"
 #include "slash/exporter/export.hpp"
 #include "slash/exporter/toolchains.hpp"
@@ -29,6 +30,8 @@ namespace {
 namespace fs = std::filesystem;
 using detail::display;
 using detail::environment;
+using detail::object_schema;
+using detail::tail_of;
 
 constexpr std::size_t kMaxName = 64;
 // Written last into a fetched download's folder, so a half-unpacked one never counts.
@@ -93,26 +96,12 @@ bool is_apple(std::string_view platform) {
     return platform == "macos" || platform == "ios";
 }
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
+using json::property;
 
 json::Value string_list(std::string_view description) {
     json::Value schema = property("array", description);
     schema["items"]["type"] = "string";
     schema["items"]["minLength"] = 1;
-    return schema;
-}
-
-json::Value object_schema(json::Object properties, std::string_view description) {
-    json::Value schema;
-    schema["type"] = "object";
-    schema["additionalProperties"] = false;
-    schema["description"] = description;
-    schema["properties"] = std::move(properties);
     return schema;
 }
 
@@ -188,36 +177,30 @@ json::Value target_schema() {
                          "and contain {arch}.");
 }
 
-// Every "${NAME}" in text.
-std::vector<std::string> keys_in(std::string_view text) {
+// Every name between `open` and "}" in text.
+std::vector<std::string> names_between(std::string_view text, std::string_view open) {
     std::vector<std::string> out;
     std::size_t at = 0;
-    while ((at = text.find("${", at)) != std::string_view::npos) {
-        const std::size_t end = text.find('}', at + 2);
+    while ((at = text.find(open, at)) != std::string_view::npos) {
+        const std::size_t end = text.find('}', at + open.size());
         if (end == std::string_view::npos) {
-            out.emplace_back(text.substr(at + 2));
+            out.emplace_back(text.substr(at + open.size()));
             break;
         }
-        out.emplace_back(text.substr(at + 2, end - at - 2));
+        out.emplace_back(text.substr(at + open.size(), end - at - open.size()));
         at = end + 1;
     }
     return out;
 }
 
+// Every "${NAME}" in text.
+std::vector<std::string> keys_in(std::string_view text) {
+    return names_between(text, "${");
+}
+
 // Every "{name}" in a path.
 std::vector<std::string> placeholders_in(std::string_view text) {
-    std::vector<std::string> out;
-    std::size_t at = 0;
-    while ((at = text.find('{', at)) != std::string_view::npos) {
-        const std::size_t end = text.find('}', at + 1);
-        if (end == std::string_view::npos) {
-            out.emplace_back(text.substr(at + 1));
-            break;
-        }
-        out.emplace_back(text.substr(at + 1, end - at - 1));
-        at = end + 1;
-    }
-    return out;
+    return names_between(text, "{");
 }
 
 std::string replace_all(std::string text, std::string_view from, std::string_view to) {
@@ -589,17 +572,6 @@ bool archive_url(std::string_view url) {
         ".zip", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".7z"};
     return std::ranges::any_of(kSuffixes,
                                [&](std::string_view suffix) { return url.ends_with(suffix); });
-}
-
-std::string tail_of(const Result<platform::ProcessResult>& result) {
-    if (!result) {
-        return result.error().message;
-    }
-    std::string tail = result.value().tail;
-    while (!tail.empty() && (tail.back() == '\n' || tail.back() == '\r')) {
-        tail.pop_back();
-    }
-    return tail;
 }
 
 SdkTarget parse_target(const json::Value& value) {
@@ -1181,15 +1153,7 @@ std::vector<std::string> sdk_archs(const Preset& preset) {
 }
 
 fs::path sdks_dir() {
-    if (const std::string dir = environment(kSdksDirVariable); !dir.empty()) {
-        return dir;
-    }
-#ifdef _WIN32
-    const std::string home = environment("USERPROFILE");
-#else
-    const std::string home = environment("HOME");
-#endif
-    return fs::path(home) / ".slash" / "sdks";
+    return detail::slash_home_dir(kSdksDirVariable, "sdks");
 }
 
 fs::path download_location(const SdkDownload& download, const fs::path& sdk_folder,
@@ -1387,9 +1351,13 @@ ResolvedSdk resolve_sdk(const Sdk& sdk, std::string_view platform, std::string_v
     const SdkTarget& in = target->second;
     const std::string base = "/platforms/" + std::string(platform);
     const std::map<std::string, std::string>& keys = places.keys;
-    for (const fs::path& path : paths(base + "/include", in.include)) {
-        out.include.push_back(path.generic_string());
-    }
+    const auto strings_of = [&](const char* field, const std::vector<std::string>& from,
+                                std::vector<std::string>& to) {
+        for (const fs::path& path : paths(base + "/" + field, from)) {
+            to.push_back(path.generic_string());
+        }
+    };
+    strings_of("include", in.include, out.include);
     for (const std::string& define : in.defines) {
         out.defines.push_back(with_keys(define, keys, false));
     }
@@ -1436,9 +1404,7 @@ ResolvedSdk resolve_sdk(const Sdk& sdk, std::string_view platform, std::string_v
     out.system_libraries = in.system_libraries;
     out.system_frameworks = in.system_frameworks;
     out.link_options = in.link_options;
-    for (const fs::path& path : paths(base + "/files", in.files)) {
-        out.files.push_back(path.generic_string());
-    }
+    strings_of("files", in.files, out.files);
     out.plist = value_with_keys(in.plist, keys);
     out.entitlements = value_with_keys(in.entitlements, keys);
     out.permissions = in.permissions;
@@ -1448,12 +1414,8 @@ ResolvedSdk resolve_sdk(const Sdk& sdk, std::string_view platform, std::string_v
     for (const std::string& element : in.application) {
         out.application.push_back(with_keys(element, keys, true));
     }
-    for (const fs::path& path : paths(base + "/jars", in.jars)) {
-        out.jars.push_back(path.generic_string());
-    }
-    for (const fs::path& path : paths(base + "/aars", in.aars)) {
-        out.aars.push_back(path.generic_string());
-    }
+    strings_of("jars", in.jars, out.jars);
+    strings_of("aars", in.aars, out.aars);
     const bool apple = is_apple(platform);
     for (const fs::path& source : paths(base + "/sources", in.sources)) {
         if (!fs::is_directory(source, error)) {
@@ -1476,9 +1438,7 @@ ResolvedSdk resolve_sdk(const Sdk& sdk, std::string_view platform, std::string_v
         std::ranges::sort(found);
         out.sources.insert(out.sources.end(), found.begin(), found.end());
     }
-    for (const fs::path& path : paths(base + "/java", in.java)) {
-        out.java.push_back(path.generic_string());
-    }
+    strings_of("java", in.java, out.java);
     out.backends = in.backends;
     if (!in.sources.empty()) {
         out.register_function = sdk.register_function;
@@ -1537,21 +1497,18 @@ std::string sdk_cmake(const std::vector<ResolvedSdk>& sdks, const json::Value& p
         list("DEFINES", defines);
         list("INCLUDE", sdk.include);
         list("LIBRARIES", sdk.libraries);
-        std::vector<std::string> shared;
-        for (const std::string& library : sdk.libraries) {
-            if (is_shared_library(library)) {
-                shared.push_back(library);
+        const auto shared_of = [](const std::vector<std::string>& items) {
+            std::vector<std::string> shared;
+            for (const std::string& item : items) {
+                if (is_shared_library(item)) {
+                    shared.push_back(item);
+                }
             }
-        }
-        list("SHARED", shared);
+            return shared;
+        };
+        list("SHARED", shared_of(sdk.libraries));
         list("FRAMEWORKS", sdk.frameworks);
-        std::vector<std::string> embed;
-        for (const std::string& framework : sdk.frameworks) {
-            if (is_shared_library(framework)) {
-                embed.push_back(framework);
-            }
-        }
-        list("EMBED", embed);
+        list("EMBED", shared_of(sdk.frameworks));
         list("SYSTEM_LIBRARIES", sdk.system_libraries);
         list("SYSTEM_FRAMEWORKS", sdk.system_frameworks);
         list("LINK_OPTIONS", sdk.link_options);

@@ -13,7 +13,6 @@
 #include "slash/world/component_registry.hpp"
 #include "slash/world/world.hpp"
 
-#include <algorithm>
 #include <array>
 #include <charconv>
 #include <utility>

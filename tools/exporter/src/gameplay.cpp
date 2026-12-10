@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -50,21 +51,16 @@ std::string project_file(std::string_view file, const std::string& project) {
 
 enum class Severity : std::uint8_t { Error, Warning, Note };
 
-// Reads "file:line:column: error: message" (GCC and Clang; also warnings and notes) or
-// "file(line,column): error C1234: message" (MSVC) from one line of output.
-bool read_diagnostic(std::string_view line, const std::string& project, CompileError& out,
-                     Severity& severity) {
-    struct Marker {
-        std::string_view text;
-        Severity severity;
-    };
-    constexpr std::array<Marker, 4> kMarkers{{{": fatal error: ", Severity::Error},
-                                              {": error: ", Severity::Error},
-                                              {": warning: ", Severity::Warning},
-                                              {": note: ", Severity::Note}}};
-    std::size_t at = std::string_view::npos;
-    std::size_t marker_size = 0;
-    for (const Marker& marker : kMarkers) {
+struct Marker {
+    std::string_view text;
+    Severity severity;
+};
+
+// Finds the earliest of markers in line, setting at, marker_size and severity when one is found
+// before at.
+void find_marker(std::string_view line, std::span<const Marker> markers, std::size_t& at,
+                 std::size_t& marker_size, Severity& severity) {
+    for (const Marker& marker : markers) {
         const std::size_t found = line.find(marker.text);
         if (found < at) {
             at = found;
@@ -72,6 +68,19 @@ bool read_diagnostic(std::string_view line, const std::string& project, CompileE
             severity = marker.severity;
         }
     }
+}
+
+// Reads "file:line:column: error: message" (GCC and Clang; also warnings and notes) or
+// "file(line,column): error C1234: message" (MSVC) from one line of output.
+bool read_diagnostic(std::string_view line, const std::string& project, CompileError& out,
+                     Severity& severity) {
+    constexpr std::array<Marker, 4> kMarkers{{{": fatal error: ", Severity::Error},
+                                              {": error: ", Severity::Error},
+                                              {": warning: ", Severity::Warning},
+                                              {": note: ", Severity::Note}}};
+    std::size_t at = std::string_view::npos;
+    std::size_t marker_size = 0;
+    find_marker(line, kMarkers, at, marker_size, severity);
     // file:line:column, or file:line. MSVC's notes have ": note: " too, after "file(line)".
     std::string_view where = line.substr(0, at);
     const std::size_t last = at == std::string_view::npos ? at : where.rfind(':');
@@ -98,14 +107,7 @@ bool read_diagnostic(std::string_view line, const std::string& project, CompileE
                                                   {"): error ", Severity::Error},
                                                   {"): warning ", Severity::Warning},
                                                   {"): note: ", Severity::Note}}};
-    for (const Marker& marker : kMsvcMarkers) {
-        const std::size_t found = line.find(marker.text);
-        if (found < at) {
-            at = found;
-            marker_size = marker.text.size();
-            severity = marker.severity;
-        }
-    }
+    find_marker(line, kMsvcMarkers, at, marker_size, severity);
     const std::size_t open = at == std::string_view::npos ? at : line.rfind('(', at);
     if (open == std::string_view::npos) {
         return false;

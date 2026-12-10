@@ -30,7 +30,7 @@ namespace slash::exporter {
 namespace {
 
 namespace fs = std::filesystem;
-using detail::environment;
+using detail::tail_of;
 
 // Written last into an installed toolchain's folder, so a half-unpacked one never counts.
 constexpr std::string_view kMarker = ".slash-toolchain.json";
@@ -227,18 +227,6 @@ bool android_packages_installed(const fs::path& sdk, const std::vector<std::stri
 
 std::string sysroot_name(std::string_view arch) {
     return "linux-sysroot-" + std::string(arch);
-}
-
-// The last lines of a failed tool's output, for the error message.
-std::string tail_of(const Result<platform::ProcessResult>& result) {
-    if (!result) {
-        return result.error().message;
-    }
-    std::string tail = result.value().tail;
-    while (!tail.empty() && (tail.back() == '\n' || tail.back() == '\r')) {
-        tail.pop_back();
-    }
-    return tail;
 }
 
 } // namespace
@@ -506,15 +494,7 @@ WebTools web_tools(const std::vector<fs::path>& folders) {
 }
 
 fs::path toolchains_dir() {
-    if (const std::string dir = environment(kToolchainsDirVariable); !dir.empty()) {
-        return dir;
-    }
-#ifdef _WIN32
-    const std::string home = environment("USERPROFILE");
-#else
-    const std::string home = environment("HOME");
-#endif
-    return fs::path(home) / ".slash" / "toolchains";
+    return detail::slash_home_dir(kToolchainsDirVariable, "toolchains");
 }
 
 std::optional<fs::path> installed_toolchain(const Toolchain& toolchain, const fs::path& dir) {

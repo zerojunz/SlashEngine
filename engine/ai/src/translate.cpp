@@ -49,18 +49,7 @@ constexpr std::string_view kInstructions =
     "Keep line breaks. A message with a plural gets one translation per plural form, in the "
     "order the plural rule numbers them; otherwise give one.";
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-Reply failure_at(int code, const std::string& path, std::string message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(code, path + ": " + std::move(message), std::move(data));
-}
+using json::property;
 
 std::string lower(std::string_view text) {
     std::string out(text);
@@ -659,21 +648,10 @@ Reply l10n_translate(Session& session, const json::Value& params) {
     if (const json::Value* tokens = params.find("max_tokens"); tokens != nullptr) {
         request.params.max_tokens = tokens->as_int();
     }
-    const std::string& root = session.options().project_root;
-    auto config = load_config(root);
-    if (!config) {
-        return Reply::failure(config.error());
-    }
-    const json::Value* role = params.find("role");
-    auto opened = open(config.value(), role != nullptr ? role->as_string() : std::string(),
-                       {.project_root = root, .write_replays = session.options().write_files});
-    if (!opened) {
-        if (role != nullptr) {
-            Reply reply = Reply::failure(opened.error());
-            reply.data["path"] = "/role";
-            return reply;
-        }
-        return Reply::failure(opened.error());
+    std::optional<Reply> failure;
+    auto opened = open_role(session, params, failure);
+    if (failure) {
+        return *failure;
     }
     auto response = opened.value().provider->complete(request);
     if (!response) {

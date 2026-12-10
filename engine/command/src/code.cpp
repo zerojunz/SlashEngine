@@ -1,5 +1,7 @@
 #include "slash/command/code.hpp"
 
+#include "params.hpp"
+
 #include "slash/command/session.hpp"
 #include "slash/platform/file.hpp"
 
@@ -17,25 +19,8 @@
 namespace slash::command {
 namespace {
 
-json::Value path_data(std::string pointer) {
-    json::Value data;
-    data["path"] = std::move(pointer);
-    return data;
-}
-
 Reply failure_at(std::string pointer, std::string message) {
     return Reply::failure(-32001, std::move(message), path_data(std::move(pointer)));
-}
-
-bool inside(std::string_view path, std::string_view folder) {
-    while (folder.ends_with('/')) {
-        folder.remove_suffix(1);
-    }
-    if (folder.empty() || folder == ".") {
-        return true;
-    }
-    return path == folder ||
-           (path.starts_with(folder) && path.size() > folder.size() && path[folder.size()] == '/');
 }
 
 bool source_file(std::string_view path) {

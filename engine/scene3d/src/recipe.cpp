@@ -1,6 +1,8 @@
 #include "slash/scene3d/recipe.hpp"
 
 #include "model_internal.hpp"
+#include "small_helpers.hpp"
+#include "world_access.hpp"
 
 #include "slash/core/expression.hpp"
 #include "slash/core/math.hpp"
@@ -27,7 +29,6 @@
 #include <optional>
 #include <ranges>
 #include <set>
-#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -42,14 +43,7 @@ constexpr std::int64_t kMaxCopies = 1024;
 constexpr std::size_t kMaxShapes = 4096;
 constexpr float kPi = std::numbers::pi_v<float>;
 
-const world::ComponentRegistry& components() {
-    static const std::unique_ptr<const world::ComponentRegistry> registry = [] {
-        auto made = std::make_unique<world::ComponentRegistry>();
-        world::register_builtin_components(*made);
-        return std::unique_ptr<const world::ComponentRegistry>(std::move(made));
-    }();
-    return *registry;
-}
+using detail::builtin_components;
 
 // ---- Fields ----
 
@@ -182,7 +176,7 @@ json::Value component_limits(std::string_view component, std::string_view field)
         return out;
     }
     world::SchemaBuilder builder;
-    (void)components().find(component)->schema(builder);
+    (void)builtin_components().find(component)->schema(builder);
     const json::Value* properties = nullptr;
     if (const auto found = builder.definitions().find(component);
         found != builder.definitions().end()) {
@@ -290,7 +284,7 @@ json::Value field_schema(const Field& field, bool loose, world::SchemaBuilder& b
                              fallback != nullptr ? fallback->as_string() : field.choices.front());
     }
     case Kind::Path: {
-        json::Value out = components().find("Spline3D")->schema(builder);
+        json::Value out = builtin_components().find("Spline3D")->schema(builder);
         out["description"] = field.doc;
         return out;
     }
@@ -362,7 +356,7 @@ json::Value make_schema(bool loose) {
     properties["children"]["description"] =
         "Shapes in its space, combined with it in order, as a CSG shape's children.";
 
-    (void)components().find("Surface3D")->schema(builder);
+    (void)builtin_components().find("Surface3D")->schema(builder);
     json::Value fields = builder.definition("Surface3D");
     fields["properties"]["extends"]["type"] = "string";
     fields["properties"]["extends"]["minLength"] = 1;
@@ -639,10 +633,7 @@ private:
 
 // ---- Bevels ----
 
-Vec3 normalized(Vec3 v) {
-    const float length = std::sqrt((v.x * v.x) + (v.y * v.y) + (v.z * v.z));
-    return length > 0.0F ? v * (1.0F / length) : Vec3{};
-}
+using detail::normalized_or_zero;
 
 Vec3 cross(Vec3 a, Vec3 b) {
     return {(a.y * b.z) - (a.z * b.y), (a.z * b.x) - (a.x * b.z), (a.x * b.y) - (a.y * b.x)};
@@ -689,7 +680,7 @@ std::shared_ptr<const Model> hull_model(const std::vector<Vec3>& points,
     if (!flat) {
         for (std::size_t i = 0; i < mesh.vertProperties.size() / stride; ++i) {
             const Vec3 p = at(static_cast<std::uint32_t>(i));
-            surface.vertices.push_back(vertex(p, normalized(p - inner(p))));
+            surface.vertices.push_back(vertex(p, normalized_or_zero(p - inner(p))));
         }
     }
     for (std::size_t t = 0; t + 2 < mesh.triVerts.size(); t += 3) {
@@ -703,7 +694,7 @@ std::shared_ptr<const Model> hull_model(const std::vector<Vec3>& points,
         const Vec3 a = at(corner[0]);
         const Vec3 b = at(corner[1]);
         const Vec3 c = at(corner[2]);
-        const Vec3 n = normalized(cross(c - a, b - a));
+        const Vec3 n = normalized_or_zero(cross(c - a, b - a));
         for (const Vec3 p : {a, b, c}) {
             surface.indices.push_back(static_cast<std::uint32_t>(surface.vertices.size()));
             surface.vertices.push_back(vertex(p, n));
@@ -726,8 +717,8 @@ std::shared_ptr<const Model> beveled_box(Vec3 size, float radius, int segments) 
     for (int i = 0; i <= segments; ++i) {
         for (int j = 0; i + j <= segments; ++j) {
             const int k = segments - i - j;
-            const Vec3 d =
-                normalized({static_cast<float>(i), static_cast<float>(j), static_cast<float>(k)});
+            const Vec3 d = normalized_or_zero(
+                {static_cast<float>(i), static_cast<float>(j), static_cast<float>(k)});
             for (const float sx : {-1.0F, 1.0F}) {
                 for (const float sy : {-1.0F, 1.0F}) {
                     for (const float sz : {-1.0F, 1.0F}) {
@@ -1097,7 +1088,7 @@ private:
         return tree;
     }
 
-    world::World scratch_{components()};
+    world::World scratch_{builtin_components()};
     std::vector<json::ValidationError>& errors_;
     std::map<std::string, world::Surface3D, std::less<>> materials_;
     std::size_t shapes_ = 0;

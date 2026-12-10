@@ -1,5 +1,8 @@
 #include "slash/world/wind.hpp"
 
+#include "hash_math.hpp"
+
+#include "slash/core/hash.hpp"
 #include "slash/world/tree2d.hpp"
 #include "slash/world/tree3d.hpp"
 #include "slash/world/world.hpp"
@@ -12,6 +15,8 @@
 namespace slash::world {
 
 namespace {
+
+using detail::lattice;
 
 constexpr std::string_view kSystem = "wind";
 constexpr real_t kTiny = 1e-6F;
@@ -30,23 +35,6 @@ Vec3 cross(Vec3 a, Vec3 b) {
 
 real_t length(Vec3 v) {
     return std::sqrt(dot(v, v));
-}
-
-// FNV-1a of an entity's ID, so a source's gusts follow it from session to session.
-std::uint32_t hash_id(std::string_view id) {
-    std::uint32_t hash = 2166136261U;
-    for (const char c : id) {
-        hash = (hash ^ static_cast<unsigned char>(c)) * 16777619U;
-    }
-    return hash;
-}
-
-// A whole number's value from 0 to 1, as PCG's output permutation of it with the seed.
-float lattice(std::int64_t at, std::uint32_t seed) {
-    std::uint32_t state = (static_cast<std::uint32_t>(at) * 747796405U) + 2891336453U + seed;
-    state ^= static_cast<std::uint32_t>(static_cast<std::uint64_t>(at) >> 32U) * 2654435761U;
-    const std::uint32_t word = ((state >> ((state >> 28U) + 4U)) ^ state) * 277803737U;
-    return static_cast<float>(((word >> 22U) ^ word) >> 8U) * (1.0F / 16777216.0F);
 }
 
 // Smooth noise from 0 to 1 along a line: the lattice values on each side of x, eased together.
@@ -81,7 +69,7 @@ WindField::WindField(const World& world, const Tree3D& tree) {
         sources_.push_back({.settings = world.ecs().get<const WindSource3D>(entity),
                             .origin = global.origin,
                             .direction = direction,
-                            .seed = hash_id(world.id_of(entity))});
+                            .seed = fnv1a_32(world.id_of(entity))});
     }
 }
 
@@ -141,7 +129,7 @@ WindField2D::WindField2D(const World& world, const Tree2D& tree) {
         sources_.push_back({.settings = source,
                             .origin = global.origin,
                             .direction = global.x * (1.0F / size),
-                            .seed = hash_id(world.id_of(entity))});
+                            .seed = fnv1a_32(world.id_of(entity))});
     }
 }
 

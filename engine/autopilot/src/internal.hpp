@@ -33,7 +33,6 @@ inline constexpr double kDegrees = 57.29577951308232;
 // Rounded to hundredths, as the addon's snappedf(x, 0.01); infinities and NaN as they are.
 [[nodiscard]] double r2(double x);
 [[nodiscard]] json::Value kit(Vec3 v);
-[[nodiscard]] json::Value kit_dir(Vec3 v);
 [[nodiscard]] json::Value kit2d(Vec2 v);
 // Half a size, as Unreal's extent.
 [[nodiscard]] json::Value kit_extent(Vec3 size);
@@ -46,6 +45,13 @@ inline constexpr double kDegrees = 57.29577951308232;
 // The kit yaw of a direction, -180 to 180.
 [[nodiscard]] float yaw_of_dir(Vec3 d);
 [[nodiscard]] float wrap180(float degrees);
+
+// Reads of a call's arguments: a number, text (other values written as JSON) or a flag, with the
+// fallback when the key is missing or of another type.
+[[nodiscard]] double number_arg(const json::Value& args, std::string_view key, double fallback);
+[[nodiscard]] std::string string_arg(const json::Value& args, std::string_view key,
+                                     std::string_view fallback = {});
+[[nodiscard]] bool bool_arg(const json::Value& args, std::string_view key, bool fallback);
 
 [[nodiscard]] inline float length(Vec3 v) {
     return std::sqrt((v.x * v.x) + (v.y * v.y) + (v.z * v.z));

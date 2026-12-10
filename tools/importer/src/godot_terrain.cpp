@@ -1,5 +1,7 @@
 #include "godot_terrain.hpp"
 
+#include "common.hpp"
+
 #include "slash/core/json.hpp"
 #include "slash/core/text.hpp"
 
@@ -24,10 +26,6 @@ constexpr int kMaxResolution = 4097;
 // The RGB8 height encoding's constants (_V2_UNIT_STEPS and _V2_MIN).
 constexpr double kUnitSteps = 1024.0;
 constexpr double kLowest = -8192.0;
-
-Error invalid(std::string message) {
-    return Error{.code = ErrorCode::InvalidArgument, .message = std::move(message)};
-}
 
 // A PackedByteArray's bytes: base64, as Godot 4.3 and later write them, or a number each.
 std::optional<std::string> packed_bytes(const Value& value) {
@@ -56,27 +54,23 @@ std::optional<std::string> packed_bytes(const Value& value) {
 Result<TerrainMetadata> parse_terrain_metadata(std::string_view text) {
     auto parsed = json::parse(text);
     if (!parsed || !parsed.value().is_object()) {
-        return invalid("not the JSON HTerrainData saves");
+        return invalid_argument("not the JSON HTerrainData saves");
     }
     const json::Value& root = parsed.value();
     TerrainMetadata out;
-    if (const json::Value* version = root.find("version");
-        version != nullptr && version->is_string()) {
-        out.version = version->as_string();
-    }
     const json::Value* maps = root.find("maps");
     if (maps == nullptr || !maps->is_array() || maps->as_array().size() > kTerrainMapTypes) {
-        return invalid("no list of maps");
+        return invalid_argument("no list of maps");
     }
     for (std::size_t type = 0; type < maps->as_array().size(); ++type) {
         const json::Value& list = maps->as_array()[type];
         if (!list.is_array()) {
-            return invalid("maps/" + std::to_string(type) + " isn't a list");
+            return invalid_argument("maps/" + std::to_string(type) + " isn't a list");
         }
         for (const json::Value& map : list.as_array()) {
             const json::Value* id = map.is_object() ? map.find("id") : nullptr;
             if (id == nullptr || !id->is_number() || id->as_double() < 0.0) {
-                return invalid("a map of maps/" + std::to_string(type) + " has no ID");
+                return invalid_argument("a map of maps/" + std::to_string(type) + " has no ID");
             }
             out.maps.at(type).push_back(static_cast<int>(id->as_double()));
         }
@@ -101,15 +95,15 @@ Result<TerrainHeights> terrain_heights_of_image(const Value& data) {
     if (width == nullptr || height == nullptr || format == nullptr || bytes_value == nullptr ||
         width->kind != Value::Kind::Int || height->kind != Value::Kind::Int ||
         !format->is_string()) {
-        return invalid("not an Image");
+        return invalid_argument("not an Image");
     }
     if (width->integer != height->integer || width->integer < 2 ||
         width->integer > kMaxResolution) {
-        return invalid("a heightmap of " + std::to_string(width->integer) + " by " +
-                       std::to_string(height->integer) + " pixels");
+        return invalid_argument("a heightmap of " + std::to_string(width->integer) + " by " +
+                                std::to_string(height->integer) + " pixels");
     }
     if (format->text != "RFloat") {
-        return invalid("a heightmap of " + format->text + " pixels");
+        return invalid_argument("a heightmap of " + format->text + " pixels");
     }
     constexpr std::size_t size = 4;
     const auto bytes = packed_bytes(*bytes_value);
@@ -119,7 +113,7 @@ Result<TerrainHeights> terrain_heights_of_image(const Value& data) {
         static_cast<std::size_t>(out.resolution) * static_cast<std::size_t>(out.resolution);
     // A mipmapped image keeps its levels after the first.
     if (!bytes || bytes->size() < count * size) {
-        return invalid("an Image with fewer bytes than pixels");
+        return invalid_argument("an Image with fewer bytes than pixels");
     }
     out.heights.resize(count);
     for (std::size_t i = 0; i < count; ++i) {
@@ -130,7 +124,7 @@ Result<TerrainHeights> terrain_heights_of_image(const Value& data) {
         const std::uint32_t bits = byte(0) | (byte(1) << 8U) | (byte(2) << 16U) | (byte(3) << 24U);
         out.heights[i] = std::bit_cast<float>(bits);
         if (!std::isfinite(out.heights[i])) {
-            return invalid("a height that isn't a number");
+            return invalid_argument("a height that isn't a number");
         }
     }
     return out;
@@ -139,14 +133,14 @@ Result<TerrainHeights> terrain_heights_of_image(const Value& data) {
 Result<TerrainHeights> terrain_heights_of_rgb8(int width, int height,
                                                const std::vector<std::uint8_t>& rgba) {
     if (width != height || width < 2 || width > kMaxResolution) {
-        return invalid("a heightmap of " + std::to_string(width) + " by " + std::to_string(height) +
-                       " pixels");
+        return invalid_argument("a heightmap of " + std::to_string(width) + " by " +
+                                std::to_string(height) + " pixels");
     }
     TerrainHeights out;
     out.resolution = width;
     const std::size_t count = static_cast<std::size_t>(width) * static_cast<std::size_t>(width);
     if (rgba.size() < count * 4) {
-        return invalid("fewer pixels than its size");
+        return invalid_argument("fewer pixels than its size");
     }
     out.heights.resize(count);
     for (std::size_t i = 0; i < count; ++i) {

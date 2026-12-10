@@ -1,3 +1,4 @@
+#include "slash/core/json.hpp"
 #include "slash/core/text.hpp"
 #include "slash/services/services.hpp"
 
@@ -68,19 +69,7 @@ bool valid_product_id(std::string_view id) {
                id, [](char c) { return is_letter_or_digit(c) || c == '_' || c == '.'; });
 }
 
-std::string escape_pointer(std::string_view key) {
-    std::string out;
-    for (const char c : key) {
-        if (c == '~') {
-            out += "~0";
-        } else if (c == '/') {
-            out += "~1";
-        } else {
-            out += c;
-        }
-    }
-    return out;
-}
+using json::pointer_escape;
 
 Consent parse_consent(std::string_view name) {
     if (name == "granted") {
@@ -122,7 +111,7 @@ void check_platforms(const json::Value& ids, const std::string& path,
         if (const std::string_view hint = closest_match(platform, kPlatforms); !hint.empty()) {
             message += "; did you mean \"" + std::string(hint) + "\"?";
         }
-        errors.push_back({path + "/ids/" + escape_pointer(platform), message});
+        errors.push_back({path + "/ids/" + pointer_escape(platform), message});
     }
 }
 
@@ -360,7 +349,7 @@ void check_analytics(const json::Value& analytics, const std::string& path,
     }
     if (const json::Value* funnels = analytics.find("funnels"); funnels != nullptr) {
         for (const auto& [name, steps] : funnels->as_object()) {
-            const std::string at = path + "/funnels/" + escape_pointer(name);
+            const std::string at = path + "/funnels/" + pointer_escape(name);
             if (!valid_placement_name(name)) {
                 errors.push_back(
                     {at, "expected a funnel name of letters, digits, '_' and '-', at most 64 "
@@ -392,7 +381,7 @@ std::vector<json::ValidationError> validate_settings(const json::Value& settings
     const json::Value* placements = ads != nullptr ? ads->find("placements") : nullptr;
     if (placements != nullptr) {
         for (const auto& [name, placement] : placements->as_object()) {
-            const std::string path = std::string(at) + "/ads/placements/" + escape_pointer(name);
+            const std::string path = std::string(at) + "/ads/placements/" + pointer_escape(name);
             if (!valid_placement_name(name)) {
                 errors.push_back({path, "expected a placement name of letters, digits, '_' and "
                                         "'-', at most 64 of them"});
@@ -416,7 +405,7 @@ std::vector<json::ValidationError> validate_settings(const json::Value& settings
         for (const auto& [id, product] : products->as_object()) {
             if (!valid_product_id(id)) {
                 errors.push_back(
-                    {std::string(at) + "/purchases/products/" + escape_pointer(id),
+                    {std::string(at) + "/purchases/products/" + pointer_escape(id),
                      "expected a product ID of a letter or digit, then letters, digits, '_' and "
                      "'.', at most 100 of them"});
             }
@@ -433,7 +422,7 @@ std::vector<json::ValidationError> validate_settings(const json::Value& settings
             }
             for (const auto& [name, item] : named->as_object()) {
                 const std::string path =
-                    std::string(at) + "/games/" + std::string(kind) + "/" + escape_pointer(name);
+                    std::string(at) + "/games/" + std::string(kind) + "/" + pointer_escape(name);
                 if (!valid_placement_name(name)) {
                     errors.push_back(
                         {path, "expected a name of letters, digits, '_' and '-', at most 64 of "

@@ -1,7 +1,9 @@
 #include "slash/command/terrain.hpp"
 
 #include "procedural.hpp"
+#include "values.hpp"
 
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/bits.hpp"
 #include "slash/core/math.hpp"
@@ -38,23 +40,8 @@ constexpr std::int64_t kMaxPoints = 1024;
 constexpr float kPi = std::numbers::pi_v<float>;
 constexpr std::string_view kPng = ".png";
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
 json::Value number_property(std::string_view description, double minimum, double maximum) {
     json::Value schema = property("number", description);
-    schema["minimum"] = minimum;
-    schema["maximum"] = maximum;
-    return schema;
-}
-
-json::Value integer_property(std::string_view description, std::int64_t minimum,
-                             std::int64_t maximum) {
-    json::Value schema = property("integer", description);
     schema["minimum"] = minimum;
     schema["maximum"] = maximum;
     return schema;
@@ -81,53 +68,6 @@ json::Value id_property() {
     schema["minLength"] = 1;
     schema["maxLength"] = 255;
     return schema;
-}
-
-json::Value params_schema(json::Object properties, json::Array required = {}) {
-    json::Value schema;
-    schema["type"] = "object";
-    schema["additionalProperties"] = false;
-    schema["properties"] = std::move(properties);
-    if (!required.empty()) {
-        schema["required"] = std::move(required);
-    }
-    return schema;
-}
-
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
-}
-
-Reply unknown_entity(const world::World& world, std::string_view id, std::string_view path) {
-    std::string message = "no entity has the id " + quoted(id);
-    if (const std::string_view hint = closest_match(id, world.ids()); !hint.empty()) {
-        message += "; did you mean " + quoted(hint) + "?";
-    }
-    return param_error(code::kNotFound, path, message);
-}
-
-// A number rounded to four decimals, with no ".0" on whole ones, so replies stay short.
-json::Value short_number(float value) {
-    constexpr double kScale = 10000.0;
-    const double out = std::round(static_cast<double>(value) * kScale) / kScale;
-    if (out == std::floor(out) && std::abs(out) < 1.0e15) {
-        return static_cast<std::int64_t>(out);
-    }
-    return out;
-}
-
-json::Value point_value(Vec2 point) {
-    return json::Array{short_number(point.x), short_number(point.y)};
-}
-
-json::Value point_value(Vec3 point) {
-    return json::Array{short_number(point.x), short_number(point.y), short_number(point.z)};
 }
 
 float number(const json::Value& params, std::string_view key, float fallback) {

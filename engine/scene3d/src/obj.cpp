@@ -1,5 +1,6 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "model_internal.hpp"
+#include "small_helpers.hpp"
 
 #include "slash/core/text.hpp"
 #include "slash/render/image.hpp"
@@ -127,10 +128,7 @@ std::int64_t integer(std::string_view word) {
     return sign * value;
 }
 
-Vec3 normalized_or_zero(Vec3 v) {
-    const float length = std::sqrt((v.x * v.x) + (v.y * v.y) + (v.z * v.z));
-    return length > 0.0F ? v * (1.0F / length) : Vec3{};
-}
+using detail::normalized_or_zero;
 
 // Normals over corners three to a triangle, counter-clockwise: a
 // corner in a smooth group takes the normalized sum of the face normals of the group's
@@ -258,8 +256,6 @@ std::optional<Library> parse_library(std::string_view text, const std::string& p
         if (l.starts_with("newmtl ")) {
             current = &library[rest(l, "newmtl")];
             *current = LibraryMaterial{};
-        } else if (l.starts_with("Ka ") || l.starts_with("map_Ka ")) {
-            continue;
         } else if (l.starts_with("Kd ")) {
             if (current == nullptr) {
                 return fail("Kd comes before any newmtl");

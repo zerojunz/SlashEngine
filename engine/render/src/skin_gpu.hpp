@@ -17,7 +17,6 @@ namespace slash::render::detail {
 inline constexpr std::uint32_t kSkinThreads = 64;
 inline constexpr std::uint32_t kSkinWeightWords = 12;
 inline constexpr std::uint32_t kSkinShapeWords = 9;
-inline constexpr std::uint32_t kSkinJointWords = 12;
 
 // skin.hlsl's Params.
 struct SkinUniforms {

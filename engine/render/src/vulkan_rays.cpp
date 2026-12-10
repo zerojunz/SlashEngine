@@ -56,7 +56,6 @@ struct Calls {
     PFN_vkGetAccelerationStructureDeviceAddressKHR structure_address = nullptr;
     PFN_vkCmdBuildAccelerationStructuresKHR build_structures = nullptr;
     PFN_vkCmdCopyBuffer copy_buffer = nullptr;
-    PFN_vkCmdUpdateBuffer update_buffer = nullptr;
     PFN_vkCmdFillBuffer fill_buffer = nullptr;
     PFN_vkCmdPipelineBarrier barrier = nullptr;
     PFN_vkCreateShaderModule create_shader = nullptr;
@@ -123,7 +122,6 @@ bool load_calls(VkInstance instance, VkDevice device, Calls& calls) {
     from_device(calls.structure_address, "vkGetAccelerationStructureDeviceAddressKHR");
     from_device(calls.build_structures, "vkCmdBuildAccelerationStructuresKHR");
     from_device(calls.copy_buffer, "vkCmdCopyBuffer");
-    from_device(calls.update_buffer, "vkCmdUpdateBuffer");
     from_device(calls.fill_buffer, "vkCmdFillBuffer");
     from_device(calls.barrier, "vkCmdPipelineBarrier");
     from_device(calls.create_shader, "vkCreateShaderModule");
@@ -212,11 +210,9 @@ struct Slot {
 
 class VulkanRaysImpl final : public GpuRays {
 public:
-    VulkanRaysImpl(SDL_GPUDevice* sdl, VkInstance instance, VkPhysicalDevice physical,
-                   VkDevice device, const Calls& calls)
-        : sdl_(sdl), physical_(physical), device_(device), calls_(calls) {
-        (void)instance;
-    }
+    VulkanRaysImpl(SDL_GPUDevice* sdl, VkPhysicalDevice physical, VkDevice device,
+                   const Calls& calls)
+        : sdl_(sdl), physical_(physical), device_(device), calls_(calls) {}
 
     VulkanRaysImpl(const VulkanRaysImpl&) = delete;
     VulkanRaysImpl& operator=(const VulkanRaysImpl&) = delete;
@@ -1852,8 +1848,7 @@ std::unique_ptr<GpuRays> make_vulkan_rays(SDL_GPUDevice* device) {
     if (!load_calls(static_cast<VkInstance>(instance), static_cast<VkDevice>(logical), calls)) {
         return nullptr;
     }
-    auto rays = std::make_unique<VulkanRaysImpl>(device, static_cast<VkInstance>(instance),
-                                                 static_cast<VkPhysicalDevice>(physical),
+    auto rays = std::make_unique<VulkanRaysImpl>(device, static_cast<VkPhysicalDevice>(physical),
                                                  static_cast<VkDevice>(logical), calls);
     if (auto ready = rays->init(); !ready) {
         log::warn("ray tracing on Vulkan doesn't start; drawing shadows from shadow maps",

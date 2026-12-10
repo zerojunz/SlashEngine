@@ -58,20 +58,21 @@ void describe_menu_items(ComponentType& type) {
                   "or \"disabled\"."}}});
 }
 
+const FieldMeta kLayerMeta{.doc = "The physics layers it is in, as bits: layer 1 is 1, layer 2 is "
+                                  "2, layer 3 is 4."};
+const FieldMeta kMaskMeta{.doc = "The layers it collides with or detects, as bits."};
+const FieldMeta kFrictionMeta{.doc = "How much it resists sliding: 0 is ice. Two bodies use the "
+                                     "smaller friction.",
+                              .min = 0};
+const FieldMeta kBounceMeta{
+    .doc = "How much it bounces: 0 not at all, 1 fully. Two bodies add theirs, up to 1.",
+    .min = 0,
+    .max = 1};
+const FieldMeta kMaterialMeta{.doc = "A .physics_material.json file whose friction, bounce, "
+                                     "density and surface the body takes instead of its own."};
+
 // The 2D physics components. Fields every body has come first.
 void register_physics_components(ComponentRegistry& registry) {
-    const FieldMeta layer{.doc = "The physics layers it is in, as bits: layer 1 is 1, layer 2 is "
-                                 "2, layer 3 is 4."};
-    const FieldMeta mask{.doc = "The layers it collides with or detects, as bits."};
-    const FieldMeta friction{.doc = "How much it resists sliding: 0 is ice. Two bodies use the "
-                                    "smaller friction.",
-                             .min = 0};
-    const FieldMeta bounce{
-        .doc = "How much it bounces: 0 not at all, 1 fully. Two bodies add theirs, up to 1.",
-        .min = 0,
-        .max = 1};
-    const FieldMeta material{.doc = "A .physics_material.json file whose friction, bounce, "
-                                    "density and surface the body takes instead of its own."};
     const FieldMeta one_way{.doc = "Collide only with what comes from the shape's -y side, as "
                                    "platforms one can jump through from below."};
     const FieldMeta one_way_margin{
@@ -120,22 +121,22 @@ void register_physics_components(ComponentRegistry& registry) {
     registry.add<StaticBody2D>()
         .set_doc("A physics body that doesn't move on its own, such as a wall. Changing its "
                  "Transform2D moves it at once.")
-        .describe("collision_layer", layer)
-        .describe("collision_mask", mask)
-        .describe("friction", friction)
-        .describe("bounce", bounce)
-        .describe("physics_material", material)
+        .describe("collision_layer", kLayerMeta)
+        .describe("collision_mask", kMaskMeta)
+        .describe("friction", kFrictionMeta)
+        .describe("bounce", kBounceMeta)
+        .describe("physics_material", kMaterialMeta)
         .describe("constant_linear_velocity", constant_linear)
         .describe("constant_angular_velocity", constant_angular);
 
     registry.add<MovingBody2D>()
         .set_doc("A physics body that goes where its Transform2D says, such as a moving "
                  "platform, pushing bodies in its way.")
-        .describe("collision_layer", layer)
-        .describe("collision_mask", mask)
-        .describe("friction", friction)
-        .describe("bounce", bounce)
-        .describe("physics_material", material)
+        .describe("collision_layer", kLayerMeta)
+        .describe("collision_mask", kMaskMeta)
+        .describe("friction", kFrictionMeta)
+        .describe("bounce", kBounceMeta)
+        .describe("physics_material", kMaterialMeta)
         .describe("constant_linear_velocity",
                   {.doc = "Added to how it moves, in pixels per second, as [x, y]."})
         .describe("constant_angular_velocity",
@@ -146,11 +147,11 @@ void register_physics_components(ComponentRegistry& registry) {
     registry.add<RigidBody2D>()
         .set_doc("A physics body moved by gravity, collisions, forces and joints. The physics "
                  "step writes its Transform2D, velocities and sleeping.")
-        .describe("collision_layer", layer)
-        .describe("collision_mask", mask)
-        .describe("friction", friction)
-        .describe("bounce", bounce)
-        .describe("physics_material", material)
+        .describe("collision_layer", kLayerMeta)
+        .describe("collision_mask", kMaskMeta)
+        .describe("friction", kFrictionMeta)
+        .describe("bounce", kBounceMeta)
+        .describe("physics_material", kMaterialMeta)
         .describe("mass", {.doc = "In kilograms.", .min = 0.001})
         .describe("inertia", {.doc = "Resistance to turning; 0 computes it from the shapes and "
                                      "the mass.",
@@ -193,8 +194,8 @@ void register_physics_components(ComponentRegistry& registry) {
     registry.add<CharacterMover2D>()
         .set_doc("A physics body moved by setting its velocity: each tick it slides along what it "
                  "hits, and reports floors, walls and ceilings.")
-        .describe("collision_layer", layer)
-        .describe("collision_mask", mask)
+        .describe("collision_layer", kLayerMeta)
+        .describe("collision_mask", kMaskMeta)
         .describe("movement", {.doc = "\"grounded\" has floors, walls and ceilings, for "
                                       "side views; \"floating\" has only walls, for top "
                                       "down.",
@@ -246,7 +247,7 @@ void register_physics_components(ComponentRegistry& registry) {
         .set_doc("A region that emits body_entered, body_exited, area_entered and area_exited "
                  "events, and can change the gravity and damping of rigid bodies in it. It goes "
                  "where its Transform2D says.")
-        .describe("collision_layer", layer)
+        .describe("collision_layer", kLayerMeta)
         .describe("collision_mask", {.doc = "The layers of bodies and areas it detects, as "
                                             "bits."})
         .describe("detects", {.doc = "Report bodies and areas entering it."})
@@ -308,18 +309,6 @@ void register_physics_components(ComponentRegistry& registry) {
 
 // The 3D physics components.
 void register_physics_3d_components(ComponentRegistry& registry) {
-    const FieldMeta layer{.doc = "The physics layers it is in, as bits: layer 1 is 1, layer 2 is "
-                                 "2, layer 3 is 4."};
-    const FieldMeta mask{.doc = "The layers it collides with or detects, as bits."};
-    const FieldMeta friction{.doc = "How much it resists sliding: 0 is ice. Two bodies use the "
-                                    "smaller friction.",
-                             .min = 0};
-    const FieldMeta bounce{
-        .doc = "How much it bounces: 0 not at all, 1 fully. Two bodies add theirs, up to 1.",
-        .min = 0,
-        .max = 1};
-    const FieldMeta material{.doc = "A .physics_material.json file whose friction, bounce, "
-                                    "density and surface the body takes instead of its own."};
     const FieldMeta constant_linear{.doc = "Carries what touches it as if it moved at this many "
                                            "meters per second, as [x, y, z], as a conveyor "
                                            "belt."};
@@ -360,22 +349,22 @@ void register_physics_3d_components(ComponentRegistry& registry) {
     registry.add<StaticBody3D>()
         .set_doc("A 3D physics body that doesn't move on its own, such as a wall. Changing its "
                  "Transform3D moves it at once.")
-        .describe("collision_layer", layer)
-        .describe("collision_mask", mask)
-        .describe("friction", friction)
-        .describe("bounce", bounce)
-        .describe("physics_material", material)
+        .describe("collision_layer", kLayerMeta)
+        .describe("collision_mask", kMaskMeta)
+        .describe("friction", kFrictionMeta)
+        .describe("bounce", kBounceMeta)
+        .describe("physics_material", kMaterialMeta)
         .describe("constant_linear_velocity", constant_linear)
         .describe("constant_angular_velocity", constant_angular);
 
     registry.add<MovingBody3D>()
         .set_doc("A 3D physics body that goes where its Transform3D says, such as a moving "
                  "platform, pushing rigid bodies in its way.")
-        .describe("collision_layer", layer)
-        .describe("collision_mask", mask)
-        .describe("friction", friction)
-        .describe("bounce", bounce)
-        .describe("physics_material", material)
+        .describe("collision_layer", kLayerMeta)
+        .describe("collision_mask", kMaskMeta)
+        .describe("friction", kFrictionMeta)
+        .describe("bounce", kBounceMeta)
+        .describe("physics_material", kMaterialMeta)
         .describe("constant_linear_velocity", constant_linear)
         .describe("constant_angular_velocity", constant_angular)
         .describe("sync_to_physics", {.doc = "Move during the physics step, pushing and carrying "
@@ -384,11 +373,11 @@ void register_physics_3d_components(ComponentRegistry& registry) {
     registry.add<RigidBody3D>()
         .set_doc("A 3D physics body moved by gravity, collisions and forces. The physics step "
                  "writes its Transform3D, velocities and sleeping.")
-        .describe("collision_layer", layer)
-        .describe("collision_mask", mask)
-        .describe("friction", friction)
-        .describe("bounce", bounce)
-        .describe("physics_material", material)
+        .describe("collision_layer", kLayerMeta)
+        .describe("collision_mask", kMaskMeta)
+        .describe("friction", kFrictionMeta)
+        .describe("bounce", kBounceMeta)
+        .describe("physics_material", kMaterialMeta)
         .describe("mass", {.doc = "In kilograms.", .min = 0.001})
         .describe("inertia", {.doc = "Resistance to turning about x, y and z; an axis left 0 is "
                                      "computed from the shapes and the mass.",
@@ -436,8 +425,8 @@ void register_physics_3d_components(ComponentRegistry& registry) {
     registry.add<CharacterMover3D>()
         .set_doc("A 3D physics body moved by setting its velocity: each tick it slides along what "
                  "it hits, and reports floors, walls and ceilings.")
-        .describe("collision_layer", layer)
-        .describe("collision_mask", mask)
+        .describe("collision_layer", kLayerMeta)
+        .describe("collision_mask", kMaskMeta)
         .describe("movement", {.doc = "\"grounded\" has floors, walls and ceilings; "
                                       "\"floating\" has only walls, as in space.",
                                .choices = {"grounded", "floating"}})
@@ -488,7 +477,7 @@ void register_physics_3d_components(ComponentRegistry& registry) {
                  "events, and can change the gravity and damping of rigid bodies in it. It goes "
                  "where its Transform3D says. It detects static bodies only when the project's "
                  "physics_3d.zones_detect_static_bodies is on.")
-        .describe("collision_layer", layer)
+        .describe("collision_layer", kLayerMeta)
         .describe("collision_mask", {.doc = "The layers of bodies and areas it detects, as "
                                             "bits."})
         .describe("detects", {.doc = "Report bodies and areas entering it."})
@@ -739,12 +728,12 @@ void register_physics_3d_components(ComponentRegistry& registry) {
                                "its equilibrium point."})
         .describe("y", {.doc = "6dof: along and about the joint's y axis."})
         .describe("z", {.doc = "6dof: along and about the joint's z axis."})
-        .describe("collision_layer", layer)
-        .describe("collision_mask", mask)
+        .describe("collision_layer", kLayerMeta)
+        .describe("collision_mask", kMaskMeta)
         .describe("mass", {.doc = "In kilograms.", .min = 0.001})
-        .describe("friction", friction)
-        .describe("bounce", bounce)
-        .describe("physics_material", material)
+        .describe("friction", kFrictionMeta)
+        .describe("bounce", kBounceMeta)
+        .describe("physics_material", kMaterialMeta)
         .describe("gravity_scale", {.doc = "Multiplies gravity while it simulates; 0 floats."})
         .describe("linear_damp_mode",
                   {.doc = "\"combine\" adds linear_damp to the project's; \"replace\" uses "
@@ -784,57 +773,40 @@ void register_physics_3d_components(ComponentRegistry& registry) {
           {.doc = "Radians a second squared it turns by at most; 0 for no limit.", .min = 0}},
          {"max_linear_acceleration",
           {.doc = "Meters a second squared it moves by at most; 0 for no limit.", .min = 0}}});
-    registry.add<Ragdoll3D>()
-        .set_doc("A character's or creature's own ragdoll from a .ragdoll.json profile, after "
-                 "Unreal's physics assets and physical animation, on the entity that draws the "
-                 "model. The ragdoll system keeps a BoneSimulation3D on it and a "
-                 "SimulatedBone3D child (\"<id>_<bone>\") for each bone the profile names. Hits "
-                 "weaken muscles and can knock it down; once it lies still it gets up.")
-        .describe("profile", {.doc = "Project path of a .ragdoll.json file."})
-        .describe("overrides", {.doc = "A JSON merge patch over the profile for this one, as "
-                                       "ragdoll.tune writes: {\"bones\": {\"Neck\": "
-                                       "{\"stiffness\": 300}}}."})
-        .describe("state", {.doc = "\"animated\": the bodies follow the animation; \"active\": "
-                                   "they simulate and their muscles drive them toward it; "
-                                   "\"limp\": they simulate with no muscles; \"getting_up\": "
-                                   "the animation takes over again.",
-                            .choices = {"animated", "active", "limp", "getting_up"}})
-        .describe("rest_state", {.doc = "The state getting up and hit reactions end in.",
-                                 .choices = {"animated", "active"}})
-        .describe("strength", {.doc = "A multiplier on every muscle.", .min = 0})
-        .describe("weakness", {.doc = "How much strength hits took from each bone, 0 to 1, "
-                                      "by bone name; it recovers."})
-        .describe("reaction", {.doc = "Seconds a hit reaction has left before the ragdoll "
-                                      "returns to rest_state.",
-                               .min = 0})
-        .describe("still", {.doc = "Seconds the bodies have lain still.", .min = 0})
-        .describe("rising", {.doc = "Seconds into getting up.", .min = 0});
-    registry.add<Ragdoll2D>()
-        .set_doc("A 2D character's or creature's own ragdoll from a .ragdoll.json profile in "
-                 "pixels, on the root of a cut-out character's Transform2D tree. Each profile "
-                 "bone is an entity under it (by ID, without the ragdoll's own \"<id>/\"), which "
-                 "the ragdoll system makes a RigidBody2D with a Collider2D joined to the "
-                 "bone above by a PinJoint2D (\"<bone>_joint\"). Hits weaken muscles and can "
-                 "knock it down; once it lies still it gets up.")
-        .describe("profile", {.doc = "Project path of a .ragdoll.json file."})
-        .describe("overrides", {.doc = "A JSON merge patch over the profile for this one, as "
-                                       "ragdoll.tune writes: {\"bones\": {\"Neck\": "
-                                       "{\"stiffness\": 300}}}."})
-        .describe("state", {.doc = "\"animated\": the bodies follow the animation; \"active\": "
-                                   "they simulate and their muscles drive them toward it; "
-                                   "\"limp\": they simulate with no muscles; \"getting_up\": "
-                                   "the animation takes over again.",
-                            .choices = {"animated", "active", "limp", "getting_up"}})
-        .describe("rest_state", {.doc = "The state getting up and hit reactions end in.",
-                                 .choices = {"animated", "active"}})
-        .describe("strength", {.doc = "A multiplier on every muscle.", .min = 0})
-        .describe("weakness", {.doc = "How much strength hits took from each bone, 0 to 1, "
-                                      "by bone name; it recovers."})
-        .describe("reaction", {.doc = "Seconds a hit reaction has left before the ragdoll "
-                                      "returns to rest_state.",
-                               .min = 0})
-        .describe("still", {.doc = "Seconds the bodies have lain still.", .min = 0})
-        .describe("rising", {.doc = "Seconds into getting up.", .min = 0});
+    const auto describe_ragdoll = [](ComponentType& type) -> ComponentType& {
+        return type.describe("profile", {.doc = "Project path of a .ragdoll.json file."})
+            .describe("overrides", {.doc = "A JSON merge patch over the profile for this one, as "
+                                           "ragdoll.tune writes: {\"bones\": {\"Neck\": "
+                                           "{\"stiffness\": 300}}}."})
+            .describe("state", {.doc = "\"animated\": the bodies follow the animation; \"active\": "
+                                       "they simulate and their muscles drive them toward it; "
+                                       "\"limp\": they simulate with no muscles; \"getting_up\": "
+                                       "the animation takes over again.",
+                                .choices = {"animated", "active", "limp", "getting_up"}})
+            .describe("rest_state", {.doc = "The state getting up and hit reactions end in.",
+                                     .choices = {"animated", "active"}})
+            .describe("strength", {.doc = "A multiplier on every muscle.", .min = 0})
+            .describe("weakness", {.doc = "How much strength hits took from each bone, 0 to 1, "
+                                          "by bone name; it recovers."})
+            .describe("reaction", {.doc = "Seconds a hit reaction has left before the ragdoll "
+                                          "returns to rest_state.",
+                                   .min = 0})
+            .describe("still", {.doc = "Seconds the bodies have lain still.", .min = 0})
+            .describe("rising", {.doc = "Seconds into getting up.", .min = 0});
+    };
+    describe_ragdoll(registry.add<Ragdoll3D>().set_doc(
+        "A character's or creature's own ragdoll from a .ragdoll.json profile, after "
+        "Unreal's physics assets and physical animation, on the entity that draws the "
+        "model. The ragdoll system keeps a BoneSimulation3D on it and a "
+        "SimulatedBone3D child (\"<id>_<bone>\") for each bone the profile names. Hits "
+        "weaken muscles and can knock it down; once it lies still it gets up."));
+    describe_ragdoll(registry.add<Ragdoll2D>().set_doc(
+        "A 2D character's or creature's own ragdoll from a .ragdoll.json profile in "
+        "pixels, on the root of a cut-out character's Transform2D tree. Each profile "
+        "bone is an entity under it (by ID, without the ragdoll's own \"<id>/\"), which "
+        "the ragdoll system makes a RigidBody2D with a Collider2D joined to the "
+        "bone above by a PinJoint2D (\"<bone>_joint\"). Hits weaken muscles and can "
+        "knock it down; once it lies still it gets up."));
     for (const std::string_view axis : {"x", "y", "z"}) {
         describe_members(
             bone, axis,
@@ -866,8 +838,8 @@ void register_physics_3d_components(ComponentRegistry& registry) {
                  "its vertices are points gravity and collisions move, held together by springs "
                  "along its edges. The physics step keeps them in world space; the Transform3D "
                  "places them when the body is made and moves them all when it changes.")
-        .describe("collision_layer", layer)
-        .describe("collision_mask", mask)
+        .describe("collision_layer", kLayerMeta)
+        .describe("collision_mask", kMaskMeta)
         .describe("parent_collision_ignore", {.doc = "A body it never collides with."})
         .describe("simulation_precision",
                   {.doc = "Iterations per step: more keeps it stiffer and steadier.",
@@ -949,8 +921,8 @@ void register_physics_3d_components(ComponentRegistry& registry) {
                   {.doc = "Iterations per step: more keeps it stiffer and steadier.",
                    .min = 1,
                    .max = 100})
-        .describe("collision_layer", layer)
-        .describe("collision_mask", mask)
+        .describe("collision_layer", kLayerMeta)
+        .describe("collision_mask", kMaskMeta)
         .describe("tear_stretch", {.doc = "How many times its length an edge stretches before "
                                           "the faces along it tear away; 0 never. damage.apply's "
                                           "cut, pierce and explosive damage tear it within "
@@ -1461,37 +1433,30 @@ void register_physics_3d_components(ComponentRegistry& registry) {
                  "SoundPlayer3D or SoundPlayer2D).")
         .describe("lifetime", {.doc = "Seconds left before it goes; 0 keeps it.", .min = 0})
         .describe("body", {.doc = "The ID of the body it came from."});
-    registry.add<VisualEffect3D>()
-        .set_doc("A visual effect playing a .vfx.json recipe at the entity's Transform3D, after "
-                 "Unreal's Niagara components: each layer plays as an entity \"<id>_<layer>\" "
-                 "under it. Under a model with a BoneSocket3D it follows a bone or point.")
-        .describe("recipe", {.doc = "The .vfx.json recipe it plays."})
-        .describe("parameters",
-                  {.doc = "Values for the recipe's parameters by name, over its defaults."})
-        .describe("playing", {.doc = "Whether its time moves on."})
-        .describe("time", {.doc = "Seconds into the effect.", .min = 0})
-        .describe("speed_scale", {.doc = "How fast its time moves.", .min = 0})
-        .describe("lod_bias",
-                  {.doc = "The camera's distance is divided by this before picking the level "
-                          "of detail.",
-                   .min = 0})
-        .describe("seed", {.doc = "Added to its particles' seeds."})
-        .describe("free_on_finish", {.doc = "Whether it is destroyed when it has finished."});
-    registry.add<VisualEffect2D>()
-        .set_doc("A visual effect playing a .vfx.json recipe made for 2D at the entity's "
-                 "Transform2D, as VisualEffect3D does in 3D.")
-        .describe("recipe", {.doc = "The .vfx.json recipe it plays, whose dimension is 2d."})
-        .describe("parameters",
-                  {.doc = "Values for the recipe's parameters by name, over its defaults."})
-        .describe("playing", {.doc = "Whether its time moves on."})
-        .describe("time", {.doc = "Seconds into the effect.", .min = 0})
-        .describe("speed_scale", {.doc = "How fast its time moves.", .min = 0})
-        .describe("lod_bias",
-                  {.doc = "The camera's distance is divided by this before picking the level "
-                          "of detail.",
-                   .min = 0})
-        .describe("seed", {.doc = "Added to its particles' seeds."})
-        .describe("free_on_finish", {.doc = "Whether it is destroyed when it has finished."});
+    const auto describe_vfx = [](ComponentType& type, const char* recipe_doc) {
+        type.describe("recipe", {.doc = recipe_doc})
+            .describe("parameters",
+                      {.doc = "Values for the recipe's parameters by name, over its defaults."})
+            .describe("playing", {.doc = "Whether its time moves on."})
+            .describe("time", {.doc = "Seconds into the effect.", .min = 0})
+            .describe("speed_scale", {.doc = "How fast its time moves.", .min = 0})
+            .describe("lod_bias",
+                      {.doc = "The camera's distance is divided by this before picking the level "
+                              "of detail.",
+                       .min = 0})
+            .describe("seed", {.doc = "Added to its particles' seeds."})
+            .describe("free_on_finish", {.doc = "Whether it is destroyed when it has finished."});
+    };
+    describe_vfx(
+        registry.add<VisualEffect3D>().set_doc(
+            "A visual effect playing a .vfx.json recipe at the entity's Transform3D, after "
+            "Unreal's Niagara components: each layer plays as an entity \"<id>_<layer>\" "
+            "under it. Under a model with a BoneSocket3D it follows a bone or point."),
+        "The .vfx.json recipe it plays.");
+    describe_vfx(registry.add<VisualEffect2D>().set_doc(
+                     "A visual effect playing a .vfx.json recipe made for 2D at the entity's "
+                     "Transform2D, as VisualEffect3D does in 3D."),
+                 "The .vfx.json recipe it plays, whose dimension is 2d.");
     registry.add<VfxPart>()
         .set_doc("A layer of a playing visual effect, made and removed by the vfx system.")
         .describe("effect", {.doc = "The ID of the effect it belongs to."})
@@ -2523,9 +2488,6 @@ void register_navigation_components(ComponentRegistry& registry) {
         .describe("enabled", {.doc = "Whether its effects tick and its abilities can be used."});
 }
 
-} // namespace
-
-// The particles component: Emitter2D. The UI components.
 void register_ui_components(ComponentRegistry& registry) {
     const FieldMeta anchor{.doc =
                                "Where the edge is anchored in the parent's rect: 0 at its left or "
@@ -5484,6 +5446,8 @@ void register_3d_components(ComponentRegistry& registry) {
                    .min = 0,
                    .max = 0.25});
 }
+
+} // namespace
 
 void register_builtin_components(ComponentRegistry& registry) {
     // Fields lights, sprites and tile map layers share.

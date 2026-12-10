@@ -1,5 +1,6 @@
 // The prompt panel: text and images to a model, which edits the world through the engine's
 // commands.
+#include "colors.hpp"
 #include "prompting.hpp"
 
 #include "slash/ai/commands.hpp"
@@ -7,7 +8,6 @@
 #include "slash/command/mcp.hpp"
 #include "slash/editor/editor.hpp"
 #include "slash/platform/file.hpp"
-#include "slash/world/scene.hpp"
 
 #include <algorithm>
 #include <array>
@@ -470,7 +470,7 @@ void Editor::sync_prompt() {
         json::Value row;
         row["Label"]["text"] = text;
         row["Label"]["wrap"] = "word_smart";
-        Vec4 color{0.75F, 0.78F, 0.84F, 1.0F};
+        Vec4 color = kNoteColor;
         switch (kind) {
         case PromptLine::Kind::Person:
             color = {1.0F, 1.0F, 1.0F, 1.0F};
@@ -482,7 +482,7 @@ void Editor::sync_prompt() {
             color = {0.55F, 0.75F, 1.0F, 1.0F};
             break;
         case PromptLine::Kind::Error:
-            color = {1.0F, 0.45F, 0.4F, 1.0F};
+            color = kErrorColor;
             break;
         case PromptLine::Kind::Note:
             break;

@@ -1679,12 +1679,11 @@ void register_work_commands(Registry& registry) {
                                           "session " + id.value() + " has no checkpoints yet");
                 }
                 const std::int64_t last = to != nullptr ? to->as_int() : list.back().n;
-                std::int64_t first = last - 1;
+                std::int64_t first = last;
                 if (from != nullptr) {
                     first = from->as_int();
                 } else {
                     // The checkpoint before it, or itself when it is the first.
-                    first = last;
                     for (const Checkpoint& checkpoint : list) {
                         if (checkpoint.n < last) {
                             first = checkpoint.n;

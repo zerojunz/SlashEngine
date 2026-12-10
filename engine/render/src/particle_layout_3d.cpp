@@ -99,39 +99,12 @@ void pack_particle_process_3d(const ParticleProcess3D& process, std::vector<Word
             curves.at(next++) = &axis_curve;
         }
     }
-    for (std::size_t word = 0; word < kGradientCountsAt3D - kCurveCountsAt3D; ++word) {
-        Word counts{};
-        for (std::size_t lane = 0; lane < 4; ++lane) {
-            const std::size_t at = (word * 4) + lane;
-            counts.at(lane) =
-                at < kCurves3D ? static_cast<std::uint32_t>(curves.at(at)->size()) : 0U;
-        }
-        out.push_back(counts);
-    }
+    pack_curve_counts(curves, kGradientCountsAt3D - kCurveCountsAt3D, out);
     out.push_back({static_cast<std::uint32_t>(process.color_ramp.size()),
                    static_cast<std::uint32_t>(process.color_initial_ramp.size()),
                    bits(process.collision_friction), bits(process.collision_bounce)});
-    for (const ParticleCurve* curve : curves) {
-        for (std::size_t word = 0; word < kCurveWords; ++word) {
-            const std::size_t first = word * 2;
-            const Vec2f a = first < curve->size() ? (*curve)[first] : Vec2f{};
-            const Vec2f b = first + 1 < curve->size() ? (*curve)[first + 1] : Vec2f{};
-            out.push_back(floats(a.x, a.y, b.x, b.y));
-        }
-    }
-    for (const ParticleGradient* gradient : {&process.color_ramp, &process.color_initial_ramp}) {
-        std::array<float, kMaxParticleCurvePoints> offsets{};
-        for (std::size_t i = 0; i < gradient->size() && i < offsets.size(); ++i) {
-            offsets.at(i) = (*gradient)[i].offset;
-        }
-        for (std::size_t word = 0; word < kMaxParticleCurvePoints / 4; ++word) {
-            out.push_back(floats(offsets.at(word * 4), offsets.at((word * 4) + 1),
-                                 offsets.at((word * 4) + 2), offsets.at((word * 4) + 3)));
-        }
-        for (std::size_t i = 0; i < kMaxParticleCurvePoints; ++i) {
-            out.push_back(floats(i < gradient->size() ? (*gradient)[i].color : Vec4{}));
-        }
-    }
+    pack_curve_points(curves, out);
+    pack_gradients(process.color_ramp, process.color_initial_ramp, out);
     // A point with no normal stays still and one with no color is white, as in the CPU twin.
     for (std::size_t i = 0; i < process.emission_points.size(); ++i) {
         out.push_back(floats(process.emission_points[i], 0.0F));

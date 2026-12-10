@@ -4,6 +4,7 @@
 #include "slash/core/json_schema.hpp"
 #include "slash/core/math.hpp"
 #include "slash/core/result.hpp"
+#include "slash/core/text.hpp"
 #include "slash/render/mesh.hpp"
 #include "slash/scene3d/model.hpp"
 
@@ -18,8 +19,6 @@
 
 // What the model readers (model.cpp for glTF, obj.cpp for OBJ, fbx.cpp for FBX) share.
 namespace slash::scene3d {
-
-std::string quoted(std::string_view text);
 
 // Problems that leave a model drawing, at the file's top level, when the caller wants them.
 struct Problems {

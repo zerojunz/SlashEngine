@@ -4,8 +4,12 @@
 #include "slash/world/fluid.hpp"
 
 #include "procedural.hpp"
+#include "stage.hpp"
+#include "stage_capture.hpp"
+#include "values.hpp"
 
 #include "slash/canvas/canvas.hpp"
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/text.hpp"
 #include "slash/render/image.hpp"
@@ -29,51 +33,6 @@ namespace {
 
 constexpr double kTick = 1.0 / 60.0;
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-json::Value point_property(std::string_view description) {
-    json::Value schema = property("array", description);
-    schema["items"]["type"] = "number";
-    schema["minItems"] = 2;
-    schema["maxItems"] = 3;
-    return schema;
-}
-
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
-}
-
-Reply unknown_id(const world::World& world, std::string_view id, const std::string& path) {
-    std::string message = "no entity has the id " + quoted(id);
-    if (const std::string_view hint = closest_match(id, world.ids()); !hint.empty()) {
-        message += "; did you mean " + quoted(hint) + "?";
-    }
-    return param_error(code::kInvalidParams, path, message);
-}
-
-double rounded(double v) {
-    return std::round(v * 1000.0) / 1000.0;
-}
-
-json::Value vector_value(Vec3f v, bool flat) {
-    json::Array out{rounded(v.x), rounded(v.y)};
-    if (!flat) {
-        out.emplace_back(rounded(v.z));
-    }
-    return out;
-}
-
 // The file's name without its folder and suffix: "liquids/water.fluid.json" is "water".
 std::string stem_of(std::string_view path) {
     if (const std::size_t slash = path.rfind('/'); slash != std::string_view::npos) {
@@ -89,18 +48,6 @@ std::string stem_of(std::string_view path) {
         out.push_back(word ? c : '_');
     }
     return out.empty() ? "fluid" : out;
-}
-
-std::string free_id(const world::World& world, const std::string& name) {
-    if (world.find(name) == entt::null) {
-        return name;
-    }
-    for (int n = 2;; ++n) {
-        std::string id = name + "_" + std::to_string(n);
-        if (world.find(id) == entt::null) {
-            return id;
-        }
-    }
 }
 
 Result<std::shared_ptr<const world::FluidRecipe>>
@@ -431,15 +378,6 @@ Reply fluid_state(Session& session, const json::Value& params) {
 }
 
 // ---- fluid.check and fluid.preview ----
-
-SessionOptions stage_options(const Session& host) {
-    SessionOptions options = host.options();
-    options.capture_logs = false;
-    options.write_files = false;
-    std::erase(options.capabilities, Capability::Build);
-    std::erase(options.capabilities, Capability::Network);
-    return options;
-}
 
 // Sets a recipe alone on a stage: a liquid in a tank from a block, a gas pouring from a vent.
 // Returns the fluid's entity.
@@ -807,39 +745,11 @@ Reply fluid_preview(Session& session, const json::Value& params) {
             ++next;
         }
         if (!captured && capture_at <= t + 1e-9) {
-            canvas::CaptureOptions options;
-            options.viewport = size;
-            auto image = canvas::capture(world, stage.assets(), options);
-            if (!image) {
-                return Reply::failure(image.error());
+            auto shot = capture_stage(session, world, stage.assets(), size, out, full);
+            if (!shot) {
+                return Reply::failure(shot.error());
             }
-            const render::Image& picture = image.value().image;
-            // How much of the frame the fluid covers: pixels that differ from the clear color.
-            std::size_t changed = 0;
-            const std::size_t pixels = picture.pixels.size() / 4;
-            for (std::size_t i = 0; i < pixels; ++i) {
-                const std::size_t at = i * 4;
-                if (picture.pixels[at] != picture.pixels[0] ||
-                    picture.pixels[at + 1] != picture.pixels[1] ||
-                    picture.pixels[at + 2] != picture.pixels[2]) {
-                    ++changed;
-                }
-            }
-            auto png = render::encode_png(picture);
-            if (!png) {
-                return Reply::failure(png.error());
-            }
-            if (auto written = session.write_file(full, png.value()); !written) {
-                return Reply::failure(written.error());
-            }
-            json::Value shot;
-            shot["path"] = out;
-            shot["size"] = json::Array{static_cast<std::int64_t>(picture.width),
-                                       static_cast<std::int64_t>(picture.height)};
-            shot["covered"] =
-                pixels == 0 ? 0.0
-                            : rounded(static_cast<double>(changed) / static_cast<double>(pixels));
-            result["capture"] = std::move(shot);
+            result["capture"] = std::move(shot.value());
             captured = true;
         }
         if (next >= times.size() && captured) {

@@ -1,6 +1,8 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/world/tree3d.hpp"
 
+#include "tree_parents.hpp"
+
 #include "slash/world/world.hpp"
 
 #include <algorithm>
@@ -21,16 +23,6 @@ Vec3 cross(Vec3 a, Vec3 b) {
 
 float dot(Vec3 a, Vec3 b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
-}
-
-// The entities with a Transform3D in the order they were made.
-std::vector<entt::entity> made_order(const World& world) {
-    std::vector<entt::entity> entities;
-    for (const entt::entity entity : world.ecs().view<const Transform3D>()) {
-        entities.push_back(entity);
-    }
-    std::ranges::sort(entities, {}, [](entt::entity entity) { return entt::to_entity(entity); });
-    return entities;
 }
 
 // q times r: r's rotation, then q's.
@@ -184,30 +176,8 @@ Quat nlerp(const Quat& a, const Quat& b, float weight) {
 
 Tree3D::Tree3D(const World& world) : world_(&world) {
     const auto& ecs = world.ecs();
-    const std::vector<entt::entity> entities = made_order(world);
-    for (const entt::entity entity : entities) {
-        for (const entt::entity child : ecs.get<Transform3D>(entity).children) {
-            if (child == entity || !world.valid(child) || !ecs.all_of<Transform3D>(child)) {
-                continue;
-            }
-            parents_.try_emplace(child, entity);
-        }
-    }
-    // A cycle is broken at its first entity in the order they were made, which becomes a root.
-    for (const entt::entity entity : entities) {
-        const auto link = parents_.find(entity);
-        if (link == parents_.end()) {
-            continue;
-        }
-        entt::entity up = link->second;
-        for (std::size_t steps = 0; steps <= parents_.size() && up != entt::null; ++steps) {
-            if (up == entity) {
-                parents_.erase(link);
-                break;
-            }
-            up = parent(up);
-        }
-    }
+    const std::vector<entt::entity> entities = made_order<Transform3D>(world);
+    parents_ = link_parents<Transform3D>(world, entities);
     order_.reserve(entities.size());
     std::vector<entt::entity> stack;
     for (const entt::entity root : entities) {

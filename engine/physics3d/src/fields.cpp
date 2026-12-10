@@ -5,6 +5,7 @@
 #include "space.hpp"
 
 #include "slash/asset/assets.hpp"
+#include "slash/core/hash.hpp"
 #include "slash/core/log.hpp"
 #include "slash/world/physics_field.hpp"
 #include "slash/world/world.hpp"
@@ -15,22 +16,7 @@
 #include <cstdint>
 #include <string_view>
 
-namespace slash::physics3d {
-
-namespace {
-
-// FNV-1a of a body's ID, so its noise follows it from session to session.
-std::uint32_t seed_of(std::string_view id) {
-    std::uint32_t hash = 2166136261U;
-    for (const char c : id) {
-        hash = (hash ^ static_cast<unsigned char>(c)) * 16777619U;
-    }
-    return hash;
-}
-
-} // namespace
-
-namespace detail {
+namespace slash::physics3d::detail {
 
 std::optional<world::PhysicsMaterial> Space::material(const world::World& world,
                                                       const std::string& path) {
@@ -95,7 +81,7 @@ void Space::apply_fields(const world::World& world, const world::Tree3D& tree, f
         const world::FieldEffect effect =
             fields.empty() ? world::FieldEffect{}
                            : fields.at(from_jolt_place(jolt->GetCenterOfMassPosition()),
-                                       body->layer, seed_of(body->name), time);
+                                       body->layer, fnv1a_32(body->name), time);
         if (debug_ != nullptr && !effect.empty()) {
             debug_->fields.push_back({.body = body->name,
                                       .force = effect.force,
@@ -175,7 +161,7 @@ void Space::apply_fields(const world::World& world, const world::Tree3D& tree, f
                 continue;
             }
             const JPH::RVec3 center = jolt->GetCenterOfMassPosition();
-            const std::uint32_t seed = seed_of(soft->name);
+            const std::uint32_t seed = fnv1a_32(soft->name);
             const float share = 1.0F / static_cast<float>(points.size());
             bool moved = false;
             for (JPH::SoftBodyVertex& point : points) {
@@ -200,6 +186,4 @@ void Space::apply_fields(const world::World& world, const world::Tree3D& tree, f
     }
 }
 
-} // namespace detail
-
-} // namespace slash::physics3d
+} // namespace slash::physics3d::detail

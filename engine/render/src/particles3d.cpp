@@ -91,6 +91,7 @@ struct Affine {
 
     [[nodiscard]] Vec3f basis(Vec3f v) const { return (x * v.x) + (y * v.y) + (z * v.z); }
     [[nodiscard]] Vec3f apply(Vec3f p) const { return basis(p) + origin; }
+    [[nodiscard]] Vec3f to_local(Vec3f v) const { return {dot(v, x), dot(v, y), dot(v, z)}; }
 
     // The inverse, as GLSL's inverse() of the 4x4 matrix.
     [[nodiscard]] Affine inverse() const {
@@ -499,27 +500,33 @@ float filter_axis(float at, std::uint32_t size, std::uint32_t& low, std::uint32_
     return texel - static_cast<float>(low);
 }
 
-// A vector field's texel at uvw (each from 0 to 1), filtered as a linear sampler that clamps to
-// the edge filters a Texture3D's first level.
-Vec3f sample_field(const ParticleField3D& field, Vec3f uvw) {
-    const auto axis = filter_axis;
+// A value at uvw (each from 0 to 1) of a w by h by d volume, filtered as a linear sampler that
+// clamps to the edge filters a Texture3D's first level; at fetches a texel.
+template <typename Value, typename At>
+Value trilinear(std::uint32_t w, std::uint32_t h, std::uint32_t d, Vec3f uvw, const At& at) {
     std::uint32_t x0 = 0;
     std::uint32_t x1 = 0;
     std::uint32_t y0 = 0;
     std::uint32_t y1 = 0;
     std::uint32_t z0 = 0;
     std::uint32_t z1 = 0;
-    const float tx = axis(uvw.x, field.width, x0, x1);
-    const float ty = axis(uvw.y, field.height, y0, y1);
-    const float tz = axis(uvw.z, field.depth, z0, z1);
-    const auto at = [&](std::uint32_t x, std::uint32_t y, std::uint32_t z) {
-        return xyz(field.texels[(((z * field.height) + y) * field.width) + x]);
-    };
-    const Vec3f near =
+    const float tx = filter_axis(uvw.x, w, x0, x1);
+    const float ty = filter_axis(uvw.y, h, y0, y1);
+    const float tz = filter_axis(uvw.z, d, z0, z1);
+    const Value near =
         mix(mix(at(x0, y0, z0), at(x1, y0, z0), tx), mix(at(x0, y1, z0), at(x1, y1, z0), tx), ty);
-    const Vec3f far =
+    const Value far =
         mix(mix(at(x0, y0, z1), at(x1, y0, z1), tx), mix(at(x0, y1, z1), at(x1, y1, z1), tx), ty);
     return mix(near, far, tz);
+}
+
+// A vector field's texel at uvw (each from 0 to 1).
+Vec3f sample_field(const ParticleField3D& field, Vec3f uvw) {
+    return trilinear<Vec3f>(field.width, field.height, field.depth, uvw,
+                            [&](std::uint32_t x, std::uint32_t y, std::uint32_t z) {
+                                return xyz(
+                                    field.texels[(((z * field.height) + y) * field.width) + x]);
+                            });
 }
 
 // An SDF's distance from a half float's bits; subnormal halves, which GPUs may flush, read as 0.
@@ -529,23 +536,11 @@ float sdf_value(std::uint16_t bits) {
 
 // An SDF's distance at uvw, filtered as sample_field filters a field's texels.
 float sample_sdf(const ParticleSdf3D& sdf, Vec3f uvw) {
-    std::uint32_t x0 = 0;
-    std::uint32_t x1 = 0;
-    std::uint32_t y0 = 0;
-    std::uint32_t y1 = 0;
-    std::uint32_t z0 = 0;
-    std::uint32_t z1 = 0;
-    const float tx = filter_axis(uvw.x, sdf.width, x0, x1);
-    const float ty = filter_axis(uvw.y, sdf.height, y0, y1);
-    const float tz = filter_axis(uvw.z, sdf.depth, z0, z1);
-    const auto at = [&](std::uint32_t x, std::uint32_t y, std::uint32_t z) {
-        return sdf_value(sdf.distances[(((z * sdf.height) + y) * sdf.width) + x]);
-    };
-    const float near =
-        mix(mix(at(x0, y0, z0), at(x1, y0, z0), tx), mix(at(x0, y1, z0), at(x1, y1, z0), tx), ty);
-    const float far =
-        mix(mix(at(x0, y0, z1), at(x1, y0, z1), tx), mix(at(x0, y1, z1), at(x1, y1, z1), tx), ty);
-    return mix(near, far, tz);
+    return trilinear<float>(sdf.width, sdf.height, sdf.depth, uvw,
+                            [&](std::uint32_t x, std::uint32_t y, std::uint32_t z) {
+                                return sdf_value(
+                                    sdf.distances[(((z * sdf.height) + y) * sdf.width) + x]);
+                            });
 }
 
 // A height field's height at uv, filtered as a linear sampler that clamps to the edge.
@@ -569,7 +564,7 @@ Vec3f attractor_force(std::span<const ParticleAttractor3D> attractors, Vec3f pos
     for (const ParticleAttractor3D& attractor : attractors) {
         const Affine place = Affine::of(attractor.transform);
         const Vec3f rel = pos - place.origin;
-        const Vec3f local{dot(rel, place.x), dot(rel, place.y), dot(rel, place.z)};
+        const Vec3f local = place.to_local(rel);
         Vec3f dir;
         float amount = 0.0F;
         if (attractor.shape == AttractorShape3D::Sphere) {
@@ -645,7 +640,7 @@ Contact collider_contact(std::span<const ParticleCollider3D> colliders, Vec3f po
                 normal = normalize(rel);
             }
         } else if (collider.shape == ColliderShape3D::Sdf) {
-            const Vec3f local{dot(rel, place.x), dot(rel, place.y), dot(rel, place.z)};
+            const Vec3f local = place.to_local(rel);
             const Vec3f ext = collider.extents;
             const Vec3f abs_pos{std::abs(local.x), std::abs(local.y), std::abs(local.z)};
             float extra = 0.0F;
@@ -674,7 +669,7 @@ Contact collider_contact(std::span<const ParticleCollider3D> colliders, Vec3f po
             }
         } else if (collider.shape == ColliderShape3D::HeightField) {
             // The height field's normal and depth are read in its space and left there, unturned.
-            const Vec3f local{dot(rel, place.x), dot(rel, place.y), dot(rel, place.z)};
+            const Vec3f local = place.to_local(rel);
             const Vec3f ext = collider.extents;
             const Vec3f bottom{local.x, local.y - size, local.z};
             if (std::abs(bottom.x) > ext.x || std::abs(bottom.y) > ext.y ||
@@ -701,7 +696,7 @@ Contact collider_contact(std::span<const ParticleCollider3D> colliders, Vec3f po
                 depth = dot(normal, pos1) - dot(normal, bottom);
             }
         } else {
-            const Vec3f local{dot(rel, place.x), dot(rel, place.y), dot(rel, place.z)};
+            const Vec3f local = place.to_local(rel);
             const Vec3f abs_pos{std::abs(local.x), std::abs(local.y), std::abs(local.z)};
             const Vec3f sgn{sign(local.x), sign(local.y), sign(local.z)};
             const Vec3f ext = collider.extents;

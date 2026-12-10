@@ -4,7 +4,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <span>
 
 // A frame's compositor effects: a game's own screen passes, each a compositor shader
 // (ShaderType::Compositor) drawn over the 3D world at one point of a clustered frame. Each effect

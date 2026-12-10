@@ -1098,34 +1098,19 @@ public:
                 wgpuRenderPipelineRelease(pipeline);
             }
         };
-        std::erase_if(pipelines_, [&](const Pipeline& made) {
-            if (made.shader != shader) {
-                return false;
-            }
-            release(made.pipeline);
-            return true;
-        });
-        std::erase_if(mesh_pipelines_, [&](const MeshPipeline& made) {
-            if (made.game != shader) {
-                return false;
-            }
-            release(made.pipeline);
-            return true;
-        });
-        std::erase_if(game_shadow_pipelines_, [&](const GameShadowPipeline& made) {
-            if (made.game != shader) {
-                return false;
-            }
-            release(made.pipeline);
-            return true;
-        });
-        std::erase_if(effect_pipelines_, [&](const EffectPipeline& made) {
-            if (made.shader != shader) {
-                return false;
-            }
-            release(made.pipeline);
-            return true;
-        });
+        const auto drop = [&](auto& list, auto owner) {
+            std::erase_if(list, [&](const auto& made) {
+                if (made.*owner != shader) {
+                    return false;
+                }
+                release(made.pipeline);
+                return true;
+            });
+        };
+        drop(pipelines_, &Pipeline::shader);
+        drop(mesh_pipelines_, &MeshPipeline::game);
+        drop(game_shadow_pipelines_, &GameShadowPipeline::game);
+        drop(effect_pipelines_, &EffectPipeline::shader);
         release_game_shader(it->second);
         game_shaders_.erase(it);
     }
@@ -1291,6 +1276,24 @@ public:
         return {};
     }
 
+    // Copies the first count elements of a buffer into a vector, waiting for the GPU.
+    template <typename T>
+    Result<std::vector<T>> read_storage(WGPUBuffer source, std::uint32_t count) {
+        const std::uint64_t size = std::uint64_t{count} * sizeof(T);
+        WGPUBuffer readback =
+            create_buffer(WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst, size);
+        WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(device_, nullptr);
+        wgpuCommandEncoderCopyBufferToBuffer(encoder, source, 0, readback, 0, size);
+        submit(encoder);
+        std::vector<T> out(count);
+        auto mapped = map_and_read(readback, std::as_writable_bytes(std::span(out)));
+        destroy_buffer(readback);
+        if (!mapped) {
+            return mapped.error();
+        }
+        return out;
+    }
+
     Result<std::vector<Particle>> read_particles(ParticlesId particles) override {
         if (in_frame_) {
             return frame_in_progress("read_particles");
@@ -1299,20 +1302,7 @@ public:
         if (it == particle_systems_.end()) {
             return unknown_particles(particles);
         }
-        const std::uint32_t count = it->second.amount * it->second.trail;
-        const std::uint64_t size = std::uint64_t{count} * sizeof(Particle);
-        WGPUBuffer readback =
-            create_buffer(WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst, size);
-        WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(device_, nullptr);
-        wgpuCommandEncoderCopyBufferToBuffer(encoder, it->second.buffer, 0, readback, 0, size);
-        submit(encoder);
-        std::vector<Particle> out(count);
-        auto mapped = map_and_read(readback, std::as_writable_bytes(std::span(out)));
-        destroy_buffer(readback);
-        if (!mapped) {
-            return mapped.error();
-        }
-        return out;
+        return read_storage<Particle>(it->second.buffer, it->second.amount * it->second.trail);
     }
 
     // 3D systems run on the GPU, as the GPU device runs them.
@@ -1517,19 +1507,7 @@ public:
         if (it == particle_systems_3d_.end()) {
             return unknown_particles_3d();
         }
-        const std::uint64_t size = std::uint64_t{it->second.amount} * sizeof(Particle3D);
-        WGPUBuffer readback =
-            create_buffer(WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst, size);
-        WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(device_, nullptr);
-        wgpuCommandEncoderCopyBufferToBuffer(encoder, it->second.buffer, 0, readback, 0, size);
-        submit(encoder);
-        std::vector<Particle3D> out(it->second.amount);
-        auto mapped = map_and_read(readback, std::as_writable_bytes(std::span(out)));
-        destroy_buffer(readback);
-        if (!mapped) {
-            return mapped.error();
-        }
-        return out;
+        return read_storage<Particle3D>(it->second.buffer, it->second.amount);
     }
 
     Result<MeshId> create_mesh(std::span<const Vertex3D> vertices,

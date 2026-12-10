@@ -2,6 +2,7 @@
 
 #include "slash/asset/assets.hpp"
 #include "slash/audio/audio.hpp"
+#include "slash/core/json.hpp"
 #include "slash/core/sha256.hpp"
 #include "slash/library/material.hpp"
 #include "slash/library/music.hpp"
@@ -297,11 +298,6 @@ std::string temporary_name(const std::string& path) {
            std::to_string(stamp ^ thread) + "." + std::to_string(counter++) + ".tmp";
 }
 
-std::string text_of(const json::Value& value, std::string_view key) {
-    const json::Value* member = value.find(key);
-    return member != nullptr && member->is_string() ? member->as_string() : std::string();
-}
-
 } // namespace
 
 Result<void> write_whole(const std::string& path, std::string_view contents) {
@@ -354,17 +350,17 @@ json::Value to_json(const Record& record) {
         out["channels"] = record.channels;
         out["sample_rate"] = record.sample_rate;
     }
+    const auto names = [](const std::vector<std::string>& list) {
+        json::Array items;
+        for (const std::string& name : list) {
+            items.emplace_back(name);
+        }
+        return items;
+    };
     if (record.triangles > 0) {
         out["size"] = json::Array{record.size[0], record.size[1], record.size[2]};
         out["triangles"] = record.triangles;
         out["pivot"] = json::Array{record.pivot[0], record.pivot[1], record.pivot[2]};
-        const auto names = [](const std::vector<std::string>& list) {
-            json::Array items;
-            for (const std::string& name : list) {
-                items.emplace_back(name);
-            }
-            return items;
-        };
         out["parts"] = names(record.parts);
         if (!record.points.empty()) {
             out["points"] = names(record.points);
@@ -374,11 +370,7 @@ json::Value to_json(const Record& record) {
         out["description"] = record.description;
     }
     if (!record.tags.empty()) {
-        json::Array tags;
-        for (const std::string& tag : record.tags) {
-            tags.emplace_back(tag);
-        }
-        out["tags"] = std::move(tags);
+        out["tags"] = names(record.tags);
     }
     if (!record.request.is_null()) {
         out["request"] = record.request;
@@ -440,11 +432,7 @@ json::Value to_json(const Record& record) {
         out["track"] = record.track;
     }
     if (!record.uses.empty()) {
-        json::Array uses;
-        for (const std::string& id : record.uses) {
-            uses.emplace_back(id);
-        }
-        out["uses"] = std::move(uses);
+        out["uses"] = names(record.uses);
     }
     if (record.type == "material") {
         out["seam"] = record.seam;
@@ -467,9 +455,9 @@ Result<Record> record_from_json(const json::Value& value) {
         return make_error(ErrorCode::InvalidArgument, "an asset record is a JSON object");
     }
     Record record;
-    record.id = text_of(value, "id");
-    record.type = text_of(value, "type");
-    record.format = text_of(value, "format");
+    record.id = string_at(value, "id");
+    record.type = string_at(value, "type");
+    record.format = string_at(value, "format");
     if (record.id.size() != kHashLength || !is_hex(record.id) || record.type.empty() ||
         record.format.empty()) {
         return make_error(ErrorCode::InvalidArgument,
@@ -514,32 +502,26 @@ Result<Record> record_from_json(const json::Value& value) {
     };
     names("parts", record.parts);
     names("points", record.points);
-    record.description = text_of(value, "description");
-    if (const json::Value* tags = value.find("tags"); tags != nullptr && tags->is_array()) {
-        for (const json::Value& tag : tags->as_array()) {
-            if (tag.is_string()) {
-                record.tags.push_back(tag.as_string());
-            }
-        }
-    }
+    record.description = string_at(value, "description");
+    names("tags", record.tags);
     if (const json::Value* request = value.find("request"); request != nullptr) {
         record.request = *request;
     }
-    record.generator = text_of(value, "generator");
-    record.model = text_of(value, "model");
+    record.generator = string_at(value, "generator");
+    record.model = string_at(value, "model");
     if (const json::Value* seed = value.find("seed"); seed != nullptr && seed->is_number()) {
         record.seed = seed->as_int();
     }
-    record.license = text_of(value, "license");
-    record.author = text_of(value, "author");
-    record.parent = text_of(value, "parent");
+    record.license = string_at(value, "license");
+    record.author = string_at(value, "author");
+    record.parent = string_at(value, "parent");
     if (const json::Value* feedback = value.find("feedback");
         feedback != nullptr && feedback->is_array()) {
         for (const json::Value& item : feedback->as_array()) {
             if (item.is_object()) {
-                record.feedback.push_back({.verdict = text_of(item, "verdict"),
-                                           .reason = text_of(item, "reason"),
-                                           .source = text_of(item, "source")});
+                record.feedback.push_back({.verdict = string_at(item, "verdict"),
+                                           .reason = string_at(item, "reason"),
+                                           .source = string_at(item, "source")});
             }
         }
     }
@@ -548,16 +530,16 @@ Result<Record> record_from_json(const json::Value& value) {
     }
     record.beat_count = static_cast<int>(integer("beat_count"));
     record.bar_beats = static_cast<int>(integer("bar_beats"));
-    record.key = text_of(value, "key");
+    record.key = string_at(value, "key");
     if (const json::Value* stems = value.find("stems"); stems != nullptr && stems->is_array()) {
         for (const json::Value& item : stems->as_array()) {
-            const std::string id = text_of(item, "id");
+            const std::string id = string_at(item, "id");
             if (id.size() == kHashLength && is_hex(id)) {
-                record.stems.push_back({.name = text_of(item, "name"), .id = id});
+                record.stems.push_back({.name = string_at(item, "name"), .id = id});
             }
         }
     }
-    record.track = text_of(value, "track");
+    record.track = string_at(value, "track");
     if (const json::Value* uses = value.find("uses"); uses != nullptr && uses->is_array()) {
         for (const json::Value& item : uses->as_array()) {
             if (item.is_string() && item.as_string().size() == kHashLength &&
@@ -573,8 +555,8 @@ Result<Record> record_from_json(const json::Value& value) {
     if (const json::Value* seam = value.find("seam"); seam != nullptr && seam->is_number()) {
         record.seam = seam->as_double();
     }
-    record.source = text_of(value, "source");
-    record.source_sha256 = text_of(value, "source_sha256");
+    record.source = string_at(value, "source");
+    record.source_sha256 = string_at(value, "source_sha256");
     if (const json::Value* cleanup = value.find("cleanup");
         cleanup != nullptr && cleanup->is_object()) {
         record.cleanup = *cleanup;

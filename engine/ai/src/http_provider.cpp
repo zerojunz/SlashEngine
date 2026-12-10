@@ -1,18 +1,16 @@
 #include "http_provider.hpp"
 
+#include "slash/core/json.hpp"
 #include "slash/core/log.hpp"
 #include "slash/core/text.hpp"
 
 #include <algorithm>
-#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <system_error>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -244,11 +242,6 @@ void HttpProvider::send(const std::shared_ptr<Exchange>& exchange, ReplyCallback
 
 json::Value argument_object(const json::Value& arguments) {
     return arguments.is_object() ? arguments : json::Value(json::Object{});
-}
-
-std::string string_or_empty(const json::Value& value, std::string_view key) {
-    const json::Value* member = value.find(key);
-    return member != nullptr && member->is_string() ? member->as_string() : std::string();
 }
 
 std::int64_t int_or_zero(const json::Value& value, std::string_view key) {

@@ -5,7 +5,6 @@
 #include "slash/core/sha256.hpp"
 #include "slash/core/text.hpp"
 
-#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -92,7 +91,7 @@ std::string tools_key(const Request& request) {
 }
 
 bool is_thinking(const json::Value& block) {
-    const std::string type = string_or_empty(block, "type");
+    const std::string type = string_at(block, "type");
     return type == "thinking" || type == "redacted_thinking";
 }
 
@@ -139,8 +138,8 @@ public:
 
     Result<Response> parse(const json::Value& body) const override {
         Response response;
-        response.model = string_or_empty(body, "model");
-        response.stop = stop_reason(string_or_empty(body, "stop_reason"));
+        response.model = string_at(body, "model");
+        response.stop = stop_reason(string_at(body, "stop_reason"));
         if (const json::Value* usage = body.find("usage"); usage != nullptr) {
             response.usage.input_tokens = int_or_zero(*usage, "input_tokens") +
                                           int_or_zero(*usage, "cache_creation_input_tokens") +
@@ -153,12 +152,11 @@ public:
                               "the anthropic provider's reply has no content");
         }
         for (const json::Value& block : content->as_array()) {
-            const std::string type = string_or_empty(block, "type");
+            const std::string type = string_at(block, "type");
             if (type == "text") {
-                response.message.text += string_or_empty(block, "text");
+                response.message.text += string_at(block, "text");
             } else if (type == "tool_use") {
-                ToolCall call{.id = string_or_empty(block, "id"),
-                              .name = string_or_empty(block, "name")};
+                ToolCall call{.id = string_at(block, "id"), .name = string_at(block, "name")};
                 if (const json::Value* input = block.find("input"); input != nullptr) {
                     call.arguments = *input;
                 }
@@ -260,10 +258,10 @@ public:
                                   parsed.error().message);
         }
         const json::Value& value = parsed.value();
-        const std::string type = string_or_empty(value, "type");
+        const std::string type = string_at(value, "type");
         if (type == "message_start") {
             if (const json::Value* message = value.find("message"); message != nullptr) {
-                message_["model"] = string_or_empty(*message, "model");
+                message_["model"] = string_at(*message, "model");
                 if (const json::Value* usage = message->find("usage"); usage != nullptr) {
                     message_["usage"] = *usage;
                 }
@@ -280,19 +278,17 @@ public:
                 return {};
             }
             json::Value& block = blocks_[index];
-            const std::string delta_type = string_or_empty(*delta, "type");
+            const std::string delta_type = string_at(*delta, "type");
             if (delta_type == "text_delta") {
-                const std::string text = string_or_empty(*delta, "text");
-                block["text"] = string_or_empty(block, "text") + text;
+                const std::string text = string_at(*delta, "text");
+                block["text"] = string_at(block, "text") + text;
                 sink(text);
             } else if (delta_type == "input_json_delta") {
-                inputs_[index] += string_or_empty(*delta, "partial_json");
+                inputs_[index] += string_at(*delta, "partial_json");
             } else if (delta_type == "thinking_delta") {
-                block["thinking"] =
-                    string_or_empty(block, "thinking") + string_or_empty(*delta, "thinking");
+                block["thinking"] = string_at(block, "thinking") + string_at(*delta, "thinking");
             } else if (delta_type == "signature_delta") {
-                block["signature"] =
-                    string_or_empty(block, "signature") + string_or_empty(*delta, "signature");
+                block["signature"] = string_at(block, "signature") + string_at(*delta, "signature");
             } else if (delta_type == "citations_delta") {
                 if (const json::Value* citation = delta->find("citation"); citation != nullptr) {
                     block["citations"].push_back(*citation);
@@ -312,8 +308,7 @@ public:
             }
         } else if (type == "message_delta") {
             if (const json::Value* delta = value.find("delta"); delta != nullptr) {
-                if (const std::string stop = string_or_empty(*delta, "stop_reason");
-                    !stop.empty()) {
+                if (const std::string stop = string_at(*delta, "stop_reason"); !stop.empty()) {
                     message_["stop_reason"] = stop;
                 }
             }
@@ -322,10 +317,9 @@ public:
             }
         } else if (type == "error") {
             const json::Value* error = value.find("error");
-            return make_error(
-                ErrorCode::PlatformFailure,
-                "the anthropic provider's stream failed: " +
-                    (error != nullptr ? string_or_empty(*error, "message") : event.data));
+            return make_error(ErrorCode::PlatformFailure,
+                              "the anthropic provider's stream failed: " +
+                                  (error != nullptr ? string_at(*error, "message") : event.data));
         }
         return {};
     }

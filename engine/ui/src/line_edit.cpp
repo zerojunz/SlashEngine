@@ -202,13 +202,6 @@ float Field::ofs_max(const world::TextField& edit) const {
     return static_cast<float>(max);
 }
 
-float Field::y_ofs() const {
-    const StyleBox& style = view_->normal;
-    const int y_area = to_int(static_cast<float>(to_int(size_.y)) - style.minimum_size().y);
-    return static_cast<float>(
-        to_int(style.margin(1) + ((static_cast<float>(y_area) - text_height()) / 2.0F)));
-}
-
 Vec2 Field::caret_pixel_pos(const world::TextField& edit, const EditState& state) const {
     const float x = x_ofs(edit, state);
     const int caret = edit.caret_column;

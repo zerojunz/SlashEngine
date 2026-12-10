@@ -1,32 +1,15 @@
 #include "slash/render/frame_generator.hpp"
 
+#include "registry.hpp"
+
 #include <algorithm>
 #include <mutex>
 #include <utility>
 
 namespace slash::render {
-namespace {
-
-struct Registry {
-    std::mutex mutex;
-    std::vector<FrameGeneratorInfo> added;
-};
-
-Registry& registry() {
-    static Registry instance;
-    return instance;
-}
-
-bool valid_name(std::string_view name) {
-    return !name.empty() && std::ranges::all_of(name, [](char c) {
-        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
-    });
-}
-
-} // namespace
 
 Result<void> add_frame_generator(FrameGeneratorInfo info) {
-    if (!valid_name(info.name)) {
+    if (!detail::valid_name(info.name)) {
         return make_error(ErrorCode::InvalidArgument,
                           "a frame generator's name is lowercase letters, digits and "
                           "underscores, not \"" +
@@ -45,14 +28,14 @@ Result<void> add_frame_generator(FrameGeneratorInfo info) {
     if (info.name == kFsr3FrameGeneration || find_frame_generator(info.name)) {
         return make_error(ErrorCode::Conflict, "frame generator " + info.name + " already exists");
     }
-    Registry& added = registry();
+    detail::Registry<FrameGeneratorInfo>& added = detail::registry<FrameGeneratorInfo>();
     const std::scoped_lock lock(added.mutex);
     added.added.push_back(std::move(info));
     return {};
 }
 
 std::optional<FrameGeneratorInfo> find_frame_generator(std::string_view name) {
-    Registry& added = registry();
+    detail::Registry<FrameGeneratorInfo>& added = detail::registry<FrameGeneratorInfo>();
     const std::scoped_lock lock(added.mutex);
     for (const FrameGeneratorInfo& info : added.added) {
         if (info.name == name) {
@@ -64,7 +47,7 @@ std::optional<FrameGeneratorInfo> find_frame_generator(std::string_view name) {
 
 std::vector<std::string> frame_generator_names() {
     std::vector<std::string> names{std::string(kFsr3FrameGeneration)};
-    Registry& added = registry();
+    detail::Registry<FrameGeneratorInfo>& added = detail::registry<FrameGeneratorInfo>();
     const std::scoped_lock lock(added.mutex);
     for (const FrameGeneratorInfo& info : added.added) {
         names.push_back(info.name);
@@ -73,9 +56,7 @@ std::vector<std::string> frame_generator_names() {
 }
 
 void clear_added_frame_generators() {
-    Registry& added = registry();
-    const std::scoped_lock lock(added.mutex);
-    added.added.clear();
+    detail::clear_added<FrameGeneratorInfo>();
 }
 
 bool runs_frame_generators(const RenderDevice& device) {

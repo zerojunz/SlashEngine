@@ -1,6 +1,7 @@
 #include "slash/command/subtitles.hpp"
 
 #include "slash/audio/subtitles.hpp"
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/platform/file.hpp"
 
@@ -12,14 +13,6 @@
 
 namespace slash::command {
 namespace {
-
-json::Value params_schema(json::Object properties) {
-    json::Value schema;
-    schema["type"] = "object";
-    schema["additionalProperties"] = false;
-    schema["properties"] = std::move(properties);
-    return schema;
-}
 
 json::Value cue_json(const audio::SubtitleCue& cue) {
     json::Value out;

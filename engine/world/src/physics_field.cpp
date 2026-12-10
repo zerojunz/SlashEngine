@@ -1,5 +1,6 @@
 #include "slash/world/physics_field.hpp"
 
+#include "slash/core/hash.hpp"
 #include "slash/world/tree2d.hpp"
 #include "slash/world/tree3d.hpp"
 #include "slash/world/world.hpp"
@@ -33,15 +34,6 @@ real_t length(Vec3 v) {
 Vec3 unit(Vec3 v) {
     const real_t size = length(v);
     return size <= kTiny ? Vec3{} : v * (1.0F / size);
-}
-
-// FNV-1a of an entity's ID, so a field's noise follows it from session to session.
-std::uint32_t hash_id(std::string_view id) {
-    std::uint32_t hash = 2166136261U;
-    for (const char c : id) {
-        hash = (hash ^ static_cast<unsigned char>(c)) * 16777619U;
-    }
-    return hash;
 }
 
 // A whole number's value from -1 to 1, as PCG's output permutation of it with the seed.
@@ -193,7 +185,7 @@ PhysicsFields3D::PhysicsFields3D(const World& world, const Tree3D& tree) {
                            .mask = component.collision_mask,
                            .noise_frequency = component.noise_frequency,
                            .particles = component.particles,
-                           .seed = hash_id(world.id_of(entity)),
+                           .seed = fnv1a_32(world.id_of(entity)),
                            .place = global,
                            .to_local = global.inverse(),
                            .origin = global.origin,
@@ -314,7 +306,7 @@ PhysicsFields2D::PhysicsFields2D(const World& world, const Tree2D& tree) {
                      .mask = component.collision_mask,
                      .noise_frequency = component.noise_frequency,
                      .particles = component.particles,
-                     .seed = hash_id(world.id_of(entity)),
+                     .seed = fnv1a_32(world.id_of(entity)),
                      .place = global,
                      .to_local = global.inverse(),
                      .origin = global.origin,

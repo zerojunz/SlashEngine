@@ -6,7 +6,6 @@
 #include "slash/world/components.hpp"
 
 #include <algorithm>
-#include <cmath>
 #include <unordered_map>
 
 namespace slash::ui {
@@ -67,6 +66,18 @@ std::optional<ButtonFields> base_button(const world::World& world, entt::entity 
                             .pressed = button->pressed};
     }
     return std::nullopt;
+}
+
+// The Range a ProgressBar is.
+Range progress_range(const world::ProgressBar& bar) {
+    return {.min = bar.min_value,
+            .max = std::max(bar.max_value, bar.min_value),
+            .step = bar.step,
+            .page = 0.0,
+            .value = bar.value,
+            .rounded = false,
+            .allow_greater = bar.allow_greater,
+            .allow_lesser = bar.allow_lesser};
 }
 
 class Builder {
@@ -162,14 +173,7 @@ private:
             text_edit_update(out, entity, placed);
         } else if (type == "ProgressBar") {
             const auto& bar = world_.ecs().get<world::ProgressBar>(entity);
-            range_update(out, {.min = bar.min_value,
-                               .max = std::max(bar.max_value, bar.min_value),
-                               .step = bar.step,
-                               .page = 0.0,
-                               .value = bar.value,
-                               .rounded = false,
-                               .allow_greater = bar.allow_greater,
-                               .allow_lesser = bar.allow_lesser});
+            range_update(out, progress_range(bar));
             out.role = "progress_indicator";
         } else if (type == "HSlider" || type == "VSlider") {
             range_update(out, range_of(world_.ecs().get<world::Slider>(entity)));
@@ -386,14 +390,7 @@ std::optional<Range> range_at(const world::World& world, entt::entity entity) {
         return range_of(*bar);
     }
     if (const auto* bar = ecs.try_get<world::ProgressBar>(entity); bar != nullptr) {
-        Range range{.min = bar->min_value,
-                    .max = std::max(bar->max_value, bar->min_value),
-                    .step = bar->step,
-                    .page = 0.0,
-                    .value = 0.0,
-                    .rounded = false,
-                    .allow_greater = bar->allow_greater,
-                    .allow_lesser = bar->allow_lesser};
+        Range range = progress_range(*bar);
         range.value = range_value(range, bar->value);
         return range;
     }

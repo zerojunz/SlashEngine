@@ -4,6 +4,7 @@
 
 #include "internal.hpp"
 
+#include "slash/core/json_schema.hpp"
 #include "slash/core/text.hpp"
 #include "slash/scene3d/skeleton.hpp"
 #include "slash/world/aliases.hpp"
@@ -52,12 +53,7 @@ std::size_t index_of(const std::array<std::string_view, N>& list, std::string_vi
     return static_cast<std::size_t>(std::ranges::find(list, name) - list.begin());
 }
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value out;
-    out["type"] = type;
-    out["description"] = description;
-    return out;
-}
+using json::property;
 
 json::Value schema() {
     json::Value key;
@@ -659,11 +655,7 @@ private:
                                     "\" is one of the engine's own events; name it "
                                     "something else");
         }
-        for (const char* key : {"interpolation", "update", "loop_wrap"}) {
-            if (track.find(key) != nullptr) {
-                fail(at + "/" + key, "only value tracks have " + std::string(key));
-            }
-        }
+        reject_value_fields(track, at);
         const json::Array& keys = track.find("keys")->as_array();
         for (std::size_t j = 0; j < keys.size(); ++j) {
             if (keys[j].find("value") != nullptr) {
@@ -673,16 +665,20 @@ private:
         }
     }
 
-    void check_animation_track(const json::Value& track, const std::string& at) {
-        if (track.find("target") == nullptr) {
-            fail(at, "an animation track needs a \"target\": the entity whose Animator "
-                     "it plays");
-        }
+    void reject_value_fields(const json::Value& track, const std::string& at) {
         for (const char* key : {"interpolation", "update", "loop_wrap"}) {
             if (track.find(key) != nullptr) {
                 fail(at + "/" + key, "only value tracks have " + std::string(key));
             }
         }
+    }
+
+    void check_animation_track(const json::Value& track, const std::string& at) {
+        if (track.find("target") == nullptr) {
+            fail(at, "an animation track needs a \"target\": the entity whose Animator "
+                     "it plays");
+        }
+        reject_value_fields(track, at);
         const json::Array& keys = track.find("keys")->as_array();
         for (std::size_t j = 0; j < keys.size(); ++j) {
             const std::string key_at = at + "/keys/" + std::to_string(j);
@@ -701,11 +697,7 @@ private:
     }
 
     void check_audio_track(const json::Value& track, const std::string& at) {
-        for (const char* key : {"interpolation", "update", "loop_wrap"}) {
-            if (track.find(key) != nullptr) {
-                fail(at + "/" + key, "only value tracks have " + std::string(key));
-            }
-        }
+        reject_value_fields(track, at);
         const json::Array& keys = track.find("keys")->as_array();
         for (std::size_t j = 0; j < keys.size(); ++j) {
             const std::string key_at = at + "/keys/" + std::to_string(j);
@@ -1503,11 +1495,7 @@ std::vector<json::ValidationError> check_players(const json::Value& as_written,
         if (const json::Value* name = player->find("animation");
             name != nullptr && name->is_string() && !name->as_string().empty() &&
             !animations.contains(name->as_string())) {
-            std::vector<std::string_view> names;
-            names.reserve(animations.size());
-            for (const auto& [each, animation] : animations) {
-                names.emplace_back(each);
-            }
+            const std::vector<std::string_view> names = detail::names_of(animations);
             std::string message = path + " has no animation \"" + name->as_string() + "\"";
             if (const std::string_view hint = closest_match(name->as_string(), names);
                 !hint.empty()) {
@@ -1520,12 +1508,9 @@ std::vector<json::ValidationError> check_players(const json::Value& as_written,
         if (extends && targets == nullptr) {
             return;
         }
-        std::vector<std::string_view> bound;
-        if (targets != nullptr && targets->is_object()) {
-            for (const auto& [name, entity] : targets->as_object()) {
-                bound.emplace_back(name);
-            }
-        }
+        const std::vector<std::string_view> bound = targets != nullptr && targets->is_object()
+                                                        ? detail::names_of(targets->as_object())
+                                                        : std::vector<std::string_view>();
         std::set<std::string, std::less<>> missing;
         for (const auto& [name, animation] : animations) {
             for (const Track& track : animation.tracks) {

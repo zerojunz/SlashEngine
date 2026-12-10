@@ -28,6 +28,9 @@ template <typename Range>
     return best;
 }
 
+// Text in double quotes, as messages name an ID, a file or a word.
+[[nodiscard]] std::string quoted(std::string_view text);
+
 // The character of UTF-8 text at byte i, moving i past it; a malformed byte reads as U+FFFD
 // and moves one byte.
 [[nodiscard]] char32_t next_utf8(std::string_view text, std::size_t& i);

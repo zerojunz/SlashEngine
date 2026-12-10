@@ -8,14 +8,6 @@
 #include <utility>
 
 namespace slash::asset {
-namespace {
-
-std::string quoted(std::string_view text) {
-    return "\"" + std::string(text) + "\"";
-}
-
-} // namespace
-
 bool is_made_path(std::string_view path) noexcept {
     if (!path.starts_with(kMadePrefix) || path.size() == kMadePrefix.size()) {
         return false;

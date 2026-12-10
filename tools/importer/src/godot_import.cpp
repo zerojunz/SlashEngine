@@ -4791,6 +4791,25 @@ private:
         return json::Value(std::move(points));
     }
 
+    // A Gradient's offsets and colors (four numbers a point), Godot's black to white by default.
+    // False, with why set, when they don't pair up.
+    static bool gradient_arrays(const Section& section, std::vector<double>& offsets,
+                                std::vector<double>& colors, std::string& why) {
+        offsets = {0.0, 1.0};
+        colors = {0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0};
+        if (const Value* value = section.property("offsets"); value != nullptr) {
+            offsets = value->numbers().value_or(std::vector<double>{});
+        }
+        if (const Value* value = section.property("colors"); value != nullptr) {
+            colors = value->numbers().value_or(std::vector<double>{});
+        }
+        if (colors.size() != offsets.size() * 4) {
+            why = "a Gradient whose offsets and colors don't match";
+            return false;
+        }
+        return true;
+    }
+
     // A Gradient resource as procedural::Gradient, Godot's: black to white when there is none.
     std::optional<procedural::Gradient>
     procedural_gradient(const Value& reference, const TextFile& file, std::string& why) {
@@ -4803,16 +4822,9 @@ private:
             return std::nullopt;
         }
         procedural::Gradient gradient;
-        std::vector<double> offsets{0.0, 1.0};
-        std::vector<double> colors{0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0};
-        if (const Value* value = section->property("offsets"); value != nullptr) {
-            offsets = value->numbers().value_or(std::vector<double>{});
-        }
-        if (const Value* value = section->property("colors"); value != nullptr) {
-            colors = value->numbers().value_or(std::vector<double>{});
-        }
-        if (colors.size() != offsets.size() * 4) {
-            why = "a Gradient whose offsets and colors don't match";
+        std::vector<double> offsets;
+        std::vector<double> colors;
+        if (!gradient_arrays(*section, offsets, colors, why)) {
             return std::nullopt;
         }
         gradient.points.clear();
@@ -5052,16 +5064,9 @@ private:
             why = "a color ramp that isn't a Gradient";
             return std::nullopt;
         }
-        std::vector<double> offsets{0.0, 1.0};
-        std::vector<double> colors{0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0}; // Godot's default
-        if (const Value* value = section->property("offsets"); value != nullptr) {
-            offsets = value->numbers().value_or(std::vector<double>{});
-        }
-        if (const Value* value = section->property("colors"); value != nullptr) {
-            colors = value->numbers().value_or(std::vector<double>{});
-        }
-        if (colors.size() != offsets.size() * 4) {
-            why = "a Gradient whose offsets and colors don't match";
+        std::vector<double> offsets;
+        std::vector<double> colors;
+        if (!gradient_arrays(*section, offsets, colors, why)) {
             return std::nullopt;
         }
         json::Array points;
@@ -5708,23 +5713,17 @@ private:
             convert_occluder(value, file, components, node);
             return true;
         }
-        // Godot 4.0's Decal took half its size.
-        if (name == "extents" && components.contains("Decal")) {
-            if (const auto extents = value.numbers(); extents && extents->size() == 3) {
-                components["Decal"]["size"] =
-                    json::Array{extents->at(0) * 2.0, extents->at(1) * 2.0, extents->at(2) * 2.0};
-            }
-            return true;
-        }
-        if (components.contains("FogVolume")) {
-            // Godot 4.0's FogVolume took half its size too.
-            if (name == "extents") {
+        // Godot 4.0's Decal and FogVolume took half their size.
+        for (const char* halved : {"Decal", "FogVolume"}) {
+            if (name == "extents" && components.contains(halved)) {
                 if (const auto extents = value.numbers(); extents && extents->size() == 3) {
-                    components["FogVolume"]["size"] = json::Array{
+                    components[halved]["size"] = json::Array{
                         extents->at(0) * 2.0, extents->at(1) * 2.0, extents->at(2) * 2.0};
                 }
                 return true;
             }
+        }
+        if (components.contains("FogVolume")) {
             if (name == "material") {
                 convert_fog_material(value, file, components, node);
                 return true;
@@ -5935,12 +5934,7 @@ private:
                 return true;
             }
             if (name == "seed") {
-                // Godot's GPUParticles2D picks a seed at random unless use_fixed_seed.
-                const Property* fixed = node.find("use_fixed_seed");
-                if (fixed != nullptr && fixed->value->boolean && value.kind == Value::Kind::Int) {
-                    components[particles]["seed"] =
-                        static_cast<std::int32_t>(static_cast<std::uint32_t>(value.integer));
-                }
+                convert_seed(node, value, components[particles]);
                 return true;
             }
         }
@@ -6121,16 +6115,8 @@ private:
         if (name != "mesh" || (node.type != "MeshInstance3D" && node.type != "SoftBody3D")) {
             return false;
         }
-        std::string model;
-        MeshMaterial material;
-        if (convert_mesh(value, file, node, "MeshInstance3D.mesh", model, components, material,
-                         false) &&
-            !model.empty()) {
-            components["MeshInstance3D"]["mesh"] = std::move(model);
-        }
-        if (material.value != nullptr && !overridden && !surface) {
-            convert_material(*material.value, *material.file, components, node);
-        }
+        convert_mesh_into(node, value, file, "MeshInstance3D.mesh", "MeshInstance3D", "mesh",
+                          components, false, overridden || surface);
         return true;
     }
 
@@ -6160,17 +6146,10 @@ private:
         if (name != "mesh") {
             return false;
         }
-        std::string model;
-        MeshMaterial material;
-        if (convert_mesh(value, file, node, "CPUParticles3D.mesh", model, components, material,
-                         false) &&
-            !model.empty()) {
-            components["CPUParticles3D"]["mesh"] = std::move(model);
-        }
         const Property* own = node.find("material_override");
-        if (material.value != nullptr && (own == nullptr || own->value->kind == Value::Kind::Nil)) {
-            convert_material(*material.value, *material.file, components, node);
-        }
+        convert_mesh_into(node, value, file, "CPUParticles3D.mesh", "CPUParticles3D", "mesh",
+                          components, false,
+                          own != nullptr && own->value->kind != Value::Kind::Nil);
         return true;
     }
 
@@ -6205,12 +6184,7 @@ private:
             return true;
         }
         if (name == "seed") {
-            // Godot's GPUParticles3D picks a seed at random unless use_fixed_seed.
-            const Property* fixed = node.find("use_fixed_seed");
-            if (fixed != nullptr && fixed->value->boolean && value.kind == Value::Kind::Int) {
-                emitter["seed"] =
-                    static_cast<std::int32_t>(static_cast<std::uint32_t>(value.integer));
-            }
+            convert_seed(node, value, emitter);
             return true;
         }
         if (name == "material_override") {
@@ -6237,15 +6211,9 @@ private:
         std::string model;
         MeshMaterial material;
         if (name == "draw_pass_1") {
-            if (convert_mesh(value, file, node, what, model, components, material, false) &&
-                !model.empty()) {
-                emitter[name] = std::move(model);
-            }
             const Property* own = node.find("material_override");
-            if (material.value != nullptr &&
-                (own == nullptr || own->value->kind == Value::Kind::Nil)) {
-                convert_material(*material.value, *material.file, components, node);
-            }
+            convert_mesh_into(node, value, file, what, "GPUParticles3D", name, components, false,
+                              own != nullptr && own->value->kind != Value::Kind::Nil);
             return true;
         }
         // Later passes draw model files; the entity has one primitive mesh, the first pass's.
@@ -6353,17 +6321,18 @@ private:
         if (name != "mesh" || node.type != "CSGMesh3D") {
             return false;
         }
-        std::string model;
-        MeshMaterial material;
-        if (convert_mesh(value, file, node, "CSGMesh3D.mesh", model, components, material, true) &&
-            !model.empty()) {
-            components["CSGMesh3D"]["mesh"] = std::move(model);
-        }
         const Property* own = node.find("material");
-        if (material.value != nullptr && (own == nullptr || own->value->kind == Value::Kind::Nil)) {
-            convert_material(*material.value, *material.file, components, node);
-        }
+        convert_mesh_into(node, value, file, "CSGMesh3D.mesh", "CSGMesh3D", "mesh", components,
+                          true, own != nullptr && own->value->kind != Value::Kind::Nil);
         return true;
+    }
+
+    // A GPU particles node's seed, which Godot picks at random unless use_fixed_seed.
+    static void convert_seed(const Node& node, const Value& value, json::Value& emitter) {
+        const Property* fixed = node.find("use_fixed_seed");
+        if (fixed != nullptr && fixed->value->boolean && value.kind == Value::Kind::Int) {
+            emitter["seed"] = static_cast<std::int32_t>(static_cast<std::uint32_t>(value.integer));
+        }
     }
 
     // A primitive mesh's own material, and the file its reference is in.
@@ -6417,6 +6386,22 @@ private:
             material = {.value = own, .file = owner};
         }
         return true;
+    }
+
+    // A mesh property: the mesh as `field` of `component`, and its own material as the
+    // entity's unless material_set says another property gives one.
+    void convert_mesh_into(const Node& node, const Value& value, const TextFile& file,
+                           const std::string& what, const char* component, const std::string& field,
+                           json::Object& components, bool closed, bool material_set) {
+        std::string model;
+        MeshMaterial material;
+        if (convert_mesh(value, file, node, what, model, components, material, closed) &&
+            !model.empty()) {
+            components[component][field] = std::move(model);
+        }
+        if (material.value != nullptr && !material_set) {
+            convert_material(*material.value, *material.file, components, node);
+        }
     }
 
     // A material as the entity's StandardMaterial3D, from BaseMaterial3D's properties of the
@@ -7122,7 +7107,7 @@ private:
                                                                       "layers"};
         static constexpr std::array<std::string_view, 2> kPartition2D{"convex_partition",
                                                                       "triangulate"};
-        static constexpr std::array<std::string_view, 17> kNumbers{"cell_size",
+        static constexpr std::array<std::string_view, 16> kNumbers{"cell_size",
                                                                    "cell_height",
                                                                    "border_size",
                                                                    "agent_height",
@@ -7137,8 +7122,7 @@ private:
                                                                    "detail_sample_distance",
                                                                    "detail_sample_max_error",
                                                                    "geometry_collision_mask",
-                                                                   "parsed_collision_mask",
-                                                                   ""};
+                                                                   "parsed_collision_mask"};
         static constexpr std::array<std::string_view, 3> kFlags{"filter_low_hanging_obstacles",
                                                                 "filter_ledge_spans",
                                                                 "filter_walkable_low_height_spans"};
@@ -7216,8 +7200,7 @@ private:
                 doc[box_key]["size"] = std::move(extent);
             } else if (name == box_key + "_offset" && numbers.size() == size) {
                 doc[name] = points(value).front();
-            } else if (contains(kNumbers, std::string_view(name)) && !name.empty() &&
-                       value.is_number()) {
+            } else if (contains(kNumbers, std::string_view(name)) && value.is_number()) {
                 doc[name] = value.kind == Value::Kind::Int ? json::Value(value.integer)
                                                            : json::Value(value.number());
             } else if (contains(kFlags, std::string_view(name)) &&
@@ -8051,6 +8034,30 @@ private:
         return out;
     }
 
+    // A "<number>/<what>" key's number and the rest after its slash. False when the number
+    // doesn't parse.
+    static bool split_indexed(std::string_view rest, std::size_t& index, std::string_view& what) {
+        const std::size_t slash = std::min(rest.find('/'), rest.size());
+        const auto parsed = std::from_chars(rest.data(), rest.data() + slash, index);
+        what = slash < rest.size() ? rest.substr(slash + 1) : std::string_view();
+        return parsed.ec == std::errc();
+    }
+
+    // The bone a setting names by its name property or its index: text and number, which is -1
+    // for none. False when it names none.
+    static bool bone_reference(const std::map<std::string, const Property*, std::less<>>& given,
+                               const std::string& name_key, const std::string& index_key,
+                               std::string& text, std::int64_t& number) {
+        const auto name = given.find(name_key);
+        const auto index = given.find(index_key);
+        text = name != given.end() && name->second->value->is_string() ? name->second->value->text
+                                                                       : std::string();
+        number = index != given.end() && index->second->value->kind == Value::Kind::Int
+                     ? index->second->value->integer
+                     : -1;
+        return !text.empty() || number >= 0;
+    }
+
     // The name of a Godot enum value, by index; "" for one out of range.
     template <std::size_t N>
     static std::string_view enum_value(const Value& value,
@@ -8394,16 +8401,9 @@ private:
             for (const std::string_view part : {"root", "middle", "end"}) {
                 const std::string name_key = std::string(part) + "_bone_name";
                 const std::string index_key = std::string(part) + "_bone";
-                const auto name = given.find(name_key);
-                const auto index = given.find(index_key);
-                const std::string text = name != given.end() && name->second->value->is_string()
-                                             ? name->second->value->text
-                                             : std::string();
-                const std::int64_t number =
-                    index != given.end() && index->second->value->kind == Value::Kind::Int
-                        ? index->second->value->integer
-                        : -1;
-                if (text.empty() && number < 0) {
+                std::string text;
+                std::int64_t number = -1;
+                if (!bone_reference(given, name_key, index_key, text, number)) {
                     continue;
                 }
                 std::string why;
@@ -8484,16 +8484,9 @@ private:
             for (std::size_t part = 0; part < ends.size(); ++part) {
                 const std::string base = part == 0 ? "root_bone" : "end_bone";
                 const std::string name_key = part == 0 ? "root_bone_name" : "end_bone_name";
-                const auto name = given.find(name_key);
-                const auto index = given.find(base);
-                const std::string text = name != given.end() && name->second->value->is_string()
-                                             ? name->second->value->text
-                                             : std::string();
-                const std::int64_t number =
-                    index != given.end() && index->second->value->kind == Value::Kind::Int
-                        ? index->second->value->integer
-                        : -1;
-                if (text.empty() && number < 0) {
+                std::string text;
+                std::int64_t number = -1;
+                if (!bone_reference(given, name_key, base, text, number)) {
                     continue;
                 }
                 std::string why;
@@ -8585,12 +8578,10 @@ private:
                              const std::string& where, json::Value& setting) {
         const std::string_view rest =
             std::string_view(key).substr(std::string_view("joints/").size());
-        const std::size_t slash = std::min(rest.find('/'), rest.size());
         std::size_t index = 0;
-        const auto parsed = std::from_chars(rest.data(), rest.data() + slash, index);
-        const std::string_view what =
-            slash < rest.size() ? rest.substr(slash + 1) : std::string_view();
-        if (parsed.ec != std::errc() || what.empty()) {
+        std::string_view what;
+        const bool parsed = split_indexed(rest, index, what);
+        if (!parsed || what.empty()) {
             problems_.add(where, node.declared);
             return;
         }
@@ -8689,12 +8680,10 @@ private:
         }
         const std::string_view rest =
             std::string_view(name).substr(std::string_view("bones/").size());
-        const std::size_t slash = std::min(rest.find('/'), rest.size());
         std::size_t index = 0;
-        const auto parsed = std::from_chars(rest.data(), rest.data() + slash, index);
-        const std::string_view what =
-            slash < rest.size() ? rest.substr(slash + 1) : std::string_view();
-        if (parsed.ec != std::errc() || index >= skeleton.bones.size()) {
+        std::string_view what;
+        const bool parsed = split_indexed(rest, index, what);
+        if (!parsed || index >= skeleton.bones.size()) {
             problems_.add(kind, declared,
                           "the skeleton has " + std::to_string(skeleton.bones.size()) + " bones");
             return;
@@ -11443,10 +11432,8 @@ private:
             }
             report["groups"] = std::move(groups);
         }
-        if (!autoloads_.empty()) {
-            for (const auto& [name, path] : autoloads_) {
-                report["autoloads"][name] = destination(path);
-            }
+        for (const auto& [name, path] : autoloads_) {
+            report["autoloads"][name] = destination(path);
         }
         json::Array unsupported = problems_.to_json();
         report["unsupported"] = unsupported;

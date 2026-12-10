@@ -6,11 +6,8 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cstring>
-#include <functional>
 #include <map>
 #include <memory>
-#include <optional>
 #include <string>
 #include <utility>
 #include <zstd.h>
@@ -281,21 +278,9 @@ Result<std::string> zstd_decompress(std::string_view bytes, std::size_t size) {
 
 namespace {
 
-Value make_kind(Value::Kind kind) {
-    Value value;
-    value.kind = kind;
-    return value;
-}
-
 Value make_bool(bool flag) {
     Value value = make_kind(Value::Kind::Bool);
     value.boolean = flag;
-    return value;
-}
-
-Value make_int(std::int64_t number) {
-    Value value = make_kind(Value::Kind::Int);
-    value.integer = number;
     return value;
 }
 
@@ -308,28 +293,6 @@ Value make_real(double number) {
 // A 32-bit float as the shortest decimal that reads back as it, so 0.1F comes back as 0.1.
 Value make_float32(float number) {
     return make_real(json::Value(number).as_double());
-}
-
-Value make_string(std::string text, Value::Kind kind = Value::Kind::String) {
-    Value value = make_kind(kind);
-    value.text = std::move(text);
-    return value;
-}
-
-Value make_call(std::string name, std::vector<Value> items = {}) {
-    Value value = make_kind(Value::Kind::Call);
-    value.text = std::move(name);
-    value.items = std::move(items);
-    return value;
-}
-
-// A PackedByteArray as Godot 4.3 and later write it, its bytes in base64.
-Value byte_array(std::string_view bytes) {
-    Value out = make_call("PackedByteArray");
-    if (!bytes.empty()) {
-        out.items.push_back(make_string(base64_encode(bytes)));
-    }
-    return out;
 }
 
 // A NodePath as Godot writes it: names joined by '/', then each subname after ':'.
@@ -966,10 +929,9 @@ private:
             return parent < 0 || parent == kNoParentSaved;
         };
         // SceneState::get_node_path, simplified as the text saver writes it.
-        const std::function<std::string(std::size_t, bool)> node_path = [&](std::size_t index,
-                                                                            bool for_parent) {
+        const auto node_path = [&](std::size_t index, bool for_parent) -> std::string {
             if (no_parent(nodes[index].parent)) {
-                return std::string(for_parent ? "" : ".");
+                return {for_parent ? "" : "."};
             }
             std::vector<std::string> parts;
             std::string base;

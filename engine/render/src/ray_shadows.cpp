@@ -2,6 +2,7 @@
 
 #include "forward_post.hpp"
 
+#include "slash/core/hash.hpp"
 #include "slash/core/jobs.hpp"
 #include "slash/core/math.hpp"
 
@@ -60,16 +61,6 @@ Float3 normalize(const Float3& a) {
     return size > 0.0F ? scale(a, 1.0F / size) : a;
 }
 
-// A 32-bit integer hash with good avalanche (Chris Wellons' lowbias32), as the path tracer's.
-std::uint32_t mix(std::uint32_t x) {
-    x ^= x >> 16U;
-    x *= 0x7FEB352DU;
-    x ^= x >> 15U;
-    x *= 0x846CA68BU;
-    x ^= x >> 16U;
-    return x;
-}
-
 // From 0 up to but not including 1, in steps of 2^-24.
 float unit(std::uint32_t bits) {
     return static_cast<float>(bits >> 8U) * (1.0F / 16777216.0F);
@@ -103,29 +94,47 @@ Float3 disk_point(const Float3& n, float r, float u, float v) {
 // point of the unit disk lifted onto the half sphere.
 Float3 cosine_ray(const Float3& normal, std::uint32_t x, std::uint32_t y, std::uint32_t width,
                   std::uint32_t sample, std::uint32_t seed) {
-    const std::uint32_t hashed = mix(((y * width) + x) ^ mix(seed));
+    const std::uint32_t hashed = lowbias32(((y * width) + x) ^ lowbias32(seed));
     const float u = fraction(unit(hashed) + (static_cast<float>(sample) * kR2X));
-    const float v = fraction(unit(mix(hashed)) + (static_cast<float>(sample) * kR2Y));
+    const float v = fraction(unit(lowbias32(hashed)) + (static_cast<float>(sample) * kR2Y));
     const Float3 across = disk_point(normal, 1.0F, u, v);
     const float up = std::sqrt(std::max(0.0F, 1.0F - u));
     return normalize(add(across, scale(normal, up)));
 }
 
-// A pixel's point on the near plane (depth is reversed: 1 there), on the line to the eye.
-Float3 near_point(const RayShadowFrame& frame, std::uint32_t x, std::uint32_t y) {
+// A pixel's point at a depth, in the world, or nothing where the projection has no point.
+std::optional<Float3> unproject(const RayShadowFrame& frame, std::uint32_t x, std::uint32_t y,
+                                double z) {
     const double ndc_x = ((static_cast<double>(x) + 0.5) / frame.width * 2.0) - 1.0;
     const double ndc_y = 1.0 - ((static_cast<double>(y) + 0.5) / frame.height * 2.0);
     const std::array<double, 16>& m = frame.to_world;
     std::array<double, 4> clip{};
     for (std::size_t row = 0; row < 4; ++row) {
         clip.at(row) =
-            (m.at(row) * ndc_x) + (m.at(4 + row) * ndc_y) + m.at(8 + row) + m.at(12 + row);
+            (m.at(row) * ndc_x) + (m.at(4 + row) * ndc_y) + (m.at(8 + row) * z) + m.at(12 + row);
     }
     if (clip[3] == 0.0) {
-        return {};
+        return std::nullopt;
     }
-    return {static_cast<float>(clip[0] / clip[3]), static_cast<float>(clip[1] / clip[3]),
-            static_cast<float>(clip[2] / clip[3])};
+    return Float3{static_cast<float>(clip[0] / clip[3]), static_cast<float>(clip[1] / clip[3]),
+                  static_cast<float>(clip[2] / clip[3])};
+}
+
+// A pixel's point on the near plane (depth is reversed: 1 there), on the line to the eye.
+Float3 near_point(const RayShadowFrame& frame, std::uint32_t x, std::uint32_t y) {
+    return unproject(frame, x, y, 1.0).value_or(Float3{});
+}
+
+// Runs a function on each row of a frame, on the pool when there is one.
+template <typename Row>
+void for_each_row(jobs::Pool* pool, std::uint32_t height, const Row& row) {
+    if (pool != nullptr) {
+        pool->parallel_for(height, row);
+    } else {
+        for (std::size_t y = 0; y < height; ++y) {
+            row(y);
+        }
+    }
 }
 
 } // namespace
@@ -175,19 +184,11 @@ std::optional<RaySurface> ray_surface(const RayShadowFrame& frame, std::uint32_t
     if (!(depth > 0.0F)) {
         return std::nullopt;
     }
-    const double ndc_x = ((static_cast<double>(x) + 0.5) / frame.width * 2.0) - 1.0;
-    const double ndc_y = 1.0 - ((static_cast<double>(y) + 0.5) / frame.height * 2.0);
-    const std::array<double, 16>& m = frame.to_world;
-    std::array<double, 4> clip{};
-    for (std::size_t row = 0; row < 4; ++row) {
-        clip.at(row) = (m.at(row) * ndc_x) + (m.at(4 + row) * ndc_y) +
-                       (m.at(8 + row) * static_cast<double>(depth)) + m.at(12 + row);
-    }
-    if (clip[3] == 0.0) {
+    const std::optional<Float3> unprojected = unproject(frame, x, y, static_cast<double>(depth));
+    if (!unprojected) {
         return std::nullopt;
     }
-    const Float3 world{static_cast<float>(clip[0] / clip[3]), static_cast<float>(clip[1] / clip[3]),
-                       static_cast<float>(clip[2] / clip[3])};
+    const Float3 world = *unprojected;
     // Its place and normal in the camera's space: the normal turned to face the camera.
     Float3 seen{};
     for (std::size_t row = 0; row < 3; ++row) {
@@ -225,9 +226,9 @@ std::optional<Float3> ray_shadow_origin(const RayShadowFrame& frame, std::uint32
 std::optional<ShadowRay> ray_shadow_ray(const RayShadowFrame& frame, const RayShadowLight& light,
                                         const Float3& origin, std::uint32_t x, std::uint32_t y,
                                         std::uint32_t sample) {
-    const std::uint32_t seed = mix(((y * frame.width) + x) ^ mix(light.slot));
+    const std::uint32_t seed = lowbias32(((y * frame.width) + x) ^ lowbias32(light.slot));
     const float u = fraction(unit(seed) + (static_cast<float>(sample) * kR2X));
-    const float v = fraction(unit(mix(seed)) + (static_cast<float>(sample) * kR2Y));
+    const float v = fraction(unit(lowbias32(seed)) + (static_cast<float>(sample) * kR2Y));
     if (light.directional) {
         Float3 way = light.toward;
         if (light.size > 0.0F) {
@@ -275,8 +276,8 @@ std::vector<float> run_ray_shadows(const PathScene& scene, const PathTextures* t
                     if (!ray) {
                         continue;
                     }
-                    const std::uint32_t seed =
-                        mix(static_cast<std::uint32_t>(at) ^ mix((light.slot << 16U) ^ s));
+                    const std::uint32_t seed = lowbias32(static_cast<std::uint32_t>(at) ^
+                                                         lowbias32((light.slot << 16U) ^ s));
                     if (path_blocked(scene, textures, *origin, ray->direction, ray->distance,
                                      light.caster_mask, seed)) {
                         ++blocked;
@@ -288,13 +289,7 @@ std::vector<float> run_ray_shadows(const PathScene& scene, const PathTextures* t
             }
         }
     };
-    if (pool != nullptr) {
-        pool->parallel_for(frame.height, row);
-    } else {
-        for (std::size_t y = 0; y < frame.height; ++y) {
-            row(y);
-        }
-    }
+    for_each_row(pool, frame.height, row);
     return out;
 }
 
@@ -336,8 +331,8 @@ std::vector<float> run_ray_occlusion(const PathScene& scene, const PathTextures*
             for (std::uint32_t s = 0; s < occlusion.samples; ++s) {
                 const Float3 way = occlusion_ray(surface->normal, x, static_cast<std::uint32_t>(y),
                                                  frame.width, s);
-                const std::uint32_t seed =
-                    mix(static_cast<std::uint32_t>(at) ^ mix((kOcclusionSeed << 16U) ^ s));
+                const std::uint32_t seed = lowbias32(static_cast<std::uint32_t>(at) ^
+                                                     lowbias32((kOcclusionSeed << 16U) ^ s));
                 if (path_blocked(scene, textures, surface->origin, way, occlusion.radius,
                                  0xFFFFFFFFU, seed)) {
                     ++blocked;
@@ -350,13 +345,7 @@ std::vector<float> run_ray_occlusion(const PathScene& scene, const PathTextures*
             out[at] = round_half(slash::exp(occlusion.power * slash::ln(open)));
         }
     };
-    if (pool != nullptr) {
-        pool->parallel_for(frame.height, row);
-    } else {
-        for (std::size_t y = 0; y < frame.height; ++y) {
-            row(y);
-        }
-    }
+    for_each_row(pool, frame.height, row);
     return out;
 }
 
@@ -376,9 +365,9 @@ Float3 ray_view(const RayShadowFrame& frame, std::uint32_t x, std::uint32_t y,
 
 Float3 reflection_ray(const Float3& normal, const Float3& view, float roughness, std::uint32_t x,
                       std::uint32_t y, std::uint32_t width, std::uint32_t sample) {
-    const std::uint32_t seed = mix(((y * width) + x) ^ mix(kReflectionSeed));
+    const std::uint32_t seed = lowbias32(((y * width) + x) ^ lowbias32(kReflectionSeed));
     const float u = fraction(unit(seed) + (static_cast<float>(sample) * kR2X));
-    const float v = fraction(unit(mix(seed)) + (static_cast<float>(sample) * kR2Y));
+    const float v = fraction(unit(lowbias32(seed)) + (static_cast<float>(sample) * kR2Y));
     return path_reflection_ray(normal, view, roughness, u, v);
 }
 
@@ -410,8 +399,8 @@ std::vector<float> run_ray_reflections(const PathScene& scene, const PathTexture
                 if (dot(way, surface->normal) <= 0.0F) {
                     continue; // into the surface: the environment's reflection stays
                 }
-                const std::uint32_t seed =
-                    mix(static_cast<std::uint32_t>(at) ^ mix((kReflectionSeed << 16U) ^ s));
+                const std::uint32_t seed = lowbias32(static_cast<std::uint32_t>(at) ^
+                                                     lowbias32((kReflectionSeed << 16U) ^ s));
                 const std::optional<Float3> light =
                     path_reflection(scene, textures, surface->origin, way, seed);
                 if (light) {
@@ -426,13 +415,7 @@ std::vector<float> run_ray_reflections(const PathScene& scene, const PathTexture
             out[(at * 4) + 3] = round_half(static_cast<float>(met) * share);
         }
     };
-    if (pool != nullptr) {
-        pool->parallel_for(frame.height, row);
-    } else {
-        for (std::size_t y = 0; y < frame.height; ++y) {
-            row(y);
-        }
-    }
+    for_each_row(pool, frame.height, row);
     return out;
 }
 
@@ -456,15 +439,7 @@ std::vector<float> run_ray_gi(const PathScene& scene, const PathTextures& textur
     std::vector<std::optional<RaySurface>> surfaces(pixels);
     std::vector<float> distances(pixels, 0.0F);
     std::vector<Float3> traced(pixels);
-    const auto each_row = [&](const auto& row) {
-        if (pool != nullptr) {
-            pool->parallel_for(frame.height, row);
-        } else {
-            for (std::size_t y = 0; y < frame.height; ++y) {
-                row(y);
-            }
-        }
-    };
+    const auto each_row = [&](const auto& row) { for_each_row(pool, frame.height, row); };
     // Each pixel's rays: the light what they meet sends back, or the environment's.
     each_row([&](std::size_t y) {
         for (std::uint32_t x = 0; x < frame.width; ++x) {
@@ -483,7 +458,7 @@ std::vector<float> run_ray_gi(const PathScene& scene, const PathTextures& textur
                 const Float3 way =
                     light_ray(surface->normal, x, static_cast<std::uint32_t>(y), frame.width, s);
                 const std::uint32_t seed =
-                    mix(static_cast<std::uint32_t>(at) ^ mix((kLightSeed << 16U) ^ s));
+                    lowbias32(static_cast<std::uint32_t>(at) ^ lowbias32((kLightSeed << 16U) ^ s));
                 const std::optional<Float3> light =
                     path_reflection(scene, textures, surface->origin, way, seed);
                 sum = add(sum, light ? *light : path_environment(scene, textures, way));

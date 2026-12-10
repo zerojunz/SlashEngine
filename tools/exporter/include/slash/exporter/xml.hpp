@@ -20,8 +20,6 @@ struct XmlElement {
     std::string text; // the character data directly inside, without leading and trailing space
 
     [[nodiscard]] const std::string* attribute(std::string_view attribute_name) const;
-    void set_attribute(std::string_view attribute_name, std::string value);
-    void remove_attribute(std::string_view attribute_name);
     // The first child with this name, or nullptr.
     [[nodiscard]] const XmlElement* child(std::string_view child_name) const;
     // The text of the first child with this name; "" when there is none.

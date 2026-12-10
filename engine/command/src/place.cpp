@@ -1,6 +1,9 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/command/place.hpp"
 
+#include "values.hpp"
+
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/math.hpp"
 #include "slash/core/text.hpp"
@@ -39,14 +42,7 @@ constexpr float kMinStep = 0.05F;
 constexpr std::int64_t kMaxEntities = 256;
 constexpr int kMaxCells = 256; // per side of the grid finding what is below a point
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-json::Value point_property(std::string_view description) {
+json::Value point_3d_property(std::string_view description) {
     json::Value schema = property("array", description);
     schema["items"]["type"] = "number";
     schema["minItems"] = 3;
@@ -54,47 +50,9 @@ json::Value point_property(std::string_view description) {
     return schema;
 }
 
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
-}
-
 std::string name_of(const world::World& world, entt::entity entity) {
     const std::string_view id = world.id_of(entity);
     return id.empty() ? std::string("an entity with no id") : quoted(id);
-}
-
-Reply unknown_entity(const world::World& world, std::string_view id, std::string_view path) {
-    std::string message = "no entity has the id " + quoted(id);
-    if (const std::string_view hint = closest_match(id, world.ids()); !hint.empty()) {
-        message += "; did you mean " + quoted(hint) + "?";
-    }
-    return param_error(code::kNotFound, path, message);
-}
-
-// A number rounded to four decimals, with no ".0" on whole ones, so replies stay short.
-json::Value short_number(float value) {
-    constexpr double kScale = 10000.0;
-    const double out = std::round(static_cast<double>(value) * kScale) / kScale;
-    if (out == std::floor(out) && std::abs(out) < 1.0e15) {
-        return static_cast<std::int64_t>(out);
-    }
-    return out;
-}
-
-json::Value point_value(Vec3 point) {
-    return json::Array{short_number(point.x), short_number(point.y), short_number(point.z)};
-}
-
-Vec3 vec3_of(const json::Value& value) {
-    const json::Array& xyz = value.as_array();
-    return {static_cast<float>(xyz[0].as_double()), static_cast<float>(xyz[1].as_double()),
-            static_cast<float>(xyz[2].as_double())};
 }
 
 bool flag(const json::Value& params, std::string_view key, bool fallback) {
@@ -278,6 +236,18 @@ Affine3D rotation_of(const Affine3D& transform) {
     Affine3D out = world::orthonormalized(transform);
     out.origin = {};
     return out;
+}
+
+// Puts warnings in a reply, when there are any.
+void add_warnings(json::Value& out, std::vector<std::string>& warnings) {
+    if (warnings.empty()) {
+        return;
+    }
+    json::Array list;
+    for (std::string& warning : warnings) {
+        list.emplace_back(std::move(warning));
+    }
+    out["warnings"] = std::move(list);
 }
 
 Reply entity_place(Session& session, const json::Value& params) {
@@ -572,13 +542,7 @@ Reply entity_place(Session& session, const json::Value& params) {
     if (!problems.empty()) {
         result["problems"] = std::move(problems);
     }
-    if (!warnings.empty()) {
-        json::Array list;
-        for (std::string& warning : warnings) {
-            list.emplace_back(std::move(warning));
-        }
-        result["warnings"] = std::move(list);
-    }
+    add_warnings(result, warnings);
     return Reply::success(std::move(result));
 }
 
@@ -593,8 +557,8 @@ void register_place_commands(Registry& registry) {
     entry["required"] = json::Array{"id"};
     entry["properties"]["id"] = id;
     entry["properties"]["at"] =
-        point_property("Where its origin goes, [x, y, z] in the world, before it is dropped. "
-                       "Default where it is.");
+        point_3d_property("Where its origin goes, [x, y, z] in the world, before it is dropped. "
+                          "Default where it is.");
     json::Value item;
     item["oneOf"] = json::Array{id, std::move(entry)};
     json::Value entities = property("array", "Entities to place, in order: each keeps clear of "

@@ -360,6 +360,51 @@ void wake_near(b2WorldId world, b2BodyId self, b2AABB box) {
                         wake_dynamic, &self);
 }
 
+// Wakes what rests on a body's shapes and destroys them; true when it had any.
+bool clear_shapes(b2WorldId world, Body& body) {
+    const bool rebuilt = !body.shapes.empty();
+    if (rebuilt) {
+        wake_near(world, body.id, b2Body_ComputeAABB(body.id));
+    }
+    for (const b2ShapeId shape : body.shapes) {
+        if (b2Shape_IsValid(shape)) {
+            b2DestroyShape(shape, false);
+        }
+    }
+    body.shapes.clear();
+    return rebuilt;
+}
+
+// Wakes what rests on shapes that were rebuilt.
+void wake_rebuilt(b2WorldId world, const Body& body, bool rebuilt) {
+    if (rebuilt && !body.shapes.empty()) {
+        wake_near(world, body.id, b2Body_ComputeAABB(body.id));
+    }
+}
+
+std::vector<b2Vec2> to_corners(const Polygon& polygon) {
+    std::vector<b2Vec2> corners;
+    corners.reserve(polygon.size());
+    for (const Vec2 point : polygon) {
+        corners.push_back(to_b2(point));
+    }
+    return corners;
+}
+
+// Adds a convex polygon shape; false when Box2D cannot make one of the points.
+bool add_convex(Body& body, const b2ShapeDef& def, std::span<const b2Vec2> points) {
+    if (points.size() < 3 || points.size() > B2_MAX_POLYGON_VERTICES) {
+        return false;
+    }
+    const b2Hull hull = b2ComputeHull(points.data(), static_cast<int>(points.size()));
+    if (hull.count == 0) {
+        return false;
+    }
+    const b2Polygon polygon = b2MakePolygon(&hull, 0.0F);
+    body.shapes.push_back(b2CreatePolygonShape(body.id, &def, &polygon));
+    return true;
+}
+
 // Box2D keeps its worlds in one array that creating and destroying a world searches and
 // changes, so worlds stepped on different threads, as playtest.run's are, take turns at it.
 std::mutex& worlds_mutex() {
@@ -509,16 +554,7 @@ void Space::remove_stale(world::World& world) {
 }
 
 void Space::build_shapes(world::World& world, Body& body, const ShapeKey& key) {
-    const bool rebuilt = !body.shapes.empty();
-    if (rebuilt) {
-        wake_near(world_, body.id, b2Body_ComputeAABB(body.id));
-    }
-    for (const b2ShapeId shape : body.shapes) {
-        if (b2Shape_IsValid(shape)) {
-            b2DestroyShape(shape, false);
-        }
-    }
-    body.shapes.clear();
+    const bool rebuilt = clear_shapes(world_, body);
     body.shape_key = key;
 
     const bool area = body.kind == Kind::Area;
@@ -557,16 +593,7 @@ void Space::build_shapes(world::World& world, Body& body, const ShapeKey& key) {
     };
 
     const auto add_polygon = [&](std::span<const b2Vec2> points, const b2ShapeDef& def) {
-        if (points.size() < 3 || points.size() > B2_MAX_POLYGON_VERTICES) {
-            return false;
-        }
-        const b2Hull hull = b2ComputeHull(points.data(), static_cast<int>(points.size()));
-        if (hull.count == 0) {
-            return false;
-        }
-        const b2Polygon polygon = b2MakePolygon(&hull, 0.0F);
-        body.shapes.push_back(b2CreatePolygonShape(body.id, &def, &polygon));
-        return true;
+        return add_convex(body, def, points);
     };
 
     for (std::size_t index = 0; index < key.sources.size(); ++index) {
@@ -617,10 +644,7 @@ void Space::build_shapes(world::World& world, Body& body, const ShapeKey& key) {
                 const Polygon hull = convex_hull(points);
                 bool added = hull.size() >= 3;
                 for (const Polygon& piece : split_convex(hull, B2_MAX_POLYGON_VERTICES)) {
-                    std::vector<b2Vec2> corners;
-                    for (const Vec2 point : piece) {
-                        corners.push_back(to_b2(point));
-                    }
+                    const std::vector<b2Vec2> corners = to_corners(piece);
                     added = add_polygon(corners, def) && added;
                 }
                 if (!added) {
@@ -637,8 +661,8 @@ void Space::build_shapes(world::World& world, Body& body, const ShapeKey& key) {
             }
         }
 
-        if (source.polygon && !source.polygon->disabled) {
-            const PolygonCollider2D& polygon = *source.polygon;
+        if (const auto& traced = source.polygon; traced && !traced->disabled) {
+            const PolygonCollider2D& polygon = *traced;
             const ShapePlacement place{.rotation = b2Rot_identity,
                                        .position = {},
                                        .scale = key.scale,
@@ -665,12 +689,8 @@ void Space::build_shapes(world::World& world, Body& body, const ShapeKey& key) {
                     warn_shape(world, source.entity, pieces.error().message);
                 } else {
                     for (const Polygon& piece : pieces.value()) {
-                        std::vector<b2Vec2> corners;
-                        for (const Vec2 point : piece) {
-                            corners.push_back(to_b2(point));
-                        }
                         // Slivers too thin for Box2D are left out; their neighbors cover them.
-                        add_polygon(corners, def);
+                        add_polygon(to_corners(piece), def);
                     }
                 }
             }
@@ -680,9 +700,7 @@ void Space::build_shapes(world::World& world, Body& body, const ShapeKey& key) {
     if (body.kind == Kind::Rigid) {
         body.rigid_key.mass = -1.0F; // set the mass again from the new shapes
     }
-    if (rebuilt && !body.shapes.empty()) {
-        wake_near(world_, body.id, b2Body_ComputeAABB(body.id));
-    }
+    wake_rebuilt(world_, body, rebuilt);
 }
 
 void Space::sync_body(world::World& world, const world::Tree2D& tree, entt::entity entity,
@@ -997,16 +1015,7 @@ void Space::sync_joints(world::World& world, const world::Tree2D& tree) {
 }
 
 void Space::build_tile_shapes(world::World& world, Body& body, TileShapes tiles, Vec2 scale) {
-    const bool rebuilt = !body.shapes.empty();
-    if (rebuilt) {
-        wake_near(world_, body.id, b2Body_ComputeAABB(body.id));
-    }
-    for (const b2ShapeId shape : body.shapes) {
-        if (b2Shape_IsValid(shape)) {
-            b2DestroyShape(shape, false);
-        }
-    }
-    body.shapes.clear();
+    const bool rebuilt = clear_shapes(world_, body);
     body.tiles = std::move(tiles);
     body.shape_key.scale = scale;
     body.info.clear();
@@ -1048,22 +1057,11 @@ void Space::build_tile_shapes(world::World& world, Body& body, TileShapes tiles,
             continue;
         }
         for (const Polygon& piece : pieces.value()) {
-            std::vector<b2Vec2> corners;
-            corners.reserve(piece.size());
-            for (const Vec2 point : piece) {
-                corners.push_back(to_b2(point));
-            }
-            const b2Hull hull = b2ComputeHull(corners.data(), static_cast<int>(corners.size()));
-            if (hull.count == 0) {
-                continue; // a sliver too thin for Box2D; its neighbors cover it
-            }
-            const b2Polygon polygon = b2MakePolygon(&hull, 0.0F);
-            body.shapes.push_back(b2CreatePolygonShape(body.id, &def, &polygon));
+            // A sliver too thin for Box2D is left out; its neighbors cover it.
+            add_convex(body, def, to_corners(piece));
         }
     }
-    if (rebuilt && !body.shapes.empty()) {
-        wake_near(world_, body.id, b2Body_ComputeAABB(body.id));
-    }
+    wake_rebuilt(world_, body, rebuilt);
 }
 
 void Space::sync_tiles(world::World& world, const world::Tree2D& tree) {

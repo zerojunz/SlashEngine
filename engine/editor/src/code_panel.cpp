@@ -1,5 +1,7 @@
 // The code panel: the game's C++, saved with code.write, checked with build.check and swapped
 // into the running world with gameplay.build.
+#include "colors.hpp"
+
 #include "slash/editor/editor.hpp"
 #include "slash/world/components.hpp"
 
@@ -13,7 +15,6 @@ namespace {
 // Problems the panel lists under the text; the gutter marks them all.
 constexpr std::size_t kListedProblems = 4;
 
-constexpr Vec4 kErrorMark{1.0F, 0.45F, 0.4F, 1.0F};
 constexpr Vec4 kWarningMark{1.0F, 0.8F, 0.35F, 1.0F};
 
 std::string at_line(const CodeProblem& problem) {
@@ -237,7 +238,7 @@ void Editor::sync_code() {
             marks.lines.push_back({.line = problem.line - 1,
                                    .text = "*",
                                    .icon = {},
-                                   .color = problem.error ? kErrorMark : kWarningMark});
+                                   .color = problem.error ? kErrorColor : kWarningMark});
         }
         if (shown < kListedProblems) {
             listed += (listed.empty() ? "" : "\n") + at_line(problem);

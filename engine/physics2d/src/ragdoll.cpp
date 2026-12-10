@@ -59,6 +59,18 @@ double rounded(double value) {
     return std::round(value * 1000.0) / 1000.0;
 }
 
+// Writes a capsule along a bone out to `end` and returns its area.
+float capsule_bone(json::Value& bone, Vec2 end, float span, float radius) {
+    bone["shape"] = "capsule";
+    bone["radius"] = rounded(radius);
+    bone["height"] = rounded(span);
+    bone["offset"] = json::Array{rounded(static_cast<double>(end.x) / 2.0),
+                                 rounded(static_cast<double>(end.y) / 2.0)};
+    // The capsule's y axis along the bone.
+    bone["rotation"] = rounded(slash::atan2(-static_cast<float>(end.x), static_cast<float>(end.y)));
+    return (2.0F * radius * std::max(span - (2.0F * radius), 0.0F)) + (kPi * radius * radius);
+}
+
 // How far a point is from the segment a to b.
 float segment_distance(Vec2 p, Vec2 a, Vec2 b) {
     const Vec2 ab = b - a;
@@ -415,7 +427,6 @@ void run_ragdoll(world::World& world, entt::entity entity, Ragdoll& state, float
     // it; a simulating one is put back where physics left it.
     const bool simulating = ragdoll.state == "active" || ragdoll.state == "limp";
     {
-        const world::Tree2D tree(world);
         for (const entt::entity part : order) {
             if (!bone_set.contains(part)) {
                 continue;
@@ -909,17 +920,7 @@ Result<json::Value> generate_ragdoll(const world::World& world, entt::entity ent
                 continue;
             }
             const float radius = std::max(0.18F * span, 1.0F);
-            const Vec2 d = ends.front();
-            bone["shape"] = "capsule";
-            bone["radius"] = rounded(radius);
-            bone["height"] = rounded(span);
-            bone["offset"] = json::Array{rounded(static_cast<double>(d.x) / 2.0),
-                                         rounded(static_cast<double>(d.y) / 2.0)};
-            // The capsule's y axis along the bone.
-            bone["rotation"] =
-                rounded(slash::atan2(-static_cast<float>(d.x), static_cast<float>(d.y)));
-            area =
-                (2.0F * radius * std::max(span - (2.0F * radius), 0.0F)) + (kPi * radius * radius);
+            area = capsule_bone(bone, ends.front(), span, radius);
         } else if (ends.size() > 1) {
             Vec2 low{0.0F, 0.0F};
             Vec2 high{0.0F, 0.0F};
@@ -961,15 +962,7 @@ Result<json::Value> generate_ragdoll(const world::World& world, entt::entity ent
                 across = std::max(across, std::abs((x * along_y) - (y * along_x)));
             }
             const float radius = std::clamp(across, 1.0F, 0.5F * span);
-            bone["shape"] = "capsule";
-            bone["radius"] = rounded(radius);
-            bone["height"] = rounded(span);
-            bone["offset"] = json::Array{rounded(static_cast<double>(far.x) / 2.0),
-                                         rounded(static_cast<double>(far.y) / 2.0)};
-            bone["rotation"] =
-                rounded(slash::atan2(-static_cast<float>(far.x), static_cast<float>(far.y)));
-            area =
-                (2.0F * radius * std::max(span - (2.0F * radius), 0.0F)) + (kPi * radius * radius);
+            area = capsule_bone(bone, far, span, radius);
         } else {
             // A tip (a hand, a head): a circle half its parent bone's length across.
             const auto parent = lengths.find(bone_above(tree, part, entity, chosen_set));

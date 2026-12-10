@@ -378,6 +378,11 @@ std::string write(const Value& value, Style style) {
     return out;
 }
 
+std::string string_at(const Value& object, std::string_view key) {
+    const Value* value = object.find(key);
+    return value != nullptr && value->is_string() ? value->as_string() : std::string();
+}
+
 std::string pointer_escape(std::string_view key) {
     std::string out;
     out.reserve(key.size());
@@ -393,12 +398,7 @@ std::string pointer_escape(std::string_view key) {
     return out;
 }
 
-std::string pointer_first_key(std::string_view pointer) {
-    if (!pointer.starts_with('/')) {
-        return {};
-    }
-    pointer.remove_prefix(1);
-    const std::string_view segment = pointer.substr(0, pointer.find('/'));
+std::string pointer_unescape(std::string_view segment) {
     std::string out;
     out.reserve(segment.size());
     for (std::size_t i = 0; i < segment.size(); ++i) {
@@ -410,6 +410,14 @@ std::string pointer_first_key(std::string_view pointer) {
         }
     }
     return out;
+}
+
+std::string pointer_first_key(std::string_view pointer) {
+    if (!pointer.starts_with('/')) {
+        return {};
+    }
+    pointer.remove_prefix(1);
+    return pointer_unescape(pointer.substr(0, pointer.find('/')));
 }
 
 std::size_t heap_bytes(const std::string& text) {

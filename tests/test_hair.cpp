@@ -382,3 +382,14 @@ TEST_CASE("hair: a Hair2D hangs, blows in a 2D draft and draws its strands") {
     CHECK(captured["colors"].as_array()[0].as_array()[0].as_double() > 0.9);
     CHECK(captured["colors"].as_array()[0].as_array()[1].as_double() < 0.1);
 }
+
+TEST_CASE("hair: hair.get describes a Hair2D whose root line grows no guides") {
+    // A root line of no length grows nothing, so the reply has counts and no places.
+    Project project("hair_2d_bare_project", R"("doll": {"components": {
+        "Transform2D": {},
+        "Hair2D": {"groom": "mane.groom.json", "root_line": [[10, 0], [10, 0]]}}})");
+    const json::Value bare = project.ok("hair.get", R"({"entity": "doll", "points": true})");
+    CHECK(bare.find("guides")->as_int() == 0);
+    CHECK(bare.find("bounds") == nullptr);
+    CHECK(bare.find("guide_points") == nullptr);
+}

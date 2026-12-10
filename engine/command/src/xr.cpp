@@ -1,5 +1,8 @@
 #include "slash/command/xr.hpp"
 
+#include "schemas.hpp"
+
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/text.hpp"
 #include "slash/world/tree3d.hpp"
@@ -7,7 +10,6 @@
 #include "slash/xr/openxr.hpp"
 #include "slash/xr/xr.hpp"
 
-#include <array>
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -18,33 +20,11 @@
 namespace slash::command {
 namespace {
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
 json::Value numbers(std::size_t count, std::string_view description) {
     json::Value schema = property("array", description);
     schema["items"]["type"] = "number";
     schema["minItems"] = count;
     schema["maxItems"] = count;
-    return schema;
-}
-
-json::Value choice(json::Array values, std::string_view description) {
-    json::Value schema;
-    schema["enum"] = std::move(values);
-    schema["description"] = description;
-    return schema;
-}
-
-json::Value object_schema(json::Object properties) {
-    json::Value schema;
-    schema["type"] = "object";
-    schema["additionalProperties"] = false;
-    schema["properties"] = std::move(properties);
     return schema;
 }
 
@@ -55,9 +35,9 @@ json::Value pose_properties_schema(std::string_view what) {
         {"linear_velocity", numbers(3, "Meters a second.")},
         {"angular_velocity", numbers(3, "Radians a second.")},
         {"tracking", property("boolean", "false loses its tracking.")},
-        {"confidence", choice({"low", "high"}, "Default: high.")},
+        {"confidence", enum_property({"low", "high"}, "Default: high.")},
     };
-    json::Value schema = object_schema(std::move(properties));
+    json::Value schema = params_schema(std::move(properties));
     schema["description"] = what;
     return schema;
 }
@@ -83,9 +63,10 @@ json::Value tracker_schema() {
                             "(JawOpen) or ARKit (jawOpen) names; the rest stay.";
     shapes["additionalProperties"]["type"] = "number";
     json::Object properties{
-        {"type", choice({"head", "controller", "basestation", "anchor", "hand", "body", "face"},
-                        "Adds a tracker of this type, or changes one's.")},
-        {"hand", choice({"unknown", "left", "right"}, "")},
+        {"type",
+         enum_property({"head", "controller", "basestation", "anchor", "hand", "body", "face"},
+                       "Adds a tracker of this type, or changes one's.")},
+        {"hand", enum_property({"unknown", "left", "right"}, "")},
         {"profile", property("string", "The interaction profile.")},
         {"position", numbers(3, "Moves every pose, in meters in the play space.")},
         {"rotation", numbers(3, "Turns every pose, in radians as Transform3D's.")},
@@ -95,17 +76,7 @@ json::Value tracker_schema() {
         {"blend_shapes", std::move(shapes)},
         {"remove", property("boolean", "Takes the tracker away.")},
     };
-    return object_schema(std::move(properties));
-}
-
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
+    return params_schema(std::move(properties));
 }
 
 Vec3 vec3_of(const json::Value& value) {
@@ -361,7 +332,7 @@ void register_xr_commands(Registry& registry) {
                        "nodes and whether they are tracked, haptic pulses and problems.",
         .capabilities = {Read},
         .effect = Effect::Read,
-        .params = object_schema({{"trackers", std::move(names)}}),
+        .params = params_schema({{"trackers", std::move(names)}}),
         .handler = xr_state,
     });
     json::Value trackers;
@@ -384,22 +355,23 @@ void register_xr_commands(Registry& registry) {
                        "which it returns.",
         .capabilities = {Run},
         .effect = Effect::Read,
-        .params = object_schema({
+        .params = params_schema({
             {"interface",
-             choice({"test", "openxr"},
-                    "Switches to the test headset or the machine's OpenXR runtime; alone.")},
+             enum_property({"test", "openxr"},
+                           "Switches to the test headset or the machine's OpenXR runtime; alone.")},
             {"initialize", property("boolean", "Starts or stops the test headset.")},
             {"trackers", std::move(trackers)},
-            {"play_area_mode",
-             choice({"sitting", "roomscale", "stage"}, "The play area the headset tracks in.")},
+            {"play_area_mode", enum_property({"sitting", "roomscale", "stage"},
+                                             "The play area the headset tracks in.")},
             {"play_area_size", numbers(2, "Meters, x by z.")},
             {"environment_blend_mode",
-             choice({"opaque", "additive", "alpha"},
-                    "How the picture blends with the world: opaque for VR, the others for AR.")},
+             enum_property(
+                 {"opaque", "additive", "alpha"},
+                 "How the picture blends with the world: opaque for VR, the others for AR.")},
             {"ipd", std::move(ipd)},
             {"render_target_size", std::move(target)},
             {"center_on_hmd",
-             choice(
+             enum_property(
                  {"reset_full_rotation", "reset_but_keep_tilt", "dont_reset_rotation"},
                  "Makes where the head is the play space's center; not in the stage play area.")},
             {"keep_height", property("boolean", "With center_on_hmd. Default: true.")},

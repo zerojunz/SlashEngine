@@ -1,15 +1,15 @@
 // The command palette, which runs any command the session has from a form made from its params'
 // schema, and the asset library panel, which places the library's assets in the viewport.
+#include "colors.hpp"
+
+#include "slash/core/json.hpp"
 #include "slash/editor/editor.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/ui/ui.hpp"
 #include "slash/world/components.hpp"
-#include "slash/world/tree3d.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cctype>
-#include <cmath>
 #include <string>
 #include <utility>
 
@@ -99,11 +99,6 @@ std::string slug(std::string_view description, std::string_view fallback) {
         out.pop_back();
     }
     return out.empty() ? std::string(fallback) : out;
-}
-
-std::string text_of(const json::Value& value, std::string_view key) {
-    const json::Value* found = value.find(key);
-    return found != nullptr && found->is_string() ? found->as_string() : std::string();
 }
 
 } // namespace
@@ -320,19 +315,13 @@ void Editor::sync_palette() {
         row["Widget"]["sizing_horizontal"] = "expand_fill";
         rows.push_back(make("palette_match_" + std::to_string(i), row));
     }
-    for (std::size_t i = palette_matches_.size();; ++i) {
-        const entt::entity gone = world_.find("palette_match_" + std::to_string(i));
-        if (gone == entt::null) {
-            break;
-        }
-        world_.destroy(gone);
-    }
+    drop_from("palette_match_", palette_matches_.size());
     set_children(world_.find("palette_list"), rows);
 
     auto& result = ecs.get<world::Label>(world_.find("palette_result"));
     result.text = palette_result_;
     ecs.get<world::Widget>(world_.find("palette_result")).theme_colors["font_color"] =
-        palette_failed_ ? Vec4{1.0F, 0.45F, 0.4F, 1.0F} : Vec4{0.75F, 0.78F, 0.84F, 1.0F};
+        palette_failed_ ? kErrorColor : kNoteColor;
     if (palette_built_ == palette_command_) {
         return;
     }
@@ -373,7 +362,7 @@ void Editor::sync_palette() {
         label["Label"]["clip_text"] = true;
         label["Widget"]["min_size"] = json::Array{150.0, 0.0};
         if (schema != nullptr) {
-            label["Widget"]["tooltip_text"] = text_of(*schema, "description");
+            label["Widget"]["tooltip_text"] = string_at(*schema, "description");
         }
         const entt::entity name = make("palette_name_" + index, label);
         json::Value input;
@@ -457,8 +446,6 @@ void Editor::show_assets(bool shown) {
     assets_shown_ = shown;
     if (shown) {
         scenes_shown_ = false;
-    }
-    if (shown) {
         asset_query_ = "\x01";
     }
     assets_dirty_ = true;
@@ -486,9 +473,9 @@ void Editor::search_assets(std::string text) {
     if (const json::Value* assets = found.value.find("assets");
         assets != nullptr && assets->is_array()) {
         for (const json::Value& asset : assets->as_array()) {
-            asset_rows_.push_back({.id = text_of(asset, "id"),
-                                   .type = text_of(asset, "type"),
-                                   .description = text_of(asset, "description")});
+            asset_rows_.push_back({.id = string_at(asset, "id"),
+                                   .type = string_at(asset, "type"),
+                                   .description = string_at(asset, "description")});
         }
     }
     assets_note_ = asset_rows_.empty() ? "No assets match" : std::string();
@@ -537,11 +524,11 @@ Result<PlacedAsset> Editor::place_asset(const std::string& id, Vec2 point) {
     if (!info.ok) {
         return make_error(ErrorCode::NotFound, info.message);
     }
-    const std::string full = text_of(info.value, "id");
-    const std::string type = text_of(info.value, "type");
-    const std::string format = text_of(info.value, "format");
+    const std::string full = string_at(info.value, "id");
+    const std::string type = string_at(info.value, "type");
+    const std::string format = string_at(info.value, "format");
     PlacedAsset placed;
-    placed.path = "assets/" + slug(text_of(info.value, "description"), type) + "-" +
+    placed.path = "assets/" + slug(string_at(info.value, "description"), type) + "-" +
                   full.substr(0, 6) + (format.empty() ? std::string() : "." + format);
 
     // The copy and the entity are one step to undo. A copy already there is used as it is, as
@@ -583,7 +570,7 @@ Result<PlacedAsset> Editor::place_asset(const std::string& id, Vec2 point) {
             // The copy stays, as its own undo step.
             return make_error(ErrorCode::InvalidArgument, created.message);
         }
-        placed.entity = text_of(created.value, "id");
+        placed.entity = string_at(created.value, "id");
     }
     const std::uint64_t steps = session_->recorded_steps() - steps_before;
     if (steps > 1) {
@@ -640,13 +627,7 @@ void Editor::sync_assets() {
         button.flat = !button.pressed;
         rows.push_back(made);
     }
-    for (std::size_t i = asset_rows_.size();; ++i) {
-        const entt::entity gone = world_.find("asset_row_" + std::to_string(i));
-        if (gone == entt::null) {
-            break;
-        }
-        world_.destroy(gone);
-    }
+    drop_from("asset_row_", asset_rows_.size());
     set_children(world_.find("asset_list"), rows);
     ecs.get<world::Button>(world_.find("asset_place")).disabled = armed_asset_.empty();
     std::string note = assets_note_;

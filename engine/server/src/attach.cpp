@@ -1,6 +1,5 @@
 #include "slash/server/attach.hpp"
 
-#include "slash/platform/file.hpp"
 #include "slash/platform/process.hpp"
 
 #include <algorithm>

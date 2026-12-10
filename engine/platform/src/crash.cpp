@@ -3,6 +3,7 @@
 #include "slash/core/log.hpp"
 #include "slash/core/version.hpp"
 #include "slash/platform/platform.hpp"
+#include "slash/platform/process.hpp"
 
 #include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_stdinc.h>
@@ -353,16 +354,6 @@ void make_folders(const char* path) {
 #endif
 }
 
-std::uint64_t process_id() {
-#if defined(SLASH_CRASH_WINDOWS)
-    return GetCurrentProcessId();
-#elif defined(SLASH_CRASH_POSIX)
-    return static_cast<std::uint64_t>(getpid());
-#else
-    return 0;
-#endif
-}
-
 // Writes the report for a crash of reason whose stack starts at start, into the folder; its path
 // goes in path (a buffer of kTextBytes + 64). False when it couldn't be written.
 bool write_report(std::string_view reason, std::uintptr_t start,
@@ -376,7 +367,7 @@ bool write_report(std::string_view reason, std::uintptr_t start,
     name.put("crash-");
     name.number(static_cast<std::uint64_t>(now));
     name.put('-');
-    name.number(process_id());
+    name.number(static_cast<std::uint64_t>(process_id()));
     name.put(".crash.json");
     const std::string_view name_view = name.view();
     const std::size_t path_size = std::min(name_view.size(), path.size() - 1);

@@ -215,6 +215,9 @@ enum class PurchaseState : std::uint8_t { Purchased, Pending, Cancelled, Failed,
 
 [[nodiscard]] std::string_view state_name(PurchaseState state);
 
+/// The purchase state a name stands for (`state_name`'s inverse); an unknown name is `Purchased`.
+[[nodiscard]] PurchaseState parse_purchase_state(std::string_view name);
+
 struct Purchase {
     std::string product;
     std::string transaction; // the store's ID for it; empty for cancelled and failed ones

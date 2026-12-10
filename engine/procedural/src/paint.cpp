@@ -17,7 +17,6 @@
 #include <map>
 #include <optional>
 #include <set>
-#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -44,10 +43,6 @@ constexpr std::array<std::string_view, 3> kAxes{"x", "y", "z"};
 constexpr std::array<std::string_view, 5> kGrayMaps{"ao", "curvature", "thickness", "sky",
                                                     "height"};
 
-std::string quoted(std::string_view text) {
-    return "\"" + std::string(text) + "\"";
-}
-
 template <typename Range>
 bool contains(const Range& range, std::string_view name) {
     return std::ranges::find(range, name) != std::ranges::end(range);
@@ -58,13 +53,6 @@ bool is_color_channel(std::string_view channel) {
 }
 
 // ---- Schema ----
-
-json::Value text_field(std::string_view description) {
-    json::Value field;
-    field["type"] = "string";
-    field["description"] = description;
-    return field;
-}
 
 template <std::size_t N>
 json::Value names_field(const std::array<std::string_view, N>& names,
@@ -138,7 +126,7 @@ json::Value term_schema() {
     p["material"] = names;
     p["material"]["description"] = "A material's name, or a list: 1 on them, 0 elsewhere.";
     p["graph"] = graph_field("A texture graph file or document whose output's red is the mask.");
-    p["output"] = text_field("graph: the output read. Default the first.");
+    p["output"] = detail::text_field("graph: the output read. Default the first.");
     p["repeat"] = size_field("graph: copies across and down the texture. Default 1.");
     p["parameters"] =
         json::Object{{"type", "object"}, {"description", "graph: its parameters' values by name."}};
@@ -194,7 +182,7 @@ json::Value layer_schema() {
     schema["required"] = json::Array{"name"};
     schema["description"] = "A layer: a material laid over the channels below through a mask.";
     json::Value& p = schema["properties"];
-    p["name"] = text_field("The layer's name, unique in the stack.");
+    p["name"] = detail::text_field("The layer's name, unique in the stack.");
     p["name"]["minLength"] = 1;
     p["enabled"] = boolean_field(true, "false leaves the layer out.");
     json::Value& fill = p["fill"];
@@ -225,7 +213,7 @@ json::Value layer_schema() {
     decal["type"] = "object";
     decal["additionalProperties"] = false;
     decal["required"] = json::Array{"at"};
-    decal["properties"]["image"] = text_field("The image, project path; or give text.");
+    decal["properties"]["image"] = detail::text_field("The image, project path; or give text.");
     decal["properties"]["text"] = text_stamp_schema();
     decal["properties"]["at"] =
         point_field("Its center: a point on the model, or a sprite's pixel.");
@@ -576,15 +564,18 @@ void check_flavours(const json::Value& doc, std::vector<json::ValidationError>& 
             names.push_back(name);
         }
     }
+    const auto unknown = [&names](const std::string& name) {
+        std::string message = quoted(name) + " isn't a parameter of the stack";
+        if (const std::string_view near = closest_match(name, names); !near.empty()) {
+            message += " (did you mean " + quoted(near) + "?)";
+        }
+        return message;
+    };
     if (const json::Value* damage = doc.find("damage"); damage != nullptr) {
         const json::Value* given = damage->find("parameter");
         const std::string name = given != nullptr ? given->as_string() : "wear";
         if (std::ranges::find(names, name) == names.end()) {
-            std::string message = quoted(name) + " isn't a parameter of the stack";
-            if (const std::string_view near = closest_match(name, names); !near.empty()) {
-                message += " (did you mean " + quoted(near) + "?)";
-            }
-            errors.push_back({given != nullptr ? "/damage/parameter" : "/damage", message});
+            errors.push_back({given != nullptr ? "/damage/parameter" : "/damage", unknown(name)});
         }
     }
     const json::Value* variants = doc.find("variants");
@@ -595,11 +586,7 @@ void check_flavours(const json::Value& doc, std::vector<json::ValidationError>& 
     for (const auto& [name, range] : ranges->as_object()) {
         const std::string at = "/variants/ranges/" + json::pointer_escape(name);
         if (std::ranges::find(names, name) == names.end()) {
-            std::string message = quoted(name) + " isn't a parameter of the stack";
-            if (const std::string_view near = closest_match(name, names); !near.empty()) {
-                message += " (did you mean " + quoted(near) + "?)";
-            }
-            errors.push_back({at, std::move(message)});
+            errors.push_back({at, unknown(name)});
             continue;
         }
         const json::Array& ends = range.as_array();
@@ -1145,6 +1132,16 @@ private:
                                                           " map, which wasn't baked");
     }
 
+    void each_row(std::size_t rows, const std::function<void(std::size_t)>& run) const {
+        if (pool_ != nullptr) {
+            pool_->parallel_for(rows, run);
+        } else {
+            for (std::size_t row = 0; row < rows; ++row) {
+                run(row);
+            }
+        }
+    }
+
     [[nodiscard]] std::vector<float> noise(float scale, int seed, int octaves) const {
         NoiseSettings settings;
         settings.seed = seed + seed_;
@@ -1173,13 +1170,7 @@ private:
                 out[at] = clamp01((value * 0.5F) + 0.5F);
             }
         };
-        if (pool_ != nullptr) {
-            pool_->parallel_for(rows, run);
-        } else {
-            for (std::size_t row = 0; row < rows; ++row) {
-                run(row);
-            }
-        }
+        each_row(rows, run);
         return out;
     }
 
@@ -1371,13 +1362,7 @@ private:
                 out[at] = value * side;
             }
         };
-        if (pool_ != nullptr) {
-            pool_->parallel_for(rows, run);
-        } else {
-            for (std::size_t row = 0; row < rows; ++row) {
-                run(row);
-            }
-        }
+        each_row(rows, run);
         return out;
     }
 
@@ -1741,13 +1726,7 @@ private:
                     into[at] = std::max(into[at], strength);
                 }
             };
-            if (pool_ != nullptr) {
-                pool_->parallel_for(rows, run);
-            } else {
-                for (std::size_t row = 0; row < rows; ++row) {
-                    run(row);
-                }
-            }
+            each_row(rows, run);
         }
         if (!any_erase) {
             erase.clear();
@@ -2269,13 +2248,15 @@ json::Value paint_schema() {
     p["format"]["description"] = "Format version. Must be 1.";
     p["type"]["const"] = kPaintType;
     p["type"]["description"] = "\"paint\" for a paint stack.";
-    p["extends"] = text_field("A stack (or \"builtin:paint/<name>\") this one starts from: its "
-                              "fields merged under, its layers below, a layer of the same name "
-                              "changed in place.");
-    p["model"] = text_field("The model painted, project path; its first texture coordinates.");
-    p["high"] = text_field("A detailed model its height and normal maps bake from.");
-    p["sprite"] = text_field("The sprite painted, an image's project path.");
-    p["normal_map"] = text_field("Sprite: its normal map, OpenGL style (green up).");
+    p["extends"] =
+        detail::text_field("A stack (or \"builtin:paint/<name>\") this one starts from: its "
+                           "fields merged under, its layers below, a layer of the same name "
+                           "changed in place.");
+    p["model"] =
+        detail::text_field("The model painted, project path; its first texture coordinates.");
+    p["high"] = detail::text_field("A detailed model its height and normal maps bake from.");
+    p["sprite"] = detail::text_field("The sprite painted, an image's project path.");
+    p["normal_map"] = detail::text_field("Sprite: its normal map, OpenGL style (green up).");
     p["edge_width"] = number_field(4.0F,
                                    "Sprite: the pixels its curvature (the outline's edge) "
                                    "reaches in.",
@@ -2327,8 +2308,9 @@ json::Value paint_schema() {
                                       "How steep painted height makes the normal map; 0 "
                                       "keeps them apart.",
                                       0.0, 64.0);
-    p["material"] = text_field("Model: the .standard_material.json paint.bake points at the "
-                               "textures. Default beside the stack, named after it.");
+    p["material"] =
+        detail::text_field("Model: the .standard_material.json paint.bake points at the "
+                           "textures. Default beside the stack, named after it.");
     p["seed"] = integer_field(0, "Added to every noise's seed, so the same stack wears anew.");
     json::Value& variants = p["variants"];
     variants["type"] = "object";
@@ -2353,10 +2335,10 @@ json::Value paint_schema() {
         "Wear from damage: paint.bake also bakes the stack at each damage state's value of "
         "parameter and writes the looks into the profile's states, so a Destructible3D or "
         "Destructible2D wears as gameplay damages it.";
-    damage["properties"]["profile"] =
-        text_field("The .damage.json profile whose states draw the worn looks; made when missing.");
+    damage["properties"]["profile"] = detail::text_field(
+        "The .damage.json profile whose states draw the worn looks; made when missing.");
     damage["properties"]["parameter"] =
-        text_field("The stack's parameter damage moves. Default \"wear\".");
+        detail::text_field("The stack's parameter damage moves. Default \"wear\".");
     json::Value& states = damage["properties"]["states"];
     states["type"] = "array";
     states["minItems"] = 1;

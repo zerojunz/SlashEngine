@@ -15,7 +15,6 @@ namespace slash::net::stun {
 
 inline constexpr std::uint32_t kMagicCookie = 0x2112A442U;
 inline constexpr std::uint16_t kBindingRequest = 0x0001;
-inline constexpr std::uint16_t kBindingIndication = 0x0011;
 inline constexpr std::uint16_t kBindingSuccess = 0x0101;
 inline constexpr std::uint16_t kBindingError = 0x0111;
 

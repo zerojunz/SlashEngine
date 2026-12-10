@@ -23,6 +23,12 @@ namespace {
 
 constexpr double kTau = 2.0 * std::numbers::pi; // Math::TAU
 
+Frame with_pan(Frame f, double pan) {
+    f.left = static_cast<float>(f.left * std::clamp(1.0 - pan, 0.0, 1.0));
+    f.right = static_cast<float>(f.right * std::clamp(1.0 + pan, 0.0, 1.0));
+    return f;
+}
+
 Frame operator*(Frame a, float s) {
     return {a.left * s, a.right * s};
 }
@@ -393,14 +399,8 @@ private:
         const auto feedback_delay_frames =
             static_cast<std::uint32_t>(static_cast<int>((feedback_delay_ms_ / 1000.0) * mix_rate_));
 
-        Frame tap1_vol{tap_1_level_f, tap_1_level_f};
-        tap1_vol.left = static_cast<float>(tap1_vol.left * std::clamp(1.0 - tap_1_pan_, 0.0, 1.0));
-        tap1_vol.right =
-            static_cast<float>(tap1_vol.right * std::clamp(1.0 + tap_1_pan_, 0.0, 1.0));
-        Frame tap2_vol{tap_2_level_f, tap_2_level_f};
-        tap2_vol.left = static_cast<float>(tap2_vol.left * std::clamp(1.0 - tap_2_pan_, 0.0, 1.0));
-        tap2_vol.right =
-            static_cast<float>(tap2_vol.right * std::clamp(1.0 + tap_2_pan_, 0.0, 1.0));
+        const Frame tap1_vol = with_pan({tap_1_level_f, tap_1_level_f}, tap_1_pan_);
+        const Frame tap2_vol = with_pan({tap_2_level_f, tap_2_level_f}, tap_2_pan_);
 
         // The feedback's low pass.
         const auto lpf_c = static_cast<float>(std::exp(-kTau * feedback_lowpass_ / mix_rate_));
@@ -808,9 +808,6 @@ private:
                 delay_frames = static_cast<std::uint32_t>(static_cast<int>(max_depth_frames)) + 10;
             }
             // Low pass.
-            if (v.cutoff == 0) {
-                continue;
-            }
             const auto auxlp = static_cast<float>(std::exp(-kTau * v.cutoff / mix_rate_));
             float c1 = 1.0F - auxlp;
             float c2 = auxlp;
@@ -819,11 +816,7 @@ private:
                 c1 = 1.0F;
                 c2 = 0.0F;
             }
-            Frame vol_modifier = Frame{wet_, wet_} * db_to_linear(v.level);
-            vol_modifier.left =
-                static_cast<float>(vol_modifier.left * std::clamp(1.0 - v.pan, 0.0, 1.0));
-            vol_modifier.right =
-                static_cast<float>(vol_modifier.right * std::clamp(1.0 + v.pan, 0.0, 1.0));
+            const Frame vol_modifier = with_pan(Frame{wet_, wet_} * db_to_linear(v.level), v.pan);
 
             for (int i = 0; i < frames; ++i) {
                 const float phase = static_cast<float>(local_cycles & kCyclesMask) /

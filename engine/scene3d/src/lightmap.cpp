@@ -1,6 +1,9 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/scene3d/lightmap.hpp"
 
+#include "base64_values.hpp"
+#include "world_access.hpp"
+
 #include "slash/asset/assets.hpp"
 #include "slash/core/json_schema.hpp"
 #include "slash/core/math.hpp"
@@ -29,6 +32,10 @@ namespace slash::scene3d {
 
 namespace {
 
+using detail::decode_values;
+using detail::encode_values;
+using detail::made;
+
 static_assert(std::endian::native == std::endian::little,
               "lightmap files and hashes hold the machine's bytes, little-endian");
 
@@ -36,12 +43,6 @@ constexpr float kPi = std::numbers::pi_v<float>;
 // The panorama a scene's environment is baked into for a lightmap.
 constexpr std::uint32_t kEnvironmentWidth = 128;
 constexpr std::uint32_t kEnvironmentHeight = 64;
-
-Error first_error(const std::vector<json::ValidationError>& errors) {
-    const json::ValidationError& first = errors.front();
-    return Error{ErrorCode::InvalidArgument,
-                 (first.path.empty() ? std::string("root") : first.path) + ": " + first.message};
-}
 
 // ---- The file
 
@@ -176,28 +177,6 @@ json::Value make_schema() {
 const json::Value& file_schema() {
     static const json::Value schema = make_schema();
     return schema;
-}
-
-template <typename T>
-std::string encode_values(const std::vector<T>& values) {
-    std::string bytes(values.size() * sizeof(T), '\0');
-    if (!values.empty()) {
-        std::memcpy(bytes.data(), values.data(), bytes.size());
-    }
-    return base64_encode(bytes);
-}
-
-template <typename T>
-std::optional<std::vector<T>> decode_values(const std::string& text) {
-    const std::optional<std::string> bytes = base64_decode(text);
-    if (!bytes || bytes->size() % sizeof(T) != 0) {
-        return std::nullopt;
-    }
-    std::vector<T> out(bytes->size() / sizeof(T));
-    if (!out.empty()) {
-        std::memcpy(out.data(), bytes->data(), bytes->size());
-    }
-    return out;
 }
 
 static_assert(sizeof(LightmapBspNode) == 24, "BSP nodes are kept as their bytes");
@@ -531,16 +510,6 @@ bool under(const world::Tree3D& tree, entt::entity entity, entt::entity scope) {
         }
     }
     return false;
-}
-
-template <typename T>
-std::vector<entt::entity> made(const world::World& world) {
-    std::vector<entt::entity> out;
-    for (const entt::entity entity : world.ecs().view<const T>()) {
-        out.push_back(entity);
-    }
-    std::ranges::sort(out, {}, [](entt::entity entity) { return entt::to_entity(entity); });
-    return out;
 }
 
 class Gatherer {

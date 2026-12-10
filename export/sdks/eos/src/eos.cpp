@@ -925,12 +925,7 @@ public:
                     options.Key = key.c_str();
                     return EOS_LobbyModification_RemoveAttribute(change, &options);
                 }
-                const EOS_Lobby_AttributeData data = attribute_data(key, value);
-                EOS_LobbyModification_AddAttributeOptions options{};
-                options.ApiVersion = EOS_LOBBYMODIFICATION_ADDATTRIBUTE_API_LATEST;
-                options.Attribute = &data;
-                options.Visibility = EOS_LAT_PUBLIC;
-                return EOS_LobbyModification_AddAttribute(change, &options);
+                return add_lobby(change, key, value);
             },
             [this, id](EOS_EResult result) {
                 if (result == EOS_Lobby_NotOwner) {
@@ -1076,6 +1071,16 @@ private:
         return EOS_LobbySearch_SetParameter(search, &options);
     }
 
+    static EOS_EResult add_lobby(EOS_HLobbyModification change, const std::string& key,
+                                 const json::Value& value) {
+        const EOS_Lobby_AttributeData data = attribute_data(key, value);
+        EOS_LobbyModification_AddAttributeOptions options{};
+        options.ApiVersion = EOS_LOBBYMODIFICATION_ADDATTRIBUTE_API_LATEST;
+        options.Attribute = &data;
+        options.Visibility = EOS_LAT_PUBLIC;
+        return EOS_LobbyModification_AddAttribute(change, &options);
+    }
+
     static EOS_EResult set_member(EOS_HLobbyModification change, const std::string& key,
                                   const json::Value& value) {
         if (value.is_null()) {
@@ -1148,12 +1153,7 @@ private:
                     if (result != EOS_Success) {
                         break;
                     }
-                    const EOS_Lobby_AttributeData data = attribute_data(key, value);
-                    EOS_LobbyModification_AddAttributeOptions options{};
-                    options.ApiVersion = EOS_LOBBYMODIFICATION_ADDATTRIBUTE_API_LATEST;
-                    options.Attribute = &data;
-                    options.Visibility = EOS_LAT_PUBLIC;
-                    result = EOS_LobbyModification_AddAttribute(change, &options);
+                    result = add_lobby(change, key, value);
                 }
                 return result;
             },

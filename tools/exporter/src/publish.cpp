@@ -2,6 +2,7 @@
 
 #include "steps.hpp"
 
+#include "slash/core/json_schema.hpp"
 #include "slash/core/text.hpp"
 #include "slash/exporter/export.hpp"
 #include "slash/exporter/presets.hpp"
@@ -27,12 +28,7 @@ using detail::display;
 // The longest itch.io project and channel names: generous, but enough to catch a pasted URL.
 constexpr std::int64_t kMaxStoreName = 128;
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
+using json::property;
 
 // One build a publish pushes: a preset and the channel it goes to.
 struct Build {
@@ -144,22 +140,31 @@ Result<std::vector<Build>> itch_builds(const ItchStore& itch, const Presets& pre
     return builds;
 }
 
-// butler's program: SLASH_BUTLER_PATH's, else butler on PATH.
-Result<std::string> find_butler() {
-    if (std::string configured = detail::environment(kButlerPath); !configured.empty()) {
+// A store's upload tool: the program the variable names, else the first of names on PATH;
+// missing is the error to give when neither is there.
+Result<std::string> find_tool(std::string_view variable, std::initializer_list<const char*> names,
+                              std::string missing) {
+    if (std::string configured = detail::environment(variable); !configured.empty()) {
         if (!platform::exists(configured)) {
-            return make_error(ErrorCode::NotFound, std::string(kButlerPath) + " names \"" +
+            return make_error(ErrorCode::NotFound, std::string(variable) + " names \"" +
                                                        configured + "\", which doesn't exist");
         }
         return configured;
     }
-    if (std::string found = detail::find_on_path("butler"); !found.empty()) {
-        return found;
+    for (const char* name : names) {
+        if (std::string found = detail::find_on_path(name); !found.empty()) {
+            return found;
+        }
     }
-    return make_error(ErrorCode::NotFound,
-                      "uploading to itch.io needs butler, itch.io's upload tool, which isn't on "
-                      "PATH: install it from https://itch.io/docs/butler/, or set " +
-                          std::string(kButlerPath) + " to its program");
+    return make_error(ErrorCode::NotFound, std::move(missing));
+}
+
+// butler's program: SLASH_BUTLER_PATH's, else butler on PATH.
+Result<std::string> find_butler() {
+    return find_tool(kButlerPath, {"butler"},
+                     "uploading to itch.io needs butler, itch.io's upload tool, which isn't on "
+                     "PATH: install it from https://itch.io/docs/butler/, or set " +
+                         std::string(kButlerPath) + " to its program");
 }
 
 // Whether text is 1 or more of the characters allowed, each a letter, a digit or one of extra.
@@ -170,10 +175,22 @@ bool name_of(std::string_view text, std::string_view extra) {
     });
 }
 
-// export_presets.json's stores.itch, or null.
-const json::Value* itch_section(const json::Value& presets) {
+// export_presets.json's stores.<store>, or null.
+const json::Value* store_section(const json::Value& presets, std::string_view store) {
     const json::Value* stores = presets.find("stores");
-    return stores == nullptr ? nullptr : stores->find("itch");
+    return stores == nullptr ? nullptr : stores->find(store);
+}
+
+// The value a depot or artifact map holds for a target's name, its preset or its platform, in
+// that order; empty when none.
+std::string by_preset_or_platform(const std::map<std::string, std::string, std::less<>>& map,
+                                  const std::string& name, const Preset& preset) {
+    for (const std::string& key : {name, preset.name, preset.platform}) {
+        if (const auto it = map.find(key); it != map.end()) {
+            return it->second;
+        }
+    }
+    return {};
 }
 
 // What every store's publish reads first: the presets, where builds go, and the version.
@@ -381,12 +398,7 @@ Result<std::vector<Build>> steam_builds(const SteamStore& steam, const Presets& 
                                                               build.preset.platform +
                                                               ", which Steam doesn't take");
         }
-        for (const std::string& key : {name, build.preset.name, build.preset.platform}) {
-            if (const auto it = steam.depots.find(key); it != steam.depots.end()) {
-                build.depot = it->second;
-                break;
-            }
-        }
+        build.depot = by_preset_or_platform(steam.depots, name, build.preset);
         if (build.depot.empty()) {
             return make_error(ErrorCode::InvalidArgument,
                               "\"" + name +
@@ -407,23 +419,11 @@ Result<std::vector<Build>> steam_builds(const SteamStore& steam, const Presets& 
 
 // steamcmd's program: SLASH_STEAMCMD_PATH's, else steamcmd (or steamcmd.sh) on PATH.
 Result<std::string> find_steamcmd() {
-    if (std::string configured = detail::environment(kSteamcmdPath); !configured.empty()) {
-        if (!platform::exists(configured)) {
-            return make_error(ErrorCode::NotFound, std::string(kSteamcmdPath) + " names \"" +
-                                                       configured + "\", which doesn't exist");
-        }
-        return configured;
-    }
-    for (const char* name : {"steamcmd", "steamcmd.sh"}) {
-        if (std::string found = detail::find_on_path(name); !found.empty()) {
-            return found;
-        }
-    }
-    return make_error(ErrorCode::NotFound,
-                      "uploading to Steam needs steamcmd, Valve's command-line Steam client, which "
-                      "isn't on PATH: install it from "
-                      "https://developer.valvesoftware.com/wiki/SteamCMD, or set " +
-                          std::string(kSteamcmdPath) + " to its program");
+    return find_tool(kSteamcmdPath, {"steamcmd", "steamcmd.sh"},
+                     "uploading to Steam needs steamcmd, Valve's command-line Steam client, which "
+                     "isn't on PATH: install it from "
+                     "https://developer.valvesoftware.com/wiki/SteamCMD, or set " +
+                         std::string(kSteamcmdPath) + " to its program");
 }
 
 // text as a quoted VDF string.
@@ -633,12 +633,7 @@ Result<std::vector<Build>> epic_builds(const EpicStore& epic, const Presets& pre
                               "\"" + name + "\" builds for " + build.preset.platform +
                                   ", which the Epic Games Store doesn't take");
         }
-        for (const std::string& key : {name, build.preset.name, build.preset.platform}) {
-            if (const auto it = epic.artifacts.find(key); it != epic.artifacts.end()) {
-                build.artifact = it->second;
-                break;
-            }
-        }
+        build.artifact = by_preset_or_platform(epic.artifacts, name, build.preset);
         if (build.artifact.empty()) {
             return make_error(ErrorCode::InvalidArgument,
                               "\"" + name +
@@ -661,21 +656,11 @@ Result<std::vector<Build>> epic_builds(const EpicStore& epic, const Presets& pre
 
 // BuildPatchTool's program: SLASH_BUILDPATCHTOOL_PATH's, else BuildPatchTool on PATH.
 Result<std::string> find_build_patch_tool() {
-    if (std::string configured = detail::environment(kBuildPatchToolPath); !configured.empty()) {
-        if (!platform::exists(configured)) {
-            return make_error(ErrorCode::NotFound, std::string(kBuildPatchToolPath) + " names \"" +
-                                                       configured + "\", which doesn't exist");
-        }
-        return configured;
-    }
-    if (std::string found = detail::find_on_path("BuildPatchTool"); !found.empty()) {
-        return found;
-    }
-    return make_error(ErrorCode::NotFound,
-                      "uploading to the Epic Games Store needs BuildPatchTool, Epic's upload "
-                      "tool, which isn't on PATH: download it from the Epic Developer Portal's "
-                      "Downloads page, or set " +
-                          std::string(kBuildPatchToolPath) + " to its program");
+    return find_tool(kBuildPatchToolPath, {"BuildPatchTool"},
+                     "uploading to the Epic Games Store needs BuildPatchTool, Epic's upload "
+                     "tool, which isn't on PATH: download it from the Epic Developer Portal's "
+                     "Downloads page, or set " +
+                         std::string(kBuildPatchToolPath) + " to its program");
 }
 
 // The program a build's players launch, relative to its output: what Epic's launcher runs.
@@ -923,22 +908,10 @@ Result<std::vector<Build>> gog_builds(const GogStore& gog, const Presets& preset
 // GOG's Pipeline Builder: SLASH_GOG_PIPELINE_BUILDER_PATH's, else GOGGalaxyPipelineBuilder on
 // PATH.
 Result<std::string> find_pipeline_builder() {
-    if (std::string configured = detail::environment(kGogPipelineBuilderPath);
-        !configured.empty()) {
-        if (!platform::exists(configured)) {
-            return make_error(ErrorCode::NotFound, std::string(kGogPipelineBuilderPath) +
-                                                       " names \"" + configured +
-                                                       "\", which doesn't exist");
-        }
-        return configured;
-    }
-    if (std::string found = detail::find_on_path("GOGGalaxyPipelineBuilder"); !found.empty()) {
-        return found;
-    }
-    return make_error(ErrorCode::NotFound,
-                      "uploading to GOG needs GOG's Pipeline Builder, which isn't on PATH: "
-                      "download it from the GOG Developer Portal, or set " +
-                          std::string(kGogPipelineBuilderPath) + " to its program");
+    return find_tool(kGogPipelineBuilderPath, {"GOGGalaxyPipelineBuilder"},
+                     "uploading to GOG needs GOG's Pipeline Builder, which isn't on PATH: "
+                     "download it from the GOG Developer Portal, or set " +
+                         std::string(kGogPipelineBuilderPath) + " to its program");
 }
 
 // Where publish gog writes a build's Pipeline Builder project, relative to the project.
@@ -1140,12 +1113,6 @@ bool digits(std::string_view text) {
     return !text.empty() && std::ranges::all_of(text, [](char c) { return c >= '0' && c <= '9'; });
 }
 
-// export_presets.json's stores.steam, or null.
-const json::Value* steam_section(const json::Value& presets) {
-    const json::Value* stores = presets.find("stores");
-    return stores == nullptr ? nullptr : stores->find("steam");
-}
-
 // The platform a store section's key builds for: its preset's, or the key's when it names a
 // platform; nothing when it names neither.
 std::optional<std::string> platform_of(const json::Value& presets, const std::string& key) {
@@ -1162,7 +1129,7 @@ std::optional<std::string> platform_of(const json::Value& presets, const std::st
 
 // stores.steam's checks: digit ids, depots naming Windows, macOS or Linux builds, a branch name.
 void validate_steam(const json::Value& presets, std::vector<json::ValidationError>& errors) {
-    const json::Value* steam = steam_section(presets);
+    const json::Value* steam = store_section(presets, "steam");
     if (steam == nullptr) {
         return;
     }
@@ -1194,16 +1161,10 @@ void validate_steam(const json::Value& presets, std::vector<json::ValidationErro
     }
 }
 
-// export_presets.json's stores.epic, or null.
-const json::Value* epic_section(const json::Value& presets) {
-    const json::Value* stores = presets.find("stores");
-    return stores == nullptr ? nullptr : stores->find("epic");
-}
-
 // stores.epic's checks: the ids' forms, artifacts naming Windows or macOS builds, and a label
 // with the sandbox it sets the build live in.
 void validate_epic(const json::Value& presets, std::vector<json::ValidationError>& errors) {
-    const json::Value* epic = epic_section(presets);
+    const json::Value* epic = store_section(presets, "epic");
     if (epic == nullptr) {
         return;
     }
@@ -1242,16 +1203,10 @@ void validate_epic(const json::Value& presets, std::vector<json::ValidationError
     }
 }
 
-// export_presets.json's stores.gog, or null.
-const json::Value* gog_section(const json::Value& presets) {
-    const json::Value* stores = presets.find("stores");
-    return stores == nullptr ? nullptr : stores->find("gog");
-}
-
 // stores.gog's checks: a digit product id, presets GOG takes, language codes and a private
 // branch.
 void validate_gog(const json::Value& presets, std::vector<json::ValidationError>& errors) {
-    const json::Value* gog = gog_section(presets);
+    const json::Value* gog = store_section(presets, "gog");
     if (gog == nullptr) {
         return;
     }
@@ -1466,7 +1421,7 @@ std::vector<json::ValidationError> validate_stores(const json::Value& presets) {
     validate_steam(presets, errors);
     validate_epic(presets, errors);
     validate_gog(presets, errors);
-    const json::Value* itch = itch_section(presets);
+    const json::Value* itch = store_section(presets, "itch");
     if (const json::Value* project = itch == nullptr ? nullptr : itch->find("project");
         project != nullptr) {
         const std::string& text = project->as_string();
@@ -1497,7 +1452,7 @@ std::vector<json::ValidationError> validate_stores(const json::Value& presets) {
 
 Stores parse_stores(const json::Value& presets) {
     Stores stores;
-    if (const json::Value* itch = itch_section(presets); itch != nullptr) {
+    if (const json::Value* itch = store_section(presets, "itch"); itch != nullptr) {
         ItchStore store;
         store.project = itch->find("project")->as_string();
         if (const json::Value* channels = itch->find("channels"); channels != nullptr) {
@@ -1507,7 +1462,7 @@ Stores parse_stores(const json::Value& presets) {
         }
         stores.itch = std::move(store);
     }
-    if (const json::Value* steam = steam_section(presets); steam != nullptr) {
+    if (const json::Value* steam = store_section(presets, "steam"); steam != nullptr) {
         SteamStore store;
         store.app = steam->find("app")->as_string();
         for (const auto& [name, depot] : steam->find("depots")->as_object()) {
@@ -1518,7 +1473,7 @@ Stores parse_stores(const json::Value& presets) {
         }
         stores.steam = std::move(store);
     }
-    if (const json::Value* epic = epic_section(presets); epic != nullptr) {
+    if (const json::Value* epic = store_section(presets, "epic"); epic != nullptr) {
         EpicStore store;
         store.organization = epic->find("organization")->as_string();
         store.product = epic->find("product")->as_string();
@@ -1533,7 +1488,7 @@ Stores parse_stores(const json::Value& presets) {
         }
         stores.epic = std::move(store);
     }
-    if (const json::Value* gog = gog_section(presets); gog != nullptr) {
+    if (const json::Value* gog = store_section(presets, "gog"); gog != nullptr) {
         GogStore store;
         store.product = gog->find("product")->as_string();
         if (const json::Value* list = gog->find("presets"); list != nullptr) {

@@ -36,8 +36,6 @@ struct Verdict {
     // Problems naming a view that isn't one, left out.
     std::int64_t unverified = 0;
     std::string model;
-    std::int64_t input_tokens = 0;
-    std::int64_t output_tokens = 0;
     bool replayed = false;
 };
 

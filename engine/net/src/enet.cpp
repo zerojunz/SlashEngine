@@ -8,7 +8,6 @@
 #endif
 
 #include <cstdlib>
-#include <cstring>
 #include <deque>
 #include <map>
 #include <string>

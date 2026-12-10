@@ -4,7 +4,6 @@
 
 #include "slash/importer/import.hpp"
 
-#include <optional>
 #include <string>
 
 namespace slash::importer {

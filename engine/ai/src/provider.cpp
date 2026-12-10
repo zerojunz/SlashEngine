@@ -3,7 +3,6 @@
 #include "slash/core/json_schema.hpp"
 #include "slash/core/text.hpp"
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <memory>

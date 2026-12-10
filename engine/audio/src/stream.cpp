@@ -587,8 +587,8 @@ public:
             }
             // A new volume applies at once; only a stop ramps, to silence.
             const float volume_db = slot.volume_db;
-            float next_volume = db_to_linear(volume_db);
-            slot.prev_volume_db = volume_db;
+            const float prev_volume = db_to_linear(volume_db);
+            float next_volume = prev_volume;
             if (slot.finish_request) {
                 if (slot.pending_play) {
                     // Stopped before it had a chance to play.
@@ -601,7 +601,6 @@ public:
                 slot.playback->start(slot.play_offset);
                 slot.pending_play = false;
             }
-            const float prev_volume = db_to_linear(slot.prev_volume_db);
             const float volume_inc = (next_volume - prev_volume) / static_cast<float>(frames);
             int todo = frames;
             int offset = 0;
@@ -647,7 +646,6 @@ public:
             slot.stream = std::move(stream);
             slot.play_offset = from_seconds;
             slot.volume_db = volume_db;
-            slot.prev_volume_db = volume_db;
             slot.pitch_scale = pitch_scale;
             slot.id = id_counter_++;
             slot.finish_request = false;
@@ -691,7 +689,6 @@ private:
         double play_offset = 0.0;
         float pitch_scale = 1.0F;
         float volume_db = 0.0F;
-        float prev_volume_db = 0.0F;
         std::uint32_t id = 0;
         bool active = false;
         bool pending_play = false;

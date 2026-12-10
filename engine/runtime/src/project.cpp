@@ -21,6 +21,43 @@ namespace {
 constexpr int kMaxWindowSide = 16384;
 constexpr double kMaxTickHz = 1000.0;
 
+// A property that is one of names, with the default at default_index.
+template <typename Names>
+json::Value enum_property(const Names& names, std::size_t default_index,
+                          std::string_view description) {
+    json::Array choices;
+    for (const std::string_view name : names) {
+        choices.emplace_back(std::string(name));
+    }
+    json::Value out;
+    out["enum"] = std::move(choices);
+    out["default"] = std::string(names.at(default_index));
+    out["description"] = std::string(description);
+    return out;
+}
+
+// A number property between min and max.
+json::Value number_property(double value, double min, double max, std::string_view description) {
+    json::Value out;
+    out["type"] = "number";
+    out["minimum"] = min;
+    out["maximum"] = max;
+    out["default"] = value;
+    out["description"] = std::string(description);
+    return out;
+}
+
+// Adds an error at pointer unless value is a path inside the project that ends with suffix.
+void check_project_path(std::vector<json::ValidationError>& errors, std::string pointer,
+                        std::string_view value, std::string_view suffix = {}) {
+    if (!is_project_path(value)) {
+        errors.push_back({std::move(pointer), "expected a path inside the project folder, "
+                                              "separated by '/', with no \".\" or \"..\" parts"});
+    } else if (!suffix.empty() && !value.ends_with(suffix)) {
+        errors.push_back({std::move(pointer), "expected a " + std::string(suffix) + " file"});
+    }
+}
+
 json::Value integer_property(std::string_view description, int fallback) {
     json::Value property;
     property["type"] = "integer";
@@ -131,17 +168,6 @@ json::Value scaling_schema() {
 // rendering.depth_of_field: depth of field's blur.
 json::Value depth_of_field_schema() {
     const render::DepthOfFieldSettings defaults;
-    const auto choice = [](const auto& names, std::size_t default_index, std::string description) {
-        json::Array choices;
-        for (const std::string_view name : names) {
-            choices.emplace_back(std::string(name));
-        }
-        json::Value out;
-        out["enum"] = std::move(choices);
-        out["default"] = std::string(names.at(default_index));
-        out["description"] = std::move(description);
-        return out;
-    };
     json::Value jitter;
     jitter["type"] = "boolean";
     jitter["default"] = defaults.use_jitter;
@@ -152,11 +178,11 @@ json::Value depth_of_field_schema() {
     dof["additionalProperties"] = false;
     dof["description"] = "Depth of field's blur, for every camera's CameraLens.";
     dof["properties"]["bokeh_shape"] =
-        choice(render::kBokehShapeNames, static_cast<std::size_t>(defaults.bokeh_shape),
-               "The blur's shape: box is fastest, then hexagon, then circle.");
+        enum_property(render::kBokehShapeNames, static_cast<std::size_t>(defaults.bokeh_shape),
+                      "The blur's shape: box is fastest, then hexagon, then circle.");
     dof["properties"]["bokeh_quality"] =
-        choice(render::kBokehQualityNames, static_cast<std::size_t>(defaults.bokeh_quality),
-               "How many samples the blur takes: very_low and low blur at half size.");
+        enum_property(render::kBokehQualityNames, static_cast<std::size_t>(defaults.bokeh_quality),
+                      "How many samples the blur takes: very_low and low blur at half size.");
     dof["properties"]["jitter"] = std::move(jitter);
     return dof;
 }
@@ -166,26 +192,11 @@ json::Value depth_of_field_schema() {
 // subsurface scattering's blur.
 json::Value effects_schema() {
     const render::SsaoSettings defaults;
-    const auto number = [](double value, double min, double max, std::string description) {
-        json::Value out;
-        out["type"] = "number";
-        out["minimum"] = min;
-        out["maximum"] = max;
-        out["default"] = value;
-        out["description"] = std::move(description);
-        return out;
-    };
-    json::Array qualities;
-    for (const std::string_view name : render::kSsaoQualityNames) {
-        qualities.emplace_back(std::string(name));
-    }
-    json::Value quality;
-    quality["enum"] = std::move(qualities);
-    quality["default"] =
-        std::string(render::kSsaoQualityNames.at(static_cast<std::size_t>(defaults.quality)));
-    quality["description"] = "How many samples it takes: very_low 3 in half its slices, low 5, "
-                             "medium 12, high 12 with depth mipmaps, ultra up to 32 where they "
-                             "help most.";
+    json::Value quality =
+        enum_property(render::kSsaoQualityNames, static_cast<std::size_t>(defaults.quality),
+                      "How many samples it takes: very_low 3 in half its slices, low 5, "
+                      "medium 12, high 12 with depth mipmaps, ultra up to 32 where they "
+                      "help most.");
     json::Value half_size;
     half_size["type"] = "boolean";
     half_size["default"] = defaults.half_size;
@@ -203,13 +214,13 @@ json::Value effects_schema() {
         "Screen-space ambient occlusion, for every Environment3D with ssao_enabled.";
     ssao["properties"]["quality"] = std::move(quality);
     ssao["properties"]["half_size"] = std::move(half_size);
-    ssao["properties"]["adaptive_target"] =
-        number(defaults.adaptive_target, 0, 1, "Ultra: how many of the extra samples it takes.");
+    ssao["properties"]["adaptive_target"] = number_property(
+        defaults.adaptive_target, 0, 1, "Ultra: how many of the extra samples it takes.");
     ssao["properties"]["blur_passes"] = std::move(blur_passes);
-    ssao["properties"]["fadeout_from"] =
-        number(defaults.fadeout_from, 0, 1e6, "Meters from the camera where it starts to fade.");
+    ssao["properties"]["fadeout_from"] = number_property(
+        defaults.fadeout_from, 0, 1e6, "Meters from the camera where it starts to fade.");
     ssao["properties"]["fadeout_to"] =
-        number(defaults.fadeout_to, 0, 1e6, "Meters from the camera where it is gone.");
+        number_property(defaults.fadeout_to, 0, 1e6, "Meters from the camera where it is gone.");
     json::Value out;
     out["type"] = "object";
     out["additionalProperties"] = false;
@@ -251,17 +262,10 @@ json::Value effects_schema() {
     fog["properties"]["use_filter"] = std::move(use_filter);
     out["properties"]["volumetric_fog"] = std::move(fog);
     const render::SubsurfaceSettings subsurface_defaults;
-    json::Array subsurface_qualities;
-    for (const std::string_view name : render::kSubsurfaceQualityNames) {
-        subsurface_qualities.emplace_back(std::string(name));
-    }
-    json::Value subsurface_quality;
-    subsurface_quality["enum"] = std::move(subsurface_qualities);
-    subsurface_quality["default"] = std::string(
-        render::kSubsurfaceQualityNames.at(static_cast<std::size_t>(subsurface_defaults.quality)));
-    subsurface_quality["description"] =
+    json::Value subsurface_quality = enum_property(
+        render::kSubsurfaceQualityNames, static_cast<std::size_t>(subsurface_defaults.quality),
         "How many samples the blur takes across and down: 11 (low), 17 (medium) or 25 (high), or "
-        "none.";
+        "none.");
     const auto share = [](float value, std::string_view description) {
         json::Value field;
         field["type"] = "number";
@@ -289,33 +293,12 @@ json::Value effects_schema() {
 // rendering.mesh_blend: mesh blending's search, seams, debug views and profiles.
 json::Value mesh_blend_schema() {
     const render::MeshBlendSettings defaults;
-    const auto number = [](double value, double min, double max, std::string_view description) {
-        json::Value out;
-        out["type"] = "number";
-        out["minimum"] = min;
-        out["maximum"] = max;
-        out["default"] = value;
-        out["description"] = std::string(description);
-        return out;
-    };
     const auto count = [](std::uint32_t value, std::uint32_t max, std::string_view description) {
         json::Value out;
         out["type"] = "integer";
         out["minimum"] = 0;
         out["maximum"] = static_cast<std::int64_t>(max);
         out["default"] = static_cast<std::int64_t>(value);
-        out["description"] = std::string(description);
-        return out;
-    };
-    const auto choice = []<std::size_t N>(const std::array<std::string_view, N>& names,
-                                          std::size_t value, std::string_view description) {
-        json::Array choices;
-        for (const std::string_view name : names) {
-            choices.emplace_back(std::string(name));
-        }
-        json::Value out;
-        out["enum"] = std::move(choices);
-        out["default"] = std::string(names.at(value));
         out["description"] = std::string(description);
         return out;
     };
@@ -326,7 +309,7 @@ json::Value mesh_blend_schema() {
                          "where two meet on screen, each one's surface fades into the other's "
                          "across the seam.";
     json::Value& properties = out["properties"];
-    properties["quality"] = choice(
+    properties["quality"] = enum_property(
         render::kMeshBlendQualityNames, static_cast<std::size_t>(defaults.quality),
         "How far around each pixel the blend searches: 4 directions of 4 steps (low), 8 of 6 "
         "(medium), 12 of 8 (high) or 16 of 12 (ultra), or none.");
@@ -338,48 +321,54 @@ json::Value mesh_blend_schema() {
                                 "the quality's.");
     properties["refine"] = count(defaults.refine, render::kMaxMeshBlendRefine,
                                  "Halvings that place a seam found between two steps.");
-    properties["strength"] = number(defaults.strength, 0, 1, "Times every blend's weight.");
-    properties["slope_factor"] =
-        number(defaults.slope_factor, 1, 16,
-               "How much a seam between surfaces at an angle narrows: a right-angled one blends "
-               "over 1 / slope_factor of a flat one's size; 1 for none.");
-    properties["min_pixels"] = number(defaults.min_pixels, 0, 256,
-                                      "The blend is never narrower than this on screen, so far "
-                                      "seams don't vanish.");
-    properties["max_pixels"] = number(defaults.max_pixels, 1, 512,
-                                      "The blend is never wider than this on screen, which bounds "
-                                      "the search.");
-    properties["noise_tile"] = number(defaults.noise_tile, 0.001, 1000,
-                                      "Meters between the cells of the world-space noise that "
-                                      "breaks a seam's line up.");
-    properties["noise_offset"] =
-        number(defaults.noise_offset, -1, 1, "Shifts the noise toward one side of the seam.");
-    properties["noise_fade"] = number(defaults.noise_fade, 0, 1,
-                                      "How much the noise fades toward the blend's edge; 0 for "
-                                      "none.");
-    properties["fade_start"] = number(defaults.fade_start, 0, 1.0e6,
-                                      "Meters from the camera where blending starts fading out.");
-    properties["fade_end"] = number(defaults.fade_end, 0, 1.0e6,
-                                    "Meters from the camera where blending is gone; 0 never "
-                                    "fades.");
-    properties["depth_tolerance"] =
-        number(defaults.depth_tolerance, 0, 16,
-               "How far past the size, in sizes, a pixel on the other mesh may be and still count "
-               "as where the two meet, not an edge in front or behind.");
+    properties["strength"] =
+        number_property(defaults.strength, 0, 1, "Times every blend's weight.");
+    properties["slope_factor"] = number_property(
+        defaults.slope_factor, 1, 16,
+        "How much a seam between surfaces at an angle narrows: a right-angled one blends "
+        "over 1 / slope_factor of a flat one's size; 1 for none.");
+    properties["min_pixels"] =
+        number_property(defaults.min_pixels, 0, 256,
+                        "The blend is never narrower than this on screen, so far "
+                        "seams don't vanish.");
+    properties["max_pixels"] =
+        number_property(defaults.max_pixels, 1, 512,
+                        "The blend is never wider than this on screen, which bounds "
+                        "the search.");
+    properties["noise_tile"] =
+        number_property(defaults.noise_tile, 0.001, 1000,
+                        "Meters between the cells of the world-space noise that "
+                        "breaks a seam's line up.");
+    properties["noise_offset"] = number_property(defaults.noise_offset, -1, 1,
+                                                 "Shifts the noise toward one side of the seam.");
+    properties["noise_fade"] =
+        number_property(defaults.noise_fade, 0, 1,
+                        "How much the noise fades toward the blend's edge; 0 for "
+                        "none.");
+    properties["fade_start"] = number_property(
+        defaults.fade_start, 0, 1.0e6, "Meters from the camera where blending starts fading out.");
+    properties["fade_end"] =
+        number_property(defaults.fade_end, 0, 1.0e6,
+                        "Meters from the camera where blending is gone; 0 never "
+                        "fades.");
+    properties["depth_tolerance"] = number_property(
+        defaults.depth_tolerance, 0, 16,
+        "How far past the size, in sizes, a pixel on the other mesh may be and still count "
+        "as where the two meet, not an edge in front or behind.");
     properties["size_rule"] =
-        choice(render::kMeshBlendSizeRuleNames, static_cast<std::size_t>(defaults.size_rule),
-               "Which of the two meshes' sizes a seam takes: the smaller, "
-               "the larger or their average.");
+        enum_property(render::kMeshBlendSizeRuleNames, static_cast<std::size_t>(defaults.size_rule),
+                      "Which of the two meshes' sizes a seam takes: the smaller, "
+                      "the larger or their average.");
     properties["curve"] =
-        choice(render::kMeshBlendCurveNames, static_cast<std::size_t>(defaults.curve),
-               "The blend's shape across a seam: a straight ramp or an S curve.");
+        enum_property(render::kMeshBlendCurveNames, static_cast<std::size_t>(defaults.curve),
+                      "The blend's shape across a seam: a straight ramp or an S curve.");
     json::Value frame_dither;
     frame_dither["type"] = "boolean";
     frame_dither["default"] = defaults.frame_dither;
     frame_dither["description"] =
         "Turns each pixel's search a little every frame, which TAA averages into a smoother seam.";
     properties["frame_dither"] = std::move(frame_dither);
-    properties["debug"] = choice(
+    properties["debug"] = enum_property(
         render::kMeshBlendDebugNames, static_cast<std::size_t>(defaults.debug),
         "Draws, to tune by: the blend (none), its seams' reach in white, each blending mesh's "
         "slot in a color, each pixel's size, or the blend's weight in gray.");
@@ -387,14 +376,14 @@ json::Value mesh_blend_schema() {
     profile["type"] = "object";
     profile["additionalProperties"] = false;
     profile["properties"]["size"] =
-        number(0.1, 0, 1000, "How far each side of a seam the blend reaches, in meters.");
-    profile["properties"]["sharpness"] =
-        number(1, 0.01, 100, "How steep the blend is: 1 across the whole size, 2 across half.");
+        number_property(0.1, 0, 1000, "How far each side of a seam the blend reaches, in meters.");
+    profile["properties"]["sharpness"] = number_property(
+        1, 0.01, 100, "How steep the blend is: 1 across the whole size, 2 across half.");
     profile["properties"]["noise"] =
-        number(0.3, 0, 1, "How much world-space noise breaks up the seam.");
-    profile["properties"]["bias"] =
-        number(0, -1, 1, "Which side the blend leans to: the higher spreads onto the other.");
-    profile["properties"]["strength"] = number(1, 0, 1, "Times the blend.");
+        number_property(0.3, 0, 1, "How much world-space noise breaks up the seam.");
+    profile["properties"]["bias"] = number_property(
+        0, -1, 1, "Which side the blend leans to: the higher spreads onto the other.");
+    profile["properties"]["strength"] = number_property(1, 0, 1, "Times the blend.");
     json::Value profiles;
     profiles["type"] = "object";
     profiles["description"] =
@@ -1128,38 +1117,21 @@ std::vector<json::ValidationError> validate_project(const json::Value& given) {
         errors.push_back({"/version", "expected major.minor.patch, e.g. \"1.2.0\""});
     }
     const std::string& main_scene = project.find("main_scene")->as_string();
-    if (!is_project_path(main_scene)) {
-        errors.push_back({"/main_scene", "expected a path inside the project folder, separated "
-                                         "by '/', with no \".\" or \"..\" parts"});
-    } else if (!main_scene.ends_with(".scene.json")) {
-        errors.push_back({"/main_scene", "expected a .scene.json file"});
-    }
+    check_project_path(errors, "/main_scene", main_scene, ".scene.json");
     if (const json::Value* icon = project.find("icon");
-        icon != nullptr && !icon->as_string().empty() && !is_project_path(icon->as_string())) {
-        errors.push_back({"/icon", "expected a path inside the project folder, separated by '/', "
-                                   "with no \".\" or \"..\" parts"});
+        icon != nullptr && !icon->as_string().empty()) {
+        check_project_path(errors, "/icon", icon->as_string());
     }
     if (const json::Value* gui = project.find("ui"); gui != nullptr) {
         if (const json::Value* theme = gui->find("theme");
             theme != nullptr && !theme->as_string().empty()) {
-            if (!is_project_path(theme->as_string())) {
-                errors.push_back({"/ui/theme", "expected a path inside the project folder, "
-                                               "separated by '/', with no \".\" or \"..\" parts"});
-            } else if (!theme->as_string().ends_with(".theme.json")) {
-                errors.push_back({"/ui/theme", "expected a .theme.json file"});
-            }
+            check_project_path(errors, "/ui/theme", theme->as_string(), ".theme.json");
         }
     }
     if (const json::Value* rendering = project.find("rendering"); rendering != nullptr) {
         if (const json::Value* cache = rendering->find("warm_up");
             cache != nullptr && cache->is_string() && !cache->as_string().empty()) {
-            if (!is_project_path(cache->as_string())) {
-                errors.push_back({"/rendering/warm_up",
-                                  "expected a path inside the project folder, separated by '/', "
-                                  "with no \".\" or \"..\" parts"});
-            } else if (!cache->as_string().ends_with(".warmup.json")) {
-                errors.push_back({"/rendering/warm_up", "expected a .warmup.json file"});
-            }
+            check_project_path(errors, "/rendering/warm_up", cache->as_string(), ".warmup.json");
         }
         if (const json::Value* textures = rendering->find("textures"); textures != nullptr) {
             if (const json::Value* paths = textures->find("paths"); paths != nullptr) {
@@ -1207,24 +1179,15 @@ std::vector<json::ValidationError> validate_project(const json::Value& given) {
     if (const json::Value* gameplay = project.find("gameplay"); gameplay != nullptr) {
         const json::Array& sources = gameplay->find("sources")->as_array();
         for (std::size_t i = 0; i < sources.size(); ++i) {
-            if (!is_project_path(sources[i].as_string())) {
-                errors.push_back({"/gameplay/sources/" + std::to_string(i),
-                                  "expected a path inside the project folder, separated by '/', "
-                                  "with no \".\" or \"..\" parts"});
-            }
+            check_project_path(errors, "/gameplay/sources/" + std::to_string(i),
+                               sources[i].as_string());
         }
     }
     if (const json::Value* plugins = project.find("plugins"); plugins != nullptr) {
         const json::Array& files = plugins->as_array();
         for (std::size_t i = 0; i < files.size(); ++i) {
-            const std::string& file = files[i].as_string();
-            if (!is_project_path(file)) {
-                errors.push_back({"/plugins/" + std::to_string(i),
-                                  "expected a path inside the project folder, separated by '/', "
-                                  "with no \".\" or \"..\" parts"});
-            } else if (!file.ends_with(".plugin.json")) {
-                errors.push_back({"/plugins/" + std::to_string(i), "expected a .plugin.json file"});
-            }
+            check_project_path(errors, "/plugins/" + std::to_string(i), files[i].as_string(),
+                               ".plugin.json");
         }
     }
     if (const json::Value* sdks = project.find("sdks"); sdks != nullptr) {
@@ -1406,27 +1369,14 @@ Result<Project> parse_project(const json::Value& given) {
         out.navigation.map_3d = navigation::parse_settings(navigation::Map::ThreeD, *map);
     }
     if (const json::Value* gui = project.find("ui"); gui != nullptr) {
-        if (const json::Value* theme = gui->find("theme"); theme != nullptr) {
-            out.gui_theme = theme->as_string();
-        }
-        if (const json::Value* system = gui->find("system_font_fallback"); system != nullptr) {
-            out.allow_system_fallback = system->as_bool();
-        }
-        if (const json::Value* delay = gui->find("tooltip_delay_seconds"); delay != nullptr) {
-            out.tooltip_delay_sec = delay->as_double();
-        }
-        if (const json::Value* support = gui->find("accessibility_support"); support != nullptr) {
-            out.accessibility_support = support->as_string();
-        }
-        if (const json::Value* offset = gui->find("tooltip_offset"); offset != nullptr) {
-            out.tooltip_position_offset = {static_cast<float>(offset->as_array()[0].as_double()),
-                                           static_cast<float>(offset->as_array()[1].as_double())};
-        }
-        if (const json::Value* threshold = gui->find("drag_threshold"); threshold != nullptr) {
-            out.drag_threshold = static_cast<int>(threshold->as_int());
-        }
         ui::Settings timers;
         ui::read_settings(*gui, timers);
+        out.gui_theme = std::move(timers.theme);
+        out.allow_system_fallback = timers.allow_system_fallback;
+        out.tooltip_delay_sec = timers.tooltip_delay_sec;
+        out.tooltip_position_offset = timers.tooltip_position_offset;
+        out.drag_threshold = timers.drag_threshold;
+        out.accessibility_support = std::move(timers.accessibility_support);
         out.text_edit_idle_detect_sec = timers.text_edit_idle_detect_sec;
         out.text_edit_undo_stack_max_size = timers.text_edit_undo_stack_max_size;
         out.incremental_search_max_interval_msec = timers.incremental_search_max_interval_msec;

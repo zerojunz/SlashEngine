@@ -2,6 +2,7 @@
 #include "slash/canvas/tilemap.hpp"
 
 #include "slash/canvas/debug_draw.hpp"
+#include "slash/core/json_schema.hpp"
 #include "slash/core/text.hpp"
 #include "slash/world/aliases.hpp"
 #include "slash/world/legend.hpp"
@@ -32,12 +33,7 @@ constexpr std::int64_t kMaxFrames = 256;
 constexpr std::int64_t kMaxCovered = 65536;
 constexpr std::array<std::string_view, 2> kAnimationModeNames = {"default", "random_start_times"};
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value out;
-    out["type"] = type;
-    out["description"] = description;
-    return out;
-}
+using json::property;
 
 json::Value pair(std::string_view description, std::int64_t minimum) {
     json::Value item;
@@ -400,10 +396,6 @@ json::Value schema() {
     return out;
 }
 
-std::string quoted(std::string_view text) {
-    return "\"" + std::string(text) + "\"";
-}
-
 template <typename Range>
 void add_hint(std::string& message, std::string_view name, const Range& candidates) {
     if (const std::string_view hint = closest_match(name, candidates); !hint.empty()) {
@@ -643,6 +635,27 @@ std::string path_error() {
            "\"..\" parts";
 }
 
+// The points of a polygon, occluder or outline the schema accepted.
+std::vector<Vec2> points_of(const json::Value& item) {
+    std::vector<Vec2> points;
+    for (const json::Value& point : item.find("points")->as_array()) {
+        points.push_back({static_cast<float>(point.as_array()[0].as_double()),
+                          static_cast<float>(point.as_array()[1].as_double())});
+    }
+    return points;
+}
+
+// The names a map holds, for a hint.
+template <typename Map>
+std::vector<std::string_view> keys_of(const Map& map) {
+    std::vector<std::string_view> names;
+    names.reserve(map.size());
+    for (const auto& entry : map) {
+        names.emplace_back(entry.first);
+    }
+    return names;
+}
+
 // Checks a document the schema accepted, collecting every error.
 class Checker {
 public:
@@ -719,11 +732,7 @@ private:
         if (it != terrains_.end()) {
             return &it->second;
         }
-        std::vector<std::string_view> names;
-        names.reserve(terrains_.size());
-        for (const auto& [known, info] : terrains_) {
-            names.emplace_back(known);
-        }
+        const std::vector<std::string_view> names = keys_of(terrains_);
         std::string message = "no terrain set has a terrain named " + quoted(name);
         add_hint(message, name, names);
         fail(at, std::move(message));
@@ -797,29 +806,29 @@ private:
         }
     }
 
-    void check_polygons(const json::Value& polygons, const std::string& at) {
-        const json::Array& items = polygons.as_array();
+    // Polygons or outlines: each on a layer the tile set has, with an area.
+    void check_outlines(const json::Value& outlines, const std::string& at, std::size_t layer_count,
+                        const std::string& noun, const std::string& shape) {
+        const json::Array& items = outlines.as_array();
+        const std::string no_layers =
+            "the tile set has no " + noun + " layers; add one to " + noun + "_layers";
         for (std::size_t i = 0; i < items.size(); ++i) {
-            const std::string polygon_at = at + "/" + std::to_string(i);
+            const std::string outline_at = at + "/" + std::to_string(i);
             const json::Value* layer = items[i].find("layer");
-            if (static_cast<std::uint64_t>(layer != nullptr ? layer->as_int() : 0) >=
-                physics_layers_) {
-                fail(polygon_at + "/layer",
-                     physics_layers_ == 0
-                         ? std::string("the tile set has no physics layers; add one to "
-                                       "physics_layers")
-                         : "the tile set has physics layers 0 to " +
-                               std::to_string(physics_layers_ - 1));
+            if (static_cast<std::uint64_t>(layer != nullptr ? layer->as_int() : 0) >= layer_count) {
+                fail(outline_at + "/layer", layer_count == 0
+                                                ? no_layers
+                                                : "the tile set has " + noun + " layers 0 to " +
+                                                      std::to_string(layer_count - 1));
             }
-            std::vector<Vec2> points;
-            for (const json::Value& point : items[i].find("points")->as_array()) {
-                points.push_back({static_cast<float>(point.as_array()[0].as_double()),
-                                  static_cast<float>(point.as_array()[1].as_double())});
-            }
-            if (triangulate(points).empty()) {
-                fail(polygon_at + "/points", "the polygon has no area or crosses itself");
+            if (triangulate(points_of(items[i])).empty()) {
+                fail(outline_at + "/points", "the " + shape + " has no area or crosses itself");
             }
         }
+    }
+
+    void check_polygons(const json::Value& polygons, const std::string& at) {
+        check_outlines(polygons, at, physics_layers_, "physics", "polygon");
     }
 
     void check_occluders(const json::Value& occluders, const std::string& at) {
@@ -846,28 +855,7 @@ private:
     }
 
     void check_navigation(const json::Value& outlines, const std::string& at) {
-        const json::Array& items = outlines.as_array();
-        for (std::size_t i = 0; i < items.size(); ++i) {
-            const std::string outline_at = at + "/" + std::to_string(i);
-            const json::Value* layer = items[i].find("layer");
-            if (static_cast<std::uint64_t>(layer != nullptr ? layer->as_int() : 0) >=
-                navigation_layers_) {
-                fail(outline_at + "/layer",
-                     navigation_layers_ == 0
-                         ? std::string("the tile set has no navigation layers; add one to "
-                                       "navigation_layers")
-                         : "the tile set has navigation layers 0 to " +
-                               std::to_string(navigation_layers_ - 1));
-            }
-            std::vector<Vec2> points;
-            for (const json::Value& point : items[i].find("points")->as_array()) {
-                points.push_back({static_cast<float>(point.as_array()[0].as_double()),
-                                  static_cast<float>(point.as_array()[1].as_double())});
-            }
-            if (triangulate(points).empty()) {
-                fail(outline_at + "/points", "the outline has no area or crosses itself");
-            }
-        }
+        check_outlines(outlines, at, navigation_layers_, "navigation", "outline");
     }
 
     // Each value against its layer's type: a custom data layer holds one type.
@@ -881,11 +869,7 @@ private:
                         ? std::string("the tile set has no custom data layers; add one to "
                                       "custom_data_layers")
                         : "the tile set has no custom data layer named " + quoted(name);
-                std::vector<std::string_view> names;
-                names.reserve(custom_data_.size());
-                for (const auto& [other, type] : custom_data_) {
-                    names.push_back(other);
-                }
+                const std::vector<std::string_view> names = keys_of(custom_data_);
                 add_hint(message, name, names);
                 fail(value_at, std::move(message));
                 continue;
@@ -940,19 +924,24 @@ private:
         }
     }
 
-    void check_tile(const std::string& where, const json::Value& tile, const std::string& at) {
-        if (const json::Value* collision = tile.find("collision"); collision != nullptr) {
+    // The collision, occlusion, navigation and custom data a tile or an alternative holds.
+    void check_shapes(const json::Value& owner, const std::string& at) {
+        if (const json::Value* collision = owner.find("collision"); collision != nullptr) {
             check_polygons(*collision, at + "/collision");
         }
-        if (const json::Value* occlusion = tile.find("occlusion"); occlusion != nullptr) {
+        if (const json::Value* occlusion = owner.find("occlusion"); occlusion != nullptr) {
             check_occluders(*occlusion, at + "/occlusion");
         }
-        if (const json::Value* navigation = tile.find("navigation"); navigation != nullptr) {
+        if (const json::Value* navigation = owner.find("navigation"); navigation != nullptr) {
             check_navigation(*navigation, at + "/navigation");
         }
-        if (const json::Value* data = tile.find("custom_data"); data != nullptr) {
+        if (const json::Value* data = owner.find("custom_data"); data != nullptr) {
             check_custom_data(*data, at + "/custom_data");
         }
+    }
+
+    void check_tile(const std::string& where, const json::Value& tile, const std::string& at) {
+        check_shapes(tile, at);
         if (const json::Value* alternatives = tile.find("alternatives"); alternatives != nullptr) {
             for (const auto& [key, alternative] : alternatives->as_object()) {
                 const std::string alternative_at =
@@ -961,21 +950,7 @@ private:
                     fail(alternative_at, "alternatives are numbered from 1 to " +
                                              std::to_string(kMaxAlternative) + ", as \"1\"");
                 }
-                if (const json::Value* collision = alternative.find("collision");
-                    collision != nullptr) {
-                    check_polygons(*collision, alternative_at + "/collision");
-                }
-                if (const json::Value* occlusion = alternative.find("occlusion");
-                    occlusion != nullptr) {
-                    check_occluders(*occlusion, alternative_at + "/occlusion");
-                }
-                if (const json::Value* navigation = alternative.find("navigation");
-                    navigation != nullptr) {
-                    check_navigation(*navigation, alternative_at + "/navigation");
-                }
-                if (const json::Value* data = alternative.find("custom_data"); data != nullptr) {
-                    check_custom_data(*data, alternative_at + "/custom_data");
-                }
+                check_shapes(alternative, alternative_at);
             }
         }
         if (const json::Value* name = tile.find("name"); name != nullptr) {
@@ -1152,10 +1127,7 @@ std::vector<TilePolygon> polygons_of(const json::Value& polygons) {
     std::vector<TilePolygon> out;
     for (const json::Value& item : polygons.as_array()) {
         TilePolygon polygon;
-        for (const json::Value& point : item.find("points")->as_array()) {
-            polygon.points.push_back({static_cast<float>(point.as_array()[0].as_double()),
-                                      static_cast<float>(point.as_array()[1].as_double())});
-        }
+        polygon.points = points_of(item);
         if (const json::Value* value = item.find("layer"); value != nullptr) {
             polygon.layer = static_cast<int>(value->as_int());
         }
@@ -1174,10 +1146,7 @@ std::vector<TileOccluder> occluders_of(const json::Value& occluders) {
     std::vector<TileOccluder> out;
     for (const json::Value& item : occluders.as_array()) {
         TileOccluder occluder;
-        for (const json::Value& point : item.find("points")->as_array()) {
-            occluder.points.push_back({static_cast<float>(point.as_array()[0].as_double()),
-                                       static_cast<float>(point.as_array()[1].as_double())});
-        }
+        occluder.points = points_of(item);
         if (const json::Value* value = item.find("layer"); value != nullptr) {
             occluder.layer = static_cast<int>(value->as_int());
         }
@@ -1197,10 +1166,7 @@ std::vector<TileNavigation> navigation_of(const json::Value& outlines) {
     std::vector<TileNavigation> out;
     for (const json::Value& item : outlines.as_array()) {
         TileNavigation outline;
-        for (const json::Value& point : item.find("points")->as_array()) {
-            outline.points.push_back({static_cast<float>(point.as_array()[0].as_double()),
-                                      static_cast<float>(point.as_array()[1].as_double())});
-        }
+        outline.points = points_of(item);
         if (const json::Value* value = item.find("layer"); value != nullptr) {
             outline.layer = static_cast<int>(value->as_int());
         }
@@ -1252,6 +1218,23 @@ std::map<int, json::Value> custom_data_of(const TileSet& set, const json::Value&
         out.emplace(layer, std::move(stored));
     }
     return out;
+}
+
+// The collision, occlusion, navigation and custom data of a tile or an alternative.
+template <typename T>
+void read_shapes(T& out, const TileSet& set, const json::Value& json) {
+    if (const json::Value* value = json.find("collision"); value != nullptr) {
+        out.collision = polygons_of(*value);
+    }
+    if (const json::Value* value = json.find("occlusion"); value != nullptr) {
+        out.occlusion = occluders_of(*value);
+    }
+    if (const json::Value* value = json.find("navigation"); value != nullptr) {
+        out.navigation = navigation_of(*value);
+    }
+    if (const json::Value* value = json.find("custom_data"); value != nullptr) {
+        out.custom_data = custom_data_of(set, *value);
+    }
 }
 
 bool flag(const json::Value& object, std::string_view key) {
@@ -1368,7 +1351,7 @@ std::optional<Vec2i> neighbor_cell(const TileSet& set, Vec2i cell, Neighbor dire
     const auto d = static_cast<std::size_t>(direction);
     const PeeringKind kind = peering_kind(set, direction);
     // A hexagon's corners have no cell across them.
-    if (kind == PeeringKind::None || d % 2 == 1 ||
+    if (kind == PeeringKind::None ||
         (kind == PeeringKind::Corner && set.shape != TileShape::Square &&
          set.shape != TileShape::Isometric)) {
         return std::nullopt;
@@ -1777,18 +1760,7 @@ Result<TileSet> parse_tileset(const json::Value& doc) {
                     mode != nullptr && mode->as_string() == kAnimationModeNames[1]) {
                     tile.animation_mode = TileAnimationMode::RandomStartTimes;
                 }
-                if (const json::Value* value = json_tile.find("collision"); value != nullptr) {
-                    tile.collision = polygons_of(*value);
-                }
-                if (const json::Value* value = json_tile.find("occlusion"); value != nullptr) {
-                    tile.occlusion = occluders_of(*value);
-                }
-                if (const json::Value* value = json_tile.find("navigation"); value != nullptr) {
-                    tile.navigation = navigation_of(*value);
-                }
-                if (const json::Value* value = json_tile.find("custom_data"); value != nullptr) {
-                    tile.custom_data = custom_data_of(set, *value);
-                }
+                read_shapes(tile, set, json_tile);
                 if (const json::Value* value = json_tile.find("alternatives"); value != nullptr) {
                     for (const auto& [number, json_alternative] : value->as_object()) {
                         AlternativeTile alternative;
@@ -1805,22 +1777,7 @@ Result<TileSet> parse_tileset(const json::Value& doc) {
                         }
                         alternative.texture_origin =
                             pair_of(json_alternative.find("texture_origin"), {});
-                        if (const json::Value* collision = json_alternative.find("collision");
-                            collision != nullptr) {
-                            alternative.collision = polygons_of(*collision);
-                        }
-                        if (const json::Value* occlusion = json_alternative.find("occlusion");
-                            occlusion != nullptr) {
-                            alternative.occlusion = occluders_of(*occlusion);
-                        }
-                        if (const json::Value* navigation = json_alternative.find("navigation");
-                            navigation != nullptr) {
-                            alternative.navigation = navigation_of(*navigation);
-                        }
-                        if (const json::Value* data = json_alternative.find("custom_data");
-                            data != nullptr) {
-                            alternative.custom_data = custom_data_of(set, *data);
-                        }
+                        read_shapes(alternative, set, json_alternative);
                         tile.alternatives.emplace(parse_alternative(number).value_or(1),
                                                   std::move(alternative));
                     }
@@ -1880,11 +1837,7 @@ Result<TileRef> find_tile(const TileSet& set, std::string_view text) {
                                   "\"ground:2,0\"");
         }
         if (it == set.names.end()) {
-            std::vector<std::string_view> names;
-            names.reserve(set.names.size());
-            for (const auto& [name, tile] : set.names) {
-                names.emplace_back(name);
-            }
+            const std::vector<std::string_view> names = keys_of(set.names);
             std::string message = "the tile set has no tile named " + quoted(base);
             add_hint(message, base, names);
             return make_error(ErrorCode::NotFound, std::move(message));
@@ -1894,11 +1847,7 @@ Result<TileRef> find_tile(const TileSet& set, std::string_view text) {
         const std::string_view source_name = base.substr(0, colon);
         const auto source = set.sources.find(source_name);
         if (source == set.sources.end()) {
-            std::vector<std::string_view> names;
-            names.reserve(set.sources.size());
-            for (const auto& [name, unused] : set.sources) {
-                names.emplace_back(name);
-            }
+            const std::vector<std::string_view> names = keys_of(set.sources);
             std::string message = "the tile set has no source " + quoted(source_name);
             add_hint(message, source_name, names);
             return make_error(ErrorCode::NotFound, std::move(message));
@@ -2002,6 +1951,30 @@ TileLook tile_look(const TileSet& set, const TileRef& tile) {
     return out;
 }
 
+namespace {
+
+// Turns points as the tile's transpose and flips do.
+void turn_points(std::vector<Vec2>& points, const TileRef& tile) {
+    for (Vec2& point : points) {
+        if (tile.transpose) {
+            point = {point.y, point.x};
+        }
+        if (tile.flip_h) {
+            point.x = -point.x;
+        }
+        if (tile.flip_v) {
+            point.y = -point.y;
+        }
+    }
+}
+
+// An odd number of flips and transposes mirrors the points.
+bool mirrors(const TileRef& tile) {
+    return (tile.flip_h != tile.flip_v) != tile.transpose;
+}
+
+} // namespace
+
 std::vector<TilePolygon> tile_collision(const TileSet& set, const TileRef& tile) {
     const TileData* data = set.find(tile);
     if (data == nullptr) {
@@ -2011,17 +1984,7 @@ std::vector<TilePolygon> tile_collision(const TileSet& set, const TileRef& tile)
     std::vector<TilePolygon> out =
         alternative != nullptr ? alternative->collision : data->collision;
     for (TilePolygon& polygon : out) {
-        for (Vec2& point : polygon.points) {
-            if (tile.transpose) {
-                point = {point.y, point.x};
-            }
-            if (tile.flip_h) {
-                point.x = -point.x;
-            }
-            if (tile.flip_v) {
-                point.y = -point.y;
-            }
-        }
+        turn_points(polygon.points, tile);
     }
     return out;
 }
@@ -2034,23 +1997,9 @@ std::vector<TileOccluder> tile_occluders(const TileSet& set, const TileRef& tile
     const AlternativeTile* alternative = set.alternative(tile);
     std::vector<TileOccluder> out =
         alternative != nullptr ? alternative->occlusion : data->occlusion;
-    // An odd number of flips and transposes mirrors the points.
-    const bool mirrored = (static_cast<int>(tile.flip_h) + static_cast<int>(tile.flip_v) +
-                           static_cast<int>(tile.transpose)) %
-                              2 !=
-                          0;
+    const bool mirrored = mirrors(tile);
     for (TileOccluder& occluder : out) {
-        for (Vec2& point : occluder.points) {
-            if (tile.transpose) {
-                point = {point.y, point.x};
-            }
-            if (tile.flip_h) {
-                point.x = -point.x;
-            }
-            if (tile.flip_v) {
-                point.y = -point.y;
-            }
-        }
+        turn_points(occluder.points, tile);
         if (mirrored && occluder.cull != TileCull::Disabled) {
             occluder.cull = occluder.cull == TileCull::Clockwise ? TileCull::CounterClockwise
                                                                  : TileCull::Clockwise;
@@ -2069,19 +2018,9 @@ std::vector<TileNavigation> tile_navigation(const TileSet& set, const TileRef& t
         alternative != nullptr ? alternative->navigation : data->navigation;
     // TileData::get_transformed_vertices with p_preserve_winding_order: an odd number of flips
     // and transposes mirrors the points, so they go in reverse.
-    const bool mirrored = (tile.flip_h != tile.flip_v) != tile.transpose;
+    const bool mirrored = mirrors(tile);
     for (TileNavigation& outline : out) {
-        for (Vec2& point : outline.points) {
-            if (tile.transpose) {
-                point = {point.y, point.x};
-            }
-            if (tile.flip_h) {
-                point.x = -point.x;
-            }
-            if (tile.flip_v) {
-                point.y = -point.y;
-            }
-        }
+        turn_points(outline.points, tile);
         if (mirrored) {
             std::ranges::reverse(outline.points);
         }

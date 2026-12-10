@@ -78,17 +78,22 @@ void scan(std::string_view text,
     }
 }
 
-} // namespace
-
-std::vector<DeclaredComponent> declared_in(std::string_view text) {
-    std::map<std::string, std::vector<std::string>, std::less<>> found;
-    scan(text, found);
+std::vector<DeclaredComponent>
+declared_list(std::map<std::string, std::vector<std::string>, std::less<>>& found) {
     std::vector<DeclaredComponent> out;
     out.reserve(found.size());
     for (auto& [name, fields] : found) {
         out.push_back({name, std::move(fields)});
     }
     return out;
+}
+
+} // namespace
+
+std::vector<DeclaredComponent> declared_in(std::string_view text) {
+    std::map<std::string, std::vector<std::string>, std::less<>> found;
+    scan(text, found);
+    return declared_list(found);
 }
 
 std::vector<DeclaredComponent> declared_components(std::string_view folder,
@@ -113,12 +118,7 @@ std::vector<DeclaredComponent> declared_components(std::string_view folder,
             }
         }
     }
-    std::vector<DeclaredComponent> out;
-    out.reserve(found.size());
-    for (auto& [name, fields] : found) {
-        out.push_back({name, std::move(fields)});
-    }
-    return out;
+    return declared_list(found);
 }
 
 GameplayTypes add_gameplay_types(world::ComponentRegistry& registry, std::string_view folder,

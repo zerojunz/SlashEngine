@@ -21,10 +21,6 @@ namespace {
 
 constexpr std::size_t kNone = std::string_view::npos;
 
-bool is_word(char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
-}
-
 bool is_space(char c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
 }
@@ -100,14 +96,12 @@ std::size_t closing(std::string_view code, std::size_t open) {
 
 // Whether a word starts at an offset, on its own.
 bool word_at(std::string_view code, std::size_t at, std::string_view word) {
-    return code.substr(at, word.size()) == word && (at == 0 || !is_word(code[at - 1])) &&
-           (at + word.size() >= code.size() || !is_word(code[at + word.size()]));
+    return code.substr(at, word.size()) == word && (at == 0 || !is_identifier_char(code[at - 1])) &&
+           (at + word.size() >= code.size() || !is_identifier_char(code[at + word.size()]));
 }
 
-std::size_t find_word(std::string_view code, std::string_view word, std::size_t from = 0,
-                      std::size_t end = kNone) {
-    for (std::size_t at = code.find(word, from); at != kNone && at < end;
-         at = code.find(word, at + 1)) {
+std::size_t find_word(std::string_view code, std::string_view word, std::size_t from = 0) {
+    for (std::size_t at = code.find(word, from); at != kNone; at = code.find(word, at + 1)) {
         if (word_at(code, at, word)) {
             return at;
         }
@@ -228,7 +222,7 @@ std::string plain_type(std::string_view type) {
     std::string text = one_line(type);
     for (const std::string_view drop : {"const ", "class ", "struct ", "volatile "}) {
         for (std::size_t at = text.find(drop); at != std::string::npos; at = text.find(drop)) {
-            if (at > 0 && is_word(text[at - 1])) {
+            if (at > 0 && is_identifier_char(text[at - 1])) {
                 break;
             }
             text.erase(at, drop.size());
@@ -424,7 +418,7 @@ std::pair<std::string, std::string> type_and_name(std::string_view text) {
         end = text.size();
     }
     std::size_t start = end;
-    while (start > 0 && is_word(text[start - 1])) {
+    while (start > 0 && is_identifier_char(text[start - 1])) {
         --start;
     }
     return {std::string(trimmed(text.substr(0, start))),
@@ -921,7 +915,7 @@ private:
         std::vector<std::string> first;
         for (std::size_t at = source_code_.find(qualified); at != kNone;
              at = source_code_.find(qualified, at + 1)) {
-            if (at > 0 && is_word(source_code_[at - 1])) {
+            if (at > 0 && is_identifier_char(source_code_[at - 1])) {
                 continue;
             }
             std::size_t open = at + qualified.size();

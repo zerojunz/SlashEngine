@@ -1,7 +1,6 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/core/text.hpp"
 #include "slash/procedural/texture.hpp"
-#include "slash/render/image.hpp"
 #include "slash/ui/ui.hpp"
 
 #include <algorithm>

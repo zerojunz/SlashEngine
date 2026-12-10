@@ -10,7 +10,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
-#include <limits>
 #include <numbers>
 
 // The CPU twin of shaders/fsr2*.hlsl, AMD's FidelityFX Super Resolution 2.2.

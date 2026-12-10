@@ -9,7 +9,6 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
-#include <cstring>
 #include <dav1d/dav1d.h>
 #include <limits>
 #include <optional>

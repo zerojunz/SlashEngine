@@ -1,5 +1,8 @@
 #include "slash/command/vehicle.hpp"
 
+#include "stage.hpp"
+
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/text.hpp"
 #include "slash/physics2d/vehicle_tool.hpp"
@@ -35,19 +38,6 @@ namespace {
 constexpr double kTick = 1.0 / 60.0;
 constexpr float kHundredKmh = 27.7778F; // meters a second
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-json::Value text_property(std::string_view description) {
-    json::Value out = property("string", description);
-    out["minLength"] = 1;
-    return out;
-}
-
 json::Value unit_property(std::string_view description, double low) {
     json::Value out = property("number", description);
     out["minimum"] = low;
@@ -55,37 +45,8 @@ json::Value unit_property(std::string_view description, double low) {
     return out;
 }
 
-json::Value schema_of(json::Object properties, json::Array required) {
-    json::Value schema;
-    schema["type"] = "object";
-    schema["additionalProperties"] = false;
-    schema["properties"] = std::move(properties);
-    if (!required.empty()) {
-        schema["required"] = std::move(required);
-    }
-    return schema;
-}
-
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
-}
-
 double rounded(double value, double places = 100.0) {
     return std::round(value * places) / places;
-}
-
-Reply unknown_entity(const world::World& world, std::string_view id, std::string_view path) {
-    std::string message = "no entity has the id " + quoted(id);
-    if (const std::string_view hint = closest_match(id, world.ids()); !hint.empty()) {
-        message += "; did you mean " + quoted(hint) + "?";
-    }
-    return param_error(code::kNotFound, path, message);
 }
 
 Result<std::shared_ptr<const world::VehicleRecipe>> recipe_param(const world::World& world,
@@ -422,21 +383,12 @@ struct Drive {
     }
 };
 
-SessionOptions drive_options(const Session& host) {
-    SessionOptions options = host.options();
-    options.capture_logs = false;
-    options.write_files = false;
-    std::erase(options.capabilities, Capability::Build);
-    std::erase(options.capabilities, Capability::Network);
-    return options;
-}
-
 // files are read in place of the disk's, as a recipe not yet written.
 Drive make_drive(Session& host, const std::string& recipe, const json::Value& overrides, bool flat,
                  float ppm, bool boat,
                  const std::map<std::string, std::string, std::less<>>& files = {}) {
     Drive drive;
-    SessionOptions options = drive_options(host);
+    SessionOptions options = stage_options(host);
     for (const auto& [path, text] : files) {
         options.files.insert_or_assign(path, text);
     }
@@ -1022,14 +974,6 @@ Reply vehicle_state(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-json::Value point_property(std::string_view description) {
-    json::Value at = property("array", description);
-    at["items"]["type"] = "number";
-    at["minItems"] = 2;
-    at["maxItems"] = 3;
-    return at;
-}
-
 json::Value section_property(std::string_view description) {
     json::Value out = property("object", description);
     return out;
@@ -1049,15 +993,15 @@ void register_vehicle_commands(Registry& registry) {
                        "it. Returns its kind, seats and wheel count.",
         .capabilities = {Read, Edit},
         .effect = Effect::Edit,
-        .params = schema_of({{"recipe", text_property("A .vehicle.json file.")},
-                             {"id", text_property("The new entity's ID.")},
-                             {"at", point_property("Where: [x, y] pixels in 2D, [x, y, z] "
-                                                   "meters in 3D, on the ground.")},
-                             {"parent", text_property("An entity to place it under.")},
-                             {"yaw", property("number", "3D: radians it is turned about y.")},
-                             {"pixels_per_meter", ppm},
-                             {"flip_h", property("boolean", "2D: face -x.")}},
-                            {"recipe", "id", "at"}),
+        .params = params_schema({{"recipe", text_property("A .vehicle.json file.")},
+                                 {"id", text_property("The new entity's ID.")},
+                                 {"at", point_property("Where: [x, y] pixels in 2D, [x, y, z] "
+                                                       "meters in 3D, on the ground.")},
+                                 {"parent", text_property("An entity to place it under.")},
+                                 {"yaw", property("number", "3D: radians it is turned about y.")},
+                                 {"pixels_per_meter", ppm},
+                                 {"flip_h", property("boolean", "2D: face -x.")}},
+                                {"recipe", "id", "at"}),
         .handler = vehicle_place,
     });
     json::Value action = property("string", "drive (sets the controls given), enter (rider gets "
@@ -1071,16 +1015,16 @@ void register_vehicle_commands(Registry& registry) {
                        "stay) or gets a rider in or out of its seats, as gameplay code does.",
         .capabilities = {Read, Edit},
         .effect = Effect::Edit,
-        .params = schema_of({{"vehicle", text_property("The vehicle's ID.")},
-                             {"action", std::move(action)},
-                             {"throttle", unit_property("drive: -1 reverse to 1.", -1)},
-                             {"brake", unit_property("drive: 0 to 1.", 0)},
-                             {"handbrake", unit_property("drive: 0 to 1.", 0)},
-                             {"steer", std::move(steer)},
-                             {"pitch", std::move(pitch)},
-                             {"rider", text_property("enter, exit: who.")},
-                             {"seat", text_property("enter: the seat's name.")}},
-                            {"vehicle", "action"}),
+        .params = params_schema({{"vehicle", text_property("The vehicle's ID.")},
+                                 {"action", std::move(action)},
+                                 {"throttle", unit_property("drive: -1 reverse to 1.", -1)},
+                                 {"brake", unit_property("drive: 0 to 1.", 0)},
+                                 {"handbrake", unit_property("drive: 0 to 1.", 0)},
+                                 {"steer", std::move(steer)},
+                                 {"pitch", std::move(pitch)},
+                                 {"rider", text_property("enter, exit: who.")},
+                                 {"seat", text_property("enter: the seat's name.")}},
+                                {"vehicle", "action"}),
         .handler = vehicle_control,
     });
     json::Value reset = property("boolean", "Drop the overrides before these.");
@@ -1091,12 +1035,12 @@ void register_vehicle_commands(Registry& registry) {
                        "Refused when the result doesn't fit the schema.",
         .capabilities = {Read, Edit},
         .effect = Effect::Edit,
-        .params = schema_of({{"vehicle", text_property("The vehicle's ID.")},
-                             {"physics", section_property("Over its physics.")},
-                             {"damage", section_property("Over its damage.")},
-                             {"design", section_property("Over its design ranges.")},
-                             {"reset", std::move(reset)}},
-                            {"vehicle"}),
+        .params = params_schema({{"vehicle", text_property("The vehicle's ID.")},
+                                 {"physics", section_property("Over its physics.")},
+                                 {"damage", section_property("Over its damage.")},
+                                 {"design", section_property("Over its design ranges.")},
+                                 {"reset", std::move(reset)}},
+                                {"vehicle"}),
         .handler = vehicle_tune,
     });
     json::Value space = property("string", "recipe: drive it in 3d (default) or 2d.");
@@ -1109,10 +1053,10 @@ void register_vehicle_commands(Registry& registry) {
                        "the measures and what is out of range.",
         .capabilities = {Read},
         .effect = Effect::Read,
-        .params = schema_of({{"vehicle", text_property("A vehicle's ID; its overrides count.")},
-                             {"recipe", text_property("Or a .vehicle.json file.")},
-                             {"space", std::move(space)}},
-                            {}),
+        .params = params_schema({{"vehicle", text_property("A vehicle's ID; its overrides count.")},
+                                 {"recipe", text_property("Or a .vehicle.json file.")},
+                                 {"space", std::move(space)}},
+                                {}),
         .handler = vehicle_check,
     });
     json::Value targets = property("object", "What to fit it to: top_speed (m/s), acceleration "
@@ -1142,13 +1086,13 @@ void register_vehicle_commands(Registry& registry) {
                        "become its design ranges. Returns the measures and what it changed.",
         .capabilities = {Read, Edit, Filesystem},
         .effect = Effect::Edit,
-        .params = schema_of({{"path", text_property("The file to write.")},
-                             {"recipe", std::move(recipe)},
-                             {"targets", std::move(targets)},
-                             {"space", std::move(design_space)},
-                             {"pixels_per_meter", std::move(design_ppm)},
-                             {"iterations", std::move(iterations)}},
-                            {"path", "recipe"}),
+        .params = params_schema({{"path", text_property("The file to write.")},
+                                 {"recipe", std::move(recipe)},
+                                 {"targets", std::move(targets)},
+                                 {"space", std::move(design_space)},
+                                 {"pixels_per_meter", std::move(design_ppm)},
+                                 {"iterations", std::move(iterations)}},
+                                {"path", "recipe"}),
         .handler = vehicle_design,
     });
     registry.add({
@@ -1157,7 +1101,7 @@ void register_vehicle_commands(Registry& registry) {
                        "and riders, of one or every vehicle by ID.",
         .capabilities = {Read},
         .effect = Effect::Read,
-        .params = schema_of({{"vehicle", text_property("One vehicle's ID. Default all.")}}, {}),
+        .params = params_schema({{"vehicle", text_property("One vehicle's ID. Default all.")}}, {}),
         .handler = vehicle_state,
     });
 }

@@ -49,18 +49,7 @@ constexpr std::string_view kInstructions =
     "the effects the game's answer stands for only when it ends at once. Reply with the whole "
     "brain as one JSON object matching the schema, and nothing else.";
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-Reply failure_at(int code, const std::string& path, std::string message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(code, path + ": " + std::move(message), std::move(data));
-}
+using json::property;
 
 std::vector<std::string> strings_of(const json::Value* list) {
     std::vector<std::string> out;
@@ -131,17 +120,6 @@ std::vector<json::ValidationError> problems_of(const json::Value& draft,
     return out;
 }
 
-json::Value errors_json(const std::vector<json::ValidationError>& errors) {
-    json::Array out;
-    for (const json::ValidationError& error : errors) {
-        json::Value entry;
-        entry["path"] = error.path;
-        entry["message"] = error.message;
-        out.push_back(std::move(entry));
-    }
-    return out;
-}
-
 json::Value names_of(const json::Value& draft, std::string_view list) {
     json::Array out;
     for (const json::Value& item : draft.find(list)->as_array()) {
@@ -184,31 +162,8 @@ Reply npc_draft(Session& session, const json::Value& params) {
 
     // The storyboard entries named, whole.
     json::Object story;
-    if (const json::Value* ids = params.find("story"); ids != nullptr) {
-        auto loaded = storyboard::load(
-            [&session](std::string_view each) { return session.read_project_file(each); });
-        if (!loaded) {
-            return Reply::failure(loaded.error());
-        }
-        const json::Array& list = ids->as_array();
-        for (std::size_t i = 0; i < list.size(); ++i) {
-            const std::string& id = list[i].as_string();
-            const auto found = loaded.value().entries.find(id);
-            if (found == loaded.value().entries.end()) {
-                std::vector<std::string> known;
-                known.reserve(loaded.value().entries.size());
-                for (const auto& entry : loaded.value().entries) {
-                    known.push_back(entry.first);
-                }
-                std::string message = "the storyboard has no entry \"" + id + "\"";
-                if (const std::string_view hint = closest_match(id, known); !hint.empty()) {
-                    message += "; did you mean \"" + std::string(hint) + "\"?";
-                }
-                return failure_at(command::code::kNotFound, "/story/" + std::to_string(i),
-                                  std::move(message));
-            }
-            story[id] = found->second;
-        }
+    if (auto failed = story_entries(session, params.find("story"), story)) {
+        return std::move(*failed);
     }
 
     std::string prompt = "The NPC: " + params.find("brief")->as_string() + "\n";
@@ -234,20 +189,10 @@ Reply npc_draft(Session& session, const json::Value& params) {
     prompt += "\nThe brain's JSON Schema:\n" +
               json::write(npc::brain_schema(), json::Style::Compact) + "\n";
 
-    const std::string& root = session.options().project_root;
-    auto config = load_config(root);
-    if (!config) {
-        return Reply::failure(config.error());
-    }
-    const json::Value* role = params.find("role");
-    auto opened = open(config.value(), role != nullptr ? role->as_string() : std::string(),
-                       {.project_root = root, .write_replays = session.options().write_files});
-    if (!opened) {
-        Reply reply = Reply::failure(opened.error());
-        if (role != nullptr) {
-            reply.data["path"] = "/role";
-        }
-        return reply;
+    std::optional<Reply> failure;
+    auto opened = open_role(session, params, failure);
+    if (failure) {
+        return *failure;
     }
     const std::int64_t attempts =
         params.find("attempts") != nullptr ? params.find("attempts")->as_int() : kDefaultAttempts;

@@ -5,10 +5,16 @@
 // numbers, and by a vision model's words through storyboard.review where one is configured.
 #include "slash/command/style.hpp"
 
+#include "params.hpp"
+#include "stage.hpp"
+
 #include "slash/canvas/canvas.hpp"
 #include "slash/canvas/material.hpp"
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
+#include "slash/core/json.hpp"
 #include "slash/core/math.hpp"
+#include "slash/core/text.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/procedural/texture.hpp"
 #include "slash/render/image.hpp"
@@ -60,39 +66,6 @@ constexpr std::array<std::string_view, 15> kLookComponents = {
     "PointLight2D",    "SunLight2D",      "AmbientTint2D",   "Camera3D",     "Camera2D",
     "ReflectionProbe", "BakedLighting3D", "VoxelLighting3D", "FogVolume",    "Surface3D"};
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-json::Value strings(std::string_view description) {
-    json::Value schema = property("array", description);
-    schema["items"]["type"] = "string";
-    return schema;
-}
-
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
-std::string text(const json::Value& params, std::string_view name) {
-    const json::Value* value = params.find(name);
-    return value != nullptr && value->is_string() ? value->as_string() : std::string();
-}
-
-bool flag(const json::Value& params, std::string_view name) {
-    const json::Value* value = params.find(name);
-    return value != nullptr && value->is_bool() && value->as_bool();
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
-}
-
 bool is_material_path(std::string_view path) {
     return path.ends_with(canvas::kMaterialSuffix) ||
            path.ends_with(scene3d::kStandardMaterialSuffix);
@@ -143,9 +116,9 @@ json::Value plan_json(const Plan& plan, std::uint32_t width, std::uint32_t heigh
 
 Plan plan_of(const json::Value& capture) {
     Plan plan;
-    plan.what = text(capture, "what");
-    plan.path = text(capture, "path");
-    plan.camera = text(capture, "camera");
+    plan.what = string_at(capture, "what");
+    plan.path = string_at(capture, "path");
+    plan.camera = string_at(capture, "camera");
     if (const json::Value* size = capture.find("size"); size != nullptr && size->size() == 2) {
         plan.size =
             std::array<std::uint32_t, 2>{static_cast<std::uint32_t>(size->as_array()[0].as_int()),
@@ -185,13 +158,10 @@ json::Value look_of(Session& session, const world::World& world) {
                 if (std::ranges::find(kLookComponents, name) != kLookComponents.end()) {
                     look[name] = fields;
                 }
-                for (const std::string_view field : {"material", "material"}) {
-                    const json::Value* material = fields.find(field);
-                    if (material == nullptr || !material->is_string() ||
-                        material->as_string().empty() ||
-                        materials.find(material->as_string()) != nullptr) {
-                        continue;
-                    }
+                const json::Value* material = fields.find("material");
+                if (material != nullptr && material->is_string() &&
+                    !material->as_string().empty() &&
+                    materials.find(material->as_string()) == nullptr) {
                     const json::Value* params = fields.find("material_params");
                     materials[material->as_string()] =
                         params != nullptr ? *params : json::Value(json::Object{});
@@ -232,21 +202,6 @@ json::Value look_of(Session& session, const world::World& world) {
         }
     }
     return out;
-}
-
-SessionOptions stage_options(const Session& host) {
-    SessionOptions options = host.options();
-    options.capture_logs = false;
-    options.write_files = false;
-    std::erase(options.capabilities, Capability::Build);
-    return options;
-}
-
-Result<void> called(const Reply& reply, std::string_view what) {
-    if (reply.ok) {
-        return {};
-    }
-    return make_error(ErrorCode::InvalidArgument, std::string(what) + ": " + reply.message);
 }
 
 // Captures a world through its current camera: at size, or at most kMaxWidth wide.
@@ -344,7 +299,7 @@ bool is_canvas_material(Session& session, std::string_view path) {
         return false;
     }
     auto parsed = json::parse(bytes.value());
-    return !parsed || text(parsed.value(), "shader_type") != "spatial";
+    return !parsed || string_at(parsed.value(), "shader_type") != "spatial";
 }
 
 Result<Shot> shoot(Session& host, const Plan& plan) {
@@ -361,8 +316,8 @@ Result<Shot> shoot(Session& host, const Plan& plan) {
         shot.image = std::move(image.value());
         return shot;
     }
-    Session stage(host.components(), host.commands(), stage_options(host));
-    if (plan.what == "scene" || plan.what == "world") {
+    Session stage(host.components(), host.commands(), stage_options_with_network(host));
+    if (plan.what == "scene") {
         json::Value params;
         params["path"] = plan.path;
         if (auto opened = called(stage.call("scene.open", params), "opening " + quoted(plan.path));
@@ -480,7 +435,7 @@ Result<json::Object> load_entries(Session& session) {
 // ---- style.mark ----
 
 Reply style_mark(Session& session, const json::Value& params) {
-    const std::string name = text(params, "name");
+    const std::string name = string_at(params, "name");
     const std::string id = std::string(kKind) + name;
     if (const std::string problem = storyboard::id_error(id); !problem.empty()) {
         return param_error(code::kInvalidParams, "/name", problem);
@@ -488,7 +443,7 @@ Reply style_mark(Session& session, const json::Value& params) {
     Plan plan;
     std::string at;
     for (const std::string_view what : {"scene", "image", "model", "material"}) {
-        if (const std::string path = text(params, what); !path.empty()) {
+        if (const std::string path = string_at(params, what); !path.empty()) {
             if (!plan.what.empty()) {
                 return param_error(code::kInvalidParams, "/" + std::string(what),
                                    "mark one thing at a time; this also gives " + plan.what);
@@ -505,7 +460,7 @@ Reply style_mark(Session& session, const json::Value& params) {
             quoted(plan.path) + " isn't a " + plan.what + " file" +
                 (what_of(plan.path).empty() ? "" : "; mark it as \"" + what_of(plan.path) + "\""));
     }
-    plan.camera = text(params, "camera");
+    plan.camera = string_at(params, "camera");
     if (const json::Value* size = params.find("size"); size != nullptr) {
         plan.size =
             std::array<std::uint32_t, 2>{static_cast<std::uint32_t>(size->as_array()[0].as_int()),
@@ -610,7 +565,8 @@ Reply style_mark(Session& session, const json::Value& params) {
     edit["set"] = std::move(set);
     json::Value call;
     call["edits"] = json::Array{std::move(edit)};
-    call["why"] = text(params, "why").empty() ? std::string("style.mark") : text(params, "why");
+    call["why"] =
+        string_at(params, "why").empty() ? std::string("style.mark") : string_at(params, "why");
     Reply edited = session.call("storyboard.edit", call);
     if (!edited.ok) {
         return edited;
@@ -722,7 +678,8 @@ std::vector<storyboard::Fingerprint> journaled(const std::string& journal, const
             end = journal.size();
         }
         if (auto line = json::parse(std::string_view(journal).substr(start, end - start)); line) {
-            if (text(line.value(), "reference") == id && text(line.value(), "target") == target) {
+            if (string_at(line.value(), "reference") == id &&
+                string_at(line.value(), "target") == target) {
                 if (const json::Value* kept = line.value().find("fingerprint"); kept != nullptr) {
                     if (auto fingerprint = storyboard::fingerprint_from_json(*kept); fingerprint) {
                         out.push_back(std::move(fingerprint.value()));
@@ -967,8 +924,8 @@ Reply style_check(Session& session, const json::Value& params) {
                 json::Value ask;
                 json::Array paths;
                 if (const json::Value* capture = reference.entry->find("capture");
-                    capture != nullptr && !text(*capture, "frame").empty()) {
-                    paths.emplace_back(text(*capture, "frame"));
+                    capture != nullptr && !string_at(*capture, "frame").empty()) {
+                    paths.emplace_back(string_at(*capture, "frame"));
                 }
                 paths.emplace_back(frame);
                 ask["paths"] = std::move(paths);
@@ -1044,7 +1001,8 @@ void register_style_commands(Registry& registry) {
         {"ticks", ticks},
         {"summary", property("string", "One line on the look.")},
         {"text", property("string", "What to keep about it, in words, for agents and models.")},
-        {"links", strings("More files and folders it governs, which style.check holds to it.")},
+        {"links",
+         string_array("More files and folders it governs, which style.check holds to it.")},
         {"tolerances", storyboard::tolerances_schema()},
         {"why", property("string", "Why, for the storyboard's journal.")},
     };
@@ -1064,10 +1022,11 @@ void register_style_commands(Registry& registry) {
     check["type"] = "object";
     check["additionalProperties"] = false;
     check["properties"] = json::Object{
-        {"references", strings("Style entries to check against. Default: every one.")},
-        {"paths", strings("Scenes, images, models and materials to check against the "
-                          "references. Default: each reference's own file and the files of its "
-                          "kind its links cover.")},
+        {"references", string_array("Style entries to check against. Default: every one.")},
+        {"paths",
+         string_array("Scenes, images, models and materials to check against the "
+                      "references. Default: each reference's own file and the files of its "
+                      "kind its links cover.")},
         {"record", property("boolean", "Add each fingerprint to storyboard/"
                                        "style_journal.jsonl, whose history shows slow drift.")},
         {"review", property("boolean", "Also ask a vision model through storyboard.review "

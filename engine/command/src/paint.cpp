@@ -5,8 +5,11 @@
 #include "slash/procedural/paint.hpp"
 
 #include "procedural.hpp"
+#include "stage.hpp"
+#include "values.hpp"
 
 #include "slash/canvas/canvas.hpp"
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/math.hpp"
 #include "slash/core/text.hpp"
@@ -15,7 +18,6 @@
 #include "slash/scene3d/mesh_maps.hpp"
 #include "slash/scene3d/model.hpp"
 #include "slash/scene3d/skeleton.hpp"
-#include "slash/storyboard/storyboard.hpp"
 #include "slash/world/damage.hpp"
 #include "slash/world/ragdoll.hpp"
 
@@ -36,34 +38,6 @@
 
 namespace slash::command {
 namespace {
-
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-json::Value params_schema(json::Object properties, json::Array required = {}) {
-    json::Value schema;
-    schema["type"] = "object";
-    schema["additionalProperties"] = false;
-    schema["properties"] = std::move(properties);
-    if (!required.empty()) {
-        schema["required"] = std::move(required);
-    }
-    return schema;
-}
-
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
-}
 
 double rounded(double v) {
     return std::round(v * 1000.0) / 1000.0;
@@ -383,6 +357,20 @@ json::Object overrides_of(const json::Value& params) {
     return {};
 }
 
+// Reads a stack file and checks it against the paint schema.
+std::optional<Reply> read_valid_stack(Session& session, const std::string& path, StackFile& read) {
+    if (auto failed = read_stack(session, path, "/path", false, read)) {
+        return failed;
+    }
+    if (const auto errors = procedural::validate_paint(read.doc); !errors.empty()) {
+        return param_error(code::kInvalidArgument, "/path",
+                           quoted(path) + " at " +
+                               (errors.front().path.empty() ? "its top" : errors.front().path) +
+                               ": " + errors.front().message);
+    }
+    return std::nullopt;
+}
+
 // A failure from a stack's errors: the pointer into it, or the param.
 Reply stack_error(const std::string& file, std::string_view at, const Error& error) {
     return param_error(
@@ -565,14 +553,8 @@ Result<void> bake_damage(Session& session, const Prepared& p, const json::Object
 Reply paint_bake(Session& session, const json::Value& params) {
     const std::string& path = params.find("path")->as_string();
     StackFile read;
-    if (auto failed = read_stack(session, path, "/path", false, read)) {
+    if (auto failed = read_valid_stack(session, path, read)) {
         return *failed;
-    }
-    if (const auto errors = procedural::validate_paint(read.doc); !errors.empty()) {
-        return param_error(code::kInvalidArgument, "/path",
-                           quoted(path) + " at " +
-                               (errors.front().path.empty() ? "its top" : errors.front().path) +
-                               ": " + errors.front().message);
     }
     auto prepared = prepare(session, read.doc, true);
     if (!prepared) {
@@ -895,13 +877,6 @@ json::Value vec3(Vec3 v) {
                        static_cast<double>(v.z)};
 }
 
-Result<void> called(const Reply& reply, std::string_view what) {
-    if (reply.ok) {
-        return {};
-    }
-    return make_error(ErrorCode::InvalidArgument, std::string(what) + ": " + reply.message);
-}
-
 // The model with its painted textures, from views round it: each frame side by side.
 Result<render::Image> draw_model(Session& host, const Prepared& prepared, const Baked& baked,
                                  int views, std::array<std::uint32_t, 2> size) {
@@ -1027,14 +1002,8 @@ render::Image draw_sprite(const render::Image& albedo) {
 Reply paint_preview(Session& session, const json::Value& params) {
     const std::string& path = params.find("path")->as_string();
     StackFile read;
-    if (auto failed = read_stack(session, path, "/path", false, read)) {
+    if (auto failed = read_valid_stack(session, path, read)) {
         return *failed;
-    }
-    if (const auto errors = procedural::validate_paint(read.doc); !errors.empty()) {
-        return param_error(code::kInvalidArgument, "/path",
-                           quoted(path) + " at " +
-                               (errors.front().path.empty() ? "its top" : errors.front().path) +
-                               ": " + errors.front().message);
     }
     auto prepared = prepare(session, read.doc, false);
     if (!prepared) {
@@ -1109,19 +1078,11 @@ Reply paint_preview(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-json::Value problem(const std::string& file, std::string path, std::string message) {
-    json::Value item;
-    item["file"] = file;
-    item["path"] = std::move(path);
-    item["message"] = std::move(message);
-    return item;
-}
-
 void add_error(const std::string& file, const Error& error, json::Array& errors) {
     const std::string& message = error.message;
     const std::size_t colon = message.find(": ");
     const bool pointed = message.starts_with('/') && colon != std::string::npos;
-    errors.push_back(problem(file, pointed ? message.substr(0, colon) : std::string(),
+    errors.push_back(failure(file, pointed ? message.substr(0, colon) : std::string(),
                              pointed ? message.substr(colon + 2) : message));
 }
 
@@ -1135,7 +1096,7 @@ bool check_paint_file(Session& session, const std::string& file, json::Array& er
     std::vector<json::ValidationError> invalid = procedural::validate_paint(read.doc);
     if (!invalid.empty()) {
         for (json::ValidationError& error : invalid) {
-            errors.push_back(problem(file, std::move(error.path), std::move(error.message)));
+            errors.push_back(failure(file, std::move(error.path), std::move(error.message)));
         }
         return true;
     }
@@ -1169,7 +1130,7 @@ bool check_paint_file(Session& session, const std::string& file, json::Array& er
         const std::size_t dot = key.find('.');
         if (dot == std::string::npos) {
             errors.push_back(
-                problem(file, at, R"(expected "<output>.<measure>" or "mask.<layer>")"));
+                failure(file, at, R"(expected "<output>.<measure>" or "mask.<layer>")"));
             continue;
         }
         const std::string head = key.substr(0, dot);
@@ -1184,7 +1145,7 @@ bool check_paint_file(Session& session, const std::string& file, json::Array& er
                 if (const std::string_view near = closest_match(tail, masks); !near.empty()) {
                     message += " (did you mean " + quoted(near) + "?)";
                 }
-                errors.push_back(problem(file, at, std::move(message)));
+                errors.push_back(failure(file, at, std::move(message)));
                 continue;
             }
         } else {
@@ -1194,13 +1155,13 @@ bool check_paint_file(Session& session, const std::string& file, json::Array& er
                 if (const std::string_view near = closest_match(head, outputs); !near.empty()) {
                     message += " (did you mean " + quoted(near) + "?)";
                 }
-                errors.push_back(problem(file, at, std::move(message)));
+                errors.push_back(failure(file, at, std::move(message)));
                 continue;
             }
             got = output->find(tail);
             what = quoted(head) + "'s " + tail + " is";
             if (got == nullptr) {
-                errors.push_back(problem(file, at,
+                errors.push_back(failure(file, at,
                                          quoted(tail) + " isn't a measure (value, r, g, b, a, "
                                                         "low, high, contrast)"));
                 continue;
@@ -1211,7 +1172,7 @@ bool check_paint_file(Session& session, const std::string& file, json::Array& er
         const double value = got->as_double();
         if (value < low || value > high) {
             errors.push_back(
-                problem(file, at,
+                failure(file, at,
                         what + " " + json::write(*got, json::Style::Compact) + ", outside [" +
                             json::write(wanted.as_array()[0], json::Style::Compact) + ", " +
                             json::write(wanted.as_array()[1], json::Style::Compact) + "]"));

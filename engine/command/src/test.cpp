@@ -1,5 +1,9 @@
 #include "slash/command/test.hpp"
 
+#include "stage.hpp"
+#include "values.hpp"
+
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/json_schema.hpp"
@@ -27,23 +31,12 @@ constexpr std::size_t kQuoteLength = 60;
 // In the world of a session that runs a test, so a test can't run tests.
 struct RunningTest {};
 
-json::Value typed(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
 json::Value names_schema(std::string_view description) {
-    json::Value schema = typed("array", description);
+    json::Value schema = property("array", description);
     schema["items"]["type"] = "string";
     schema["items"]["minLength"] = 1;
     schema["minItems"] = 1;
     return schema;
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
 }
 
 // A value as a message quotes it: compact JSON, cut short when it is long.
@@ -102,21 +95,12 @@ struct TestFile {
     json::Value doc;
 };
 
-// What a test's session may do: what the host's may, but write files or export.
-SessionOptions test_options(const Session& host) {
-    SessionOptions options = host.options();
-    options.capture_logs = false;
-    options.write_files = false;
-    std::erase(options.capabilities, Capability::Build); // exports write files of their own
-    return options;
-}
-
 // Runs one test in a session of its own. Returns its failed check, if one failed.
 class TestRun {
 public:
     TestRun(const Session& host, const TestFile& file, const std::string& name, LogWatch& watch)
         : file_(file), name_(name), base_("/tests/" + json::pointer_escape(name)), watch_(watch),
-          session_(host.components(), host.commands(), test_options(host)) {
+          session_(host.components(), host.commands(), stage_options_with_network(host)) {
         session_.world().ecs().ctx().emplace<RunningTest>();
     }
 
@@ -283,23 +267,32 @@ Result<std::vector<std::string>> test_files(const Session& session, const json::
     return files;
 }
 
-json::Value file_failure(const std::string& file, std::string path, std::string message) {
-    json::Value item;
-    item["file"] = file;
-    item["path"] = std::move(path);
-    item["message"] = std::move(message);
-    return item;
+namespace {
+
+// Runs a check command and adds the errors it reports, or its failure, to `failed`.
+void run_check(Session& session, json::Array& failed, const char* command, const char* file,
+               const char* path = "") {
+    Reply checked = session.call(command, json::Object{});
+    if (!checked.ok) {
+        failed.push_back(failure(file, path, checked.message));
+    } else if (json::Value* errors = checked.value.find("errors"); errors != nullptr) {
+        for (json::Value& error : errors->as_array()) {
+            failed.push_back(std::move(error));
+        }
+    }
 }
+
+} // namespace
 
 Reply test_run(Session& session, const json::Value& params) {
     if (session.world().ecs().ctx().contains<RunningTest>()) {
         return Reply::failure(code::kInvalidArgument, "a test can't run tests");
     }
     const json::Value* paths = params.find("paths");
-    Reply failure;
-    auto files = test_files(session, paths, failure);
+    Reply listing_failure;
+    auto files = test_files(session, paths, listing_failure);
     if (!files) {
-        return failure;
+        return listing_failure;
     }
 
     // A test file that can't be read or isn't valid is a failed check, and the rest still run.
@@ -309,17 +302,17 @@ Reply test_run(Session& session, const json::Value& params) {
         auto text = session.read_project_file(path);
         if (!text || !text.value()) {
             failed.push_back(
-                file_failure(path, "", text ? std::string("no such file") : text.error().message));
+                failure(path, "", text ? std::string("no such file") : text.error().message));
             continue;
         }
         auto doc = json::parse(*text.value());
         if (!doc) {
-            failed.push_back(file_failure(path, "", "not valid JSON: " + doc.error().message));
+            failed.push_back(failure(path, "", "not valid JSON: " + doc.error().message));
             continue;
         }
         const auto errors = validate_test(doc.value());
         for (const json::ValidationError& error : errors) {
-            failed.push_back(file_failure(path, error.path, error.message));
+            failed.push_back(failure(path, error.path, error.message));
         }
         if (errors.empty()) {
             loaded.push_back({path, std::move(doc).value()});
@@ -373,29 +366,22 @@ Reply test_run(Session& session, const json::Value& params) {
 
     // The whole project's run checks the storyboard too.
     if (paths == nullptr && wanted.empty()) {
-        Reply checked = session.call("storyboard.check", json::Object{});
-        if (!checked.ok) {
-            failed.push_back(file_failure("storyboard", "", checked.message));
-        } else if (json::Value* errors = checked.value.find("errors"); errors != nullptr) {
-            for (json::Value& error : errors->as_array()) {
-                failed.push_back(std::move(error));
-            }
-        }
+        run_check(session, failed, "storyboard.check", "storyboard");
     }
 
     // And the look, held to the storyboard's style references.
     if (paths == nullptr && wanted.empty() && session.commands().find("style.check") != nullptr) {
         Reply checked = session.call("style.check", json::Object{});
         if (!checked.ok) {
-            failed.push_back(file_failure("storyboard/style.json", "", checked.message));
+            failed.push_back(failure("storyboard/style.json", "", checked.message));
         } else {
             for (const json::Value& item : checked.value.find("checked")->as_array()) {
                 const std::string pointer =
                     "/entries/" + json::pointer_escape(item.find("reference")->as_string());
                 const std::string& target = item.find("target")->as_string();
                 if (const json::Value* error = item.find("error"); error != nullptr) {
-                    failed.push_back(file_failure("storyboard/style.json", pointer,
-                                                  target + ": " + error->as_string()));
+                    failed.push_back(failure("storyboard/style.json", pointer,
+                                             target + ": " + error->as_string()));
                 }
                 if (const json::Value* over = item.find("over"); over != nullptr) {
                     // One failure a frame, naming each measure that drifted.
@@ -404,7 +390,7 @@ Reply test_run(Session& session, const json::Value& params) {
                         message +=
                             (message.ends_with(':') ? " " : "; ") + measure + " " + how.as_string();
                     }
-                    failed.push_back(file_failure("storyboard/style.json", pointer, message));
+                    failed.push_back(failure("storyboard/style.json", pointer, message));
                 }
             }
         }
@@ -413,76 +399,34 @@ Reply test_run(Session& session, const json::Value& params) {
     // And the music, where the soundtrack's commands are registered.
     if (paths == nullptr && wanted.empty() &&
         session.commands().find("soundtrack.check") != nullptr) {
-        Reply checked = session.call("soundtrack.check", json::Object{});
-        if (!checked.ok) {
-            failed.push_back(file_failure("soundtrack", "", checked.message));
-        } else if (json::Value* errors = checked.value.find("errors"); errors != nullptr) {
-            for (json::Value& error : errors->as_array()) {
-                failed.push_back(std::move(error));
-            }
-        }
+        run_check(session, failed, "soundtrack.check", "soundtrack");
     }
 
     // And the quests and dialogue: every quest finishes and every line is reached.
     if (paths == nullptr && wanted.empty() && session.commands().find("quest.check") != nullptr) {
-        Reply checked = session.call("quest.check", json::Object{});
-        if (!checked.ok) {
-            failed.push_back(file_failure("quests", "", checked.message));
-        } else if (json::Value* errors = checked.value.find("errors"); errors != nullptr) {
-            for (json::Value& error : errors->as_array()) {
-                failed.push_back(std::move(error));
-            }
-        }
+        run_check(session, failed, "quest.check", "quests");
     }
 
     // And the characters: each recipe builds and keeps the storyboard's character rules.
     if (paths == nullptr && wanted.empty() &&
         session.commands().find("character.check") != nullptr) {
-        Reply checked = session.call("character.check", json::Object{});
-        if (!checked.ok) {
-            failed.push_back(file_failure("characters", "", checked.message));
-        } else if (json::Value* errors = checked.value.find("errors"); errors != nullptr) {
-            for (json::Value& error : errors->as_array()) {
-                failed.push_back(std::move(error));
-            }
-        }
+        run_check(session, failed, "character.check", "characters");
     }
 
     // And the faces: each keeps the storyboard's face rules and looks unlike the others.
     if (paths == nullptr && wanted.empty() && session.commands().find("face.check") != nullptr) {
-        Reply checked = session.call("face.check", json::Object{});
-        if (!checked.ok) {
-            failed.push_back(file_failure("faces", "", checked.message));
-        } else if (json::Value* errors = checked.value.find("errors"); errors != nullptr) {
-            for (json::Value& error : errors->as_array()) {
-                failed.push_back(std::move(error));
-            }
-        }
+        run_check(session, failed, "face.check", "faces");
     }
 
     // And the texture graphs: each bakes and keeps its expected ranges and the style's palettes.
     if (paths == nullptr && wanted.empty() && session.commands().find("texture.check") != nullptr) {
-        Reply checked = session.call("texture.check", json::Object{});
-        if (!checked.ok) {
-            failed.push_back(file_failure("textures", "", checked.message));
-        } else if (json::Value* errors = checked.value.find("errors"); errors != nullptr) {
-            for (json::Value& error : errors->as_array()) {
-                failed.push_back(std::move(error));
-            }
-        }
+        run_check(session, failed, "texture.check", "textures");
     }
 
     // And the translations, once the project lists some.
     if (paths == nullptr && wanted.empty() &&
         !l10n::settings(session.world()).translations.empty()) {
-        Reply checked = session.call("l10n.check", json::Object{});
-        if (!checked.ok) {
-            failed.push_back(file_failure("project.json", "/localization", checked.message));
-        } else if (json::Value* errors = checked.value.find("errors"); errors != nullptr) {
-            for (json::Value& error : errors->as_array()) {
-                failed.push_back(std::move(error));
-            }
-        }
+        run_check(session, failed, "l10n.check", "project.json", "/localization");
     }
 
     // And, where the asset library's commands are registered and allowed, the files the project
@@ -495,15 +439,15 @@ Reply test_run(Session& session, const json::Value& params) {
             if (json::Value* problems = checked.value.find("problems"); problems != nullptr) {
                 for (json::Value& problem : problems->as_array()) {
                     if (const json::Value* check = problem.find("check"); check != nullptr) {
-                        failed.push_back(file_failure("library.json", check->as_string(),
-                                                      problem.find("message")->as_string()));
+                        failed.push_back(failure("library.json", check->as_string(),
+                                                 problem.find("message")->as_string()));
                     } else {
                         assets.push_back(std::move(problem));
                     }
                 }
             }
         } else if (checked.code != code::kPermissionDenied) {
-            failed.push_back(file_failure("library.json", "", checked.message));
+            failed.push_back(failure("library.json", "", checked.message));
         }
     }
 
@@ -563,23 +507,23 @@ std::optional<Mismatch> mismatch(const json::Value& expected, const json::Value&
 }
 
 json::Value test_schema() {
-    json::Value step = typed("object", "A command call, and what its reply must hold.");
+    json::Value step = property("object", "A command call, and what its reply must hold.");
     step["additionalProperties"] = false;
     step["required"] = json::Array{"command"};
-    step["properties"]["command"] = typed("string", "The command, such as \"run.until\".");
+    step["properties"]["command"] = property("string", "The command, such as \"run.until\".");
     step["properties"]["command"]["minLength"] = 1;
-    step["properties"]["params"] = typed("object", "Its params.");
+    step["properties"]["params"] = property("object", "Its params.");
     step["properties"]["expect"]["description"] =
         "What its reply must hold: objects need only the members given, arrays the same number "
         "of items, and other values must be equal, numbers by value.";
 
-    json::Value test = typed("object", "One test: the steps it runs from its scene.");
+    json::Value test = property("object", "One test: the steps it runs from its scene.");
     test["additionalProperties"] = false;
     test["required"] = json::Array{"steps"};
     test["properties"]["scene"] =
-        typed("string", "The scene file it starts from, in place of the file's scene.");
+        property("string", "The scene file it starts from, in place of the file's scene.");
     test["properties"]["scene"]["minLength"] = 1;
-    test["properties"]["steps"] = typed("array", "Command calls, run in order.");
+    test["properties"]["steps"] = property("array", "Command calls, run in order.");
     test["properties"]["steps"]["items"] = std::move(step);
     test["properties"]["steps"]["minItems"] = 1;
 
@@ -593,12 +537,12 @@ json::Value test_schema() {
     schema["type"] = "object";
     schema["additionalProperties"] = false;
     schema["required"] = json::Array{"tests"};
-    schema["properties"]["scene"] = typed(
+    schema["properties"]["scene"] = property(
         "string", "The scene file tests start from, relative to the project; with none, an empty "
                   "world.");
     schema["properties"]["scene"]["minLength"] = 1;
     json::Value& tests = schema["properties"]["tests"];
-    tests = typed("object", "Tests by name.");
+    tests = property("object", "Tests by name.");
     tests["minProperties"] = 1;
     tests["propertyNames"]["minLength"] = 1;
     tests["additionalProperties"] = std::move(test);

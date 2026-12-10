@@ -7,6 +7,7 @@
 #include "space.hpp"
 
 #include "slash/asset/assets.hpp"
+#include "slash/core/hash.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/log.hpp"
 #include "slash/physics2d/physics2d.hpp"
@@ -42,14 +43,6 @@ using Polygon = std::vector<Vec2>;
 
 constexpr int kClipperPrecision = 3; // decimals of a pixel Clipper2 keeps
 constexpr float kPixelsPerMeter = 64.0F;
-
-std::uint32_t hash_id(std::string_view id) {
-    std::uint32_t h = 2166136261U;
-    for (const char c : id) {
-        h = (h ^ static_cast<unsigned char>(c)) * 16777619U;
-    }
-    return h;
-}
 
 real_t area_of(const Polygon& polygon) {
     real_t twice = 0.0F;
@@ -462,6 +455,23 @@ Result<entt::entity> create_piece(world::World& world, std::string_view body, st
     }
 }
 
+// Takes a piece out of its neighbors' links and marks its group to settle again.
+void unlink_from_neighbors(world::World& world, const std::string& id,
+                           const FracturePiece2D& piece) {
+    auto& ecs = world.ecs();
+    for (const world::FractureLink& link : piece.links) {
+        if (const entt::entity other = world.find(link.piece); other != entt::null) {
+            if (auto* there = ecs.try_get<FracturePiece2D>(other); there != nullptr) {
+                std::erase_if(there->links,
+                              [&](const world::FractureLink& l) { return l.piece == id; });
+            }
+        }
+    }
+    if (!piece.group.empty()) {
+        state_of(world).unsettled.insert(piece.group);
+    }
+}
+
 void set_loose(world::World& world, entt::entity entity, float lifetime) {
     auto& ecs = world.ecs();
     auto* piece = ecs.try_get<FracturePiece2D>(entity);
@@ -475,20 +485,9 @@ void set_loose(world::World& world, entt::entity entity, float lifetime) {
             piece->lifetime = lifetime;
         }
     }
-    const std::string id(world.id_of(entity));
-    for (const world::FractureLink& link : piece->links) {
-        if (const entt::entity other = world.find(link.piece); other != entt::null) {
-            if (auto* there = ecs.try_get<FracturePiece2D>(other); there != nullptr) {
-                std::erase_if(there->links,
-                              [&](const world::FractureLink& l) { return l.piece == id; });
-            }
-        }
-    }
+    unlink_from_neighbors(world, std::string(world.id_of(entity)), *piece);
     piece->links.clear();
     piece->anchored = false;
-    if (!piece->group.empty()) {
-        state_of(world).unsettled.insert(piece->group);
-    }
 }
 
 void show_state(world::World& world, entt::entity entity, const world::DamageProfile& profile,
@@ -928,7 +927,7 @@ Result<std::vector<entt::entity>> break_body_2d(world::World& world, entt::entit
                            .carves = {}};
     if (profile != nullptr) {
         cut = world::damage_cut(*profile, {hit_local.x, hit_local.y, 0.0F}, destructible->level,
-                                hash_id(id) ^ static_cast<std::uint32_t>(world.tick()));
+                                fnv1a_32(id) ^ static_cast<std::uint32_t>(world.tick()));
     }
     const std::vector<Piece2D> pieces = cut_outline(*outline, cut);
     if (pieces.empty()) {
@@ -1126,17 +1125,7 @@ Result<std::vector<entt::entity>> break_body_2d(world::World& world, entt::entit
         }
         state_of(world).unsettled.insert(group);
     } else if (own_piece != nullptr && !own_piece->links.empty()) {
-        for (const world::FractureLink& link : own_piece->links) {
-            if (const entt::entity other = world.find(link.piece); other != entt::null) {
-                if (auto* there = ecs.try_get<FracturePiece2D>(other); there != nullptr) {
-                    std::erase_if(there->links,
-                                  [&](const world::FractureLink& l) { return l.piece == id; });
-                }
-            }
-        }
-        if (!own_piece->group.empty()) {
-            state_of(world).unsettled.insert(own_piece->group);
-        }
+        unlink_from_neighbors(world, id, *own_piece);
     }
     world.destroy(entity);
     json::Value data;
@@ -1213,7 +1202,7 @@ std::string leave_particles(world::World& world, std::string_view body, std::str
     particles.burst = 1.0F;
     particles.randomness = 0.5F;
     particles.lifetime_randomness = 0.3F;
-    particles.seed = static_cast<int>(hash_id(world.id_of(made)) & 0x7FFFFFFFU);
+    particles.seed = static_cast<int>(fnv1a_32(world.id_of(made)) & 0x7FFFFFFFU);
     particles.direction = out;
     particles.spread = effect.spread;
     particles.initial_velocity_min = effect.speed * 0.5F * kPixelsPerMeter;

@@ -1,5 +1,7 @@
 #include "model_internal.hpp"
 
+#include "slash/core/text.hpp"
+
 #include <cmath>
 #include <cstring>
 #include <mikktspace.h>
@@ -41,10 +43,6 @@ void set_tangent(const SMikkTSpaceContext* context, const float tangent[], float
 }
 
 } // namespace
-
-std::string quoted(std::string_view text) {
-    return "\"" + std::string(text) + "\"";
-}
 
 float linear_to_srgb(float c) {
     return c < 0.0031308F

@@ -22,6 +22,7 @@
 
 #include "forward_post.hpp"
 #include "fsr2.hpp"
+#include "vector_math.hpp"
 
 #include "slash/core/bits.hpp"
 #include "slash/core/math.hpp"
@@ -68,12 +69,6 @@ float saturate(float x) {
 // HLSL's max(0, x): NaN is 0.
 float max0(float x) {
     return x > 0.0F ? x : 0.0F;
-}
-float lerp(float a, float b, float t) {
-    return a + ((b - a) * t);
-}
-Float3 lerp3(const Float3& a, const Float3& b, float t) {
-    return {lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)};
 }
 float dot2(const Float2& a, const Float2& b) {
     return (a[0] * b[0]) + (a[1] * b[1]);

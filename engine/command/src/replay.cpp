@@ -1,7 +1,9 @@
 #include "slash/command/replay.hpp"
 
+#include "schemas.hpp"
 #include "selection.hpp"
 
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/json_schema.hpp"
@@ -327,21 +329,14 @@ Result<std::string> replay_file(const Session& session, std::string_view path) {
 
 // ---- Schema ----
 
-json::Value typed(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
 json::Value tick_schema(std::string_view description) {
-    json::Value schema = typed("integer", description);
+    json::Value schema = property("integer", description);
     schema["minimum"] = 0;
     return schema;
 }
 
 json::Value viewport_schema(std::string_view description) {
-    json::Value schema = typed("array", description);
+    json::Value schema = property("array", description);
     schema["items"]["type"] = "number";
     schema["items"]["exclusiveMinimum"] = 0;
     schema["minItems"] = 2;
@@ -350,26 +345,9 @@ json::Value viewport_schema(std::string_view description) {
 }
 
 json::Value hash_schema(std::string_view description) {
-    json::Value schema = typed("string", description);
+    json::Value schema = property("string", description);
     schema["minLength"] = static_cast<std::int64_t>(kHashDigits);
     schema["maxLength"] = static_cast<std::int64_t>(kHashDigits);
-    return schema;
-}
-
-json::Value object_schema(json::Object properties, json::Array required) {
-    json::Value schema;
-    schema["type"] = "object";
-    schema["additionalProperties"] = false;
-    schema["properties"] = std::move(properties);
-    if (!required.empty()) {
-        schema["required"] = std::move(required);
-    }
-    return schema;
-}
-
-json::Value prefabs_schema(std::string_view description) {
-    json::Value schema = typed("object", description);
-    schema["additionalProperties"]["type"] = "object";
     return schema;
 }
 
@@ -523,17 +501,6 @@ Result<void> put_back(Session& session, const json::Value& holder, const SharedP
     return {};
 }
 
-std::string text_param(const json::Value& params, std::string_view key) {
-    const json::Value* value = params.find(key);
-    return value != nullptr && value->is_string() ? value->as_string() : std::string();
-}
-
-Reply param_failure(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
 Reply nested(std::string_view name) {
     return Reply::failure(code::kInvalidArgument, std::string(name) + " can't run inside a batch");
 }
@@ -542,13 +509,13 @@ Reply nested(std::string_view name) {
 Result<std::string> read_replay(const Session& session, const std::string& path, Reply& failure) {
     auto file = replay_file(session, path);
     if (!file) {
-        failure = param_failure(Reply::failure(file.error()).code, "/path", file.error().message);
+        failure = param_error(Reply::failure(file.error()).code, "/path", file.error().message);
         return file.error();
     }
     auto contents = platform::read_file(file.value());
     if (!contents) {
         failure =
-            param_failure(Reply::failure(contents.error()).code, "/path", contents.error().message);
+            param_error(Reply::failure(contents.error()).code, "/path", contents.error().message);
         return contents.error();
     }
     return std::move(contents).value();
@@ -558,8 +525,8 @@ Result<std::string> read_replay(const Session& session, const std::string& path,
 Result<json::Value> parse_replay(const std::string& path, const std::string& text, Reply& failure) {
     auto doc = json::parse(text);
     if (!doc) {
-        failure = param_failure(code::kInvalidArgument, "/path",
-                                path + " is not valid JSON: " + doc.error().message);
+        failure = param_error(code::kInvalidArgument, "/path",
+                              path + " is not valid JSON: " + doc.error().message);
         return doc.error();
     }
     const auto errors = validate_replay(doc.value());
@@ -724,7 +691,7 @@ Result<void> begin(Session& session, Playback& playback) {
     if (const json::Value* viewport = start.find("viewport"); viewport != nullptr) {
         ui::set_viewport(world, vec_of(*viewport));
     }
-    session.set_scene_path(text_param(playback.replay, "scene"));
+    session.set_scene_path(string_at(playback.replay, "scene"));
     playback.next_entry = 0;
     playback.next_run = 0;
     playback.next_check = 0;
@@ -895,9 +862,9 @@ Reply file_failure(const std::string& path, const Error& error) {
 }
 
 Reply range_failure(std::string_view param, const Playback& playback) {
-    return param_failure(code::kInvalidArgument, param,
-                         "the replay runs from tick " + std::to_string(playback.first) + " to " +
-                             std::to_string(playback.last));
+    return param_error(code::kInvalidArgument, param,
+                       "the replay runs from tick " + std::to_string(playback.first) + " to " +
+                           std::to_string(playback.last));
 }
 
 std::optional<Reply> refuse(const Session& session, std::string_view name) {
@@ -945,7 +912,7 @@ Reply replay_run(Session& session, const json::Value& params) {
     }
     const std::uint64_t tick_before = session.world().tick();
     const bool could_resume = resumable(session, kept_playback(session.world()));
-    const std::string path = text_param(params, "path");
+    const std::string path = string_at(params, "path");
     std::unique_ptr<Playback> fresh;
     Reply failure;
     auto opened = open_playback(session, path, fresh, failure);
@@ -983,11 +950,11 @@ Reply replay_seek(Session& session, const json::Value& params) {
     const auto fail = [&](Reply failure) {
         return untouched(session, could_resume, std::move(failure));
     };
-    std::string path = text_param(params, "path");
+    std::string path = string_at(params, "path");
     if (path.empty()) {
         if (kept == nullptr) {
-            return param_failure(code::kInvalidParams, "/path",
-                                 "nothing is playing; give a .replay.json file");
+            return param_error(code::kInvalidParams, "/path",
+                               "nothing is playing; give a .replay.json file");
         }
         path = kept->path;
     }
@@ -997,15 +964,15 @@ Reply replay_seek(Session& session, const json::Value& params) {
     const bool searching = params.find("with") != nullptr || params.find("without") != nullptr ||
                            params.find("where") != nullptr;
     if (tick != nullptr && ticks != nullptr) {
-        return fail(param_failure(code::kInvalidParams, "/ticks", "give tick or ticks, not both"));
+        return fail(param_error(code::kInvalidParams, "/ticks", "give tick or ticks, not both"));
     }
     if (searching && ticks != nullptr) {
-        return fail(param_failure(code::kInvalidParams, "/ticks",
-                                  "a search runs from from to tick; ticks moves without one"));
+        return fail(param_error(code::kInvalidParams, "/ticks",
+                                "a search runs from from to tick; ticks moves without one"));
     }
     if (!searching && from != nullptr) {
-        return fail(param_failure(code::kInvalidParams, "/from",
-                                  "from starts a search; give with, without or where"));
+        return fail(param_error(code::kInvalidParams, "/from",
+                                "from starts a search; give with, without or where"));
     }
     if (!searching && tick == nullptr && ticks == nullptr) {
         return fail(Reply::failure(code::kInvalidParams,
@@ -1049,9 +1016,9 @@ Reply replay_seek(Session& session, const json::Value& params) {
     if (searching) {
         first_stop = from != nullptr ? static_cast<std::uint64_t>(from->as_int()) : file.first;
         if (first_stop < file.first || first_stop > target) {
-            return fail(param_failure(code::kInvalidArgument, "/from",
-                                      "the search runs from tick " + std::to_string(file.first) +
-                                          " to " + std::to_string(target)));
+            return fail(param_error(code::kInvalidArgument, "/from",
+                                    "the search runs from tick " + std::to_string(file.first) +
+                                        " to " + std::to_string(target)));
         }
     }
 
@@ -1070,7 +1037,7 @@ Reply replay_seek(Session& session, const json::Value& params) {
         json::Value result = report(*playback, world);
         return finish(session, std::move(playback), std::move(result), tick_before);
     }
-    const bool until_none = text_param(params, "until") == "none";
+    const bool until_none = string_at(params, "until") == "none";
     auto found = play_to(session, *playback, target,
                          [&] { return detail::any_selected(world, selection) != until_none; });
     if (!found) {
@@ -1102,80 +1069,83 @@ json::Value replay_schema() {
     properties["format"]["const"] = kReplayFormat;
     properties["format"]["description"] = "Format version. Must be 1.";
     properties["scene"] =
-        typed("string", "The scene file open when the recording started, or \"\".");
-    properties["start"] = object_schema(
+        property("string", "The scene file open when the recording started, or \"\".");
+    properties["start"] = params_schema(
         {
             {"tick", tick_schema("The world's tick when the recording started.")},
             {"next_id",
              [] {
-                 json::Value id = typed("integer", "The number in the next generated entity ID.");
+                 json::Value id =
+                     property("integer", "The number in the next generated entity ID.");
                  id["minimum"] = 1;
                  return id;
              }()},
             {"viewport", viewport_schema("The UI viewport, width and height in pixels.")},
-            {"world", typed("object", "The entities, as a scene file holds them.")},
+            {"world", property("object", "The entities, as a scene file holds them.")},
         },
         {"tick", "world"});
-    properties["prefabs"] = prefabs_schema(
+    properties["prefabs"] = components_property(
         "The components of each prefab the entities extend, by file path, as they were when "
         "the recording kept them.");
-    json::Value run = object_schema(
+    json::Value run = params_schema(
         {
             {"tick", tick_schema("The first tick of the run.")},
             {"count",
              [] {
-                 json::Value count = typed("integer", "How many ticks.");
+                 json::Value count = property("integer", "How many ticks.");
                  count["minimum"] = 1;
                  return count;
              }()},
             {"seconds",
              [] {
-                 json::Value seconds = typed("number", "The length of each tick, in seconds.");
+                 json::Value seconds = property("number", "The length of each tick, in seconds.");
                  seconds["exclusiveMinimum"] = 0;
                  return seconds;
              }()},
         },
         {"tick", "count", "seconds"});
-    properties["steps"] = typed("array", "The ticks the host stepped outside commands, in runs.");
+    properties["steps"] =
+        property("array", "The ticks the host stepped outside commands, in runs.");
     properties["steps"]["items"] = std::move(run);
-    json::Value input = typed("array", "Input events queued before the tick, as input.inject "
-                                       "takes them, or {\"type\": \"release_all\"}.");
+    json::Value input = property("array", "Input events queued before the tick, as input.inject "
+                                          "takes them, or {\"type\": \"release_all\"}.");
     input["items"]["type"] = "object";
     input["minItems"] = 1;
-    json::Value entry = object_schema(
+    json::Value entry = params_schema(
         {
             {"tick", tick_schema("The tick it happened before.")},
             {"input", std::move(input)},
-            {"command", typed("string", "A command that ran.")},
-            {"params", typed("object", "Its params, to run it again.")},
+            {"command", property("string", "A command that ran.")},
+            {"params", property("object", "Its params, to run it again.")},
             {"hash", hash_schema("A hash of the entities after it ran.")},
-            {"world", typed("object", "Or the entities it left, to put back: for undo, redo, "
-                                      "world.restore, scene.open, scene.new and asset reloads.")},
+            {"world",
+             property("object", "Or the entities it left, to put back: for undo, redo, "
+                                "world.restore, scene.open, scene.new and asset reloads.")},
             {"next_id",
              [] {
-                 json::Value id = typed("integer", "The next generated ID after it.");
+                 json::Value id = property("integer", "The next generated ID after it.");
                  id["minimum"] = 1;
                  return id;
              }()},
             {"end_tick", tick_schema("The tick it ended at, if it stepped.")},
-            {"path", typed("string", "The scene file it opened.")},
-            {"prefabs", prefabs_schema("Prefabs whose files changed since the start.")},
+            {"path", property("string", "The scene file it opened.")},
+            {"prefabs", components_property("Prefabs whose files changed since the start.")},
             {"viewport", viewport_schema("The UI viewport the host set.")},
         },
         {"tick"});
-    properties["timeline"] = typed("array", "What happened from outside the systems, in order.");
+    properties["timeline"] = property("array", "What happened from outside the systems, in order.");
     properties["timeline"]["items"] = std::move(entry);
     properties["checks"] =
-        typed("array", "A hash of the entities before every 60th tick the host stepped.");
+        property("array", "A hash of the entities before every 60th tick the host stepped.");
     properties["checks"]["items"] =
-        object_schema({{"tick", tick_schema("The tick it was taken before.")},
+        params_schema({{"tick", tick_schema("The tick it was taken before.")},
                        {"hash", hash_schema("FNV-1a 64 of the entities' compact JSON, in hex.")}},
                       {"tick", "hash"});
-    properties["end"] = object_schema(
+    properties["end"] = params_schema(
         {
             {"tick", tick_schema("The world's tick when the recording stopped.")},
-            {"world", typed("object", "The entities then.")},
-            {"prefabs", prefabs_schema("Prefabs whose files changed since the start.")},
+            {"world", property("object", "The entities then.")},
+            {"prefabs", components_property("Prefabs whose files changed since the start.")},
         },
         {"tick", "world"});
     return schema;
@@ -1297,7 +1267,7 @@ bool recording(const Session& session) {
 }
 
 void register_replay_commands(Registry& registry) {
-    json::Value path = typed("string", "A .replay.json file in the project.");
+    json::Value path = property("string", "A .replay.json file in the project.");
     registry.add({
         .name = "replay.record",
         .description = "Starts recording the run to a .replay.json file: the entities now, then "
@@ -1306,16 +1276,16 @@ void register_replay_commands(Registry& registry) {
                        "replay.stop writes it.",
         .capabilities = {Capability::Read, Capability::Filesystem},
         .effect = Effect::Read,
-        .params = object_schema({{"path", path}}, {"path"}),
+        .params = params_schema({{"path", path}}, {"path"}),
         .handler =
             [](Session& session, const json::Value& params) {
                 if (session.depth() > 1) {
                     return nested("replay.record");
                 }
-                auto started = start_recording(session, text_param(params, "path"));
+                auto started = start_recording(session, string_at(params, "path"));
                 if (!started) {
-                    return param_failure(Reply::failure(started.error()).code, "/path",
-                                         started.error().message);
+                    return param_error(Reply::failure(started.error()).code, "/path",
+                                       started.error().message);
                 }
                 return Reply::success(std::move(started).value());
             },
@@ -1326,7 +1296,7 @@ void register_replay_commands(Registry& registry) {
                        "commands and input events it holds.",
         .capabilities = {Capability::Filesystem},
         .effect = Effect::Read,
-        .params = object_schema({}, {}),
+        .params = params_schema({}, {}),
         .handler =
             [](Session& session, const json::Value& /*params*/) {
                 if (session.depth() > 1) {
@@ -1348,16 +1318,16 @@ void register_replay_commands(Registry& registry) {
                        "the end.",
         .capabilities = {Capability::Edit, Capability::Run, Capability::Filesystem},
         .effect = Effect::Replace,
-        .params = object_schema({{"path", std::move(path)}, {"tick", std::move(stop)}}, {"path"}),
+        .params = params_schema({{"path", std::move(path)}, {"tick", std::move(stop)}}, {"path"}),
         .handler = replay_run,
     });
     json::Object seek = detail::selection_properties();
-    seek.emplace("path", typed("string", "A .replay.json file. Left out, the one playing."));
+    seek.emplace("path", property("string", "A .replay.json file. Left out, the one playing."));
     seek.emplace("tick", tick_schema("Go to this tick. With a search, the last tick to search."));
-    seek.emplace("ticks", typed("integer", "Move this many ticks from where the playback is; "
-                                           "negative goes back."));
+    seek.emplace("ticks", property("integer", "Move this many ticks from where the playback is; "
+                                              "negative goes back."));
     seek.emplace("from", tick_schema("Where a search starts. Left out, the replay's start."));
-    json::Value until = typed("string", "Find a tick where any entity matches, or none does.");
+    json::Value until = property("string", "Find a tick where any entity matches, or none does.");
     until["enum"] = json::Array{"any", "none"};
     until["default"] = "any";
     seek.emplace("until", std::move(until));
@@ -1370,7 +1340,7 @@ void register_replay_commands(Registry& registry) {
                        "recording.",
         .capabilities = {Capability::Edit, Capability::Run, Capability::Filesystem},
         .effect = Effect::Replace,
-        .params = object_schema(std::move(seek), {}),
+        .params = params_schema(std::move(seek), {}),
         .handler = replay_seek,
     });
 }

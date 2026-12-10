@@ -4,9 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
-#include <functional>
 #include <memory>
-#include <unordered_map>
 #include <utility>
 
 namespace slash::scene3d {

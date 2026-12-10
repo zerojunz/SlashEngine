@@ -4,9 +4,11 @@
 #include "slash/world/vfx.hpp"
 
 #include "procedural.hpp"
+#include "stage.hpp"
 
 #include "slash/canvas/canvas.hpp"
 #include "slash/canvas/particles.hpp"
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/text.hpp"
 #include "slash/render/image.hpp"
@@ -21,8 +23,6 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <map>
-#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -34,39 +34,6 @@ namespace slash::command {
 namespace {
 
 constexpr double kTick = 1.0 / 60.0;
-
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-json::Value point_property(std::string_view description) {
-    json::Value schema = property("array", description);
-    schema["items"]["type"] = "number";
-    schema["minItems"] = 2;
-    schema["maxItems"] = 3;
-    return schema;
-}
-
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
-}
-
-Reply unknown_id(const world::World& world, std::string_view id, const std::string& path) {
-    std::string message = "no entity has the id " + quoted(id);
-    if (const std::string_view hint = closest_match(id, world.ids()); !hint.empty()) {
-        message += "; did you mean " + quoted(hint) + "?";
-    }
-    return param_error(code::kInvalidParams, path, message);
-}
 
 double rounded(double v) {
     return std::round(v * 1000.0) / 1000.0;
@@ -97,19 +64,6 @@ std::string stem_of(std::string_view path) {
         out.push_back(word ? c : '_');
     }
     return out.empty() ? "vfx" : out;
-}
-
-// The first of name, name_2, name_3... no entity has.
-std::string free_id(const world::World& world, const std::string& name) {
-    if (world.find(name) == entt::null) {
-        return name;
-    }
-    for (int n = 2;; ++n) {
-        std::string id = name + "_" + std::to_string(n);
-        if (world.find(id) == entt::null) {
-            return id;
-        }
-    }
 }
 
 // The recipe at a path, or the reply to fail with.
@@ -330,28 +284,21 @@ Reply vfx_state(Session& session, const json::Value& params) {
         return wanted.empty() || std::ranges::find(wanted, id) != wanted.end();
     };
     json::Value effects = json::Object{};
-    for (const auto [entity, e] : ecs.view<const world::VisualEffect3D>().each()) {
-        const std::string id(world.id_of(entity));
-        if (!id.empty() && included(id)) {
-            effects[id] = effect_state(world, entity,
-                                       {.recipe = e.recipe,
-                                        .time = e.time,
-                                        .playing = e.playing,
-                                        .lod_bias = e.lod_bias,
-                                        .flat = false});
+    const auto add_effects = [&](const auto& view, bool flat) {
+        for (const auto [entity, e] : view.each()) {
+            const std::string id(world.id_of(entity));
+            if (!id.empty() && included(id)) {
+                effects[id] = effect_state(world, entity,
+                                           {.recipe = e.recipe,
+                                            .time = e.time,
+                                            .playing = e.playing,
+                                            .lod_bias = e.lod_bias,
+                                            .flat = flat});
+            }
         }
-    }
-    for (const auto [entity, e] : ecs.view<const world::VisualEffect2D>().each()) {
-        const std::string id(world.id_of(entity));
-        if (!id.empty() && included(id)) {
-            effects[id] = effect_state(world, entity,
-                                       {.recipe = e.recipe,
-                                        .time = e.time,
-                                        .playing = e.playing,
-                                        .lod_bias = e.lod_bias,
-                                        .flat = true});
-        }
-    }
+    };
+    add_effects(ecs.view<const world::VisualEffect3D>(), false);
+    add_effects(ecs.view<const world::VisualEffect2D>(), true);
     for (const std::string& id : wanted) {
         if (effects.find(id) == nullptr) {
             return param_error(code::kInvalidParams, "/ids",
@@ -555,15 +502,6 @@ Reply vfx_check(Session& session, const json::Value& params) {
 }
 
 // ---- vfx.preview ----
-
-SessionOptions stage_options(const Session& host) {
-    SessionOptions options = host.options();
-    options.capture_logs = false;
-    options.write_files = false;
-    std::erase(options.capabilities, Capability::Build);
-    std::erase(options.capabilities, Capability::Network);
-    return options;
-}
 
 // What a stage shows at one moment, summed over the effect's parts.
 json::Value sample_of(const world::World& world, entt::entity effect, bool flat, double t) {

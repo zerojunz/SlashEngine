@@ -5,6 +5,9 @@
 // Built with -ffp-contract=off and slash::exp, so heads are the same bits everywhere.
 #include "slash/world/face.hpp"
 
+#include "extends_chain.hpp"
+#include "json_fields.hpp"
+
 #include "slash/world/ragdoll.hpp"
 
 #include <algorithm>
@@ -18,8 +21,9 @@ namespace slash::world {
 
 namespace {
 
+using detail::read;
+
 constexpr real_t kPi = std::numbers::pi_v<real_t>;
-constexpr int kMaxExtends = 8;
 
 const std::vector<FaceControl> kControls = {
     {"head.width", "A wider skull."},
@@ -253,76 +257,16 @@ void read(const json::Value& doc, std::string_view key, float& out) {
     }
 }
 
-void read(const json::Value& doc, std::string_view key, std::string& out) {
-    if (const json::Value* value = doc.find(key); value != nullptr) {
-        out = value->as_string();
-    }
-}
-
-void read(const json::Value& doc, std::string_view key, Vec4& out) {
-    if (const json::Value* value = doc.find(key); value != nullptr) {
-        const json::Array& items = value->as_array();
-        out = {static_cast<float>(items[0].as_double()), static_cast<float>(items[1].as_double()),
-               static_cast<float>(items[2].as_double()),
-               items.size() > 3 ? static_cast<float>(items[3].as_double()) : 1.0F};
-    }
-}
-
 Result<json::Value> read_face_file(const std::string& path, const FileReader& read_file) {
-    if (!read_file) {
-        return make_error(ErrorCode::InvalidArgument,
-                          "a face needs the project's files to read \"" + path + "\"");
-    }
-    auto text = read_file(path);
-    if (!text) {
-        return make_error(text.error().code, "\"" + path + "\": " + text.error().message);
-    }
-    auto parsed = json::parse(text.value());
-    if (!parsed) {
-        return make_error(ErrorCode::InvalidArgument,
-                          "\"" + path + "\": " + parsed.error().message);
-    }
-    if (const auto errors = validate_face(parsed.value()); !errors.empty()) {
-        return make_error(
-            ErrorCode::InvalidArgument,
-            "\"" + path + "\": " + (errors.front().path.empty() ? "root" : errors.front().path) +
-                ": " + errors.front().message);
-    }
-    return std::move(parsed).value();
+    return detail::read_extended_file(path, read_file, "a face",
+                                      [](const json::Value& file) { return validate_face(file); });
 }
 
 // The JSON a face's "extends" (or "from") chain merges to, without it.
 Result<json::Value> resolve(const json::Value& doc, const FileReader& read_file,
                             std::vector<std::string>& chain) {
-    const json::Value* parent_path = doc.find("extends");
-    std::string_view key = "extends";
-    if (parent_path == nullptr) {
-        parent_path = doc.find("from");
-        key = "from";
-    }
-    if (parent_path == nullptr) {
-        return doc;
-    }
-    const std::string& path = parent_path->as_string();
-    if (std::ranges::find(chain, path) != chain.end()) {
-        return make_error(ErrorCode::InvalidArgument, "\"" + path + "\" extends itself");
-    }
-    if (chain.size() >= kMaxExtends) {
-        return make_error(ErrorCode::InvalidArgument,
-                          "faces extend others at most " + std::to_string(kMaxExtends) + " deep");
-    }
-    auto parsed = read_face_file(path, read_file);
-    if (!parsed) {
-        return parsed.error();
-    }
-    chain.push_back(path);
-    auto parent = resolve(parsed.value(), read_file, chain);
-    if (!parent) {
-        return parent.error();
-    }
-    json::Value patch = doc;
-    patch.as_object().erase(std::string(key));
-    return merge_patch(parent.value(), patch);
+    return detail::resolve_extends(doc, read_file, chain, "faces", "a face", true,
+                                   [](const json::Value& file) { return validate_face(file); });
 }
 
 Result<CharacterFace> parse_resolved(const json::Value& source, const FileReader& read_file,
@@ -1146,12 +1090,10 @@ public:
     struct Features {
         std::array<Vec3, 2> eye_dir;
         real_t eye_y = 0.0F;
-        real_t eye_x = 0.0F;
         real_t eye_rn = 0.0F; // an eye's radius in the unit sphere's units
         real_t brow_y = 0.0F;
         real_t mouth_y = 0.0F;
         real_t mouth_w = 0.0F;
-        real_t nose_top = 0.0F;
         real_t nose_tip = 0.0F;
         real_t nose_w = 0.0F;
         real_t chin_y = 0.0F;
@@ -1159,12 +1101,10 @@ public:
     [[nodiscard]] Features features() const {
         return {.eye_dir = eye_dir_,
                 .eye_y = eye_y_,
-                .eye_x = eye_x_,
                 .eye_rn = eye_radius_ / head_.radii.x,
                 .brow_y = brow_line(0.4F, 0) + 0.02F,
                 .mouth_y = mouth_y_,
                 .mouth_w = mouth_w_,
-                .nose_top = nose_top_,
                 .nose_tip = nose_tip_,
                 .nose_w = nose_w_,
                 .chin_y = chin_y_};
@@ -1511,7 +1451,6 @@ struct MarkKind {
 MarkKind mark_kind(const FaceMark& mark) {
     const std::string& k = mark.kind;
     const real_t age = clamp01(mark.age);
-    const auto mixed = [](Vec4 a, Vec4 b, real_t t) { return mix4(a, b, t); };
     if (k == "mole") {
         return {.size = 0.012F, .color = {0.24F, 0.15F, 0.11F, 1.0F}};
     }
@@ -1521,16 +1460,16 @@ MarkKind mark_kind(const FaceMark& mark) {
     if (k == "scar") {
         return {.size = 0.012F,
                 .length = 0.12F,
-                .color = mixed({0.86F, 0.46F, 0.46F, 1.0F}, {0.95F, 0.84F, 0.8F, 1.0F}, age)};
+                .color = mix4({0.86F, 0.46F, 0.46F, 1.0F}, {0.95F, 0.84F, 0.8F, 1.0F}, age)};
     }
     if (k == "wound") {
         return {.size = 0.01F,
                 .length = 0.07F,
-                .color = mixed({0.36F, 0.02F, 0.03F, 1.0F}, {0.3F, 0.13F, 0.08F, 1.0F}, age)};
+                .color = mix4({0.36F, 0.02F, 0.03F, 1.0F}, {0.3F, 0.13F, 0.08F, 1.0F}, age)};
     }
     if (k == "burn") {
         return {.size = 0.07F,
-                .color = mixed({0.8F, 0.3F, 0.24F, 1.0F}, {0.88F, 0.72F, 0.68F, 1.0F}, age)};
+                .color = mix4({0.8F, 0.3F, 0.24F, 1.0F}, {0.88F, 0.72F, 0.68F, 1.0F}, age)};
     }
     if (k == "bruise") {
         // Purple, then blue and green, then yellow as it heals.
@@ -1538,11 +1477,11 @@ MarkKind mark_kind(const FaceMark& mark) {
         const Vec4 blue{0.3F, 0.24F, 0.42F, 1.0F};
         const Vec4 green{0.48F, 0.52F, 0.3F, 1.0F};
         const Vec4 yellow{0.8F, 0.7F, 0.36F, 1.0F};
-        Vec4 color = mixed(green, yellow, (age - 0.7F) / 0.3F);
+        Vec4 color = mix4(green, yellow, (age - 0.7F) / 0.3F);
         if (age < 0.35F) {
-            color = mixed(purple, blue, age / 0.35F);
+            color = mix4(purple, blue, age / 0.35F);
         } else if (age < 0.7F) {
-            color = mixed(blue, green, (age - 0.35F) / 0.35F);
+            color = mix4(blue, green, (age - 0.35F) / 0.35F);
         }
         return {.size = 0.05F, .color = color};
     }
@@ -1554,7 +1493,7 @@ MarkKind mark_kind(const FaceMark& mark) {
     }
     if (k == "tattoo") {
         return {.size = 0.05F,
-                .color = mixed({0.08F, 0.1F, 0.18F, 1.0F}, {0.16F, 0.26F, 0.3F, 1.0F}, age)};
+                .color = mix4({0.08F, 0.1F, 0.18F, 1.0F}, {0.16F, 0.26F, 0.3F, 1.0F}, age)};
     }
     // Paint.
     return {.size = 0.12F, .color = {0.75F, 0.08F, 0.08F, 1.0F}};

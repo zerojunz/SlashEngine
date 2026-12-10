@@ -1,5 +1,6 @@
 #include "slash/canvas/distortion.hpp"
 
+#include "slash/core/hash.hpp"
 #include "slash/scene3d/scene3d.hpp"
 #include "slash/ui/ui.hpp"
 #include "slash/world/canvas_layer.hpp"
@@ -20,14 +21,6 @@ namespace slash::canvas {
 namespace {
 
 constexpr float kTau = 6.28318530718F;
-
-std::uint32_t hash_id(std::string_view id) {
-    std::uint32_t hash = 2166136261U;
-    for (const char c : id) {
-        hash = (hash ^ static_cast<unsigned char>(c)) * 16777619U;
-    }
-    return hash;
-}
 
 // A value from 0 to 1 at a lattice point, hashed with a seed.
 float lattice(std::int32_t x, std::int32_t y, std::uint32_t seed) {
@@ -86,7 +79,7 @@ Distortion from(const world::ScreenDistortion& settings, Vec2f center, float rad
             .width = settings.width,
             .frequency = settings.frequency,
             .speed = settings.speed,
-            .seed = hash_id(id)};
+            .seed = fnv1a_32(id)};
 }
 
 bool touches(const Distortion& d, Vec2f size) {

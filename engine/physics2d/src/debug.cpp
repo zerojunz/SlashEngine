@@ -7,7 +7,6 @@
 #include "slash/world/world.hpp"
 
 #include <algorithm>
-#include <cmath>
 #include <map>
 #include <string>
 #include <utility>

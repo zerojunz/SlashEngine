@@ -18,7 +18,6 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <set>
 
 namespace slash::autopilot::detail {
 

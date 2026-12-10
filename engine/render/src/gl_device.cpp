@@ -39,7 +39,6 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
-#include <numeric>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -312,10 +311,6 @@ constexpr std::array<std::string_view, 1> kRadianceSamplerNames{"source_cube"};
 // frame turned back when it is copied there.
 constexpr Mat4 kFlipY{1.0F, 0.0F, 0.0F, 0.0F, 0.0F, -1.0F, 0.0F, 0.0F,
                       0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F,  0.0F, 1.0F};
-
-Error sdl_error(std::string_view what) {
-    return make_error(ErrorCode::PlatformFailure, std::string(what) + ": " + SDL_GetError());
-}
 
 std::string hex(GLenum value) {
     static constexpr std::string_view kDigits = "0123456789abcdef";
@@ -1843,6 +1838,33 @@ private:
         return at;
     }
 
+    // Sends the frame's uniform data to the uniform buffer.
+    void upload_uniforms() const {
+        gl_.bind_buffer(gl::kUniformBuffer, uniform_buffer_);
+        gl_.buffer_data(gl::kUniformBuffer, static_cast<GLsizeiptr>(uniform_bytes_.size()),
+                        uniform_bytes_.data(), gl::kStreamDraw);
+    }
+
+    // Binds the instance and surface uniforms placed for one mesh draw.
+    void bind_draw_uniforms(const std::pair<std::size_t, std::size_t>& at) const {
+        gl_.bind_buffer_range(gl::kUniformBuffer, kInstanceBinding, uniform_buffer_,
+                              static_cast<GLintptr>(at.first),
+                              static_cast<GLsizeiptr>(sizeof(MeshInstanceUniforms)));
+        gl_.bind_buffer_range(gl::kUniformBuffer, kSurfaceBinding, uniform_buffer_,
+                              static_cast<GLintptr>(at.second),
+                              static_cast<GLsizeiptr>(sizeof(MeshSurfaceUniforms)));
+    }
+
+    // Binds the first `count` texture units of a draw.
+    template <class Units>
+    void bind_units(const Units& units, std::size_t count) const {
+        for (std::size_t unit = 0; unit < count; ++unit) {
+            gl_.active_texture(gl::kTexture0 + static_cast<GLenum>(unit));
+            gl_.bind_texture(gl::kTexture2D, units.at(unit).texture);
+            gl_.bind_sampler(static_cast<GLuint>(unit), units.at(unit).sampler);
+        }
+    }
+
     // Sends the frame's vertices and uniforms in one buffer each, then draws each batch.
     void draw_batches() {
         gl_.bind_vertex_array(vertex_array_);
@@ -1889,9 +1911,7 @@ private:
                 placed[i].vertex_program = place_uniforms(&uniforms, sizeof(uniforms));
             }
         }
-        gl_.bind_buffer(gl::kUniformBuffer, uniform_buffer_);
-        gl_.buffer_data(gl::kUniformBuffer, static_cast<GLsizeiptr>(uniform_bytes_.size()),
-                        uniform_bytes_.data(), gl::kStreamDraw);
+        upload_uniforms();
         if (lights_at) {
             gl_.bind_buffer_range(gl::kUniformBuffer, kLightsBinding, uniform_buffer_,
                                   static_cast<GLintptr>(*lights_at),
@@ -1929,11 +1949,7 @@ private:
                                       static_cast<GLintptr>(placed[i].vertex_program),
                                       static_cast<GLsizeiptr>(sizeof(VertexProgramUniforms)));
             }
-            for (std::size_t unit = 0; unit < units; ++unit) {
-                gl_.active_texture(gl::kTexture0 + static_cast<GLenum>(unit));
-                gl_.bind_texture(gl::kTexture2D, batch.units.at(unit).texture);
-                gl_.bind_sampler(static_cast<GLuint>(unit), batch.units.at(unit).sampler);
-            }
+            bind_units(batch.units, units);
             gl_.draw_arrays(gl::kTriangles, batch.first, batch.count);
         }
         gl_.use_program(0);
@@ -2138,12 +2154,7 @@ private:
                         continue;
                     }
                     set_cull(shadow_cull(pass, draw));
-                    gl_.bind_buffer_range(gl::kUniformBuffer, kInstanceBinding, uniform_buffer_,
-                                          static_cast<GLintptr>(placed[i].first),
-                                          static_cast<GLsizeiptr>(sizeof(MeshInstanceUniforms)));
-                    gl_.bind_buffer_range(gl::kUniformBuffer, kSurfaceBinding, uniform_buffer_,
-                                          static_cast<GLintptr>(placed[i].second),
-                                          static_cast<GLsizeiptr>(sizeof(MeshSurfaceUniforms)));
+                    bind_draw_uniforms(placed[i]);
                     // A spatial shader that draws its shadows reads its texture params, the
                     // material's first units, in both stages.
                     const auto game = spatial_shadow_programs_.find(draw.material.shader);
@@ -2161,11 +2172,7 @@ private:
                             static_cast<GLsizeiptr>(sizeof(SpatialUniforms)));
                     }
                     const std::size_t units = own ? kSpatialShaderTextures : 1;
-                    for (std::size_t unit = 0; unit < units; ++unit) {
-                        gl_.active_texture(gl::kTexture0 + static_cast<GLenum>(unit));
-                        gl_.bind_texture(gl::kTexture2D, batch.units.at(unit).texture);
-                        gl_.bind_sampler(static_cast<GLuint>(unit), batch.units.at(unit).sampler);
-                    }
+                    bind_units(batch.units, units);
                     gl_.bind_vertex_array(batch.vertex_array);
                     draw_triangles(batch);
                 }
@@ -2237,9 +2244,7 @@ private:
                 }
             }
         }
-        gl_.bind_buffer(gl::kUniformBuffer, uniform_buffer_);
-        gl_.buffer_data(gl::kUniformBuffer, static_cast<GLsizeiptr>(uniform_bytes_.size()),
-                        uniform_bytes_.data(), gl::kStreamDraw);
+        upload_uniforms();
         gl_.bind_buffer_range(gl::kUniformBuffer, kCameraBinding, uniform_buffer_,
                               static_cast<GLintptr>(camera_at),
                               static_cast<GLsizeiptr>(sizeof(MeshCameraUniforms)));
@@ -2302,17 +2307,8 @@ private:
                                       static_cast<GLintptr>(games[i]),
                                       static_cast<GLsizeiptr>(sizeof(SpatialUniforms)));
             }
-            gl_.bind_buffer_range(gl::kUniformBuffer, kInstanceBinding, uniform_buffer_,
-                                  static_cast<GLintptr>(placed[i].first),
-                                  static_cast<GLsizeiptr>(sizeof(MeshInstanceUniforms)));
-            gl_.bind_buffer_range(gl::kUniformBuffer, kSurfaceBinding, uniform_buffer_,
-                                  static_cast<GLintptr>(placed[i].second),
-                                  static_cast<GLsizeiptr>(sizeof(MeshSurfaceUniforms)));
-            for (std::size_t unit = 0; unit < kMeshTextures; ++unit) {
-                gl_.active_texture(gl::kTexture0 + static_cast<GLenum>(unit));
-                gl_.bind_texture(gl::kTexture2D, batch.units.at(unit).texture);
-                gl_.bind_sampler(static_cast<GLuint>(unit), batch.units.at(unit).sampler);
-            }
+            bind_draw_uniforms(placed[i]);
+            bind_units(batch.units, kMeshTextures);
             gl_.bind_vertex_array(batch.vertex_array);
             draw_triangles(batch);
         }
@@ -2467,9 +2463,7 @@ private:
                 filters.push_back(place_uniforms(uniforms.get(), sizeof(RadianceUniforms)));
             }
         }
-        gl_.bind_buffer(gl::kUniformBuffer, uniform_buffer_);
-        gl_.buffer_data(gl::kUniformBuffer, static_cast<GLsizeiptr>(uniform_bytes_.size()),
-                        uniform_bytes_.data(), gl::kStreamDraw);
+        upload_uniforms();
         gl_.bind_framebuffer(gl::kFramebuffer, radiance_framebuffer_);
         gl_.disable(gl::kBlend);
         gl_.bind_vertex_array(sky_vertex_array_);
@@ -2534,9 +2528,7 @@ private:
         uniform_bytes_.clear();
         const SkyUniforms uniforms = sky_uniforms(scene, frame_width_, frame_height_);
         place_uniforms(&uniforms, sizeof(uniforms));
-        gl_.bind_buffer(gl::kUniformBuffer, uniform_buffer_);
-        gl_.buffer_data(gl::kUniformBuffer, static_cast<GLsizeiptr>(uniform_bytes_.size()),
-                        uniform_bytes_.data(), gl::kStreamDraw);
+        upload_uniforms();
         gl_.bind_buffer_range(gl::kUniformBuffer, kSkyBinding, uniform_buffer_, 0,
                               static_cast<GLsizeiptr>(sizeof(SkyUniforms)));
         gl_.disable(gl::kBlend);
@@ -2661,9 +2653,7 @@ private:
                           lut_desc.height),
             {post_targets_.world.gl, post.glow ? post_targets_.glow[0].gl : white_, lut});
 
-        gl_.bind_buffer(gl::kUniformBuffer, uniform_buffer_);
-        gl_.buffer_data(gl::kUniformBuffer, static_cast<GLsizeiptr>(uniform_bytes_.size()),
-                        uniform_bytes_.data(), gl::kStreamDraw);
+        upload_uniforms();
         gl_.disable(gl::kBlend);
         gl_.use_program(post_program_);
         gl_.bind_vertex_array(post_vertex_array_);

@@ -19,11 +19,6 @@
 #include <tuple>
 #include <utility>
 
-// What cmake/patches/sdl-ray-tracing.cmake adds to SDL3's GPU API: a buffer's MTLBuffer.
-extern "C" {
-void* SDL_SlashGPUNativeBuffer(SDL_GPUDevice* device, SDL_GPUBuffer* buffer);
-}
-
 namespace slash::render::detail {
 
 namespace {

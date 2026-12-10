@@ -4,6 +4,7 @@
 #include "slash/video/commands.hpp"
 
 #include "slash/command/session.hpp"
+#include "slash/core/json_schema.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/render/image.hpp"
 #include "slash/video/lossy_encoder.hpp"
@@ -22,12 +23,7 @@ using command::Capability;
 using command::Reply;
 using command::Session;
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
+using json::property;
 
 json::Value integer(std::string_view description, int minimum, int maximum) {
     json::Value schema = property("integer", description);

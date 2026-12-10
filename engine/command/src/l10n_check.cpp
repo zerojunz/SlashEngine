@@ -17,7 +17,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
-#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -103,13 +102,6 @@ private:
     std::vector<Issue> warnings_;
     std::map<std::string, std::int64_t> counts_;
 };
-
-std::string quoted(std::string_view text) {
-    std::string out = "\"";
-    out += text;
-    out += '"';
-    return out;
-}
 
 // A message as a check names it: "Open" (door).
 std::string named(const Key& key) {

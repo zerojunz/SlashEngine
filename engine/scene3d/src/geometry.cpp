@@ -2,6 +2,8 @@
 
 #include "slash/scene3d/geometry.hpp"
 
+#include "geometry.hpp"
+
 #include "slash/core/math.hpp"
 #include "slash/render/image.hpp"
 
@@ -20,13 +22,8 @@ namespace slash::scene3d {
 
 namespace {
 
-Vec3 cross(Vec3 a, Vec3 b) {
-    return {(a.y * b.z) - (a.z * b.y), (a.z * b.x) - (a.x * b.z), (a.x * b.y) - (a.y * b.x)};
-}
-
-float length(Vec3 v) {
-    return std::sqrt((v.x * v.x) + (v.y * v.y) + (v.z * v.z));
-}
+using detail::cross;
+using detail::length;
 
 // Corners within this share of the model's size of each other are one corner.
 constexpr float kWeld = 1e-5F;

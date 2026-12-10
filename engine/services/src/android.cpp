@@ -151,27 +151,6 @@ Reward reward_of(std::string type, double amount) {
     return {.type = std::move(type), .amount = amount};
 }
 
-PurchaseState parse_state(std::string_view name) {
-    if (name == "pending") {
-        return PurchaseState::Pending;
-    }
-    if (name == "cancelled") {
-        return PurchaseState::Cancelled;
-    }
-    if (name == "failed") {
-        return PurchaseState::Failed;
-    }
-    if (name == "restored") {
-        return PurchaseState::Restored;
-    }
-    return PurchaseState::Purchased;
-}
-
-std::string field(const json::Value& object, std::string_view key) {
-    const json::Value* found = object.find(key);
-    return found != nullptr && found->is_string() ? found->as_string() : std::string();
-}
-
 void report_products(Reports& reports, const std::string& text) {
     auto parsed = json::parse(text);
     if (!parsed || !parsed.value().is_array()) {
@@ -184,11 +163,11 @@ void report_products(Reports& reports, const std::string& text) {
             continue;
         }
         Product product;
-        product.id = field(item, "id");
-        product.title = field(item, "title");
-        product.description = field(item, "description");
-        product.price = field(item, "price");
-        product.currency = field(item, "currency");
+        product.id = string_at(item, "id");
+        product.title = string_at(item, "title");
+        product.description = string_at(item, "description");
+        product.price = string_at(item, "price");
+        product.currency = string_at(item, "currency");
         if (const json::Value* micros = item.find("price_micros");
             micros != nullptr && micros->is_number()) {
             product.price_micros = micros->as_int();
@@ -218,7 +197,7 @@ void report_achievements(Reports& reports, const std::string& text) {
         }
         const json::Value* unlocked = item.find("unlocked");
         progress.push_back(
-            {.achievement = field(item, "achievement"),
+            {.achievement = string_at(item, "achievement"),
              .steps = static_cast<int>(number(item, "steps")),
              .unlocked = unlocked != nullptr && unlocked->is_bool() && unlocked->as_bool()});
     }
@@ -227,8 +206,8 @@ void report_achievements(Reports& reports, const std::string& text) {
 
 Score score_of(const json::Value& item) {
     return {.rank = number(item, "rank"),
-            .player = field(item, "player"),
-            .name = field(item, "name"),
+            .player = string_at(item, "player"),
+            .name = string_at(item, "name"),
             .value = number(item, "score")};
 }
 
@@ -262,11 +241,11 @@ void report_purchase(Reports& reports, const std::string& text) {
         return;
     }
     const json::Value& item = parsed.value();
-    reports.purchase({.product = field(item, "product"),
-                      .transaction = field(item, "transaction"),
-                      .state = parse_state(field(item, "state")),
-                      .receipt = field(item, "receipt"),
-                      .error = field(item, "error")});
+    reports.purchase({.product = string_at(item, "product"),
+                      .transaction = string_at(item, "transaction"),
+                      .state = parse_purchase_state(string_at(item, "state")),
+                      .receipt = string_at(item, "receipt"),
+                      .error = string_at(item, "error")});
 }
 
 // The games service's reports: the leaderboard, achievement or player's ID comes as placement.

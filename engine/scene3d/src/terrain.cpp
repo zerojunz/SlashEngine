@@ -22,7 +22,9 @@
 
 #include "slash/scene3d/terrain.hpp"
 
-#include "slash/core/log.hpp"
+#include "made_order.hpp"
+#include "world_access.hpp"
+
 #include "slash/procedural/texture.hpp"
 #include "slash/world/world.hpp"
 
@@ -81,15 +83,6 @@ bool valid_chunk_size(int size) {
 
 std::string field(std::string_view name) {
     return std::string(kField) + "/" + std::string(name);
-}
-
-std::vector<entt::entity> terrains(const world::World& world) {
-    std::vector<entt::entity> out;
-    for (const entt::entity entity : world.ecs().view<const world::Terrain3D>()) {
-        out.push_back(entity);
-    }
-    std::ranges::sort(out, {}, [](entt::entity entity) { return entt::to_entity(entity); });
-    return out;
 }
 
 // ---- Data
@@ -293,18 +286,7 @@ TerrainCache* find_cache(const world::World& world) {
     return found != nullptr ? found->get() : nullptr;
 }
 
-Result<std::string> read_file(const world::World& world, const std::string& path) {
-    const world::FileReader& reader = world.file_reader();
-    if (!reader) {
-        return Error{.code = ErrorCode::NotFound, .message = "files can't be read here"};
-    }
-    auto bytes = reader(path);
-    if (!bytes) {
-        return Error{.code = bytes.error().code,
-                     .message = "\"" + path + "\" could not be read: " + bytes.error().message};
-    }
-    return bytes;
-}
+using detail::read_file;
 
 // Reads maps through the world's file reader, for worlds without install_terrain.
 HeightmapLoader file_heightmaps(const world::World& world) {
@@ -563,10 +545,6 @@ float slope_limit(float value, float normal_y, float min_y, float max_y) {
     value *= 1.0F - smoothstep(max_y - kFalloff, max_y + kFalloff, normal_y);
     value *= smoothstep(min_y - kFalloff, min_y + kFalloff, normal_y);
     return value;
-}
-
-std::uint8_t to_byte(float v) {
-    return static_cast<std::uint8_t>(std::lround(std::clamp(v, 0.0F, 1.0F) * 255.0F));
 }
 
 float from_byte(std::uint8_t v) {
@@ -1062,7 +1040,7 @@ std::vector<Vec3> terrain_faces(const TerrainData& data) {
 std::vector<TerrainBody> terrain_bodies(const world::World& world) {
     std::vector<TerrainBody> bodies;
     const auto& ecs = world.ecs();
-    for (const entt::entity entity : terrains(world)) {
+    for (const entt::entity entity : made_order<world::Terrain3D>(world)) {
         const auto& terrain = ecs.get<const world::Terrain3D>(entity);
         if (!terrain.collision_enabled) {
             continue;
@@ -1086,7 +1064,7 @@ std::vector<TerrainBody> terrain_bodies(const world::World& world) {
 std::vector<Problem> check_terrains(const world::World& world) {
     std::vector<Problem> problems;
     const auto& ecs = world.ecs();
-    for (const entt::entity entity : terrains(world)) {
+    for (const entt::entity entity : made_order<world::Terrain3D>(world)) {
         const auto& terrain = ecs.get<const world::Terrain3D>(entity);
         if (!valid_chunk_size(terrain.chunk_size)) {
             problems.push_back({entity, field("chunk_size"),

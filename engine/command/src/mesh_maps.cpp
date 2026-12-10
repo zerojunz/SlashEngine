@@ -4,18 +4,19 @@
 #include "slash/scene3d/mesh_maps.hpp"
 
 #include "procedural.hpp"
+#include "stage.hpp"
 
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/sha256.hpp"
+#include "slash/core/text.hpp"
 #include "slash/render/device.hpp"
 #include "slash/render/image.hpp"
 #include "slash/scene3d/model.hpp"
 
-#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <functional>
 #include <map>
 #include <memory>
@@ -30,34 +31,6 @@ namespace {
 
 constexpr std::string_view kMapsSuffix = ".maps";
 constexpr std::string_view kManifest = "maps.json";
-
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-json::Value params_schema(json::Object properties, json::Array required = {}) {
-    json::Value schema;
-    schema["type"] = "object";
-    schema["additionalProperties"] = false;
-    schema["properties"] = std::move(properties);
-    if (!required.empty()) {
-        schema["required"] = std::move(required);
-    }
-    return schema;
-}
-
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
-}
 
 double rounded(double v) {
     return std::round(v * 1000.0) / 1000.0;
@@ -93,17 +66,6 @@ std::string default_folder(std::string_view path) {
         out += "." + std::string(variant);
     }
     return out + std::string(kMapsSuffix);
-}
-
-// A device that traces rays, or none.
-std::unique_ptr<render::RenderDevice> bake_device() {
-    for (const char* driver : {"auto", "vulkan"}) {
-        auto made = render::create_device({.window = nullptr, .driver = driver, .debug = false});
-        if (made && made.value()->ray_tracing()) {
-            return std::move(made).value();
-        }
-    }
-    return nullptr;
 }
 
 void hash_mesh(Sha256& hash, const scene3d::MeshMapMesh& mesh) {

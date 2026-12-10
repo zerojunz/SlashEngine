@@ -1,5 +1,7 @@
 #include "slash/world/damage.hpp"
 
+#include "extends_chain.hpp"
+
 #include "slash/asset/assets.hpp"
 #include "slash/core/text.hpp"
 #include "slash/world/ragdoll.hpp"
@@ -155,8 +157,6 @@ constexpr std::string_view kSchema = R"({
   }
 })";
 
-constexpr int kMaxExtends = 8;
-
 // What each material starts from.
 constexpr std::string_view kDefaults = R"({
   "wood": {"health": 60, "resist": {"pierce": 0.6, "cut": 1.2, "fire": 2, "explosive": 1.2},
@@ -241,43 +241,8 @@ std::string pointer_message(const std::vector<json::ValidationError>& errors) {
 
 Result<json::Value> resolve(const json::Value& doc, const FileReader& read_file,
                             std::vector<std::string>& chain) {
-    const json::Value* extends = doc.find("extends");
-    if (extends == nullptr) {
-        return doc;
-    }
-    const std::string& path = extends->as_string();
-    if (std::ranges::find(chain, path) != chain.end()) {
-        return make_error(ErrorCode::InvalidArgument, "\"" + path + "\" extends itself");
-    }
-    if (chain.size() >= kMaxExtends) {
-        return make_error(ErrorCode::InvalidArgument, "damage profiles extend others at most " +
-                                                          std::to_string(kMaxExtends) + " deep");
-    }
-    if (!read_file) {
-        return make_error(ErrorCode::InvalidArgument,
-                          "extends needs the project's files to read \"" + path + "\"");
-    }
-    auto text = read_file(path);
-    if (!text) {
-        return make_error(text.error().code, "\"" + path + "\": " + text.error().message);
-    }
-    auto parsed = json::parse(text.value());
-    if (!parsed) {
-        return make_error(ErrorCode::InvalidArgument,
-                          "\"" + path + "\": " + parsed.error().message);
-    }
-    if (const auto errors = validate_damage(parsed.value()); !errors.empty()) {
-        return make_error(ErrorCode::InvalidArgument,
-                          "\"" + path + "\": " + pointer_message(errors));
-    }
-    chain.push_back(path);
-    auto parent = resolve(parsed.value(), read_file, chain);
-    if (!parent) {
-        return parent.error();
-    }
-    json::Value patch = doc;
-    patch.as_object().erase("extends");
-    return merge_patch(parent.value(), patch);
+    return detail::resolve_extends(doc, read_file, chain, "damage profiles", "extends", false,
+                                   [](const json::Value& file) { return validate_damage(file); });
 }
 
 float number_or(const json::Value& object, std::string_view key, float fallback) {

@@ -34,6 +34,47 @@ void pack_sixteen(std::span<const float> values, std::vector<Word>& out) {
 
 } // namespace
 
+void pack_curve_counts(std::span<const ParticleCurve* const> curves, std::size_t words,
+                       std::vector<Word>& out) {
+    for (std::size_t word = 0; word < words; ++word) {
+        Word counts{};
+        for (std::size_t lane = 0; lane < 4; ++lane) {
+            const std::size_t at = (word * 4) + lane;
+            counts.at(lane) =
+                at < curves.size() ? static_cast<std::uint32_t>(curves[at]->size()) : 0U;
+        }
+        out.push_back(counts);
+    }
+}
+
+void pack_curve_points(std::span<const ParticleCurve* const> curves, std::vector<Word>& out) {
+    for (const ParticleCurve* curve : curves) {
+        for (std::size_t word = 0; word < kCurveWords; ++word) {
+            const std::size_t first = word * 2;
+            const Vec2f a = first < curve->size() ? (*curve)[first] : Vec2f{};
+            const Vec2f b = first + 1 < curve->size() ? (*curve)[first + 1] : Vec2f{};
+            out.push_back(floats(a.x, a.y, b.x, b.y));
+        }
+    }
+}
+
+void pack_gradients(const ParticleGradient& color_ramp, const ParticleGradient& initial_ramp,
+                    std::vector<Word>& out) {
+    for (const ParticleGradient* gradient : {&color_ramp, &initial_ramp}) {
+        std::array<float, kMaxParticleCurvePoints> offsets{};
+        for (std::size_t i = 0; i < gradient->size() && i < offsets.size(); ++i) {
+            offsets.at(i) = (*gradient)[i].offset;
+        }
+        for (std::size_t word = 0; word < kMaxParticleCurvePoints / 4; ++word) {
+            out.push_back(floats(offsets.at(word * 4), offsets.at((word * 4) + 1),
+                                 offsets.at((word * 4) + 2), offsets.at((word * 4) + 3)));
+        }
+        for (std::size_t i = 0; i < kMaxParticleCurvePoints; ++i) {
+            out.push_back(floats(i < gradient->size() ? (*gradient)[i].color : Vec4{}));
+        }
+    }
+}
+
 void pack_particle_process(const ParticleProcess& process, std::vector<Word>& out) {
     const ParticleProgram& start = process.start_program;
     const ParticleProgram& step = process.process_program;
@@ -71,14 +112,7 @@ void pack_particle_process(const ParticleProcess& process, std::vector<Word>& ou
     curves.at(kParticleParams) = &process.velocity_limit_curve;
     curves.at(kParticleParams + 1) = &process.alpha_curve;
     curves.at(kParticleParams + 2) = &process.emission_curve;
-    for (std::size_t word = 0; word < kGradientCountsAt - kCurveCountsAt; ++word) {
-        Word counts{};
-        for (std::size_t lane = 0; lane < 4; ++lane) {
-            const std::size_t at = (word * 4) + lane;
-            counts.at(lane) = at < kCurves ? static_cast<std::uint32_t>(curves.at(at)->size()) : 0U;
-        }
-        out.push_back(counts);
-    }
+    pack_curve_counts(curves, kGradientCountsAt - kCurveCountsAt, out);
     out.push_back({static_cast<std::uint32_t>(process.color_ramp.size()),
                    static_cast<std::uint32_t>(process.color_initial_ramp.size()), 0U, 0U});
     out.push_back({bits(process.turbulence_noise_strength),
@@ -105,27 +139,8 @@ void pack_particle_process(const ParticleProcess& process, std::vector<Word>& ou
          bits(static_cast<float>(1.0 / static_cast<double>(process.sub_emitter_frequency))), amount,
          process.sub_emitter_keep_velocity ? 1U : 0U});
 
-    for (const ParticleCurve* curve : curves) {
-        for (std::size_t word = 0; word < kCurveWords; ++word) {
-            const std::size_t first = word * 2;
-            const Vec2f a = first < curve->size() ? (*curve)[first] : Vec2f{};
-            const Vec2f b = first + 1 < curve->size() ? (*curve)[first + 1] : Vec2f{};
-            out.push_back(floats(a.x, a.y, b.x, b.y));
-        }
-    }
-    for (const ParticleGradient* gradient : {&process.color_ramp, &process.color_initial_ramp}) {
-        std::array<float, kMaxParticleCurvePoints> offsets{};
-        for (std::size_t i = 0; i < gradient->size() && i < offsets.size(); ++i) {
-            offsets.at(i) = (*gradient)[i].offset;
-        }
-        for (std::size_t word = 0; word < kMaxParticleCurvePoints / 4; ++word) {
-            out.push_back(floats(offsets.at(word * 4), offsets.at((word * 4) + 1),
-                                 offsets.at((word * 4) + 2), offsets.at((word * 4) + 3)));
-        }
-        for (std::size_t i = 0; i < kMaxParticleCurvePoints; ++i) {
-            out.push_back(floats(i < gradient->size() ? (*gradient)[i].color : Vec4{}));
-        }
-    }
+    pack_curve_points(curves, out);
+    pack_gradients(process.color_ramp, process.color_initial_ramp, out);
     // A point with no normal stays still and one with no color is white, as in the CPU twin.
     for (std::size_t i = 0; i < process.emission_points.size(); ++i) {
         const Vec2f point = process.emission_points[i];

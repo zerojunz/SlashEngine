@@ -2,7 +2,9 @@
 #include "procedural.hpp"
 
 #include "slash/asset/assets.hpp"
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
+#include "slash/core/text.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/procedural/texture.hpp"
 #include "slash/procedural/texture_graph.hpp"
@@ -29,31 +31,6 @@ namespace {
 
 constexpr std::int64_t kMaxPixels = 256;
 constexpr std::string_view kPng = ".png";
-
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-json::Value params_schema(json::Object properties) {
-    json::Value schema;
-    schema["type"] = "object";
-    schema["additionalProperties"] = false;
-    schema["properties"] = std::move(properties);
-    return schema;
-}
-
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
-}
 
 // A byte average rounded to two decimals, with no ".0" on whole ones.
 json::Value short_mean(double value) {

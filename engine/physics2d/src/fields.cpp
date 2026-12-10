@@ -5,6 +5,7 @@
 #include "space.hpp"
 
 #include "slash/asset/assets.hpp"
+#include "slash/core/hash.hpp"
 #include "slash/core/log.hpp"
 #include "slash/world/physics_field.hpp"
 #include "slash/world/world.hpp"
@@ -14,19 +15,6 @@
 #include <utility>
 
 namespace slash::physics2d::detail {
-
-namespace {
-
-// FNV-1a of a body's ID, so its noise follows it from session to session.
-std::uint32_t seed_of(std::string_view id) {
-    std::uint32_t hash = 2166136261U;
-    for (const char c : id) {
-        hash = (hash ^ static_cast<unsigned char>(c)) * 16777619U;
-    }
-    return hash;
-}
-
-} // namespace
 
 std::optional<world::PhysicsMaterial> Space::material(const world::World& world,
                                                       const std::string& path) {
@@ -70,7 +58,7 @@ void Space::apply_fields(world::World& world, const world::Tree2D& tree, float s
         const world::FieldEffect effect =
             fields.empty() ? world::FieldEffect{}
                            : fields.at(from_b2(b2Body_GetWorldCenterOfMass(body->id)),
-                                       body->shape_key.layer, seed_of(body->name), time);
+                                       body->shape_key.layer, fnv1a_32(body->name), time);
         if (debug_ != nullptr && !effect.empty()) {
             debug_->fields.push_back({.body = body->name,
                                       .force = effect.force,

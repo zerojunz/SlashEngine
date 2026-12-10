@@ -11,6 +11,7 @@
 
 #include "space.hpp"
 
+#include "slash/core/hash.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/log.hpp"
 #include "slash/physics3d/physics3d.hpp"
@@ -111,14 +112,6 @@ void copy_looks(entt::registry& ecs, entt::entity out, const world::Model3D& ins
     }
 }
 
-std::uint32_t hash_id(std::string_view id) {
-    std::uint32_t h = 2166136261U;
-    for (const char c : id) {
-        h = (h ^ static_cast<unsigned char>(c)) * 16777619U;
-    }
-    return h;
-}
-
 Vec3 scaled(Vec3 v, Vec3 by) {
     return {v.x * by.x, v.y * by.y, v.z * by.z};
 }
@@ -192,24 +185,30 @@ bool anchored_by(std::string_view anchors, const scene3d::FracturePiece& piece, 
     return piece.low.y <= low.y + eps;
 }
 
+// The box around some pieces.
+std::pair<Vec3, Vec3> bounds_of(const std::vector<scene3d::FracturePiece>& pieces) {
+    Vec3 low{1e30F, 1e30F, 1e30F};
+    Vec3 high{-1e30F, -1e30F, -1e30F};
+    for (const scene3d::FracturePiece& piece : pieces) {
+        low = {std::min(low.x, piece.low.x), std::min(low.y, piece.low.y),
+               std::min(low.z, piece.low.z)};
+        high = {std::max(high.x, piece.high.x), std::max(high.y, piece.high.y),
+                std::max(high.z, piece.high.z)};
+    }
+    return {low, high};
+}
+
 // The bounds of the whole mesh, from its first cut's pieces.
 std::pair<Vec3, Vec3> whole_bounds(const world::World& world, entt::entity entity,
                                    const world::FractureCut& first) {
-    Vec3 low{1e30F, 1e30F, 1e30F};
-    Vec3 high{-1e30F, -1e30F, -1e30F};
     world::FractureCut cut = first;
     cut.index = 0;
     auto fracture =
         scene3d::fracture_of(world, entity, std::span<const world::FractureCut>(&cut, 1));
     if (fracture) {
-        for (const scene3d::FracturePiece& piece : fracture.value()->pieces) {
-            low = {std::min(low.x, piece.low.x), std::min(low.y, piece.low.y),
-                   std::min(low.z, piece.low.z)};
-            high = {std::max(high.x, piece.high.x), std::max(high.y, piece.high.y),
-                    std::max(high.z, piece.high.z)};
-        }
+        return bounds_of(fracture.value()->pieces);
     }
-    return {low, high};
+    return bounds_of({});
 }
 
 // A piece's bounds in the mesh's space.
@@ -545,7 +544,7 @@ Result<std::vector<entt::entity>> break_body(world::World& world, entt::entity e
     if (profile != nullptr) {
         world::FractureCut cut =
             world::damage_cut(*profile, hit_local, destructible->level,
-                              hash_id(id) ^ static_cast<std::uint32_t>(world.tick()));
+                              fnv1a_32(id) ^ static_cast<std::uint32_t>(world.tick()));
         if (!from.has_value() && own_piece == nullptr) {
             cut.at = {};
         }
@@ -642,15 +641,7 @@ Result<std::vector<entt::entity>> break_body(world::World& world, entt::entity e
         whole = own_piece != nullptr ? whole_bounds(world, entity, cuts.front())
                                      : std::pair<Vec3, Vec3>{};
         if (own_piece == nullptr) {
-            Vec3 low{1e30F, 1e30F, 1e30F};
-            Vec3 high{-1e30F, -1e30F, -1e30F};
-            for (const scene3d::FracturePiece& piece : pieces) {
-                low = {std::min(low.x, piece.low.x), std::min(low.y, piece.low.y),
-                       std::min(low.z, piece.low.z)};
-                high = {std::max(high.x, piece.high.x), std::max(high.y, piece.high.y),
-                        std::max(high.z, piece.high.z)};
-            }
-            whole = {low, high};
+            whole = bounds_of(pieces);
         }
         const Vec3 size = whole.second - whole.first;
         fine = profile->fracture.fine > 0.0F ? profile->fracture.fine
@@ -878,6 +869,16 @@ Vec3 normalized_or(Vec3 v, Vec3 fallback) {
     return l > 1e-6F ? v * (1.0F / l) : fallback;
 }
 
+// A basis whose y is the way out, for decals and effects placed against what was hit.
+world::Affine3D facing(Vec3 out) {
+    world::Affine3D basis;
+    basis.y = out;
+    const Vec3 side = std::abs(out.y) < 0.9F ? Vec3{0.0F, 1.0F, 0.0F} : Vec3{1.0F, 0.0F, 0.0F};
+    basis.x = normalized_or(cross(side, out), {1.0F, 0.0F, 0.0F});
+    basis.z = cross(basis.x, out);
+    return basis;
+}
+
 // A one-shot burst of particles: debris flies out, chips tumbling, and dust swells as it fades.
 std::string leave_particles(world::World& world, std::string_view body, std::string_view what,
                             const world::ParticleEffect& effect, Vec3 at, Vec3 out, float scale) {
@@ -903,7 +904,7 @@ std::string leave_particles(world::World& world, std::string_view body, std::str
     particles.burst = 1.0F;
     particles.randomness = 0.5F;
     particles.lifetime_randomness = 0.3F;
-    particles.seed = static_cast<int>(hash_id(world.id_of(made)) & 0x7FFFFFFFU);
+    particles.seed = static_cast<int>(fnv1a_32(world.id_of(made)) & 0x7FFFFFFFU);
     particles.direction = out;
     particles.spread = effect.spread;
     particles.initial_velocity_min = effect.speed * 0.5F;
@@ -969,14 +970,8 @@ std::vector<std::string> leave_effects(world::World& world, std::string_view bod
     if (!set.decal.texture.empty()) {
         if (const entt::entity decal = create_effect(world, body, "decal"); decal != entt::null) {
             // A Decal projects along its -y: onto what was hit, from the side the hit came.
-            world::Affine3D basis;
-            basis.y = out;
-            const Vec3 side =
-                std::abs(out.y) < 0.9F ? Vec3{0.0F, 1.0F, 0.0F} : Vec3{1.0F, 0.0F, 0.0F};
-            basis.x = normalized_or(cross(side, out), {1.0F, 0.0F, 0.0F});
-            basis.z = cross(basis.x, out);
             const float size = set.decal.size;
-            ecs.emplace<world::Transform3D>(decal, placed_at(at, world::euler(basis)));
+            ecs.emplace<world::Transform3D>(decal, placed_at(at, world::euler(facing(out))));
             world::Decal look;
             look.size = {size, size, size};
             look.texture_albedo = set.decal.texture;
@@ -1008,13 +1003,7 @@ std::vector<std::string> leave_effects(world::World& world, std::string_view bod
     if (!set.vfx.empty()) {
         if (const entt::entity vfx = create_effect(world, body, "vfx"); vfx != entt::null) {
             // Its y along the way out, as the decal's: a burst of sparks flies off the face hit.
-            world::Affine3D basis;
-            basis.y = out;
-            const Vec3 side =
-                std::abs(out.y) < 0.9F ? Vec3{0.0F, 1.0F, 0.0F} : Vec3{1.0F, 0.0F, 0.0F};
-            basis.x = normalized_or(cross(side, out), {1.0F, 0.0F, 0.0F});
-            basis.z = cross(basis.x, out);
-            ecs.emplace<world::Transform3D>(vfx, placed_at(at, world::euler(basis)));
+            ecs.emplace<world::Transform3D>(vfx, placed_at(at, world::euler(facing(out))));
             world::VisualEffect3D effect;
             effect.recipe = set.vfx;
             effect.parameters["strength"] = static_cast<double>(std::clamp(scale, 0.0F, 1.0F));

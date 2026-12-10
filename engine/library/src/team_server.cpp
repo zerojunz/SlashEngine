@@ -116,12 +116,11 @@ struct TeamServer::Impl {
                 return;
             }
             const std::string& op = req.path_params.at("op");
+            std::unique_lock<std::mutex> lock(writes, std::defer_lock);
             if (op == "put" || op == "feedback") {
-                const std::scoped_lock lock(writes);
-                send(res, answer_team_request(library, op, body.value()));
-            } else {
-                send(res, answer_team_request(library, op, body.value()));
+                lock.lock();
             }
+            send(res, answer_team_request(library, op, body.value()));
         });
     }
 };

@@ -2,6 +2,8 @@
 
 #include "changes.hpp"
 
+#include "slash/core/json.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -15,17 +17,9 @@
 namespace slash::accessibility {
 namespace {
 
-bool takes(const Node& node, std::string_view action) {
-    return std::ranges::find(node.actions, action) != node.actions.end();
-}
-
-bool has_flag(const Node& node, std::string_view flag) {
-    return std::ranges::find(node.flags, flag) != node.flags.end();
-}
-
-bool is_field(const Node& node) {
-    return node.role == "text_field" || node.role == "multiline_text_field";
-}
+using detail::has_flag;
+using detail::is_field;
+using detail::takes;
 
 // The roles as the widgets TalkBack knows, as AccessKit's Android adapter names them.
 std::string_view android_class(const Node& node) {
@@ -104,11 +98,6 @@ std::optional<Request> scroll_request(const Snapshot& sent, std::uint64_t id,
         }
     }
     return std::nullopt;
-}
-
-std::string text_field(const json::Value& object, std::string_view key) {
-    const json::Value* found = object.find(key);
-    return found != nullptr && found->is_string() ? found->as_string() : std::string();
 }
 
 } // namespace
@@ -230,12 +219,12 @@ std::vector<Request> android_requests(const json::Value& queued, const Snapshot&
         if (!item.is_object()) {
             continue;
         }
-        const std::uint64_t id = detail::id_of(text_field(item, "node")).value_or(kWindowNode);
+        const std::uint64_t id = detail::id_of(string_at(item, "node")).value_or(kWindowNode);
         const Node* node = find_node(sent, id);
         if (node == nullptr || id == kWindowNode) {
             continue;
         }
-        const std::string action = text_field(item, "action");
+        const std::string action = string_at(item, "action");
         Request request{.node = id, .action = {}, .data = {}};
         const bool direct = action == "click" || action == "focus" || action == "scroll_up" ||
                             action == "scroll_down" || action == "scroll_left" ||

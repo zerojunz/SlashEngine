@@ -1,12 +1,14 @@
 #include "slash/world/foliage.hpp"
 
-#include "slash/world/vfx.hpp"
+#include "json_fields.hpp"
 
-#include <utility>
+#include "slash/world/vfx.hpp"
 
 namespace slash::world {
 
 namespace {
+
+using detail::read;
 
 constexpr std::string_view kSchema = R"({
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -124,12 +126,6 @@ void read(const json::Value& doc, std::string_view key, float& out) {
 void read(const json::Value& doc, std::string_view key, bool& out) {
     if (const json::Value* value = doc.find(key); value != nullptr) {
         out = value->as_bool();
-    }
-}
-
-void read(const json::Value& doc, std::string_view key, std::string& out) {
-    if (const json::Value* value = doc.find(key); value != nullptr) {
-        out = value->as_string();
     }
 }
 

@@ -36,10 +36,6 @@ constexpr std::uint32_t kTileGap = 4;
 constexpr std::uint8_t kSheetGray = 40;
 constexpr std::uint8_t kOpaque = 255;
 
-std::string quoted(std::string_view text) {
-    return "\"" + std::string(text) + "\"";
-}
-
 std::string join(std::string_view root, std::string_view path) {
     if (root.empty() || root == ".") {
         return std::string(path);

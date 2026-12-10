@@ -1,6 +1,7 @@
 #include "slash/render/upscaler.hpp"
 
 #include "fsr_shaders.hpp"
+#include "registry.hpp"
 
 #include "slash/core/text.hpp"
 
@@ -213,16 +214,6 @@ private:
     std::uint32_t height_ = 0;
 };
 
-struct Registry {
-    std::mutex mutex;
-    std::vector<UpscalerInfo> added;
-};
-
-Registry& registry() {
-    static Registry instance;
-    return instance;
-}
-
 std::vector<UpscalerInfo> built_in() {
     return {
         {.name = std::string(kBilinear),
@@ -241,12 +232,6 @@ std::vector<UpscalerInfo> built_in() {
          .make = [] { return std::unique_ptr<Upscaler>(std::make_unique<MetalFxSpatial>()); },
          .make_temporal = {}},
     };
-}
-
-bool valid_name(std::string_view name) {
-    return !name.empty() && std::ranges::all_of(name, [](char c) {
-        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
-    });
 }
 
 } // namespace
@@ -336,7 +321,7 @@ std::uint32_t render_size(std::uint32_t output, float scale) {
 }
 
 Result<void> add_upscaler(UpscalerInfo info) {
-    if (!valid_name(info.name)) {
+    if (!detail::valid_name(info.name)) {
         return make_error(
             ErrorCode::InvalidArgument,
             "an upscaler's name is lowercase letters, digits and underscores, not \"" + info.name +
@@ -351,7 +336,7 @@ Result<void> add_upscaler(UpscalerInfo info) {
     if (find_upscaler(info.name)) {
         return make_error(ErrorCode::Conflict, "upscaler " + info.name + " already exists");
     }
-    Registry& added = registry();
+    detail::Registry<UpscalerInfo>& added = detail::registry<UpscalerInfo>();
     const std::scoped_lock lock(added.mutex);
     added.added.push_back(std::move(info));
     return {};
@@ -363,7 +348,7 @@ std::optional<UpscalerInfo> find_upscaler(std::string_view name) {
             return std::move(info);
         }
     }
-    Registry& added = registry();
+    detail::Registry<UpscalerInfo>& added = detail::registry<UpscalerInfo>();
     const std::scoped_lock lock(added.mutex);
     for (const UpscalerInfo& info : added.added) {
         if (info.name == name) {
@@ -378,7 +363,7 @@ std::vector<std::string> upscaler_names() {
     for (const UpscalerInfo& info : built_in()) {
         names.push_back(info.name);
     }
-    Registry& added = registry();
+    detail::Registry<UpscalerInfo>& added = detail::registry<UpscalerInfo>();
     const std::scoped_lock lock(added.mutex);
     for (const UpscalerInfo& info : added.added) {
         names.push_back(info.name);
@@ -387,9 +372,7 @@ std::vector<std::string> upscaler_names() {
 }
 
 void clear_added_upscalers() {
-    Registry& added = registry();
-    const std::scoped_lock lock(added.mutex);
-    added.added.clear();
+    detail::clear_added<UpscalerInfo>();
 }
 
 namespace {

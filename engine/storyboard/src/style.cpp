@@ -1,3 +1,5 @@
+#include "style_links.hpp"
+
 #include "slash/storyboard/storyboard.hpp"
 
 #include <algorithm>
@@ -7,7 +9,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
-#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -28,19 +29,6 @@ constexpr std::size_t kMaxColors = 16;
 
 using Rgb = std::array<int, 3>;
 
-// Whether a link names the path, or a folder the path is in.
-bool covers(std::string_view link, std::string_view path) {
-    return path.starts_with(link) && (path.size() == link.size() || path[link.size()] == '/');
-}
-
-bool links(const json::Value& entry, std::string_view path) {
-    const json::Value* list = entry.find("links");
-    return list != nullptr && list->is_array() &&
-           std::ranges::any_of(list->as_array(), [&](const json::Value& link) {
-               return link.is_string() && covers(link.as_string(), path);
-           });
-}
-
 bool everywhere(const json::Value& entry) {
     return entry.find("links") == nullptr && entry.find("refs") == nullptr;
 }
@@ -48,11 +36,6 @@ bool everywhere(const json::Value& entry) {
 // Whether a budget covers a path: by its links, or everything with neither links nor refs.
 bool budget_covers(const json::Value& entry, std::string_view path) {
     return everywhere(entry) || links(entry, path);
-}
-
-std::int64_t integer(const json::Value& entry, std::string_view field) {
-    const json::Value* value = entry.find(field);
-    return value != nullptr && value->is_int() ? value->as_int() : std::int64_t{0};
 }
 
 // The entries of one kind, by ID.

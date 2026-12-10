@@ -1,5 +1,6 @@
 #include "slash/library/team.hpp"
 
+#include "slash/core/json.hpp"
 #include "slash/core/text.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/platform/process.hpp"
@@ -359,11 +360,6 @@ TeamAnswer refuse(const Error& error) {
         error.message);
 }
 
-std::string member_text(const json::Value& body, std::string_view key) {
-    const json::Value* member = body.find(key);
-    return member != nullptr && member->is_string() ? member->as_string() : std::string();
-}
-
 TeamAnswer record_answer(Result<std::optional<Record>> found) {
     if (!found) {
         return refuse(found.error());
@@ -451,8 +447,8 @@ TeamAnswer answer_team_request(const Library& library, std::string_view op,
     FolderTeam team(library.dir());
     if (op == "search") {
         Query query;
-        query.text = member_text(body, "text");
-        query.type = member_text(body, "type");
+        query.text = string_at(body, "text");
+        query.type = string_at(body, "type");
         if (const json::Value* tags = body.find("tags"); tags != nullptr && tags->is_array()) {
             for (const json::Value& tag : tags->as_array()) {
                 if (tag.is_string()) {
@@ -477,16 +473,16 @@ TeamAnswer answer_team_request(const Library& library, std::string_view op,
         return answer(200, std::move(out));
     }
     if (op == "get") {
-        return record_answer(team.get(member_text(body, "id")));
+        return record_answer(team.get(string_at(body, "id")));
     }
     if (op == "read") {
-        auto found = team.get(member_text(body, "id"));
+        auto found = team.get(string_at(body, "id"));
         if (!found) {
             return refuse(found.error());
         }
         const std::optional<Record> record = std::move(found).value();
         if (!record) {
-            return refuse(404, "no asset with ID \"" + member_text(body, "id") +
+            return refuse(404, "no asset with ID \"" + string_at(body, "id") +
                                    "\" in the team's library");
         }
         auto data = team.read(*record);
@@ -498,7 +494,7 @@ TeamAnswer answer_team_request(const Library& library, std::string_view op,
         return answer(200, std::move(out));
     }
     if (op == "request") {
-        const std::string key = member_text(body, "key");
+        const std::string key = string_at(body, "key");
         if (key.size() != kKeyLength || !is_hex(key)) {
             return refuse(400, "\"key\" must be a request key: 64 hex digits");
         }
@@ -513,7 +509,7 @@ TeamAnswer answer_team_request(const Library& library, std::string_view op,
         if (!record) {
             return refuse(400, "\"record\": " + record.error().message);
         }
-        const std::optional<std::string> data = base64_decode(member_text(body, "data"));
+        const std::optional<std::string> data = base64_decode(string_at(body, "data"));
         if (!data) {
             return refuse(400, "\"data\" must be the file's bytes in base64");
         }
@@ -533,9 +529,9 @@ TeamAnswer answer_team_request(const Library& library, std::string_view op,
         return answer(200, std::move(out));
     }
     if (op == "feedback") {
-        Feedback feedback{.verdict = member_text(body, "verdict"),
-                          .reason = member_text(body, "reason"),
-                          .source = member_text(body, "source")};
+        Feedback feedback{.verdict = string_at(body, "verdict"),
+                          .reason = string_at(body, "reason"),
+                          .source = string_at(body, "source")};
         if (feedback.verdict != "accepted" && feedback.verdict != "rejected") {
             return refuse(400, R"("verdict" must be "accepted" or "rejected")");
         }
@@ -544,7 +540,7 @@ TeamAnswer answer_team_request(const Library& library, std::string_view op,
         }
         const json::Value* once = body.find("once");
         return record_answer(
-            team.add_feedback(member_text(body, "id"), feedback,
+            team.add_feedback(string_at(body, "id"), feedback,
                               once != nullptr && once->is_bool() && once->as_bool()));
     }
     if (op == "missing") {

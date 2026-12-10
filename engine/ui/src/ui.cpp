@@ -270,7 +270,8 @@ void read_settings(const json::Value& gui, Settings& settings) {
     }
     if (const json::Value* threshold = gui.find("drag_threshold");
         threshold != nullptr && threshold->is_number()) {
-        settings.drag_threshold = static_cast<int>(threshold->as_double());
+        settings.drag_threshold = threshold->is_int() ? static_cast<int>(threshold->as_int())
+                                                      : static_cast<int>(threshold->as_double());
     }
     const auto number = [&](std::string_view name, double low, auto& field) {
         if (const json::Value* value = gui.find(name);
@@ -399,8 +400,7 @@ std::string_view mouse_filter_name(const world::World& world, entt::entity entit
         }
         return "stop";
     }
-    const std::vector<std::string_view> classes = control_classes(world, entity);
-    const std::string_view type = classes.empty() ? "Widget" : classes.front();
+    const std::string_view type = control_classes(world, entity).front();
     if (type == "Label" || type == "NineSlice") {
         return "ignore";
     }
@@ -438,23 +438,7 @@ bool accessibility_enabled(const world::World& world) {
 }
 
 const world::Button* button_of(const world::World& world, entt::entity entity) {
-    if (!world.valid(entity)) {
-        return nullptr;
-    }
-    const auto& ecs = world.ecs();
-    if (const auto* button = ecs.try_get<world::Button>(entity); button != nullptr) {
-        return button;
-    }
-    if (const auto* box = ecs.try_get<world::CheckBox>(entity); box != nullptr) {
-        return box;
-    }
-    if (const auto* check = ecs.try_get<world::ToggleSwitch>(entity); check != nullptr) {
-        return check;
-    }
-    if (const auto* option = ecs.try_get<world::Dropdown>(entity); option != nullptr) {
-        return option;
-    }
-    return ecs.try_get<world::MenuButton>(entity);
+    return button_of(const_cast<world::World&>(world), entity);
 }
 
 world::Button* button_of(world::World& world, entt::entity entity) {
@@ -532,32 +516,31 @@ int item_id(const world::PopupMenuItem& item, std::size_t index) {
     return item.id >= 0 ? item.id : static_cast<int>(index);
 }
 
-Range range_of(const world::Slider& slider) {
-    Range range{.min = slider.min_value,
-                .max = std::max(slider.max_value, slider.min_value),
-                .step = slider.step,
+namespace {
+
+template <typename T>
+Range range_from(const T& source) {
+    Range range{.min = source.min_value,
+                .max = std::max(source.max_value, source.min_value),
+                .step = source.step,
                 .page = 0.0,
                 .value = 0.0,
-                .rounded = slider.rounded,
-                .allow_greater = slider.allow_greater,
-                .allow_lesser = slider.allow_lesser};
-    range.page = std::clamp(slider.page, 0.0, range.max - range.min);
-    range.value = range_value(range, slider.value);
+                .rounded = source.rounded,
+                .allow_greater = source.allow_greater,
+                .allow_lesser = source.allow_lesser};
+    range.page = std::clamp(source.page, 0.0, range.max - range.min);
+    range.value = range_value(range, source.value);
     return range;
 }
 
+} // namespace
+
+Range range_of(const world::Slider& slider) {
+    return range_from(slider);
+}
+
 Range range_of(const world::ScrollBar& bar) {
-    Range range{.min = bar.min_value,
-                .max = std::max(bar.max_value, bar.min_value),
-                .step = bar.step,
-                .page = 0.0,
-                .value = 0.0,
-                .rounded = bar.rounded,
-                .allow_greater = bar.allow_greater,
-                .allow_lesser = bar.allow_lesser};
-    range.page = std::clamp(bar.page, 0.0, range.max - range.min);
-    range.value = range_value(range, bar.value);
-    return range;
+    return range_from(bar);
 }
 
 double range_value(const Range& range, double value) {
@@ -627,6 +610,21 @@ std::vector<Problem> check(const world::World& world, text::Fonts& fonts) {
     // Fonts and textures reported once each.
     std::map<std::string, std::string, std::less<>> font_errors;
     std::map<std::string, std::string, std::less<>> texture_errors;
+    const auto cached = [](auto& cache, const std::string& key,
+                           const auto& load) -> const std::string& {
+        auto it = cache.find(key);
+        if (it == cache.end()) {
+            auto loaded = load(key);
+            it = cache.emplace(key, loaded ? "" : loaded.error().message).first;
+        }
+        return it->second;
+    };
+    const auto load_texture = [&fonts](const std::string& path) {
+        return fonts.assets().load<render::Image>(path);
+    };
+    const auto load_font = [&fonts](const std::string& path) {
+        return fonts.metrics(path, text::kDefaultFontSize);
+    };
     std::vector<std::pair<std::string, entt::entity>> entities;
     for (const auto [entity] : world.ecs().storage<entt::entity>()->each()) {
         if (is_control(world, entity) && !world.id_of(entity).empty()) {
@@ -760,26 +758,18 @@ std::vector<Problem> check(const world::World& world, text::Fonts& fonts) {
             if (path.empty() || builtin_icon(path) != nullptr) {
                 continue;
             }
-            auto error = texture_errors.find(path);
-            if (error == texture_errors.end()) {
-                auto loaded = fonts.assets().load<render::Image>(path);
-                error = texture_errors.emplace(path, loaded ? "" : loaded.error().message).first;
-            }
-            if (!error->second.empty()) {
-                problems.push_back({.id = id, .path = at, .message = error->second});
+            const std::string& error = cached(texture_errors, path, load_texture);
+            if (!error.empty()) {
+                problems.push_back({.id = id, .path = at, .message = error});
             }
         }
         for (const auto& [name, path] : control->theme_fonts) {
-            auto error = font_errors.find(path);
-            if (error == font_errors.end()) {
-                auto loaded = fonts.metrics(path, text::kDefaultFontSize);
-                error = font_errors.emplace(path, loaded ? "" : loaded.error().message).first;
-            }
-            if (!error->second.empty()) {
+            const std::string& error = cached(font_errors, path, load_font);
+            if (!error.empty()) {
                 problems.push_back(
                     {.id = id,
                      .path = "/components/Widget/theme_fonts/" + json::pointer_escape(name),
-                     .message = error->second});
+                     .message = error});
             }
         }
         for (const auto& [name, doc] : control->theme_styles) {
@@ -796,13 +786,9 @@ std::vector<Problem> check(const world::World& world, text::Fonts& fonts) {
                 continue;
             }
             const std::string& texture = style.value().texture;
-            auto error = texture_errors.find(texture);
-            if (error == texture_errors.end()) {
-                auto loaded = fonts.assets().load<render::Image>(texture);
-                error = texture_errors.emplace(texture, loaded ? "" : loaded.error().message).first;
-            }
-            if (!error->second.empty()) {
-                problems.push_back({.id = id, .path = at + "/texture", .message = error->second});
+            const std::string& error = cached(texture_errors, texture, load_texture);
+            if (!error.empty()) {
+                problems.push_back({.id = id, .path = at + "/texture", .message = error});
             }
         }
     }

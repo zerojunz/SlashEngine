@@ -23,10 +23,6 @@ namespace slash::physics3d::detail {
 
 namespace {
 
-Vec3 from_jolt_vector(JPH::Vec3 v) {
-    return {v.GetX(), v.GetY(), v.GetZ()};
-}
-
 // The impulse a constraint's position part took in its last collision step, as Jolt keeps it.
 float position_lambda(const JPH::Constraint& constraint) {
     switch (constraint.GetSubType()) {
@@ -103,7 +99,7 @@ void Space::note_debug_contact(const JPH::Body& a, const JPH::Body& b,
     middle /= static_cast<JPH::Real>(2 * count);
     const float speed =
         (a.GetPointVelocity(middle) - b.GetPointVelocity(middle)).Dot(manifold.mWorldSpaceNormal);
-    const Vec3 normal = from_jolt_vector(manifold.mWorldSpaceNormal);
+    const Vec3 normal = from_jolt(manifold.mWorldSpaceNormal);
     world::DebugContact contact{
         .a = swap ? second->name : first->name,
         .b = swap ? first->name : second->name,

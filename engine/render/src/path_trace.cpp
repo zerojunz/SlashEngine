@@ -1,5 +1,6 @@
 #include "path_trace.hpp"
 
+#include "slash/core/hash.hpp"
 #include "slash/core/jobs.hpp"
 #include "slash/core/math.hpp"
 
@@ -55,16 +56,6 @@ Float3 xyz(const Float4& v) {
     return {v[0], v[1], v[2]};
 }
 
-// A 32-bit integer hash with good avalanche (Chris Wellons' lowbias32).
-std::uint32_t mix(std::uint32_t x) {
-    x ^= x >> 16U;
-    x *= 0x7FEB352DU;
-    x ^= x >> 15U;
-    x *= 0x846CA68BU;
-    x ^= x >> 16U;
-    return x;
-}
-
 // A path's random numbers: a counter hashed with its seed.
 struct Random {
     std::uint32_t seed = 0;
@@ -72,7 +63,7 @@ struct Random {
 
     // From 0 up to but not including 1, in steps of 2^-24.
     float next() {
-        const std::uint32_t bits = mix(seed ^ mix(counter++));
+        const std::uint32_t bits = lowbias32(seed ^ lowbias32(counter++));
         return static_cast<float>(bits >> 8U) * (1.0F / 16777216.0F);
     }
 };
@@ -316,19 +307,16 @@ void sample_texels(const PathScene& scene, const PathTextures& textures, std::si
 // its alpha says stop there whichever order the hierarchy is walked in.
 bool alpha_keeps(const PathScene& scene, const PathTextures& textures, std::uint32_t index,
                  const Crossing& crossing, std::uint32_t seed) {
-    const PathTriangle& triangle = scene.triangles[index];
-    MeshPixel pixel = pixel_at(scene, triangle, crossing.u, crossing.v, crossing.front);
-    sample_texels(scene, textures, triangle.draw, uv_at(scene, triangle, crossing.u, crossing.v),
-                  pixel);
     const std::optional<PathSurface> surface =
-        path_surface(scene.draws[triangle.draw].surface, pixel);
+        path_surface_at(scene, textures, index, crossing.u, crossing.v, crossing.front);
     if (!surface) {
         return false;
     }
     if (surface->alpha >= 1.0F) {
         return true;
     }
-    const float u = static_cast<float>(mix(seed ^ mix(index)) >> 8U) * (1.0F / 16777216.0F);
+    const float u =
+        static_cast<float>(lowbias32(seed ^ lowbias32(index)) >> 8U) * (1.0F / 16777216.0F);
     return u < surface->alpha;
 }
 
@@ -472,7 +460,7 @@ Float3 direct_light(const PathScene& scene, const PathTextures& textures, const 
             const Float3 from = offset(point, face, reach->toward);
             const float limit = std::isfinite(reach->distance) ? reach->distance * (1.0F - 1e-4F)
                                                                : std::numeric_limits<float>::max();
-            const std::uint32_t seed = mix(random.seed ^ mix(random.counter++));
+            const std::uint32_t seed = lowbias32(random.seed ^ lowbias32(random.counter++));
             if (trace(scene, &textures, from, reach->toward, limit, RayKind::Shadow,
                       light.caster_mask, seed)) {
                 visible = 1.0F - light.shadow_opacity;
@@ -575,7 +563,7 @@ Float3 trace_path(const PathScene& scene, const PathTextures& textures, float x,
     Float3 light{};
     Float3 throughput{1.0F, 1.0F, 1.0F};
     for (std::uint32_t bounce = 0;; ++bounce) {
-        const std::uint32_t seed = mix(random.seed ^ mix(random.counter++));
+        const std::uint32_t seed = lowbias32(random.seed ^ lowbias32(random.counter++));
         const std::optional<Found> found =
             trace(scene, &textures, origin, direction, limit, RayKind::Camera, 0, seed);
         if (!found) {
@@ -812,8 +800,9 @@ void trace_paths(const PathScene& scene, const PathTextures& textures, std::uint
         for (std::uint32_t x = 0; x < scene.width; ++x) {
             const std::size_t at = ((y * scene.width) + x) * 3;
             for (std::uint32_t s = first; s < first + samples; ++s) {
-                Random random{.seed = mix(mix(mix(x) ^ static_cast<std::uint32_t>(y)) ^ s),
-                              .counter = 0};
+                Random random{
+                    .seed = lowbias32(lowbias32(lowbias32(x) ^ static_cast<std::uint32_t>(y)) ^ s),
+                    .counter = 0};
                 const float jx = random.next();
                 const float jy = random.next();
                 const Float3 light = trace_path(scene, textures, static_cast<float>(x) + jx,
@@ -845,7 +834,7 @@ std::optional<Float3> path_reflection(const PathScene& scene, const PathTextures
                                       const Float3& origin, const Float3& direction,
                                       std::uint32_t seed) {
     Random random{.seed = seed, .counter = 0};
-    const std::uint32_t trace_seed = mix(random.seed ^ mix(random.counter++));
+    const std::uint32_t trace_seed = lowbias32(random.seed ^ lowbias32(random.counter++));
     const std::optional<Found> found =
         trace(scene, &textures, origin, direction, std::numeric_limits<float>::max(),
               RayKind::Camera, 0, trace_seed);

@@ -1,6 +1,8 @@
 // Fluids drawn as discs facing the camera (slash/scene3d/fluid.hpp).
 #include "slash/scene3d/fluid.hpp"
 
+#include "small_helpers.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -12,9 +14,9 @@ namespace slash::scene3d {
 
 namespace {
 
-std::uint8_t to_byte(float value) {
-    return static_cast<std::uint8_t>(std::floor((std::clamp(value, 0.0F, 1.0F) * 255.0F) + 0.5F));
-}
+using detail::bytes_of;
+using detail::mix4;
+using detail::to_byte;
 
 float dot3(Vec3f a, Vec3f b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
@@ -29,21 +31,12 @@ Vec3f unit3(Vec3f v, Vec3f fallback) {
     return n > 1e-9F ? v * (1.0F / n) : fallback;
 }
 
-Vec4 mix4(Vec4 a, Vec4 b, float t) {
-    return {a.x + ((b.x - a.x) * t), a.y + ((b.y - a.y) * t), a.z + ((b.z - a.z) * t),
-            a.w + ((b.w - a.w) * t)};
-}
-
 // How much particle i foams: none below 40 radii a second, all at twice it, as fluid_color.
 float foam_of(const world::FluidRecipe& recipe, const world::FluidParticles& particles,
               std::size_t i) {
     const Vec3f v = particles.velocity[i];
     const float calm = 40.0F * recipe.radius;
     return std::clamp((std::sqrt(dot3(v, v)) - calm) / calm, 0.0F, 1.0F);
-}
-
-std::array<std::uint8_t, 4> bytes_of(Vec4 c) {
-    return {to_byte(c.x), to_byte(c.y), to_byte(c.z), to_byte(c.w)};
 }
 
 // The most texels a surface's image takes across or down; past it, texels grow.
@@ -81,8 +74,7 @@ void fluid_quads(const world::FluidRecipe& recipe, const world::FluidParticles& 
     vertices.clear();
     indices.clear();
     const float half = world::fluid_draw_size(recipe) * 0.5F;
-    const Vec3f facing{(right.y * up.z) - (right.z * up.y), (right.z * up.x) - (right.x * up.z),
-                       (right.x * up.y) - (right.y * up.x)};
+    const Vec3f facing = cross3(right, up);
     constexpr std::array<std::array<float, 2>, 4> kCorners{
         {{-1.0F, -1.0F}, {1.0F, -1.0F}, {1.0F, 1.0F}, {-1.0F, 1.0F}}};
     for (std::size_t i = 0; i < particles.size(); ++i) {
@@ -94,8 +86,7 @@ void fluid_quads(const world::FluidRecipe& recipe, const world::FluidParticles& 
         if (color.w * 255.0F < 1.0F) {
             continue;
         }
-        const std::array<std::uint8_t, 4> rgba{to_byte(color.x), to_byte(color.y), to_byte(color.z),
-                                               to_byte(color.w)};
+        const std::array<std::uint8_t, 4> rgba = bytes_of(color);
         const Vec3f middle = particles.position[i] + shift;
         const auto first = static_cast<std::uint32_t>(vertices.size());
         for (const auto& [cx, cy] : kCorners) {
@@ -104,9 +95,7 @@ void fluid_quads(const world::FluidRecipe& recipe, const world::FluidParticles& 
             vertex.position = {at.x, at.y, at.z};
             // A bulge: halfway between facing and out along the corner.
             Vec3f normal = facing + (((right * cx) + (up * cy)) * (recipe.gas ? 0.0F : 0.7F));
-            const float n =
-                std::sqrt((normal.x * normal.x) + (normal.y * normal.y) + (normal.z * normal.z));
-            normal = n > 1e-9F ? normal * (1.0F / n) : facing;
+            normal = unit3(normal, facing);
             vertex.normal = {normal.x, normal.y, normal.z};
             vertex.tangent = {right.x, right.y, right.z, 1.0F};
             vertex.uv = {(cx + 1.0F) * 0.5F, (1.0F - cy) * 0.5F};

@@ -49,6 +49,19 @@ std::uint8_t to_byte(float channel) {
     return static_cast<std::uint8_t>(std::lround(std::clamp(channel, 0.0F, 1.0F) * 255.0F));
 }
 
+std::array<std::uint8_t, 4> tinted_bytes(Vec4 color, Vec4 tint) {
+    return {to_byte(color.x * tint.x), to_byte(color.y * tint.y), to_byte(color.z * tint.z),
+            to_byte(color.w * tint.w)};
+}
+
+void ensure_disc_image(asset::Assets& assets) {
+    if (!assets.load<render::Image>(scene3d::kFluidDisc)) {
+        render::Image image = scene3d::fluid_disc_image();
+        const std::size_t bytes = image.pixels.size();
+        (void)assets.put(scene3d::kFluidDisc, std::move(image), bytes);
+    }
+}
+
 std::string number(float value) {
     std::string text = std::to_string(value);
     text.erase(text.find_last_not_of('0') + 1);
@@ -1684,11 +1697,7 @@ void CanvasRenderer::gather_fluids(DrawState& state) {
             continue;
         }
         const world::FluidRecipe& recipe = *loaded.value();
-        if (!assets_->load<render::Image>(scene3d::kFluidDisc)) {
-            render::Image image = scene3d::fluid_disc_image();
-            const std::size_t bytes = image.pixels.size();
-            (void)assets_->put(scene3d::kFluidDisc, std::move(image), bytes);
-        }
+        ensure_disc_image(*assets_);
         auto texture = this->texture(std::string(scene3d::kFluidDisc),
                                      resolve_filter("linear", options.texture_filter));
         if (!texture) {
@@ -1706,12 +1715,7 @@ void CanvasRenderer::gather_fluids(DrawState& state) {
         const float half = world::fluid_draw_size(recipe) * 0.5F;
         const std::size_t first = vertices.size();
         std::size_t drawn = 0;
-        const auto byte_color = [&](Vec4 color) {
-            return std::array<std::uint8_t, 4>{to_byte(static_cast<float>(color.x * tint.x)),
-                                               to_byte(static_cast<float>(color.y * tint.y)),
-                                               to_byte(static_cast<float>(color.z * tint.z)),
-                                               to_byte(static_cast<float>(color.w * tint.w))};
-        };
+        const auto byte_color = [&](Vec4 color) { return tinted_bytes(color, tint); };
         const bool surface = !recipe.gas && recipe.surface;
         if (surface) {
             // The liquid's body as one surface, its triangles over the disc's solid middle.
@@ -1808,11 +1812,7 @@ void CanvasRenderer::gather_grains(DrawState& state) {
             continue;
         }
         const world::GrainsRecipe& recipe = *loaded.value();
-        if (!assets_->load<render::Image>(scene3d::kFluidDisc)) {
-            render::Image image = scene3d::fluid_disc_image();
-            const std::size_t bytes = image.pixels.size();
-            (void)assets_->put(scene3d::kFluidDisc, std::move(image), bytes);
-        }
+        ensure_disc_image(*assets_);
         auto texture = this->texture(std::string(scene3d::kFluidDisc),
                                      resolve_filter("linear", options.texture_filter));
         if (!texture) {
@@ -1829,10 +1829,7 @@ void CanvasRenderer::gather_grains(DrawState& state) {
         std::vector<std::array<std::uint8_t, 4>> colors(grains->size());
         for (std::size_t i = 0; i < grains->size(); ++i) {
             const Vec4 color = world::grain_color(recipe, *grains, i);
-            colors[i] = {to_byte(static_cast<float>(color.x * tint.x)),
-                         to_byte(static_cast<float>(color.y * tint.y)),
-                         to_byte(static_cast<float>(color.z * tint.z)),
-                         to_byte(static_cast<float>(color.w * tint.w))};
+            colors[i] = tinted_bytes(color, tint);
         }
         const std::size_t first = vertices.size();
         std::size_t drawn = 0;
@@ -1930,11 +1927,7 @@ void CanvasRenderer::gather_water(DrawState& state) {
             continue;
         }
         const world::WaterRecipe& recipe = *body.recipe;
-        if (!assets_->load<render::Image>(scene3d::kFluidDisc)) {
-            render::Image image = scene3d::fluid_disc_image();
-            const std::size_t bytes = image.pixels.size();
-            (void)assets_->put(scene3d::kFluidDisc, std::move(image), bytes);
-        }
+        ensure_disc_image(*assets_);
         auto texture = this->texture(std::string(scene3d::kFluidDisc),
                                      resolve_filter("linear", options.texture_filter));
         if (!texture) {
@@ -1947,12 +1940,7 @@ void CanvasRenderer::gather_water(DrawState& state) {
         const Vec4 tint{
             body.modulate.x * from_parents.modulate.x, body.modulate.y * from_parents.modulate.y,
             body.modulate.z * from_parents.modulate.z, body.modulate.w * from_parents.modulate.w};
-        const auto byte_color = [&](Vec4 color) {
-            return std::array<std::uint8_t, 4>{to_byte(static_cast<float>(color.x * tint.x)),
-                                               to_byte(static_cast<float>(color.y * tint.y)),
-                                               to_byte(static_cast<float>(color.z * tint.z)),
-                                               to_byte(static_cast<float>(color.w * tint.w))};
-        };
+        const auto byte_color = [&](Vec4 color) { return tinted_bytes(color, tint); };
         const float left = to_float(body.place.origin.x) - body.half.x;
         const float rest = to_float(body.place.origin.y);
         const float bottom = rest + body.half.y;
@@ -3863,12 +3851,10 @@ Result<void> CanvasRenderer::submit(const Submission& submission) {
         world_frame.target = generation_targets_[0];
         world_frame.view = render::pixel_projection(view_width, view_height);
         if (picture) {
-            const Backdrop drawn_picture = picture.value_or(Backdrop{});
             if (auto began = device_->begin_frame(world_frame); !began) {
                 return began.error();
             }
-            if (auto drawn = device_->draw(drawn_picture.texture, screen, drawn_picture.material);
-                !drawn) {
+            if (auto drawn = device_->draw(picture->texture, screen, picture->material); !drawn) {
                 return end_after(drawn.error());
             }
             if (auto ended = device_->end_frame(); !ended) {

@@ -1,5 +1,7 @@
 // Flesh on a Character2D's cut-out (slash/world/flesh.hpp): the flesh_2d system steps its
 // muscles from where its bones' entities are and moves their Polygon2D points as they are drawn.
+#include "creature_cutout.hpp"
+
 #include "slash/world/flesh.hpp"
 #include "slash/world/tree2d.hpp"
 
@@ -12,17 +14,9 @@ namespace slash::world {
 
 namespace {
 
-constexpr std::string_view kAnatomySuffix = "_anatomy";
+using detail::bone_entity_id;
 
-std::string part_entity_id(std::string_view owner, std::string_view bone) {
-    std::string id(owner);
-    id += '_';
-    id += bone;
-    if (id.size() > 64) {
-        id.resize(64);
-    }
-    return id;
-}
+constexpr std::string_view kAnatomySuffix = "_anatomy";
 
 // What part of the body a cut-out bone's shapes are on.
 PartSide part_of_cutout(std::string_view bone) {
@@ -277,7 +271,7 @@ void run(World& world, entt::entity entity, Flesh& flesh, FleshWorld& all, const
     std::vector<Affine3D> moves(flesh.bones.size());
     std::vector<Affine2D> locals(flesh.bones.size());
     for (std::size_t i = 0; i < flesh.bones.size(); ++i) {
-        const entt::entity part = world.find(part_entity_id(owner, flesh.bones[i]));
+        const entt::entity part = world.find(bone_entity_id(owner, flesh.bones[i]));
         if (part == entt::null || !world.ecs().all_of<Transform2D>(part)) {
             continue;
         }
@@ -313,7 +307,7 @@ void run(World& world, entt::entity entity, Flesh& flesh, FleshWorld& all, const
     // Each part's points moved, in its own space.
     std::vector<Vec3> offsets;
     for (std::size_t i = 0; i < flesh.parts.size(); ++i) {
-        const entt::entity part = world.find(part_entity_id(owner, flesh.parts[i].bone));
+        const entt::entity part = world.find(bone_entity_id(owner, flesh.parts[i].bone));
         if (part == entt::null) {
             continue;
         }

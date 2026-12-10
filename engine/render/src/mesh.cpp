@@ -9,6 +9,7 @@
 #include "post_shading.hpp"
 #include "reflection.hpp"
 #include "sky_shading.hpp"
+#include "vector_math.hpp"
 #include "volumetric_fog.hpp"
 
 #include "slash/core/math.hpp"
@@ -69,13 +70,8 @@ Float3 normalize(const Float3& a) {
     return scale(a, 1.0F / length(a));
 }
 
-float lerp(float a, float b, float t) {
-    return a + ((b - a) * t);
-}
-
-Float3 lerp3(const Float3& a, const Float3& b, float t) {
-    return {lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)};
-}
+using detail::lerp;
+using detail::lerp3;
 
 // x to the power y for x of 0 or more, the same bits on every platform.
 float power(float x, float y) {
@@ -417,6 +413,21 @@ float directional_shadow(const detail::MeshMaps& maps, std::size_t slot, const F
     return lerp(1.0F, shadow, s.params[2]);
 }
 
+// The cube face of an omni light's shadow map that a point falls on.
+std::size_t omni_face(const detail::MeshPositionalShadowUniforms& s, const Float3& p) {
+    const Float4 local = transform(s.light, {p[0], p[1], p[2], 1.0F});
+    const float ax = std::abs(local[0]);
+    const float ay = std::abs(local[1]);
+    const float az = std::abs(local[2]);
+    if (ax >= ay && ax >= az) {
+        return local[0] > 0.0F ? 0 : 1;
+    }
+    if (ay >= az) {
+        return local[1] < 0.0F ? 2 : 3;
+    }
+    return local[2] > 0.0F ? 4 : 5;
+}
+
 // positional_shadow in shaders/mesh.hlsl: an omni or spot light's shadow at a pixel, through
 // the cube face its ray from the light leaves by for an omni light.
 float positional_shadow(const detail::MeshMaps& maps, std::size_t slot, const Float3& world,
@@ -430,17 +441,7 @@ float positional_shadow(const detail::MeshMaps& maps, std::size_t slot, const Fl
     std::size_t face = 0;
     float taps = u.filters[1];
     if (s.params[3] > 1.5F) {
-        const Float4 local = transform(s.light, {point[0], point[1], point[2], 1.0F});
-        const float ax = std::abs(local[0]);
-        const float ay = std::abs(local[1]);
-        const float az = std::abs(local[2]);
-        if (ax >= ay && ax >= az) {
-            face = local[0] > 0.0F ? 0 : 1;
-        } else if (ay >= az) {
-            face = local[1] < 0.0F ? 2 : 3;
-        } else {
-            face = local[2] > 0.0F ? 4 : 5;
-        }
+        face = omni_face(s, point);
         taps = 1.0F; // an omni light's cube is sampled once
     }
     const float shadow = sample_shadow(maps.positional, s.faces.at(face), point, s.params[2], taps,
@@ -493,20 +494,7 @@ float shadow_thickness(const detail::MeshMaps& maps, bool directional, std::size
         return fallback;
     }
     const Float3 p = sub(world, scale(normal, s.light[3]));
-    std::size_t face = 0;
-    if (s.params[3] > 1.5F) {
-        const Float4 local = transform(s.light, {p[0], p[1], p[2], 1.0F});
-        const float ax = std::abs(local[0]);
-        const float ay = std::abs(local[1]);
-        const float az = std::abs(local[2]);
-        if (ax >= ay && ax >= az) {
-            face = local[0] > 0.0F ? 0 : 1;
-        } else if (ay >= az) {
-            face = local[1] < 0.0F ? 2 : 3;
-        } else {
-            face = local[2] > 0.0F ? 4 : 5;
-        }
-    }
+    const std::size_t face = s.params[3] > 1.5F ? omni_face(s, p) : 0;
     const Mat4& m = s.faces.at(face);
     const Float4 at = transform(m, {p[0], p[1], p[2], 1.0F});
     const Float4& rect = s.rects.at(face);
@@ -707,55 +695,28 @@ RayTracing3D ray_tracing(const json::Value& rendering) {
     if (found == nullptr || !found->is_object()) {
         return out;
     }
-    if (const json::Value* shadows = found->find("shadows");
-        shadows != nullptr && shadows->is_bool()) {
-        out.shadows = shadows->as_bool();
-    }
-    if (const json::Value* samples = found->find("shadow_samples");
-        samples != nullptr && samples->is_number()) {
-        out.shadow_samples = static_cast<std::uint32_t>(
-            std::clamp(samples->as_double(), 1.0, static_cast<double>(kMaxRayShadowSamples)));
-    }
-    if (const json::Value* occlusion = found->find("ambient_occlusion");
-        occlusion != nullptr && occlusion->is_bool()) {
-        out.ambient_occlusion = occlusion->as_bool();
-    }
-    if (const json::Value* samples = found->find("ambient_occlusion_samples");
-        samples != nullptr && samples->is_number()) {
-        out.ambient_occlusion_samples = static_cast<std::uint32_t>(
-            std::clamp(samples->as_double(), 1.0, static_cast<double>(kMaxRayShadowSamples)));
-    }
-    if (const json::Value* reflections = found->find("reflections");
-        reflections != nullptr && reflections->is_bool()) {
-        out.reflections = reflections->as_bool();
-    }
-    if (const json::Value* samples = found->find("reflection_samples");
-        samples != nullptr && samples->is_number()) {
-        out.reflection_samples = static_cast<std::uint32_t>(
-            std::clamp(samples->as_double(), 1.0, static_cast<double>(kMaxRayShadowSamples)));
-    }
-    if (const json::Value* gi = found->find("global_illumination");
-        gi != nullptr && gi->is_bool()) {
-        out.global_illumination = gi->as_bool();
-    }
-    if (const json::Value* samples = found->find("global_illumination_samples");
-        samples != nullptr && samples->is_number()) {
-        out.global_illumination_samples = static_cast<std::uint32_t>(
-            std::clamp(samples->as_double(), 1.0, static_cast<double>(kMaxRayShadowSamples)));
-    }
-    if (const json::Value* many = found->find("many_lights"); many != nullptr && many->is_bool()) {
-        out.many_lights = many->as_bool();
-    }
-    if (const json::Value* candidates = found->find("many_light_candidates");
-        candidates != nullptr && candidates->is_number()) {
-        out.many_light_candidates =
-            static_cast<std::uint32_t>(std::clamp(candidates->as_double(), 1.0, 32.0));
-    }
-    if (const json::Value* samples = found->find("many_light_samples");
-        samples != nullptr && samples->is_number()) {
-        out.many_light_samples =
-            static_cast<std::uint32_t>(std::clamp(samples->as_double(), 1.0, 4.0));
-    }
+    const auto flag = [&](const char* key, bool& value) {
+        if (const json::Value* v = found->find(key); v != nullptr && v->is_bool()) {
+            value = v->as_bool();
+        }
+    };
+    const auto count = [&](const char* key, std::uint32_t& value, double most) {
+        if (const json::Value* v = found->find(key); v != nullptr && v->is_number()) {
+            value = static_cast<std::uint32_t>(std::clamp(v->as_double(), 1.0, most));
+        }
+    };
+    const auto most_samples = static_cast<double>(kMaxRayShadowSamples);
+    flag("shadows", out.shadows);
+    count("shadow_samples", out.shadow_samples, most_samples);
+    flag("ambient_occlusion", out.ambient_occlusion);
+    count("ambient_occlusion_samples", out.ambient_occlusion_samples, most_samples);
+    flag("reflections", out.reflections);
+    count("reflection_samples", out.reflection_samples, most_samples);
+    flag("global_illumination", out.global_illumination);
+    count("global_illumination_samples", out.global_illumination_samples, most_samples);
+    flag("many_lights", out.many_lights);
+    count("many_light_candidates", out.many_light_candidates, 32.0);
+    count("many_light_samples", out.many_light_samples, 4.0);
     if (const json::Value* denoiser = found->find("denoiser");
         denoiser != nullptr && denoiser->is_string()) {
         out.denoiser = denoiser->as_string();
@@ -1768,6 +1729,16 @@ LightResponse light_response(const Float3& n, const Float3& l, const Float3& v,
     return {.diffuse = sum.diffuse, .specular = sum.specular};
 }
 
+// A spot light's falloff toward the edge of its cone, for the unit vector toward the light.
+float spot_cone(const MeshLightUniforms& light, const Float3& toward) {
+    const float cone = light.params[1];
+    const float scos = std::max(
+        dot3(scale(toward, -1.0F), {light.direction[0], light.direction[1], light.direction[2]}),
+        cone);
+    const float rim = std::max(0.0001F, (1.0F - scos) / (1.0F - cone));
+    return 1.0F - power(rim, light.params[2]);
+}
+
 std::optional<LightReach> light_reach(const MeshLightUniforms& light, const Float3& world) {
     const float type = light.direction[3];
     if (type == 0.0F) {
@@ -1784,13 +1755,7 @@ std::optional<LightReach> light_reach(const MeshLightUniforms& light, const Floa
     const Float3 toward = scale(to_light, 1.0F / distance);
     float attenuation = omni_attenuation(distance, light.position[3], light.params[0]);
     if (type == 2.0F) {
-        const float cone = light.params[1];
-        const float scos =
-            std::max(dot3(scale(toward, -1.0F),
-                          {light.direction[0], light.direction[1], light.direction[2]}),
-                     cone);
-        const float rim = std::max(0.0001F, (1.0F - scos) / (1.0F - cone));
-        attenuation *= 1.0F - power(rim, light.params[2]);
+        attenuation *= spot_cone(light, toward);
     }
     if (!(attenuation > 0.0F)) {
         return std::nullopt;
@@ -1802,13 +1767,7 @@ float light_falloff(const MeshLightUniforms& light, const Float3& world) {
     const Float3 to_light = sub({light.position[0], light.position[1], light.position[2]}, world);
     float attenuation = omni_attenuation(length(to_light), light.position[3], light.params[0]);
     if (light.direction[3] == 2.0F) {
-        const float cone = light.params[1];
-        const float scos =
-            std::max(dot3(scale(normalize(to_light), -1.0F),
-                          {light.direction[0], light.direction[1], light.direction[2]}),
-                     cone);
-        const float rim = std::max(0.0001F, (1.0F - scos) / (1.0F - cone));
-        attenuation *= 1.0F - power(rim, light.params[2]);
+        attenuation *= spot_cone(light, normalize(to_light));
     }
     return attenuation;
 }
@@ -2065,13 +2024,7 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
         const float distance = length(to_light);
         float attenuation = omni_attenuation(distance, light.position[3], light.params[0]);
         if (type == 2.0F) {
-            const float cone = light.params[1];
-            const float scos =
-                std::max(dot3(scale(normalize(to_light), -1.0F),
-                              {light.direction[0], light.direction[1], light.direction[2]}),
-                         cone);
-            const float rim = std::max(0.0001F, (1.0F - scos) / (1.0F - cone));
-            attenuation *= 1.0F - power(rim, light.params[2]);
+            attenuation *= spot_cone(light, normalize(to_light));
         }
         const float rim_fade = attenuation;
         if (slot >= 0.0F && maps.uniforms != nullptr) {

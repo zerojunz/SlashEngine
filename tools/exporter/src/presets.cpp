@@ -1,5 +1,8 @@
 #include "slash/exporter/presets.hpp"
 
+#include "steps.hpp"
+
+#include "slash/core/json_schema.hpp"
 #include "slash/core/text.hpp"
 #include "slash/exporter/publish.hpp"
 #include "slash/platform/file.hpp"
@@ -15,21 +18,8 @@ namespace {
 
 constexpr std::size_t kMaxPresetName = 64;
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-json::Value object_schema(json::Object properties, std::string_view description) {
-    json::Value schema;
-    schema["type"] = "object";
-    schema["additionalProperties"] = false;
-    schema["description"] = description;
-    schema["properties"] = std::move(properties);
-    return schema;
-}
+using detail::object_schema;
+using json::property;
 
 bool valid_preset_name(std::string_view name) {
     if (name.empty() || name.size() > kMaxPresetName) {
@@ -141,6 +131,18 @@ bool valid_team_id(std::string_view team) {
            });
 }
 
+// An error at the path when the field of parent, if there, isn't a project path; what is
+// "file" or "folder".
+void check_project_path(const json::Value& parent, std::string_view key, const std::string& at,
+                        std::string_view what, std::vector<json::ValidationError>& errors) {
+    const json::Value* value = parent.find(key);
+    if (value != nullptr && !runtime::is_project_path(value->as_string())) {
+        errors.push_back({at, "expected a " + std::string(what) +
+                                  " inside the project, separated by '/', with no \".\" or "
+                                  "\"..\" parts"});
+    }
+}
+
 void check_preset(const std::string& name, const json::Value& preset,
                   std::vector<json::ValidationError>& errors) {
     const std::string path = "/presets/" + json::pointer_escape(name);
@@ -153,16 +155,8 @@ void check_preset(const std::string& name, const json::Value& preset,
                                               "expected \"" +
                                                   name + "\""});
     }
-    if (const json::Value* output = preset.find("output");
-        output != nullptr && !runtime::is_project_path(output->as_string())) {
-        errors.push_back({path + "/output", "expected a folder inside the project, separated by "
-                                            "'/', with no \".\" or \"..\" parts"});
-    }
-    if (const json::Value* icon = preset.find("icon");
-        icon != nullptr && !runtime::is_project_path(icon->as_string())) {
-        errors.push_back({path + "/icon", "expected a file inside the project, separated by '/', "
-                                          "with no \".\" or \"..\" parts"});
-    }
+    check_project_path(preset, "output", path + "/output", "folder", errors);
+    check_project_path(preset, "icon", path + "/icon", "file", errors);
     if (const json::Value* server = preset.find("dedicated_server");
         server != nullptr && server->as_bool() && platform != "linux" && platform != "windows" &&
         platform != "macos") {
@@ -184,12 +178,7 @@ void check_preset(const std::string& name, const json::Value& preset,
                               "notarizing needs a Developer ID codesign_identity, not ad hoc "
                               "signing"});
         }
-        if (const json::Value* entitlements = macos->find("entitlements");
-            entitlements != nullptr && !runtime::is_project_path(entitlements->as_string())) {
-            errors.push_back({path + "/macos/entitlements",
-                              "expected a file inside the project, separated by '/', with no "
-                              "\".\" or \"..\" parts"});
-        }
+        check_project_path(*macos, "entitlements", path + "/macos/entitlements", "file", errors);
     }
     if (const json::Value* windows = preset.find("windows"); windows != nullptr) {
         if (const json::Value* url = windows->find("timestamp_url");
@@ -217,12 +206,8 @@ void check_preset(const std::string& name, const json::Value& preset,
                 errors.push_back({path + "/android/package", std::move(problem)});
             }
         }
-        if (const json::Value* foreground = android->find("icon_foreground");
-            foreground != nullptr && !runtime::is_project_path(foreground->as_string())) {
-            errors.push_back({path + "/android/icon_foreground",
-                              "expected a file inside the project, separated by '/', with no "
-                              "\".\" or \"..\" parts"});
-        }
+        check_project_path(*android, "icon_foreground", path + "/android/icon_foreground", "file",
+                           errors);
         if (const json::Value* background = android->find("icon_background");
             background != nullptr && !background->as_string().starts_with('#') &&
             !runtime::is_project_path(background->as_string())) {

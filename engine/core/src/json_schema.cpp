@@ -61,19 +61,6 @@ std::string text_of(const Value& value) {
     return write(value, Style::Compact);
 }
 
-std::string unescape_pointer_segment(std::string_view segment) {
-    std::string out;
-    for (std::size_t i = 0; i < segment.size(); ++i) {
-        if (segment[i] == '~' && i + 1 < segment.size()) {
-            out += segment[i + 1] == '1' ? '/' : '~';
-            ++i;
-        } else {
-            out += segment[i];
-        }
-    }
-    return out;
-}
-
 class Validator {
 public:
     Validator(const Value& root, std::vector<ValidationError>& errors)
@@ -155,7 +142,7 @@ private:
             }
             ref.remove_prefix(1);
             const std::size_t end = std::min(ref.find('/'), ref.size());
-            const std::string segment = unescape_pointer_segment(ref.substr(0, end));
+            const std::string segment = json::pointer_unescape(ref.substr(0, end));
             ref.remove_prefix(end);
             node = node->find(segment);
             if (node == nullptr) {
@@ -474,6 +461,19 @@ std::vector<ValidationError> validate(const Value& instance, const Value& schema
     std::string path;
     validator.check(instance, schema, path, 0);
     return errors;
+}
+
+Error first_error(const std::vector<ValidationError>& errors) {
+    const ValidationError& first = errors.front();
+    return Error{ErrorCode::InvalidArgument,
+                 (first.path.empty() ? std::string("root") : first.path) + ": " + first.message};
+}
+
+Value property(std::string_view type, std::string_view description) {
+    Value schema;
+    schema["type"] = type;
+    schema["description"] = description;
+    return schema;
 }
 
 } // namespace slash::json

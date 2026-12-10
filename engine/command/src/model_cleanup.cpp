@@ -1,5 +1,6 @@
 #include "slash/command/model_cleanup.hpp"
 
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/text.hpp"
 #include "slash/scene3d/cleanup.hpp"
@@ -17,34 +18,6 @@
 
 namespace slash::command {
 namespace {
-
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-json::Value params_schema(json::Object properties, json::Array required = {}) {
-    json::Value schema;
-    schema["type"] = "object";
-    schema["additionalProperties"] = false;
-    schema["properties"] = std::move(properties);
-    if (!required.empty()) {
-        schema["required"] = std::move(required);
-    }
-    return schema;
-}
-
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
-std::string quoted(std::string_view name) {
-    return "\"" + std::string(name) + "\"";
-}
 
 json::Array numbers(Vec3 v) {
     // Rounded to a tenth of a millimeter, as summaries round sizes.
@@ -76,6 +49,24 @@ scene3d::ModelReader project_files(Session& session) {
         }
         return std::move(*bytes.value());
     };
+}
+
+Reply write_glb_result(Session& session, const std::string& out, std::string glb,
+                       json::Value result) {
+    auto before = session.read_project_file(out);
+    if (!before) {
+        return Reply::failure(before.error());
+    }
+    if (before.value() == glb) {
+        session.mark_unchanged();
+        result["unchanged"] = true;
+        return Reply::success(std::move(result));
+    }
+    if (auto staged = session.stage_file(out, glb); !staged) {
+        return Reply::failure(staged.error());
+    }
+    session.add_undo_file(out, std::move(before).value(), std::move(glb));
+    return Reply::success(std::move(result));
 }
 
 Reply model_cleanup(Session& session, const json::Value& params) {
@@ -121,20 +112,7 @@ Reply model_cleanup(Session& session, const json::Value& params) {
 
     json::Value result = cleanup_result(request, report, model);
     result["out"] = out;
-    auto before = session.read_project_file(out);
-    if (!before) {
-        return Reply::failure(before.error());
-    }
-    if (before.value() == glb.value()) {
-        session.mark_unchanged();
-        result["unchanged"] = true;
-        return Reply::success(std::move(result));
-    }
-    if (auto staged = session.stage_file(out, glb.value()); !staged) {
-        return Reply::failure(staged.error());
-    }
-    session.add_undo_file(out, std::move(before).value(), std::move(glb).value());
-    return Reply::success(std::move(result));
+    return write_glb_result(session, out, std::move(glb).value(), std::move(result));
 }
 
 Reply model_retarget(Session& session, const json::Value& params) {
@@ -245,20 +223,7 @@ Reply model_retarget(Session& session, const json::Value& params) {
     }
     result["motion_scale"] =
         std::round(static_cast<double>(report.value().motion_scale) * 1e4) / 1e4;
-    auto before = session.read_project_file(out);
-    if (!before) {
-        return Reply::failure(before.error());
-    }
-    if (before.value() == glb.value()) {
-        session.mark_unchanged();
-        result["unchanged"] = true;
-        return Reply::success(std::move(result));
-    }
-    if (auto staged = session.stage_file(out, glb.value()); !staged) {
-        return Reply::failure(staged.error());
-    }
-    session.add_undo_file(out, std::move(before).value(), std::move(glb).value());
-    return Reply::success(std::move(result));
+    return write_glb_result(session, out, std::move(glb).value(), std::move(result));
 }
 
 } // namespace

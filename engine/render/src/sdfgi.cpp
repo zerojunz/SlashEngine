@@ -252,8 +252,8 @@ Float3 vogel_hemisphere(std::uint32_t index, std::uint32_t count, float offset) 
     return {yl.y * cs.x, yl.y * cs.y, yl.x * ((index & 1U) != 0U ? 1.0F : -1.0F)};
 }
 
-// The quantization the textures put light through: 8 bits for the aniso shares, rounded as a GPU's
-// floor(v * 255 + 0.5).
+// The quantization the textures put light through: 8 bits for the aniso shares and the albedo,
+// rounded as a GPU's floor(v * 255 + 0.5).
 std::uint32_t sdfgi_share(float v) {
     return static_cast<std::uint32_t>(std::floor((std::clamp(v, 0.0F, 1.0F) * 255.0F) + 0.5F));
 }
@@ -372,9 +372,6 @@ struct CellSum {
 constexpr float kEmissionUnit = 256.0F;
 constexpr float kMostEmission = 255.99F;
 
-std::uint32_t fixed_albedo(float v) {
-    return static_cast<std::uint32_t>(std::floor((std::clamp(v, 0.0F, 1.0F) * 255.0F) + 0.5F));
-}
 std::uint32_t fixed_emission(float v) {
     return static_cast<std::uint32_t>(
         std::floor((std::clamp(v, 0.0F, kMostEmission) * kEmissionUnit) + 0.5F));
@@ -521,8 +518,8 @@ void voxelize(SdfgiCascade& cascade, std::uint32_t size, float y_mult, const Pat
     // Each triangle's corners in cells, and the z slices it reaches.
     struct Placed {
         std::array<Float3, 3> corners{};
-        std::int32_t z0 = 0;
-        std::int32_t z1 = -1;
+        std::array<std::int32_t, 3> lo{0, 0, 0};
+        std::array<std::int32_t, 3> hi{-1, -1, -1};
     };
     std::vector<Placed> placed(paths.triangles.size());
     for_each(paths.triangles.size(), pool, [&](std::size_t t) {
@@ -536,15 +533,19 @@ void voxelize(SdfgiCascade& cascade, std::uint32_t size, float y_mult, const Pat
             world[1] *= y_mult;
             p.corners.at(i) = scale(sub(world, offset), to_cell);
         }
-        const float lo = std::min({p.corners[0][2], p.corners[1][2], p.corners[2][2]});
-        const float hi = std::max({p.corners[0][2], p.corners[1][2], p.corners[2][2]});
-        p.z0 = std::max(0, static_cast<std::int32_t>(std::floor(lo - 0.5F)));
-        p.z1 = std::min(static_cast<std::int32_t>(size) - 1,
-                        static_cast<std::int32_t>(std::floor(hi + 0.5F)));
+        for (std::size_t axis = 0; axis < 3; ++axis) {
+            const float a =
+                std::min({p.corners[0].at(axis), p.corners[1].at(axis), p.corners[2].at(axis)});
+            const float b =
+                std::max({p.corners[0].at(axis), p.corners[1].at(axis), p.corners[2].at(axis)});
+            p.lo.at(axis) = std::max(0, static_cast<std::int32_t>(std::floor(a - 0.5F)));
+            p.hi.at(axis) = std::min(static_cast<std::int32_t>(size) - 1,
+                                     static_cast<std::int32_t>(std::floor(b + 0.5F)));
+        }
     });
     std::vector<std::vector<std::uint32_t>> slices(size);
     for (std::size_t t = 0; t < placed.size(); ++t) {
-        for (std::int32_t z = placed[t].z0; z <= placed[t].z1; ++z) {
+        for (std::int32_t z = placed[t].lo[2]; z <= placed[t].hi[2]; ++z) {
             slices[static_cast<std::size_t>(z)].push_back(static_cast<std::uint32_t>(t));
         }
     }
@@ -563,19 +564,8 @@ void voxelize(SdfgiCascade& cascade, std::uint32_t size, float y_mult, const Pat
                 facing |= normal.at(k) > 0.0F ? 1U << k : 0U;
                 facing |= normal.at(k) < 0.0F ? 1U << (k + 3) : 0U;
             }
-            std::array<std::int32_t, 2> lo{};
-            std::array<std::int32_t, 2> hi{};
-            for (std::size_t axis = 0; axis < 2; ++axis) {
-                const float a =
-                    std::min({p.corners[0].at(axis), p.corners[1].at(axis), p.corners[2].at(axis)});
-                const float b =
-                    std::max({p.corners[0].at(axis), p.corners[1].at(axis), p.corners[2].at(axis)});
-                lo.at(axis) = std::max(0, static_cast<std::int32_t>(std::floor(a - 0.5F)));
-                hi.at(axis) = std::min(static_cast<std::int32_t>(size) - 1,
-                                       static_cast<std::int32_t>(std::floor(b + 0.5F)));
-            }
-            for (std::int32_t y = lo[1]; y <= hi[1]; ++y) {
-                for (std::int32_t x = lo[0]; x <= hi[0]; ++x) {
+            for (std::int32_t y = p.lo[1]; y <= p.hi[1]; ++y) {
+                for (std::int32_t x = p.lo[0]; x <= p.hi[0]; ++x) {
                     if (kept(x, y, static_cast<std::int64_t>(z))) {
                         continue;
                     }
@@ -600,7 +590,7 @@ void voxelize(SdfgiCascade& cascade, std::uint32_t size, float y_mult, const Pat
                     const Float3 albedo = surface->unshaded ? Float3{} : surface->base;
                     const Float3 emission = surface->unshaded ? surface->base : surface->emitted;
                     for (std::size_t c = 0; c < 3; ++c) {
-                        sum.albedo.at(c) += fixed_albedo(albedo.at(c));
+                        sum.albedo.at(c) += sdfgi_share(albedo.at(c));
                         sum.emission.at(c) += fixed_emission(emission.at(c));
                     }
                     ++sum.count;
@@ -777,18 +767,29 @@ March march(const Cascades& cs, std::size_t first, Float3 ray_pos, const Float3&
     return {};
 }
 
+// Where a probe's octahedral map starts in the probe image, border included.
+std::array<std::int32_t, 2> probe_map_origin(const std::array<std::int32_t, 3>& probe) {
+    return {((probe[0] + (probe[2] * static_cast<std::int32_t>(kSdfgiProbeAxis))) *
+             static_cast<std::int32_t>(kOctBorder)) +
+                1,
+            (probe[1] * static_cast<std::int32_t>(kOctBorder)) + 1};
+}
+
+// The probe at a flat index, the inverse of probe_index.
+std::array<std::int32_t, 3> probe_coords(std::size_t p) {
+    return {static_cast<std::int32_t>(p % kSdfgiProbeAxis),
+            static_cast<std::int32_t>((p / kSdfgiProbeAxis) % kSdfgiProbeAxis),
+            static_cast<std::int32_t>(p / (std::size_t{kSdfgiProbeAxis} * kSdfgiProbeAxis))};
+}
+
 // The probes' irradiance at a point of a cascade's cells along a direction, as the bounce
 // feedback reads lightprobe_texture: probe_base the probe below it, offset which of the 8 around.
 Float3 probe_texel(const std::vector<std::uint32_t>& image,
                    const std::array<std::int32_t, 3>& probe, const Float3& n) {
     const std::array<float, 2> oct = octahedron_encode(n);
-    const float x =
-        static_cast<float>((probe[0] + (probe[2] * static_cast<std::int32_t>(kSdfgiProbeAxis))) *
-                               static_cast<std::int32_t>(kOctBorder) +
-                           1) +
-        (oct[0] * static_cast<float>(kSdfgiOctSize));
-    const float y = static_cast<float>((probe[1] * static_cast<std::int32_t>(kOctBorder)) + 1) +
-                    (oct[1] * static_cast<float>(kSdfgiOctSize));
+    const std::array<std::int32_t, 2> origin = probe_map_origin(probe);
+    const float x = static_cast<float>(origin[0]) + (oct[0] * static_cast<float>(kSdfgiOctSize));
+    const float y = static_cast<float>(origin[1]) + (oct[1] * static_cast<float>(kSdfgiOctSize));
     return sample2(image, kProbeImageWidth, kProbeImageHeight, x, y);
 }
 
@@ -1051,10 +1052,7 @@ void integrate(SdfgiState& state, const SdfgiFramePlan& plan, const PathScene& p
         const float probe_cell_size = static_cast<float>(probe_cells(size)) * cascade.cell_size;
         const std::array<std::int32_t, 3> world_offset = probe_world_offset(cascade, size);
         for_each(kProbes, pool, [&](std::size_t p) {
-            const std::array<std::int32_t, 3> probe{
-                static_cast<std::int32_t>(p % kSdfgiProbeAxis),
-                static_cast<std::int32_t>((p / kSdfgiProbeAxis) % kSdfgiProbeAxis),
-                static_cast<std::int32_t>(p / (std::size_t{kSdfgiProbeAxis} * kSdfgiProbeAxis))};
+            const std::array<std::int32_t, 3> probe = probe_coords(p);
             const Float3 probe_pos = add(
                 cs.offsets[c], scale({static_cast<float>(probe[0]), static_cast<float>(probe[1]),
                                       static_cast<float>(probe[2])},
@@ -1125,15 +1123,8 @@ void integrate(SdfgiState& state, const SdfgiFramePlan& plan, const PathScene& p
         });
         // Store (MODE_STORE): each probe's octahedral irradiance and radiance, with borders.
         for_each(kProbes, pool, [&](std::size_t p) {
-            const std::array<std::int32_t, 3> probe{
-                static_cast<std::int32_t>(p % kSdfgiProbeAxis),
-                static_cast<std::int32_t>((p / kSdfgiProbeAxis) % kSdfgiProbeAxis),
-                static_cast<std::int32_t>(p / (std::size_t{kSdfgiProbeAxis} * kSdfgiProbeAxis))};
-            const std::int32_t ox =
-                ((probe[0] + (probe[2] * static_cast<std::int32_t>(kSdfgiProbeAxis))) *
-                 static_cast<std::int32_t>(kOctBorder)) +
-                1;
-            const std::int32_t oy = (probe[1] * static_cast<std::int32_t>(kOctBorder)) + 1;
+            const std::array<std::int32_t, 3> probe = probe_coords(p);
+            const auto [ox, oy] = probe_map_origin(probe);
             constexpr std::array<float, kSdfgiShSize> l_mult{
                 1.0F,  2.0F / 3.0F, 2.0F / 3.0F, 2.0F / 3.0F, 0.25F, 0.25F, 0.25F, 0.25F,
                 0.25F, 0.0F,        0.0F,        0.0F,        0.0F,  0.0F,  0.0F,  0.0F};
@@ -1705,11 +1696,7 @@ std::vector<float> sdfgi_probe_offsets(const SdfgiCascade& cascade, std::uint32_
     const std::array<std::int32_t, 3> world_offset = probe_world_offset(cascade, size);
     std::vector<float> out(kProbes);
     for (std::size_t p = 0; p < kProbes; ++p) {
-        out[p] = probe_offset(
-            world_offset,
-            {static_cast<std::int32_t>(p % kSdfgiProbeAxis),
-             static_cast<std::int32_t>((p / kSdfgiProbeAxis) % kSdfgiProbeAxis),
-             static_cast<std::int32_t>(p / (std::size_t{kSdfgiProbeAxis} * kSdfgiProbeAxis))});
+        out[p] = probe_offset(world_offset, probe_coords(p));
     }
     return out;
 }

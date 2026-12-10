@@ -130,10 +130,6 @@ const BackendHolder& holder_of(const world::World& world) {
     return world.ecs().ctx().get<BackendHolder>();
 }
 
-std::string quoted(std::string_view text) {
-    return "\"" + std::string(text) + "\"";
-}
-
 Error not_installed() {
     return make_error(ErrorCode::InvalidArgument, "the services are not installed");
 }
@@ -1117,6 +1113,15 @@ std::vector<Report> Reports::take() {
 
 std::string_view state_name(PurchaseState state) {
     return kStates.at(static_cast<std::size_t>(state));
+}
+
+PurchaseState parse_purchase_state(std::string_view name) {
+    for (std::size_t i = 0; i < kStates.size(); ++i) {
+        if (kStates[i] == name) {
+            return static_cast<PurchaseState>(i);
+        }
+    }
+    return PurchaseState::Purchased;
 }
 
 std::string_view status_name(AdStatus status) {

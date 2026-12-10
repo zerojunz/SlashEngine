@@ -2,6 +2,8 @@
 // dimensions drive with, and the 2D side view.
 #include "slash/world/vehicle.hpp"
 
+#include "json_fields.hpp"
+
 #include "slash/asset/assets.hpp"
 #include "slash/world/ragdoll.hpp"
 #include "slash/world/tree3d.hpp"
@@ -20,6 +22,9 @@
 namespace slash::world {
 
 namespace {
+
+using detail::read;
+using detail::section;
 
 constexpr std::string_view kSchema = R"({
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -227,21 +232,6 @@ void read(const json::Value& doc, std::string_view key, bool& out) {
     }
 }
 
-void read(const json::Value& doc, std::string_view key, std::string& out) {
-    if (const json::Value* value = doc.find(key); value != nullptr) {
-        out = value->as_string();
-    }
-}
-
-void read(const json::Value& doc, std::string_view key, Vec4& out) {
-    if (const json::Value* value = doc.find(key); value != nullptr) {
-        const json::Array& items = value->as_array();
-        out = {static_cast<float>(items[0].as_double()), static_cast<float>(items[1].as_double()),
-               static_cast<float>(items[2].as_double()),
-               items.size() > 3 ? static_cast<float>(items[3].as_double()) : 1.0F};
-    }
-}
-
 Vec3 point_of(const json::Value& value) {
     const json::Array& items = value.as_array();
     return {static_cast<real_t>(items[0].as_double()), static_cast<real_t>(items[1].as_double()),
@@ -259,11 +249,6 @@ void read(const json::Value& doc, std::string_view key, std::array<float, 2>& ou
         out = {static_cast<float>(value->as_array()[0].as_double()),
                static_cast<float>(value->as_array()[1].as_double())};
     }
-}
-
-const json::Value* section(const json::Value& doc, std::string_view key) {
-    const json::Value* value = doc.find(key);
-    return value != nullptr && value->is_object() ? value : nullptr;
 }
 
 Result<json::Value> resolve(const json::Value& doc, const FileReader& read_file,
@@ -294,10 +279,9 @@ Result<json::Value> resolve(const json::Value& doc, const FileReader& read_file,
                           "\"" + path + "\": " + parsed.error().message);
     }
     if (const auto errors = json::validate(parsed.value(), vehicle_schema()); !errors.empty()) {
-        return make_error(
-            ErrorCode::InvalidArgument,
-            "\"" + path + "\": " + (errors.front().path.empty() ? "root" : errors.front().path) +
-                ": " + errors.front().message);
+        Error error = json::first_error(errors);
+        error.message = "\"" + path + "\": " + error.message;
+        return error;
     }
     chain.push_back(path);
     auto parent = resolve(parsed.value(), read_file, chain);
@@ -653,6 +637,9 @@ VehicleRecipe recipe_of(const json::Value& doc) {
     } else {
         out.seats = default_seats(out);
     }
+    const auto driven = [&](const VehicleWheel& w) {
+        return p.differential == "all" || (p.differential == "front") == (w.position.z >= 0.0F);
+    };
     if (const json::Value* wheels = doc.find("wheels"); wheels != nullptr) {
         for (const json::Value& wheel : wheels->as_array()) {
             VehicleWheel made;
@@ -664,8 +651,7 @@ VehicleRecipe recipe_of(const json::Value& doc) {
             made.handbrake = made.position.z < 0.0F;
             read(wheel, "handbrake", made.handbrake);
             // The differential decides, unless the wheel does.
-            const bool front = made.position.z >= 0.0F;
-            made.drive = p.differential == "all" || (p.differential == "front") == front;
+            made.drive = driven(made);
             read(wheel, "drive", made.drive);
             out.wheels.push_back(made);
         }
@@ -673,8 +659,7 @@ VehicleRecipe recipe_of(const json::Value& doc) {
         out.wheels = default_wheels(out, d.radius);
         if (out.kind == "car" || out.kind == "bike" || out.kind == "truck") {
             for (VehicleWheel& wheel : out.wheels) {
-                const bool front = wheel.position.z >= 0.0F;
-                wheel.drive = p.differential == "all" || (p.differential == "front") == front;
+                wheel.drive = driven(wheel);
             }
         }
     }
@@ -747,18 +732,16 @@ Result<CacheEntry> load_entry(const World& world, std::string_view path) {
         return doc.error();
     }
     if (const auto errors = validate_vehicle(doc.value()); !errors.empty()) {
-        return make_error(ErrorCode::InvalidArgument,
-                          (errors.front().path.empty() ? "root" : errors.front().path) + ": " +
-                              errors.front().message);
+        return json::first_error(errors);
     }
     auto resolved = resolve_vehicle(doc.value(), reader);
     if (!resolved) {
         return resolved.error();
     }
     if (const auto errors = validate_vehicle(resolved.value()); !errors.empty()) {
-        return make_error(ErrorCode::InvalidArgument,
-                          (errors.front().path.empty() ? "root" : errors.front().path) + ": " +
-                              errors.front().message + " (with what it extends)");
+        Error error = json::first_error(errors);
+        error.message += " (with what it extends)";
+        return error;
     }
     CacheEntry entry{.files = std::move(files),
                      .resolved = resolved.value(),
@@ -989,18 +972,16 @@ Result<json::Value> resolve_vehicle(const json::Value& doc, const FileReader& re
 
 Result<VehicleRecipe> parse_vehicle(const json::Value& source, const FileReader& read_file) {
     if (const auto errors = validate_vehicle(source); !errors.empty()) {
-        return make_error(ErrorCode::InvalidArgument,
-                          (errors.front().path.empty() ? "root" : errors.front().path) + ": " +
-                              errors.front().message);
+        return json::first_error(errors);
     }
     auto resolved = resolve_vehicle(source, read_file);
     if (!resolved) {
         return resolved.error();
     }
     if (const auto errors = validate_vehicle(resolved.value()); !errors.empty()) {
-        return make_error(ErrorCode::InvalidArgument,
-                          (errors.front().path.empty() ? "root" : errors.front().path) + ": " +
-                              errors.front().message + " (with what it extends)");
+        Error error = json::first_error(errors);
+        error.message += " (with what it extends)";
+        return error;
     }
     return recipe_of(resolved.value());
 }
@@ -1011,9 +992,7 @@ Result<VehicleRecipe> tuned_vehicle(const json::Value& resolved, const json::Val
     }
     const json::Value merged = merge_patch(resolved, overrides);
     if (const auto errors = validate_vehicle(merged); !errors.empty()) {
-        return make_error(ErrorCode::InvalidArgument,
-                          (errors.front().path.empty() ? "root" : errors.front().path) + ": " +
-                              errors.front().message);
+        return json::first_error(errors);
     }
     return recipe_of(merged);
 }

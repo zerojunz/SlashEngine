@@ -8,23 +8,9 @@ namespace slash::scene3d::rig {
 
 namespace {
 
-real_t smooth(real_t from, real_t to, real_t x) {
-    const real_t t = std::clamp<real_t>((x - from) / (to - from), 0.0F, 1.0F);
-    return t * t * (3.0F - (2.0F * t));
-}
-
-std::size_t joint_of(const std::vector<Bone>& bones, std::string_view name) {
-    for (std::size_t i = 0; i < bones.size(); ++i) {
-        if (bones[i].name == name) {
-            return i;
-        }
-    }
-    return 0;
-}
-
 void add_bone(const world::AnatomyBone& bone, const std::vector<Bone>& bones, Builder& out,
               int material) {
-    const std::size_t joint = joint_of(bones, bone.bone);
+    const std::size_t joint = bone_index(bones, bone.bone);
     for (const world::AnatomyPiece& piece : bone.pieces) {
         const Vec3 span = piece.b - piece.a;
         const real_t long_way = length(span);
@@ -45,17 +31,17 @@ void add_muscle(const world::AnatomyMuscle& muscle, const std::vector<Bone>& bon
     if (muscle.rings.size() < 2) {
         return;
     }
-    const std::size_t origin = joint_of(bones, muscle.origin_bone);
-    const std::size_t insertion = joint_of(bones, muscle.insertion_bone);
-    const std::size_t rest = joint_of(bones, muscle.rest_bone);
+    const std::size_t origin = bone_index(bones, muscle.origin_bone);
+    const std::size_t insertion = bone_index(bones, muscle.insertion_bone);
+    const std::size_t rest = bone_index(bones, muscle.rest_bone);
     const Vec3 from = muscle.rings.front().center;
     const Vec3 to = muscle.rings.back().center;
     const Vec3 axis = to - from;
     const real_t axis2 = std::max<real_t>(dot(axis, axis), 0.000001F);
     const Weigh weigh = [=](Vec3 p) {
         const real_t along = std::clamp<real_t>(dot(p - from, axis) / axis2, 0.0F, 1.0F);
-        const real_t to_origin = origin != rest ? smooth(0.35F, 0.0F, along) : 0.0F;
-        const real_t to_insertion = insertion != rest ? smooth(0.65F, 1.0F, along) : 0.0F;
+        const real_t to_origin = origin != rest ? ramp(0.35F, 0.0F, along) : 0.0F;
+        const real_t to_insertion = insertion != rest ? ramp(0.65F, 1.0F, along) : 0.0F;
         VertexWeights weights = one_joint(rest);
         weights = mix_weights(weights, one_joint(origin), static_cast<float>(to_origin));
         return mix_weights(weights, one_joint(insertion), static_cast<float>(to_insertion));

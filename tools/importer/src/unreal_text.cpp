@@ -1,6 +1,10 @@
 #include "unreal_text.hpp"
 
+#include "common.hpp"
+
 #include "slash/core/bits.hpp"
+#include "slash/core/json.hpp"
+#include "slash/core/text.hpp"
 
 #include <algorithm>
 #include <array>
@@ -244,13 +248,21 @@ Document read_t3d(std::string_view text) {
 
 // --- Values ---
 
-std::string word(const json::Value& tree, std::string_view key) {
-    const json::Value* found = tree.find(key);
-    return found != nullptr && found->is_string() ? found->as_string() : std::string();
-}
-
 std::string number_text(float value) {
     return json::write(json::Value(value), json::Style::Compact);
+}
+
+// (X=a,Y=b,...) or, for a color, (R=a,G=b,...), from the components' text.
+std::string struct_text(const std::vector<std::string>& parts, bool color) {
+    static constexpr std::array<std::string_view, 4> kVector{"X", "Y", "Z", "W"};
+    static constexpr std::array<std::string_view, 4> kColor{"R", "G", "B", "A"};
+    std::string out = "(";
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        out += i > 0 ? "," : "";
+        out += color ? kColor.at(i) : kVector.at(i);
+        out += "=" + parts[i];
+    }
+    return out + ")";
 }
 
 // The values of a parameter store (rapid iteration parameters, a system's user parameters) by
@@ -266,15 +278,15 @@ std::map<std::string, std::string> parameter_values(const json::Value& store) {
     if (const json::Value* offsets = store.find("SortedParameterOffsets");
         offsets != nullptr && offsets->is_array()) {
         for (const json::Value& item : offsets->as_array()) {
-            const std::string offset = word(item, "Offset");
+            const std::string offset = string_at(item, "Offset");
             std::size_t at = 0;
             bool digits = !offset.empty();
             for (const char c : offset) {
                 digits = digits && std::isdigit(static_cast<unsigned char>(c)) != 0;
                 at = (at * 10) + static_cast<std::size_t>(c - '0');
             }
-            if (digits && !word(item, "Name").empty()) {
-                entries.push_back({at, word(item, "Name")});
+            if (digits && !string_at(item, "Name").empty()) {
+                entries.push_back({at, string_at(item, "Name")});
             }
         }
     }
@@ -320,34 +332,17 @@ std::map<std::string, std::string> parameter_values(const json::Value& store) {
             }
             continue;
         }
-        std::string lower;
-        for (const char c : name) {
-            lower += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        }
-        const bool color = count == 4 && lower.find("color") != std::string::npos;
-        static constexpr std::array<std::string_view, 4> kVector{"X", "Y", "Z", "W"};
-        static constexpr std::array<std::string_view, 4> kColor{"R", "G", "B", "A"};
         if (count > 4) {
             continue;
         }
-        std::string text = "(";
+        std::vector<std::string> parts;
+        parts.reserve(count);
         for (std::size_t c = 0; c < count; ++c) {
-            if (c > 0) {
-                text += ',';
-            }
-            text += color ? kColor.at(c) : kVector.at(c);
-            text += '=';
-            text += number_text(slash::bit_cast<float>(float_at(at + (4 * c))));
+            parts.push_back(number_text(slash::bit_cast<float>(float_at(at + (4 * c)))));
         }
-        out[name] = text + ")";
+        out[name] =
+            struct_text(parts, count == 4 && lowercase(name).find("color") != std::string::npos);
     }
-    return out;
-}
-
-std::string quote(std::string_view text) {
-    std::string out = "\"";
-    out += text;
-    out += '"';
     return out;
 }
 
@@ -375,7 +370,7 @@ public:
                 continue;
             }
             for (const json::Value& pin : node->pins) {
-                const std::string pin_name = word(pin, "PinName");
+                const std::string pin_name = string_at(pin, "PinName");
                 const std::size_t dot = pin_name.find('.');
                 if (!output(pin) && dot != std::string::npos &&
                     functions_.contains(pin_name.substr(0, dot))) {
@@ -425,7 +420,9 @@ public:
     }
 
 private:
-    static bool output(const json::Value& pin) { return word(pin, "Direction") == "EGPD_Output"; }
+    static bool output(const json::Value& pin) {
+        return string_at(pin, "Direction") == "EGPD_Output";
+    }
 
     static std::string function_name(const Object& node) {
         const std::string_view name = node.property("FunctionDisplayName");
@@ -437,7 +434,7 @@ private:
 
     static const json::Value* pin_named(const Object& node, std::string_view name) {
         for (const json::Value& pin : node.pins) {
-            if (word(pin, "PinName") == name) {
+            if (string_at(pin, "PinName") == name) {
                 return &pin;
             }
         }
@@ -473,7 +470,7 @@ private:
     // stack's override nodes do, rather than being a Set Parameters module.
     [[nodiscard]] bool overrides_only(const Object& node) const {
         return std::ranges::all_of(node.pins, [&](const json::Value& pin) {
-            const std::string name = word(pin, "PinName");
+            const std::string name = string_at(pin, "PinName");
             if (output(pin) || name == "Source" || name == "Add") {
                 return true;
             }
@@ -494,7 +491,7 @@ private:
     json::Value set_parameters(const Object& node) {
         json::Object inputs;
         for (const json::Value& pin : node.pins) {
-            const std::string name = word(pin, "PinName");
+            const std::string name = string_at(pin, "PinName");
             if (output(pin) || name == "Source" || name == "Add") {
                 continue;
             }
@@ -516,11 +513,12 @@ private:
         json::Object out;
         const std::string name = function_name(node);
         for (const json::Value& pin : node.pins) {
-            const std::string pin_name = word(pin, "PinName");
+            const std::string pin_name = string_at(pin, "PinName");
             if (output(pin) || pin_name == "InputMap" || pin.find("DefaultValue") == nullptr) {
                 continue;
             }
-            out[pin_name] = json::Object{{"value", "(Value=" + quote(switch_value(pin)) + ")"}};
+            out[pin_name] =
+                json::Object{{"value", "(Value=" + slash::quoted(switch_value(pin)) + ")"}};
         }
         const std::string constant = "Constants." + emitter_ + "." + name + ".";
         for (auto at = constants_.lower_bound(constant);
@@ -541,8 +539,8 @@ private:
 
     // A static switch's value: an enum's by its display name.
     [[nodiscard]] std::string switch_value(const json::Value& pin) const {
-        std::string value = word(pin, "DefaultValue");
-        const std::string type(referenced(word(pin, "PinType.PinSubCategoryObject")));
+        std::string value = string_at(pin, "DefaultValue");
+        const std::string type(referenced(string_at(pin, "PinType.PinSubCategoryObject")));
         if (const json::Value* names = enums_.find(type)) {
             if (const json::Value* shown = names->find(value);
                 shown != nullptr && shown->is_string()) {
@@ -559,7 +557,7 @@ private:
                                          int depth) {
         const auto [source, source_pin] = link(&pin);
         if (source == nullptr) {
-            const std::string value = word(pin, "DefaultValue");
+            const std::string value = string_at(pin, "DefaultValue");
             if (value.empty()) {
                 return std::nullopt;
             }
@@ -568,21 +566,22 @@ private:
         if (source->cls == "NiagaraNodeParameterMapGet") {
             std::string parameter;
             for (const json::Value& out : source->pins) {
-                if (word(out, "PinId") == source_pin) {
-                    parameter = word(out, "PinName");
+                if (string_at(out, "PinId") == source_pin) {
+                    parameter = string_at(out, "PinName");
                 }
             }
-            return json::Object{{"value", "(LinkedParameter=" + quote(parameter) + ")"}};
+            return json::Object{{"value", "(LinkedParameter=" + slash::quoted(parameter) + ")"}};
         }
         if (source->cls == "NiagaraNodeFunctionCall") {
             const std::string script = package_of(referenced(source->property("FunctionScript")));
-            json::Object out{{"value", "(DynamicInput=" + quote(script) + ")"}};
+            json::Object out{{"value", "(DynamicInput=" + slash::quoted(script) + ")"}};
             if (depth < 8) {
                 std::string chain = "(Inputs=(";
                 bool first = true;
                 for (const auto& [name, value] : inputs_of(*source, depth + 1)) {
                     chain += first ? "" : ",";
-                    chain += "(Name=" + quote(name) + ",Value=" + word(value, "value") + ")";
+                    chain += "(Name=" + slash::quoted(name) +
+                             ",Value=" + string_at(value, "value") + ")";
                     first = false;
                 }
                 out["chain"] = chain + "))";
@@ -595,13 +594,14 @@ private:
             for (const Object& object : doc_.objects) {
                 if (object.path.starts_with(inside) &&
                     object.cls.starts_with("NiagaraDataInterface")) {
-                    return json::Object{{"value", "(DataInterface=" + quote(object.cls) + ")"}};
+                    return json::Object{
+                        {"value", "(DataInterface=" + slash::quoted(object.cls) + ")"}};
                 }
             }
-            const std::string name = word(text_tree(source->property("Input")), "Name");
-            return json::Object{{"value", "(LinkedParameter=" + quote(name) + ")"}};
+            const std::string name = string_at(text_tree(source->property("Input")), "Name");
+            return json::Object{{"value", "(LinkedParameter=" + slash::quoted(name) + ")"}};
         }
-        return json::Object{{"value", "(Node=" + quote(source->cls) + ")"}};
+        return json::Object{{"value", "(Node=" + slash::quoted(source->cls) + ")"}};
     }
 
     // A value typed into a pin as Unreal writes such values: "1,2,3" as a vector or color.
@@ -619,20 +619,7 @@ private:
         if (parts.size() < 2 || parts.size() > 4) {
             return value;
         }
-        std::string lower(input);
-        for (char& c : lower) {
-            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        }
-        const bool color = lower.find("color") != std::string::npos;
-        static constexpr std::array<std::string_view, 4> kVector{"X", "Y", "Z", "W"};
-        static constexpr std::array<std::string_view, 4> kColor{"R", "G", "B", "A"};
-        std::string out = "(";
-        for (std::size_t i = 0; i < parts.size(); ++i) {
-            out += i > 0 ? "," : "";
-            out += color ? kColor.at(i) : kVector.at(i);
-            out += "=" + parts[i];
-        }
-        return out + ")";
+        return struct_text(parts, lowercase(input).find("color") != std::string::npos);
     }
 
     const Document& doc_;
@@ -649,15 +636,15 @@ json::Value emitter_of(const Document& doc, const Object& emitter, const json::V
     json::Object out;
     std::string name(referenced(emitter.property("UniqueEmitterName")));
     if (name.empty()) {
-        name = word(handle, "Name");
+        name = string_at(handle, "Name");
     }
     out["name"] = name;
-    out["enabled"] = word(handle, "bIsEnabled") != "False";
+    out["enabled"] = string_at(handle, "bIsEnabled") != "False";
     const json::Value version = text_tree(emitter.property("VersionData(0)"));
     out["sim_target"] =
-        word(version, "SimTarget") == "GPUComputeSim" ? "gpu_compute_sim" : "cpu_sim";
+        string_at(version, "SimTarget") == "GPUComputeSim" ? "gpu_compute_sim" : "cpu_sim";
     json::Object data;
-    if (word(version, "bLocalSpace") == "True") {
+    if (string_at(version, "bLocalSpace") == "True") {
         data["bLocalSpace"] = true;
     }
     out["data"] = std::move(data);
@@ -695,7 +682,7 @@ json::Value emitter_of(const Document& doc, const Object& emitter, const json::V
             json::Array meshes;
             for (const auto& [key, value] : renderer->properties) {
                 if (key.starts_with("Meshes(")) {
-                    const std::string mesh = word(text_tree(value), "Mesh");
+                    const std::string mesh = string_at(text_tree(value), "Mesh");
                     if (!mesh.empty()) {
                         meshes.emplace_back(package_of(referenced(mesh)));
                     }
@@ -730,7 +717,7 @@ json::Value niagara_from_text(std::string_view text, const json::Value& enums) {
     for (const auto& [name, value] :
          parameter_values(text_tree(system->property("ExposedParameters")))) {
         if (name.starts_with("User.")) {
-            user.emplace_back("(Name=" + quote(name) + ",Value=" + value + ")");
+            user.emplace_back("(Name=" + slash::quoted(name) + ",Value=" + value + ")");
         }
     }
     out["user_variables"] = std::move(user);
@@ -742,7 +729,7 @@ json::Value niagara_from_text(std::string_view text, const json::Value& enums) {
         const json::Value handle = text_tree(value);
         const json::Value* instance = handle.find("VersionedInstance");
         const std::string reference =
-            instance != nullptr ? std::string(referenced(word(*instance, "Emitter"))) : "";
+            instance != nullptr ? std::string(referenced(string_at(*instance, "Emitter"))) : "";
         const Object* emitter = reference.find(':') != std::string::npos
                                     ? doc.find(reference)
                                     : doc.find(system->path + ":" + reference);

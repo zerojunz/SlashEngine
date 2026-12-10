@@ -46,8 +46,6 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
-#include <functional>
 #include <limits>
 #include <memory>
 #include <numbers>
@@ -363,13 +361,15 @@ bool before(Vec3 a, Vec3 b) {
     return a.z < b.z;
 }
 
-struct EdgeKey {
-    std::array<std::uint32_t, 12> bits{};
-    friend bool operator==(const EdgeKey&, const EdgeKey&) = default;
+template <std::size_t N>
+struct BitsKey {
+    std::array<std::uint32_t, N> bits{};
+    friend bool operator==(const BitsKey&, const BitsKey&) = default;
 };
 
-struct EdgeKeyHash {
-    std::size_t operator()(const EdgeKey& key) const noexcept {
+template <std::size_t N>
+struct BitsKeyHash {
+    std::size_t operator()(const BitsKey<N>& key) const noexcept {
         std::uint64_t h = 1469598103934665603ULL;
         for (const std::uint32_t b : key.bits) {
             h = (h ^ b) * 1099511628211ULL;
@@ -377,6 +377,11 @@ struct EdgeKeyHash {
         return static_cast<std::size_t>(h);
     }
 };
+
+using EdgeKey = BitsKey<12>;
+using EdgeKeyHash = BitsKeyHash<12>;
+using VertexKey = BitsKey<8>;
+using VertexKeyHash = BitsKeyHash<8>;
 
 // A point's float bits (rounded to floats in a double-precision engine, as the lightmapper's
 // geometry is).
@@ -386,21 +391,6 @@ void put_bits(std::uint32_t* out, Vec3 point) {
     out[1] = slash::bit_cast<std::uint32_t>(v.y);
     out[2] = slash::bit_cast<std::uint32_t>(v.z);
 }
-
-struct VertexKey {
-    std::array<std::uint32_t, 8> bits{};
-    friend bool operator==(const VertexKey&, const VertexKey&) = default;
-};
-
-struct VertexKeyHash {
-    std::size_t operator()(const VertexKey& key) const noexcept {
-        std::uint64_t h = 1469598103934665603ULL;
-        for (const std::uint32_t b : key.bits) {
-            h = (h ^ b) * 1099511628211ULL;
-        }
-        return static_cast<std::size_t>(h);
-    }
-};
 
 // ---- The baker
 
@@ -1021,7 +1011,8 @@ private:
     // lm_compute.glsl's trace_direct_light: a light's light reaching a point, shadowed, and the
     // direction to the light. Soft shadowing samples the texel and the light's disk.
     Vec3 direct_light(Vec3 position, Vec3 normal, const Light& light, bool soft_shadowing,
-                      std::uint32_t& noise, float texel_size, Vec3& light_dir_out) const {
+                      std::uint32_t& noise, float texel_size) const {
+        Vec3 light_dir_out;
         Vec3 light_pos;
         float dist = 0.0F;
         float attenuation = 1.0F;
@@ -1264,9 +1255,7 @@ private:
             std::uint32_t noise = random_seed(static_cast<std::uint32_t>(x),
                                               static_cast<std::uint32_t>(y), 43573547U);
             for (const Light& light : lights_) {
-                Vec3 light_dir;
-                const Vec3 lit =
-                    direct_light(position, normal, light, true, noise, texel_size, light_dir);
+                const Vec3 lit = direct_light(position, normal, light, true, noise, texel_size);
                 if (light.static_bake) {
                     light_for_texture = light_for_texture + lit;
                 }
@@ -1304,9 +1293,7 @@ private:
         }
         Vec3 direct;
         for (const Light& light : lights_) {
-            Vec3 light_dir;
-            const Vec3 lit =
-                direct_light(position, normal, light, false, noise, texel_size, light_dir);
+            const Vec3 lit = direct_light(position, normal, light, false, noise, texel_size);
             direct = direct + (lit * light.indirect_energy);
         }
         return direct * settings_.exposure;

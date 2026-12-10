@@ -4,7 +4,6 @@
 
 #include "slash/core/text.hpp"
 
-#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -92,18 +91,18 @@ public:
         }
         const json::Value& choice = choices->as_array().front();
         Response response;
-        response.model = string_or_empty(body, "model");
+        response.model = string_at(body, "model");
         if (const json::Value* usage = body.find("usage"); usage != nullptr) {
             response.usage.input_tokens = int_or_zero(*usage, "prompt_tokens");
             response.usage.output_tokens = int_or_zero(*usage, "completion_tokens");
         }
-        response.stop = stop_reason(string_or_empty(choice, "finish_reason"));
+        response.stop = stop_reason(string_at(choice, "finish_reason"));
         const json::Value* message = choice.find("message");
         if (message == nullptr) {
             return response;
         }
-        response.message.text = string_or_empty(*message, "content");
-        if (const std::string refusal = string_or_empty(*message, "refusal"); !refusal.empty()) {
+        response.message.text = string_at(*message, "content");
+        if (const std::string refusal = string_at(*message, "refusal"); !refusal.empty()) {
             response.message.text = refusal;
             response.stop = StopReason::Refused;
         }
@@ -114,9 +113,8 @@ public:
                 if (function == nullptr) {
                     continue;
                 }
-                ToolCall call{.id = string_or_empty(item, "id"),
-                              .name = string_or_empty(*function, "name")};
-                const std::string arguments = string_or_empty(*function, "arguments");
+                ToolCall call{.id = string_at(item, "id"), .name = string_at(*function, "name")};
+                const std::string arguments = string_at(*function, "arguments");
                 // Arguments that aren't JSON stay as text, so the tool fails with a clear error
                 // the model can see and correct.
                 auto parsed = json::parse(arguments.empty() ? "{}" : arguments);
@@ -197,9 +195,9 @@ public:
         const json::Value& value = chunk.value();
         if (const json::Value* error = value.find("error"); error != nullptr) {
             return make_error(ErrorCode::PlatformFailure, "the openai provider's stream failed: " +
-                                                              string_or_empty(*error, "message"));
+                                                              string_at(*error, "message"));
         }
-        if (const std::string model = string_or_empty(value, "model"); !model.empty()) {
+        if (const std::string model = string_at(value, "model"); !model.empty()) {
             body_["model"] = model;
         }
         if (const json::Value* usage = value.find("usage");
@@ -211,28 +209,28 @@ public:
             return {};
         }
         const json::Value& choice = choices->as_array().front();
-        if (const std::string finish = string_or_empty(choice, "finish_reason"); !finish.empty()) {
+        if (const std::string finish = string_at(choice, "finish_reason"); !finish.empty()) {
             finish_ = finish;
         }
         const json::Value* delta = choice.find("delta");
         if (delta == nullptr) {
             return {};
         }
-        if (const std::string text = string_or_empty(*delta, "content"); !text.empty()) {
+        if (const std::string text = string_at(*delta, "content"); !text.empty()) {
             text_ += text;
             sink(text);
         }
-        refusal_ += string_or_empty(*delta, "refusal");
+        refusal_ += string_at(*delta, "refusal");
         if (const json::Value* calls = delta->find("tool_calls");
             calls != nullptr && calls->is_array()) {
             for (const json::Value& item : calls->as_array()) {
                 Call& call = calls_[int_or_zero(item, "index")];
-                if (const std::string id = string_or_empty(item, "id"); !id.empty()) {
+                if (const std::string id = string_at(item, "id"); !id.empty()) {
                     call.id = id;
                 }
                 if (const json::Value* function = item.find("function"); function != nullptr) {
-                    call.name += string_or_empty(*function, "name");
-                    call.arguments += string_or_empty(*function, "arguments");
+                    call.name += string_at(*function, "name");
+                    call.arguments += string_at(*function, "arguments");
                 }
             }
         }

@@ -1,6 +1,8 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/world/camera2d.hpp"
 
+#include "hash_math.hpp"
+
 #include "slash/world/world.hpp"
 
 #include <algorithm>
@@ -17,6 +19,8 @@
 namespace slash::world {
 namespace {
 
+using detail::rotated;
+
 constexpr float kTau = 2.0F * std::numbers::pi_v<float>;
 
 // The shortest signed difference between two angles.
@@ -27,12 +31,6 @@ float angle_difference(float from, float to) {
 
 float lerp_angle(float from, float to, float weight) {
     return from + (angle_difference(from, to) * weight);
-}
-
-// A vector turned by an angle.
-Vec2 rotated(Vec2 v, float angle) {
-    const Vec2 cs = cos_sin(angle);
-    return {(v.x * cs.x) - (v.y * cs.y), (v.x * cs.y) + (v.y * cs.x)};
 }
 
 // A vector scaled to length 1; a zero vector stays as it is.

@@ -1,6 +1,8 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/canvas/gpu_particles.hpp"
 
+#include "entity_order.hpp"
+
 #include "slash/canvas/particles.hpp"
 #include "slash/canvas/tilemap.hpp"
 #include "slash/ui/ui.hpp"
@@ -29,11 +31,14 @@ std::uint64_t next_serial() {
     return ++serial;
 }
 
-std::array<float, 6> matrix_of(const world::Transform2D& transform) {
-    const world::Affine2D m = world::affine(transform);
+std::array<float, 6> matrix_of(const world::Affine2D& m) {
     return {static_cast<float>(m.x.x),      static_cast<float>(m.x.y),
             static_cast<float>(m.y.x),      static_cast<float>(m.y.y),
             static_cast<float>(m.origin.x), static_cast<float>(m.origin.y)};
+}
+
+std::array<float, 6> matrix_of(const world::Transform2D& transform) {
+    return matrix_of(world::affine(transform));
 }
 
 // The shapes an emitter's particles collide with in a step, and how they are measured there.
@@ -345,6 +350,26 @@ double idle_limit(const GpuEmitter2D& settings, std::span<const SubLink> subs) {
     return limit;
 }
 
+// The step's emission shape settings from an emitter's.
+void fill_settings(render::ParticleStep& step, const GpuEmitter2D& settings) {
+    step.explosiveness = std::clamp(settings.burst, 0.0F, 1.0F);
+    step.randomness = std::clamp(settings.randomness, 0.0F, 1.0F);
+    step.amount_ratio = std::clamp(settings.amount_ratio, 0.0F, 1.0F);
+    step.interp_to_end = std::clamp(settings.interp_to_end, 0.0F, 1.0F);
+    step.fractional_delta = settings.smooth_emission;
+}
+
+// The shapes the step's particles collide with, if there are any.
+void fill_collision(render::ParticleStep& step, Emitter& e, const Collision* collision) {
+    if (collision != nullptr && !collision->shapes.empty()) {
+        step.shape_first = e.add_shapes(collision->shapes);
+        step.shape_count = static_cast<std::uint32_t>(collision->shapes.size());
+        step.collision_size = collision->size;
+        step.to_shapes = collision->to_shapes;
+        step.from_shapes = collision->from_shapes;
+    }
+}
+
 class Stepper {
 public:
     Stepper(const GpuEmitter2D& settings, const world::Transform2D& transform, Vec2 velocity,
@@ -375,23 +400,13 @@ public:
         e.phase = new_phase;
         step.delta = static_cast<float>(delta);
         step.lifetime = static_cast<float>(lifetime_of(s_));
-        step.explosiveness = std::clamp(s_.burst, 0.0F, 1.0F);
-        step.randomness = std::clamp(s_.randomness, 0.0F, 1.0F);
-        step.amount_ratio = std::clamp(s_.amount_ratio, 0.0F, 1.0F);
-        step.interp_to_end = std::clamp(s_.interp_to_end, 0.0F, 1.0F);
         e.particle_time = std::fmod(e.particle_time + delta, 3600.0);
         step.time = static_cast<float>(e.particle_time);
         step.cycle = e.cycle;
         step.seed = seed_;
-        step.fractional_delta = s_.smooth_emission;
+        fill_settings(step, s_);
         step.trail_steps = trail_steps_of(s_);
-        if (collision_ != nullptr && !collision_->shapes.empty()) {
-            step.shape_first = e.add_shapes(collision_->shapes);
-            step.shape_count = static_cast<std::uint32_t>(collision_->shapes.size());
-            step.collision_size = collision_->size;
-            step.to_shapes = collision_->to_shapes;
-            step.from_shapes = collision_->from_shapes;
-        }
+        fill_collision(step, e, collision_);
         step.clear = e.clear;
         e.clear = false;
         if (subs_.empty()) {
@@ -439,15 +454,11 @@ public:
         e.phase = new_phase;
         step.delta = static_cast<float>(own);
         step.lifetime = static_cast<float>(lifetime_of(settings));
-        step.explosiveness = std::clamp(settings.burst, 0.0F, 1.0F);
-        step.randomness = std::clamp(settings.randomness, 0.0F, 1.0F);
-        step.amount_ratio = std::clamp(settings.amount_ratio, 0.0F, 1.0F);
-        step.interp_to_end = std::clamp(settings.interp_to_end, 0.0F, 1.0F);
         e.particle_time = std::fmod(e.particle_time + own, 3600.0);
         step.time = static_cast<float>(e.particle_time);
         step.cycle = e.cycle;
         step.seed = sub.seed;
-        step.fractional_delta = settings.smooth_emission;
+        fill_settings(step, settings);
         // A sub-emitter steps as its root does, so its trail spans its own seconds' worth.
         step.trail_steps = 1;
         if (settings.trail_enabled && own > 0.0) {
@@ -455,13 +466,7 @@ public:
                 std::clamp((static_cast<double>(settings.trail_lifetime) / own) + 1e-9, 1.0,
                            static_cast<double>(render::kMaxParticleTrailSteps)));
         }
-        if (sub.collision && !sub.collision->shapes.empty()) {
-            step.shape_first = e.add_shapes(sub.collision->shapes);
-            step.shape_count = static_cast<std::uint32_t>(sub.collision->shapes.size());
-            step.collision_size = sub.collision->size;
-            step.to_shapes = sub.collision->to_shapes;
-            step.from_shapes = sub.collision->from_shapes;
-        }
+        fill_collision(step, e, sub.collision ? &*sub.collision : nullptr);
         step.clear = clear;
         return step;
     }
@@ -640,9 +645,7 @@ public:
         }
         const world::Affine2D back = to.inverse();
         Collision out;
-        out.to_shapes = {static_cast<float>(to.x.x),      static_cast<float>(to.x.y),
-                         static_cast<float>(to.y.x),      static_cast<float>(to.y.y),
-                         static_cast<float>(to.origin.x), static_cast<float>(to.origin.y)};
+        out.to_shapes = matrix_of(to);
         out.from_shapes = {static_cast<float>(back.x.x), static_cast<float>(back.x.y),
                            static_cast<float>(back.y.x), static_cast<float>(back.y.y)};
         // GPUParticles2D::_update_collision_size: half the texture's average side, a radius.
@@ -741,9 +744,7 @@ private:
         }
         // In the order their entities were made, so the shapes come out the same every run.
         const auto in_order = [](auto view) {
-            std::vector<entt::entity> entities(view.begin(), view.end());
-            std::ranges::sort(entities, {}, [](entt::entity e) { return entt::to_entity(e); });
-            return entities;
+            return in_creation_order(std::vector<entt::entity>(view.begin(), view.end()));
         };
         for (const entt::entity entity : in_order(ecs.view<const world::Occluder2D>())) {
             const auto& occluder = ecs.get<world::Occluder2D>(entity);

@@ -1,9 +1,11 @@
 #include "playtest.hpp"
 
 #include "selection.hpp"
+#include "stage.hpp"
 
 #include "slash/animation/animation.hpp"
 #include "slash/audio/audio.hpp"
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/jobs.hpp"
 #include "slash/core/json.hpp"
@@ -45,17 +47,6 @@ constexpr std::size_t kMaxWorldsAtOnce = 32;
 constexpr std::string_view kTimeout = "timeout";
 constexpr std::string_view kPrefabSuffix = ".prefab.json";
 
-json::Value typed(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-std::string quoted(std::string_view text) {
-    return "\"" + std::string(text) + "\"";
-}
-
 std::int64_t integer(const json::Value& params, std::string_view key, std::int64_t fallback) {
     const json::Value* value = params.find(key);
     return value != nullptr ? value->as_int() : fallback;
@@ -64,16 +55,6 @@ std::int64_t integer(const json::Value& params, std::string_view key, std::int64
 double number(const json::Value& params, std::string_view key, double fallback) {
     const json::Value* value = params.find(key);
     return value != nullptr ? value->as_double() : fallback;
-}
-
-Reply param_error(int error_code, std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(error_code, std::string(path) + ": " + message, std::move(data));
-}
-
-Reply param_error(const Error& error, std::string_view path) {
-    return param_error(Reply::failure(error).code, path, error.message);
 }
 
 // An error about part of the params, moved under where that part is in playtest.run's.
@@ -555,17 +536,6 @@ struct Run {
     std::vector<Clip> music;
 };
 
-// What a run's session may do: what the playtest's may, but write files, export or call
-// models, so runs leave the project as it was and answer models from the replay file.
-SessionOptions run_options(const Session& host) {
-    SessionOptions options = host.options();
-    options.capture_logs = false;
-    options.write_files = false;
-    std::erase(options.capabilities, Capability::Build);
-    std::erase(options.capabilities, Capability::Network);
-    return options;
-}
-
 // Sets an entity target's value on its entity, or on every entity with its component.
 std::optional<Reply> set_on_entities(world::World& world, const Varied& varied,
                                      const json::Value& value) {
@@ -610,7 +580,8 @@ std::optional<Reply> set_on_entities(world::World& world, const Varied& varied,
 std::optional<Reply> set_up(Session& host, const Plan& plan, const Session::SavedWorld& saved,
                             Run& run) {
     run.pool = std::make_unique<jobs::Pool>(0);
-    run.session = std::make_unique<Session>(host.components(), host.commands(), run_options(host));
+    run.session =
+        std::make_unique<Session>(host.components(), host.commands(), stage_options(host));
     Session& session = *run.session;
     world::World& world = session.world();
     world.set_pool(*run.pool);
@@ -921,7 +892,7 @@ Reply playtest_run(Session& host, const json::Value& params) {
 // ---- Registration ----
 
 json::Value integer_schema(std::string_view description, std::int64_t minimum) {
-    json::Value schema = typed("integer", description);
+    json::Value schema = property("integer", description);
     schema["minimum"] = minimum;
     return schema;
 }
@@ -935,7 +906,7 @@ json::Value condition_schema() {
     schema["properties"]["with"] = properties.at("with");
     schema["properties"]["without"] = properties.at("without");
     schema["properties"]["where"] = properties.at("where");
-    json::Value until = typed("string", "Met when any entity matches, or none does.");
+    json::Value until = property("string", "Met when any entity matches, or none does.");
     until["enum"] = json::Array{"any", "none"};
     schema["properties"]["until"] = std::move(until);
     return schema;
@@ -949,7 +920,7 @@ json::Value condition_ref(std::string_view description) {
 }
 
 json::Value fraction(std::string_view description) {
-    json::Value schema = typed("number", description);
+    json::Value schema = property("number", description);
     schema["exclusiveMinimum"] = 0;
     schema["maximum"] = 1;
     return schema;
@@ -957,17 +928,17 @@ json::Value fraction(std::string_view description) {
 
 json::Value params_schema() {
     json::Value vary =
-        typed("object", "Values to try by \"<entity>/<Component>/<field>\" (a part: "
-                        "\"player/Transform2D/position/y\"); \"*\" for every entity with the "
-                        "component, or a .prefab.json path. Every combination runs.");
+        property("object", "Values to try by \"<entity>/<Component>/<field>\" (a part: "
+                           "\"player/Transform2D/position/y\"); \"*\" for every entity with the "
+                           "component, or a .prefab.json path. Every combination runs.");
     vary["maxProperties"] = 8;
     vary["additionalProperties"]["type"] = "array";
     vary["additionalProperties"]["minItems"] = 1;
 
-    json::Value press = typed("object", "Pressed at from, or when all its triggers hold.");
+    json::Value press = property("object", "Pressed at from, or when all its triggers hold.");
     press["additionalProperties"] = false;
     press["required"] = json::Array{"action"};
-    press["properties"]["action"] = typed("string", "Input action.");
+    press["properties"]["action"] = property("string", "Input action.");
     press["properties"]["from"] = integer_schema("First tick it may press.", 0);
     press["properties"]["to"] = integer_schema("Tick it stops at.", 1);
     press["properties"]["every"] = integer_schema("Trigger: every n ticks.", 1);
@@ -976,19 +947,20 @@ json::Value params_schema() {
     press["properties"]["for"] =
         integer_schema("Ticks a press lasts; default 1, or until to with no trigger.", 1);
     press["properties"]["strength"] = fraction("How far it is pressed; default 1.");
-    json::Value bot = typed("array", "Input actions the bot presses.");
+    json::Value bot = property("array", "Input actions the bot presses.");
     bot["items"] = std::move(press);
 
-    json::Value end = typed("object", "Conditions that end a run, by name; a run that meets none "
-                                      "is a \"timeout\".");
+    json::Value end =
+        property("object", "Conditions that end a run, by name; a run that meets none "
+                           "is a \"timeout\".");
     end["additionalProperties"] = condition_ref("Entities to look for, as run.until's.");
 
     json::Value seconds = fraction("Seconds per tick; default 1/60.");
-    json::Value count = typed("array", "Event kinds to count; default: gameplay events.");
+    json::Value count = property("array", "Event kinds to count; default: gameplay events.");
     count["items"]["type"] = "string";
     json::Value measure =
-        typed("array", "Values to read at each run's end, as vary's keys; \"*/<Component>\" "
-                       "counts entities.");
+        property("array", "Values to read at each run's end, as vary's keys; \"*/<Component>\" "
+                          "counts entities.");
     measure["items"]["type"] = "string";
 
     json::Value runs = integer_schema("Runs of each combination; default 1.", 1);
@@ -999,7 +971,8 @@ json::Value params_schema() {
     json::Value params;
     params["type"] = "object";
     params["additionalProperties"] = false;
-    params["properties"]["scene"] = typed("string", "Scene file runs open instead of the world.");
+    params["properties"]["scene"] =
+        property("string", "Scene file runs open instead of the world.");
     params["properties"]["vary"] = std::move(vary);
     params["properties"]["runs"] = std::move(runs);
     params["properties"]["seed"] = integer_schema("Run n uses seed + n for chance presses.", 0);

@@ -4,6 +4,7 @@
 // shapes, solved with small steps of position based dynamics.
 #include "space.hpp"
 
+#include "slash/core/hash.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/math.hpp"
 #include "slash/world/cloth2d.hpp"
@@ -25,14 +26,6 @@ namespace {
 
 // How fast a point takes up the wind's speed at a drag coefficient of 1, per second.
 constexpr float kWindRate = 4.0F;
-
-std::uint32_t seed_of(std::string_view id) {
-    std::uint32_t hash = 2166136261U;
-    for (const char c : id) {
-        hash = (hash ^ static_cast<unsigned char>(c)) * 16777619U;
-    }
-    return hash;
-}
 
 real_t length(Vec2 v) {
     return std::sqrt((v.x * v.x) + (v.y * v.y));
@@ -143,6 +136,7 @@ void Space::step_cloths(world::World& world, const world::Tree2D& tree, float se
             body = cloths_.emplace(entity, std::move(made)).get();
         }
         // A new sheet, or one cut into other points, starts where its transform puts it.
+        const world::ClothGrid2D grid = world::cloth_grid_2d(cloth);
         if (body->columns != columns || body->rows != rows ||
             body->points.current.size() != count) {
             body->columns = columns;
@@ -153,16 +147,15 @@ void Space::step_cloths(world::World& world, const world::Tree2D& tree, float se
             body->velocity.assign(count, Vec2{});
             // Each point's neighbors across and down, and diagonally and two along for bending,
             // with the edges each bend spans, so a tear between its points lets it go.
-            const world::ClothGrid2D made = world::cloth_grid_2d(cloth);
-            body->edges = made.edges;
+            body->edges = grid.edges;
             body->bends.clear();
             body->bend_sides.clear();
             const auto at = [columns](int r, int c) { return (r * columns) + c; };
             const auto across = [&](int r, int c) {
-                return made.across[static_cast<std::size_t>(at(r, c))];
+                return grid.across[static_cast<std::size_t>(at(r, c))];
             };
             const auto down = [&](int r, int c) {
-                return made.down[static_cast<std::size_t>(at(r, c))];
+                return grid.down[static_cast<std::size_t>(at(r, c))];
             };
             for (int r = 0; r < rows; ++r) {
                 for (int c = 0; c < columns; ++c) {
@@ -189,7 +182,6 @@ void Space::step_cloths(world::World& world, const world::Tree2D& tree, float se
         }
         // Torn edges hold nothing, nor do the bends across them; a part torn off every held
         // point falls free of its max distance and tethers.
-        const world::ClothGrid2D grid = world::cloth_grid_2d(cloth);
         const std::vector<bool>& torn = grid.torn;
         const auto is_torn = [&](int edge) {
             return edge >= 0 && torn[static_cast<std::size_t>(edge)];
@@ -291,7 +283,7 @@ void Space::step_cloths(world::World& world, const world::Tree2D& tree, float se
             body->radius = std::max(cloth.point_radius, 0.0F);
         }
         const float share = free_count > 0.0F ? 1.0F / free_count : 0.0F;
-        const std::uint32_t seed = seed_of(body->name);
+        const std::uint32_t seed = fnv1a_32(body->name);
         const int steps = std::clamp(cloth.simulation_precision, 1, 100);
         const real_t h = seconds / static_cast<float>(steps);
         const float stretch = per_step(cloth.stiffness, steps);

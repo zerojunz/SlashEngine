@@ -430,6 +430,8 @@ private:
     void push_game(const input::Event& event) const;
     entt::entity make(std::string_view id, const json::Value& components);
     void set_children(entt::entity parent, const std::vector<entt::entity>& children);
+    // Destroys the controls named prefix and a number, from that number up, until one is missing.
+    void drop_from(std::string_view prefix, std::size_t from);
 
     command::Session* session_;
     world::ComponentRegistry components_;

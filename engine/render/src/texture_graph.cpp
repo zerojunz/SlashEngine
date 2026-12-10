@@ -216,7 +216,6 @@ struct GraphNoise {
     bool warped = false;
     float ox = 0.0F;
     float oy = 0.0F;
-    float oz = 0.0F;
 
     explicit GraphNoise(const std::array<float, kGraphParams>& p) {
         noise.SetNoiseType(static_cast<FastNoiseLite::NoiseType>(to_int(p[0])));
@@ -251,7 +250,6 @@ struct GraphNoise {
         warp.SetFractalGain(p[19]);
         ox = p[20];
         oy = p[21];
-        oz = p[22];
     }
 
     // The offset added, the domain warped, then the noise.

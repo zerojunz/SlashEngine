@@ -1,5 +1,7 @@
 #include "slash/scene3d/hlod.hpp"
 
+#include "small_helpers.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -29,9 +31,7 @@ Vec3 vec(const std::array<float, 3>& v) {
     return {v[0], v[1], v[2]};
 }
 
-std::array<float, 3> floats(Vec3 v) {
-    return {static_cast<float>(v.x), static_cast<float>(v.y), static_cast<float>(v.z)};
-}
+using detail::to_floats;
 
 // The triangles a surface goes in with: the finest of its LODs with at most detail times its
 // own, else its coarsest.
@@ -162,9 +162,9 @@ Result<Hlod> build_hlod(std::span<const HlodSource> sources, float detail) {
                             render::Vertex3D vertex = surface.vertices[corner];
                             placed.push_back(place.apply(vec(vertex.position)));
                             const Vec3 normal = vec(vertex.normal);
-                            vertex.normal =
-                                floats(normalized({dot(inverse.x, normal), dot(inverse.y, normal),
-                                                   dot(inverse.z, normal)}));
+                            vertex.normal = to_floats(
+                                normalized({dot(inverse.x, normal), dot(inverse.y, normal),
+                                            dot(inverse.z, normal)}));
                             const Vec3 tangent = normalized(place.basis(
                                 {vertex.tangent[0], vertex.tangent[1], vertex.tangent[2]}));
                             vertex.tangent = {static_cast<float>(tangent.x),
@@ -196,7 +196,7 @@ Result<Hlod> build_hlod(std::span<const HlodSource> sources, float detail) {
         surface.material = material;
         const std::vector<Vec3>& placed = positions[material];
         for (std::size_t i = 0; i < surface.vertices.size(); ++i) {
-            surface.vertices[i].position = floats(placed[i] - hlod.center);
+            surface.vertices[i].position = to_floats(placed[i] - hlod.center);
         }
         hlod.triangles += surface.indices.size() / 3;
         mesh.surfaces.push_back(std::move(surface));

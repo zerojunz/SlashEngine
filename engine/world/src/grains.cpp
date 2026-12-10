@@ -1,7 +1,11 @@
 #include "slash/world/grains.hpp"
 
+#include "hash_math.hpp"
+#include "json_fields.hpp"
+
 #include "slash/asset/assets.hpp"
 #include "slash/core/assert.hpp"
+#include "slash/core/hash.hpp"
 #include "slash/core/log.hpp"
 #include "slash/world/components.hpp"
 #include "slash/world/particle_sim.hpp"
@@ -29,6 +33,10 @@
 namespace slash::world {
 
 namespace {
+
+using detail::color_of;
+using detail::number;
+using detail::unit;
 
 constexpr std::string_view kSchema = R"({
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -106,24 +114,6 @@ constexpr std::string_view kSchema = R"({
 // The most neighbors a grain looks at: a packed grain has 12 touching in 3D.
 constexpr std::size_t kMaxNeighbors = kGrainNeighborSlots;
 
-float number(const json::Value* value, float fallback) {
-    return value != nullptr && value->is_number() ? static_cast<float>(value->as_double())
-                                                  : fallback;
-}
-
-Vec4 color_of(const json::Value* value, Vec4 fallback) {
-    if (value == nullptr || !value->is_array()) {
-        return fallback;
-    }
-    const json::Array& items = value->as_array();
-    Vec4 out = fallback;
-    out.x = static_cast<float>(items[0].as_double());
-    out.y = static_cast<float>(items[1].as_double());
-    out.z = static_cast<float>(items[2].as_double());
-    out.w = items.size() > 3 ? static_cast<float>(items[3].as_double()) : 1.0F;
-    return out;
-}
-
 float dot(Vec3f a, Vec3f b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
 }
@@ -132,28 +122,7 @@ float length(Vec3f v) {
     return std::sqrt(dot(v, v));
 }
 
-std::uint32_t mix(std::uint32_t x) {
-    x ^= x >> 16U;
-    x *= 0x7FEB352DU;
-    x ^= x >> 15U;
-    x *= 0x846CA68BU;
-    x ^= x >> 16U;
-    return x;
-}
-
 // A value from 0 to 1 from a hash.
-float unit(std::uint32_t h) {
-    return static_cast<float>(mix(h) >> 8U) * (1.0F / 16777216.0F);
-}
-
-std::uint32_t hash_text(std::string_view text) {
-    std::uint32_t h = 2166136261U;
-    for (const char c : text) {
-        h = (h ^ static_cast<unsigned char>(c)) * 16777619U;
-    }
-    return h;
-}
-
 Vec3f apply(const Affine3D& place, Vec3f p) {
     return to_float(place.apply(Vec3{p.x, p.y, p.z}));
 }
@@ -736,15 +705,15 @@ void run_body(World& world, GrainsStore& store, entt::entity entity, bool flat, 
                           "shape model \"" + model + "\": " + volume.error().message);
                 return;
             }
-            fill_grains_volume(recipe, grains, *volume.value(), place, hash_text(id));
+            fill_grains_volume(recipe, grains, *volume.value(), place, fnv1a_32(id));
         } else if (shape_name == "polygon" && flat) {
             fill_grains_volume(recipe, grains,
                                GrainsVolume{.positions = polygon, .uvs = {}, .indices = {}}, place,
-                               hash_text(id));
+                               fnv1a_32(id));
         } else {
             fill_grains(recipe, grains,
                         shape_name == "sphere" ? GrainsShape::Sphere : GrainsShape::Box, fill_size,
-                        place, hash_text(id));
+                        place, fnv1a_32(id));
         }
         grains.filled = true;
         if (!attach_to.empty()) {
@@ -795,7 +764,7 @@ void run_body(World& world, GrainsStore& store, entt::entity entity, bool flat, 
     } else if (!flat && tree3 && !ecs.view<const PhysicsField3D>().empty()) {
         fields3.emplace(world, *tree3);
     }
-    const std::uint32_t seed = hash_text(id);
+    const std::uint32_t seed = fnv1a_32(id);
     const double field_time = static_cast<double>(world.tick()) * tick_seconds;
     GrainsStepInputs inputs;
     inputs.seconds = static_cast<float>(tick_seconds);
@@ -841,8 +810,8 @@ void run_body(World& world, GrainsStore& store, entt::entity entity, bool flat, 
             if (a_awake == b_awake) {
                 continue;
             }
-            const auto draw = mix(seed ^ (body.ticks * 0x9E3779B9U) ^
-                                  (static_cast<std::uint32_t>(k) * 0x85EBCA6BU));
+            const auto draw = lowbias32(seed ^ (body.ticks * 0x9E3779B9U) ^
+                                        (static_cast<std::uint32_t>(k) * 0x85EBCA6BU));
             if (unit(draw) < chance) {
                 catching.push_back(a_awake ? link.b : link.a);
             }
@@ -1620,7 +1589,8 @@ void grain_draw_points(const GrainsRecipe& recipe, const Grains& grains,
             }
         }
         for (int c = 1; c < upres; ++c) {
-            const std::uint32_t h = mix((grain * 0x9E3779B9U) ^ static_cast<std::uint32_t>(c));
+            const std::uint32_t h =
+                lowbias32((grain * 0x9E3779B9U) ^ static_cast<std::uint32_t>(c));
             const Vec3f shake{(unit(h ^ 1U) - 0.5F) * recipe.radius * 0.3F,
                               (unit(h ^ 2U) - 0.5F) * recipe.radius * 0.3F,
                               recipe.flat ? 0.0F : (unit(h ^ 3U) - 0.5F) * recipe.radius * 0.3F};

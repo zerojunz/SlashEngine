@@ -5,6 +5,8 @@
 
 #include "facts.hpp"
 
+#include "slash/core/json_schema.hpp"
+
 #include <algorithm>
 #include <set>
 #include <span>
@@ -26,29 +28,6 @@ json::Value text_property(std::string_view description, bool non_empty = true) {
     return out;
 }
 
-json::Value facts_schema(std::string_view description) {
-    json::Value out;
-    out["type"] = "object";
-    out["description"] = description;
-    out["additionalProperties"]["type"] = json::Array{"boolean", "integer", "string"};
-    return out;
-}
-
-// Conditions by fact: one value or comparison, or a list that must all hold.
-json::Value conditions_schema(std::string_view description) {
-    json::Value one;
-    one["type"] = json::Array{"boolean", "integer", "string"};
-    json::Value list;
-    list["type"] = "array";
-    list["minItems"] = 1;
-    list["items"] = one;
-    json::Value out;
-    out["type"] = "object";
-    out["description"] = description;
-    out["additionalProperties"]["anyOf"] = json::Array{std::move(one), std::move(list)};
-    return out;
-}
-
 constexpr std::string_view kConditions =
     "Facts by name, each a value it must equal (true, false or a whole number), a string "
     "comparing it (\"!=0\", \"<5\", \"<=5\", \">0\" or \">=1\") or a list of them that must all "
@@ -63,7 +42,7 @@ json::Value goto_schema(std::string_view key, std::string_view description) {
     branch["type"] = "object";
     branch["additionalProperties"] = false;
     branch["required"] = json::Array{std::string(key)};
-    branch["properties"]["when"] = conditions_schema("When this branch is taken.");
+    branch["properties"]["when"] = detail::conditions_schema("When this branch is taken.");
     branch["properties"][key] = text_property("Where it goes.");
     json::Value list;
     list["type"] = "array";
@@ -199,12 +178,6 @@ std::string string_of(const json::Value& doc, std::string_view key) {
     return value != nullptr ? value->as_string() : std::string();
 }
 
-Error first_error(const std::vector<json::ValidationError>& errors) {
-    const json::ValidationError& first = errors.front();
-    return Error{ErrorCode::InvalidArgument,
-                 (first.path.empty() ? std::string("root") : first.path) + ": " + first.message};
-}
-
 } // namespace
 
 const Stage* Quest::stage(std::string_view id) const {
@@ -235,7 +208,7 @@ json::Value quest_schema() {
     properties["title"] = text_property("The quest's name, as the journal shows it (translated).");
     properties["summary"] =
         text_property("What the quest is about, as the journal shows it (translated).", false);
-    properties["start_when"] = conditions_schema(
+    properties["start_when"] = detail::conditions_schema(
         std::string("When a quest waiting in a QuestLog starts: ") + std::string(kConditions));
     properties["external"]["type"] = "array";
     properties["external"]["items"] = text_property("A fact's name.");
@@ -248,7 +221,7 @@ json::Value quest_schema() {
     objective["required"] = json::Array{"id", "text", "when"};
     objective["properties"]["id"] = text_property("The objective's id, unique in its stage.");
     objective["properties"]["text"] = text_property("What the journal says to do (translated).");
-    objective["properties"]["when"] = conditions_schema(
+    objective["properties"]["when"] = detail::conditions_schema(
         std::string("When it is met; once met it stays met: ") + std::string(kConditions));
     objective["properties"]["optional"]["type"] = "boolean";
     objective["properties"]["optional"]["default"] = false;
@@ -265,9 +238,9 @@ json::Value quest_schema() {
     stage["properties"]["objectives"]["items"] = std::move(objective);
     stage["properties"]["objectives"]["description"] =
         "What the player has to do; with none, the stage goes on at once.";
-    stage["properties"]["fail_when"] = conditions_schema(
+    stage["properties"]["fail_when"] = detail::conditions_schema(
         std::string("When the quest fails at this stage: ") + std::string(kConditions));
-    stage["properties"]["rewards"] = facts_schema(
+    stage["properties"]["rewards"] = detail::facts_map_schema(
         std::string("What changes when its objectives are met: ") + std::string(kEffects));
     stage["properties"]["next"] = goto_schema(
         "stage", "The stage after it: an id, or branches tried in order (a branch without when "
@@ -389,9 +362,9 @@ json::Value dialogue_schema() {
     choice["required"] = json::Array{"text"};
     choice["properties"]["text"] = text_property("What the listener says (translated).");
     choice["properties"]["when"] =
-        conditions_schema(std::string("When it is shown: ") + std::string(kConditions));
+        detail::conditions_schema(std::string("When it is shown: ") + std::string(kConditions));
     choice["properties"]["effects"] =
-        facts_schema(std::string("What choosing it changes: ") + std::string(kEffects));
+        detail::facts_map_schema(std::string("What choosing it changes: ") + std::string(kEffects));
     choice["properties"]["start_quest"] = text_property("A .quest.json file choosing it starts.");
     choice["properties"]["next"] =
         goto_schema("line", "The line it leads to; without next the conversation ends.");
@@ -404,7 +377,7 @@ json::Value dialogue_schema() {
         text_property("Who says it, as shown (translated); without it, the speaking entity.");
     line["properties"]["text"] = text_property("What is said (translated).");
     line["properties"]["effects"] =
-        facts_schema(std::string("What saying it changes: ") + std::string(kEffects));
+        detail::facts_map_schema(std::string("What saying it changes: ") + std::string(kEffects));
     line["properties"]["start_quest"] = text_property("A .quest.json file saying it starts.");
     line["properties"]["choices"]["type"] = "array";
     line["properties"]["choices"]["minItems"] = 1;

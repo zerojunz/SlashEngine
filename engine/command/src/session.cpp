@@ -61,10 +61,6 @@ bool passed_checkpoint(std::string_view name, const Reply& reply) {
 // How many log lines a session keeps for log.tail.
 constexpr std::size_t kMaxLogLines = 1000;
 
-std::string in_quotes(std::string_view text) {
-    return "\"" + std::string(text) + "\"";
-}
-
 // Whether two copies of the world hold the same entities, components and prefab links.
 bool same_world(const Session::SavedWorld& a, const Session::SavedWorld& b) {
     return a.scene == b.scene &&
@@ -1076,7 +1072,7 @@ Result<void> Session::commit_files() {
         }
         if (now.value() != file.seen) {
             return make_error(ErrorCode::Conflict,
-                              in_quotes(path) +
+                              slash::quoted(path) +
                                   " changed on disk while the command ran; nothing was written, "
                                   "so read it again and retry");
         }
@@ -1144,8 +1140,8 @@ Reply Session::replay(const Snapshot& step, bool undo) {
             return false;
         }
         if (now.value() != expected) {
-            reply = Reply::failure(code::kConflict,
-                                   in_quotes(file.path) + " changed since; nothing was changed");
+            reply = Reply::failure(code::kConflict, slash::quoted(file.path) +
+                                                        " changed since; nothing was changed");
             return false;
         }
         auto staged = wanted ? stage_file(file.path, *wanted) : stage_remove(file.path);
@@ -1187,7 +1183,7 @@ Reply Session::replay(const Snapshot& step, bool undo) {
     if (!reply.ok) {
         return Reply::failure(reply.code,
                               std::string(undo ? "could not undo " : "could not redo ") +
-                                  in_quotes(step.label) + ": " + reply.message,
+                                  slash::quoted(step.label) + ": " + reply.message,
                               std::move(reply.data));
     }
     return reply;

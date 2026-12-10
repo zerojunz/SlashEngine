@@ -3,6 +3,7 @@
 #include "slash/core/json.hpp"
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace slash::json {
@@ -22,5 +23,12 @@ struct ValidationError {
 // schema. Other keywords (pattern, format, $id and so on) are ignored, the way JSON Schema treats
 // unknown keywords.
 [[nodiscard]] std::vector<ValidationError> validate(const Value& instance, const Value& schema);
+
+// The first of validate's errors as an Error, its message starting with the path ("root" for
+// the document itself).
+[[nodiscard]] Error first_error(const std::vector<ValidationError>& errors);
+
+// A property's schema: its JSON type and what the property is for.
+[[nodiscard]] Value property(std::string_view type, std::string_view description);
 
 } // namespace slash::json

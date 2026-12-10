@@ -5,13 +5,17 @@
 #include "slash/ai/adapters.hpp"
 #include "slash/ai/config.hpp"
 #include "slash/command/mcp.hpp"
+#include "slash/command/schema.hpp"
+#include "slash/core/json_schema.hpp"
 #include "slash/core/text.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/platform/process.hpp"
+#include "slash/storyboard/storyboard.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -42,36 +46,70 @@ std::string_view media_type(std::string_view path) {
     return {};
 }
 
+Result<Opened> open_role(command::Session& session, const json::Value& params,
+                         std::optional<command::Reply>& failure) {
+    const std::string& root = session.options().project_root;
+    auto config = load_config(root);
+    if (!config) {
+        failure = command::Reply::failure(config.error());
+        return config.error();
+    }
+    const json::Value* role = params.find("role");
+    auto opened = open(config.value(), role != nullptr ? role->as_string() : std::string(),
+                       {.project_root = root, .write_replays = session.options().write_files});
+    if (!opened) {
+        failure = role != nullptr ? failure_at(opened.error(), "/role")
+                                  : command::Reply::failure(opened.error());
+    }
+    return opened;
+}
+
+std::optional<command::Reply> story_entries(command::Session& session, const json::Value* ids,
+                                            json::Object& out) {
+    if (ids == nullptr) {
+        return std::nullopt;
+    }
+    auto loaded = storyboard::load(
+        [&session](std::string_view each) { return session.read_project_file(each); });
+    if (!loaded) {
+        return command::Reply::failure(loaded.error());
+    }
+    const json::Array& list = ids->as_array();
+    for (std::size_t i = 0; i < list.size(); ++i) {
+        const std::string& id = list[i].as_string();
+        const auto found = loaded.value().entries.find(id);
+        if (found == loaded.value().entries.end()) {
+            std::vector<std::string> known;
+            known.reserve(loaded.value().entries.size());
+            for (const auto& entry : loaded.value().entries) {
+                known.push_back(entry.first);
+            }
+            std::string message = "the storyboard has no entry \"" + id + "\"";
+            if (const std::string_view hint = closest_match(id, known); !hint.empty()) {
+                message += "; did you mean \"" + std::string(hint) + "\"?";
+            }
+            return failure_at(command::code::kNotFound, "/story/" + std::to_string(i),
+                              std::move(message));
+        }
+        out[id] = found->second;
+    }
+    return std::nullopt;
+}
+
 } // namespace detail
 
 namespace {
 
+using detail::failure_at;
 using detail::media_type;
 
 using command::Capability;
 using command::Reply;
 using command::Session;
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value schema;
-    schema["type"] = type;
-    schema["description"] = description;
-    return schema;
-}
-
-json::Value string_array(std::string_view description) {
-    json::Value schema = property("array", description);
-    schema["items"]["type"] = "string";
-    return schema;
-}
-
-json::Value params_schema(json::Object properties) {
-    json::Value schema;
-    schema["type"] = "object";
-    schema["additionalProperties"] = false;
-    schema["properties"] = std::move(properties);
-    return schema;
-}
+using command::params_schema;
+using command::string_array;
+using json::property;
 
 json::Value message_schema() {
     json::Value role = property("string", "Who says it.");
@@ -102,12 +140,6 @@ json::Value message_schema() {
     });
     schema["required"] = json::Array{"role"};
     return schema;
-}
-
-Reply failure_at(const Error& error, std::string path) {
-    Reply reply = Reply::failure(error);
-    reply.data["path"] = std::move(path);
-    return reply;
 }
 
 Reply ai_providers(Session& session, const json::Value& /*params*/) {
@@ -239,16 +271,10 @@ Reply ai_complete(Session& session, const json::Value& params) {
         request.params.seed = seed->as_int();
     }
 
-    auto config = load_config(root);
-    if (!config) {
-        return Reply::failure(config.error());
-    }
-    const json::Value* name = params.find("role");
-    auto opened = open(config.value(), name != nullptr ? name->as_string() : std::string(),
-                       {.project_root = root, .write_replays = session.options().write_files});
-    if (!opened) {
-        return name != nullptr ? failure_at(opened.error(), "/role")
-                               : Reply::failure(opened.error());
+    std::optional<Reply> failure;
+    auto opened = detail::open_role(session, params, failure);
+    if (failure) {
+        return *failure;
     }
     auto response = opened.value().provider->complete(request);
     if (!response) {

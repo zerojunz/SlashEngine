@@ -63,6 +63,14 @@ std::optional<std::pair<scene3d::Primitive, std::string>> mesh_of(const world::W
     return std::pair{found, std::move(key)};
 }
 
+// Numbers sorted, each once.
+std::vector<int> sorted(std::vector<int> numbers) {
+    std::ranges::sort(numbers);
+    const auto [first, last] = std::ranges::unique(numbers);
+    numbers.erase(first, last);
+    return numbers;
+}
+
 // The points pinned: each pinned mesh vertex's point, those out of range left out.
 std::vector<int> pinned_points(const SoftBody& soft, const SoftBody3D& component) {
     std::vector<int> pinned;
@@ -74,9 +82,7 @@ std::vector<int> pinned_points(const SoftBody& soft, const SoftBody3D& component
             }
         }
     }
-    std::sort(pinned.begin(), pinned.end());
-    pinned.erase(std::unique(pinned.begin(), pinned.end()), pinned.end());
-    return pinned;
+    return sorted(std::move(pinned));
 }
 
 JPH::SoftBodyMotionProperties& motion_of(JPH::Body& body) {
@@ -131,12 +137,15 @@ std::shared_ptr<const scene3d::SoftBodyPose> pose_of(const SoftBody& soft, const
     return pose;
 }
 
-// Numbers sorted, each once.
-std::vector<int> sorted(std::vector<int> numbers) {
-    std::ranges::sort(numbers);
-    const auto [first, last] = std::ranges::unique(numbers);
-    numbers.erase(first, last);
-    return numbers;
+// Tells the world which triangles tore.
+void emit_torn(world::World& world, std::string_view id, const std::vector<int>& tore) {
+    json::Array triangles;
+    for (const int triangle : tore) {
+        triangles.emplace_back(triangle);
+    }
+    json::Value data;
+    data["triangles"] = std::move(triangles);
+    world.emit("torn", id, std::move(data));
 }
 
 } // namespace
@@ -634,13 +643,7 @@ void Space::read_soft_bodies(world::World& world) {
         std::ranges::sort(tore);
         component->torn.insert(component->torn.end(), tore.begin(), tore.end());
         component->torn = sorted(component->torn);
-        json::Array triangles;
-        for (const int triangle : tore) {
-            triangles.emplace_back(triangle);
-        }
-        json::Value data;
-        data["triangles"] = std::move(triangles);
-        world.emit("torn", soft->name, std::move(data));
+        detail::emit_torn(world, soft->name, tore);
     }
 }
 
@@ -745,13 +748,7 @@ std::vector<int> tear_soft_body(world::World& world, entt::entity entity, Vec3 c
     std::vector<int> all = torn;
     all.insert(all.end(), tore.begin(), tore.end());
     component->torn = detail::sorted(std::move(all));
-    json::Array triangles;
-    for (const int triangle : tore) {
-        triangles.emplace_back(triangle);
-    }
-    json::Value data_out;
-    data_out["triangles"] = std::move(triangles);
-    world.emit("torn", world.id_of(entity), std::move(data_out));
+    detail::emit_torn(world, world.id_of(entity), tore);
     return tore;
 }
 

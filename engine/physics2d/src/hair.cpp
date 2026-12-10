@@ -6,6 +6,7 @@
 
 #include "space.hpp"
 
+#include "slash/core/hash.hpp"
 #include "slash/world/physics_field.hpp"
 #include "slash/world/wind.hpp"
 
@@ -15,14 +16,6 @@
 namespace slash::physics2d::detail {
 
 namespace {
-
-std::uint32_t seed_of(std::string_view id) {
-    std::uint32_t hash = 2166136261U;
-    for (const char c : id) {
-        hash = (hash ^ static_cast<unsigned char>(c)) * 16777619U;
-    }
-    return hash;
-}
 
 Vec3 lift(Vec2 v) {
     return {v.x, v.y, 0.0F};
@@ -92,7 +85,7 @@ void Space::step_hair_2d(world::World& world, float seconds) {
             moving && hair.collide
                 ? world::strand_colliders_2d(world, tree, world::tree_root_2d(tree, entity))
                 : std::vector<world::StrandCollider>{};
-        const std::uint32_t seed = seed_of(body->name);
+        const std::uint32_t seed = fnv1a_32(body->name);
         world::StrandStep step{
             .seconds = moving ? seconds : 0.0F,
             .steps = groom.precision,

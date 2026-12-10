@@ -2,6 +2,7 @@
 #pragma once
 
 #include "slash/core/json.hpp"
+#include "slash/core/result.hpp"
 
 #include <algorithm>
 #include <array>
@@ -63,6 +64,57 @@ bool remove_pointer(json::Value& root, std::string_view pointer);
 // several errors name it.
 [[nodiscard]] bool pointer_within(const std::vector<std::string>& pointers,
                                   std::string_view pointer);
+
+// --- Errors ---
+
+// An error for an input that can't be used.
+[[nodiscard]] inline Error invalid_argument(std::string message) {
+    return Error{.code = ErrorCode::InvalidArgument, .message = std::move(message)};
+}
+
+// --- Text and input bindings ---
+
+// Whether c is a letter, a digit or an underscore.
+[[nodiscard]] inline bool is_identifier_char(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+// text without the spaces, tabs and carriage returns at its ends.
+[[nodiscard]] inline std::string_view trim_blanks(std::string_view text) {
+    const auto blank = [](char c) { return c == ' ' || c == '\t' || c == '\r'; };
+    while (!text.empty() && blank(text.front())) {
+        text.remove_prefix(1);
+    }
+    while (!text.empty() && blank(text.back())) {
+        text.remove_suffix(1);
+    }
+    return text;
+}
+
+// A project.json input binding for a mouse button.
+[[nodiscard]] inline json::Value mouse_binding(std::string_view button) {
+    json::Value binding;
+    binding["type"] = "mouse_button";
+    binding["button"] = button;
+    return binding;
+}
+
+// A project.json input binding for a gamepad button.
+[[nodiscard]] inline json::Value pad_button(std::string_view button) {
+    json::Value binding;
+    binding["type"] = "joypad_button";
+    binding["button"] = button;
+    return binding;
+}
+
+// A project.json input binding for a gamepad axis pushed one way.
+[[nodiscard]] inline json::Value pad_motion(std::string_view axis, int value) {
+    json::Value binding;
+    binding["type"] = "joypad_motion";
+    binding["axis"] = axis;
+    binding["axis_value"] = value;
+    return binding;
+}
 
 // --- 3D math ---
 

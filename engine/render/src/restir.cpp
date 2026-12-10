@@ -1,6 +1,7 @@
 #include "restir.hpp"
 
 #include "slash/core/bits.hpp"
+#include "slash/core/hash.hpp"
 #include "slash/core/jobs.hpp"
 
 #include <algorithm>
@@ -31,16 +32,6 @@ float length(const Float3& a) {
     return std::sqrt(dot(a, a));
 }
 
-// A 32-bit integer hash with good avalanche (Chris Wellons' lowbias32), as the path tracer's.
-std::uint32_t mix(std::uint32_t x) {
-    x ^= x >> 16U;
-    x *= 0x7FEB352DU;
-    x ^= x >> 15U;
-    x *= 0x846CA68BU;
-    x ^= x >> 16U;
-    return x;
-}
-
 // From 0 up to but not including 1, in steps of 2^-24.
 float unit(std::uint32_t bits) {
     return static_cast<float>(bits >> 8U) * (1.0F / 16777216.0F);
@@ -51,9 +42,10 @@ enum class Step : std::uint8_t { Candidate, Keep, History, Neighbor, Place, Shad
 
 std::uint32_t seed_of(std::size_t at, std::uint32_t frame, std::uint32_t sample, Step step,
                       std::uint32_t k) {
-    return mix(static_cast<std::uint32_t>(at) ^
-               mix((frame * 0x9E3779B9U) ^
-                   mix((sample << 24U) ^ (static_cast<std::uint32_t>(step) << 16U) ^ k)));
+    return lowbias32(
+        static_cast<std::uint32_t>(at) ^
+        lowbias32((frame * 0x9E3779B9U) ^
+                  lowbias32((sample << 24U) ^ (static_cast<std::uint32_t>(step) << 16U) ^ k)));
 }
 
 float luminance(const MeshLightUniforms& light) {
@@ -343,7 +335,7 @@ std::vector<float> run_restir(RestirState& state, const ManyLights& settings,
                     const auto dx = static_cast<std::int64_t>(
                         std::floor(((unit(place) * 2.0F) - 1.0F) * kRestirRadius));
                     const auto dy = static_cast<std::int64_t>(
-                        std::floor(((unit(mix(place)) * 2.0F) - 1.0F) * kRestirRadius));
+                        std::floor(((unit(lowbias32(place)) * 2.0F) - 1.0F) * kRestirRadius));
                     const std::int64_t nx = std::int64_t{x} + dx;
                     const std::int64_t ny = static_cast<std::int64_t>(y) + dy;
                     if ((dx == 0 && dy == 0) || nx < 0 || ny < 0 || nx >= width || ny >= height) {

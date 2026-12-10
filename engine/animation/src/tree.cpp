@@ -4,6 +4,7 @@
 
 #include "internal.hpp"
 
+#include "slash/core/json_schema.hpp"
 #include "slash/core/text.hpp"
 #include "slash/world/aliases.hpp"
 
@@ -12,7 +13,6 @@
 #include <cstddef>
 #include <functional>
 #include <map>
-#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -54,12 +54,7 @@ std::size_t index_of(const std::array<std::string_view, N>& list, std::string_vi
     return static_cast<std::size_t>(std::ranges::find(list, name) - list.begin());
 }
 
-json::Value property(std::string_view type, std::string_view description) {
-    json::Value out;
-    out["type"] = type;
-    out["description"] = description;
-    return out;
-}
+using json::property;
 
 json::Value number(std::string_view description, double fallback) {
     json::Value out = property("number", description);
@@ -578,11 +573,7 @@ private:
         static const json::Object kEmpty;
         const json::Value* found = tree.find("nodes");
         const json::Object& nodes = found != nullptr ? found->as_object() : kEmpty;
-        std::vector<std::string_view> names;
-        names.reserve(nodes.size());
-        for (const auto& [name, node] : nodes) {
-            names.emplace_back(name);
-        }
+        const std::vector<std::string_view> names = detail::names_of(nodes);
         const auto unknown = [&](const std::string& name) {
             std::string message = "the blend tree has no node \"" + name + "\"";
             if (const std::string_view hint = closest_match(name, names); !hint.empty()) {
@@ -1602,11 +1593,7 @@ std::vector<json::ValidationError> check_trees(const json::Value& as_written,
                                       "its rest value, or set deterministic to false"});
             }
         }
-        std::vector<std::string_view> animation_names;
-        animation_names.reserve(animations.size());
-        for (const auto& [name, animation] : animations) {
-            animation_names.emplace_back(name);
-        }
+        const std::vector<std::string_view> animation_names = detail::names_of(animations);
         const std::vector<std::string_view> track_names(tracks.begin(), tracks.end());
         // The nodes' animations and filters, by the JSON Pointer of the node in the tree file.
         const AnimationTreeResource& resource = tree.value();
@@ -1700,12 +1687,9 @@ std::vector<json::ValidationError> check_trees(const json::Value& as_written,
         if (extends && targets == nullptr) {
             return;
         }
-        std::vector<std::string_view> bound;
-        if (targets != nullptr && targets->is_object()) {
-            for (const auto& [name, entity] : targets->as_object()) {
-                bound.emplace_back(name);
-            }
-        }
+        const std::vector<std::string_view> bound = targets != nullptr && targets->is_object()
+                                                        ? detail::names_of(targets->as_object())
+                                                        : std::vector<std::string_view>();
         for (const std::string& name : targeted) {
             if (std::ranges::find(bound, name) != bound.end()) {
                 continue;

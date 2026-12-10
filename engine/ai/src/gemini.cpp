@@ -57,7 +57,7 @@ CallInfo find_call(const std::vector<Message>& messages, std::size_t before,
             if (is_native(message)) {
                 for (const json::Value& part : message.native.find("parts")->as_array()) {
                     const json::Value* function = part.find("functionCall");
-                    if (function != nullptr && string_or_empty(*function, "id") == call_id) {
+                    if (function != nullptr && string_at(*function, "id") == call_id) {
                         info.id = call_id;
                     }
                 }
@@ -93,7 +93,7 @@ public:
 
     Result<Response> parse(const json::Value& body) const override {
         Response response;
-        response.model = string_or_empty(body, "modelVersion");
+        response.model = string_at(body, "modelVersion");
         if (const json::Value* usage = body.find("usageMetadata"); usage != nullptr) {
             response.usage.input_tokens = int_or_zero(*usage, "promptTokenCount");
             response.usage.output_tokens = int_or_zero(*usage, "candidatesTokenCount") +
@@ -102,7 +102,7 @@ public:
         const json::Value* candidates = body.find("candidates");
         if (candidates == nullptr || !candidates->is_array() || candidates->as_array().empty()) {
             const json::Value* feedback = body.find("promptFeedback");
-            if (feedback != nullptr && !string_or_empty(*feedback, "blockReason").empty()) {
+            if (feedback != nullptr && !string_at(*feedback, "blockReason").empty()) {
                 response.stop = StopReason::Refused;
                 return response;
             }
@@ -110,7 +110,7 @@ public:
                               "the gemini provider's reply has no candidates");
         }
         const json::Value& candidate = candidates->as_array().front();
-        response.stop = stop_reason(string_or_empty(candidate, "finishReason"));
+        response.stop = stop_reason(string_at(candidate, "finishReason"));
         const json::Value* content = candidate.find("content");
         const json::Value* parts = content != nullptr ? content->find("parts") : nullptr;
         if (parts == nullptr || !parts->is_array()) {
@@ -120,11 +120,11 @@ public:
             const json::Value* thought = part.find("thought");
             const bool is_thought = thought != nullptr && thought->is_bool() && thought->as_bool();
             if (!is_thought) {
-                response.message.text += string_or_empty(part, "text");
+                response.message.text += string_at(part, "text");
             }
             if (const json::Value* function = part.find("functionCall"); function != nullptr) {
-                ToolCall call{.id = string_or_empty(*function, "id"),
-                              .name = string_or_empty(*function, "name")};
+                ToolCall call{.id = string_at(*function, "id"),
+                              .name = string_at(*function, "name")};
                 if (call.id.empty()) {
                     call.id = "call_" + std::to_string(response.message.tool_calls.size());
                 }
@@ -278,7 +278,7 @@ public:
         const json::Value& value = parsed.value();
         if (const json::Value* error = value.find("error"); error != nullptr) {
             return make_error(ErrorCode::PlatformFailure, "the gemini provider's stream failed: " +
-                                                              string_or_empty(*error, "message"));
+                                                              string_at(*error, "message"));
         }
         for (const char* key : {"usageMetadata", "modelVersion", "promptFeedback"}) {
             if (const json::Value* member = value.find(key); member != nullptr) {
@@ -290,8 +290,7 @@ public:
             return {};
         }
         const json::Value& candidate = candidates->as_array().front();
-        if (const std::string finish = string_or_empty(candidate, "finishReason");
-            !finish.empty()) {
+        if (const std::string finish = string_at(candidate, "finishReason"); !finish.empty()) {
             finish_ = finish;
         }
         const json::Value* content = candidate.find("content");
@@ -302,18 +301,18 @@ public:
         for (const json::Value& part : parts->as_array()) {
             const bool plain_text = part.size() == 1 && part.find("text") != nullptr;
             if (plain_text) {
-                sink(string_or_empty(part, "text"));
+                sink(string_at(part, "text"));
                 if (!parts_.empty() && parts_.back().find("text") != nullptr &&
                     parts_.back().find("functionCall") == nullptr &&
                     parts_.back().find("thought") == nullptr) {
                     json::Value& last = parts_.back();
-                    last["text"] = string_or_empty(last, "text") + string_or_empty(part, "text");
+                    last["text"] = string_at(last, "text") + string_at(part, "text");
                     continue;
                 }
             } else if (const json::Value* thought = part.find("thought");
                        (thought == nullptr || !thought->is_bool() || !thought->as_bool()) &&
                        part.find("text") != nullptr) {
-                sink(string_or_empty(part, "text"));
+                sink(string_at(part, "text"));
             }
             parts_.push_back(part);
         }
