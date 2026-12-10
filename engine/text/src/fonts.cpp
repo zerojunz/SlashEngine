@@ -2,8 +2,6 @@
 
 #include "slash/platform/fonts.hpp"
 
-#include "utf8.hpp"
-
 #include "slash/core/text.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/text/text.hpp"
@@ -1282,7 +1280,7 @@ Result<TextLayout> Fonts::layout(std::string_view text, const LayoutOptions& opt
     while (true) {
         const std::size_t length = i < text.size() ? line_break_at(text, i) : 0;
         if (i < text.size() && length == 0) {
-            i += utf8_length(static_cast<unsigned char>(text[i]));
+            ++i;
             continue;
         }
         const std::string_view paragraph = text.substr(start, i - start);

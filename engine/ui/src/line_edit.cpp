@@ -43,6 +43,9 @@ char32_t displayable(char32_t c) {
     if (c == 0x2028U || c == 0x2029U) {
         return 0x205FU; // as wide in UTF-8, so bytes keep their places too
     }
+    if (c == 0x85U) {
+        return 0xA0U; // a next line character is two bytes in UTF-8, as a no-break space is
+    }
     return c;
 }
 

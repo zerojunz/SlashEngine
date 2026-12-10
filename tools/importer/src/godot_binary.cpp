@@ -263,6 +263,15 @@ Result<std::string> zstd_decompress(std::string_view bytes, std::size_t size) {
     }
     // Godot compresses with long-distance matching and a window of up to 2^27 bytes.
     ZSTD_DCtx_setParameter(context.get(), ZSTD_d_windowLogMax, 31);
+    // The size comes from a header: a frame that says otherwise is refused before it is
+    // allocated, and so is one that doesn't say, which Godot never writes.
+    const unsigned long long frame_size = ZSTD_getFrameContentSize(bytes.data(), bytes.size());
+    if (frame_size == ZSTD_CONTENTSIZE_ERROR || frame_size == ZSTD_CONTENTSIZE_UNKNOWN) {
+        return make_error(ErrorCode::InvalidArgument, "bad zstd data");
+    }
+    if (frame_size != size) {
+        return make_error(ErrorCode::InvalidArgument, "zstd data isn't the size its header says");
+    }
     std::string out(size, '\0');
     const std::size_t got =
         ZSTD_decompressDCtx(context.get(), out.data(), out.size(), bytes.data(), bytes.size());
@@ -321,14 +330,17 @@ Result<std::string> decompress_rscc(ByteReader& reader) {
                           "compressed with Godot's compression mode " + std::to_string(mode) +
                               "; only zstd (2), Godot's default, is read");
     }
-    const std::uint32_t blocks = (total / block_size) + 1;
+    const std::uint64_t blocks = (static_cast<std::uint64_t>(total) / block_size) + 1;
+    if (blocks > reader.left() / 4) {
+        return make_error(ErrorCode::InvalidArgument, "compressed resource is cut short");
+    }
     std::vector<std::uint32_t> sizes;
-    for (std::uint32_t i = 0; i < blocks; ++i) {
+    sizes.reserve(static_cast<std::size_t>(blocks));
+    for (std::uint64_t i = 0; i < blocks; ++i) {
         sizes.push_back(reader.u32());
     }
     std::string out;
-    out.reserve(total);
-    for (std::uint32_t i = 0; i < blocks; ++i) {
+    for (std::uint64_t i = 0; i < blocks; ++i) {
         const std::string_view packed = reader.bytes(sizes[i]);
         const std::size_t size = i + 1 < blocks ? block_size : total - (block_size * i);
         if (!reader.ok()) {
@@ -873,11 +885,19 @@ private:
             }
         }
         const std::int64_t version = int_of("version", 1);
-        const auto node_count = static_cast<std::size_t>(int_of("node_count", 0));
-        const auto conn_count = static_cast<std::size_t>(int_of("conn_count", 0));
         const std::int64_t base_scene = int_of("base_scene", -1);
         const std::vector<std::int32_t> raw_nodes = ints_of("nodes");
         const std::vector<std::int32_t> raw_conns = ints_of("conns");
+        // A node takes at least 7 numbers and a connection 6, so the counts can't be larger.
+        const std::int64_t node_total = int_of("node_count", 0);
+        const std::int64_t conn_total = int_of("conn_count", 0);
+        if (node_total < 0 || conn_total < 0 ||
+            static_cast<std::uint64_t>(node_total) > raw_nodes.size() / 7 ||
+            static_cast<std::uint64_t>(conn_total) > raw_conns.size() / 6) {
+            return make_error(ErrorCode::InvalidArgument, "a scene's counts don't match its data");
+        }
+        const auto node_count = static_cast<std::size_t>(node_total);
+        const auto conn_count = static_cast<std::size_t>(conn_total);
 
         std::size_t at = 0;
         bool short_data = false;
@@ -979,10 +999,7 @@ private:
                 section.fields.emplace_back("parent", make_string(parent));
             }
             if (!no_parent(node.owner)) {
-                const std::string owner =
-                    (node.owner & kFlagIdIsPath) != 0
-                        ? path_at(node.owner & kFlagMask)
-                        : node_path(static_cast<std::size_t>(node.owner & kFlagMask), false);
+                const std::string owner = target_path(node.owner);
                 if (!owner.empty() && owner != ".") {
                     section.fields.emplace_back("owner", make_string(owner));
                 }
@@ -1027,7 +1044,7 @@ private:
         }
 
         at = 0;
-        for (std::size_t i = 0; i < conn_count; ++i) {
+        for (std::size_t i = 0; i < conn_count && !short_data; ++i) {
             const std::int32_t from = next(raw_conns);
             const std::int32_t to = next(raw_conns);
             const std::int32_t signal = next(raw_conns);

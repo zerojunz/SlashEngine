@@ -531,10 +531,11 @@ std::vector<Segment> segments(float size, float source, float begin, float end,
         const float tile = source - begin - end;
         int tiles = 1;
         if (mode == StyleBox::Stretch::Tile && tile > 0.0F) {
-            tiles = static_cast<int>(std::ceil(span / tile));
+            tiles = static_cast<int>(
+                std::min(std::ceil(span / tile), static_cast<float>(kMaxTiles) + 1.0F));
         } else if (mode == StyleBox::Stretch::TileFit) {
-            tiles =
-                std::max(1, static_cast<int>(std::floor((span / std::max(tile, 1e-7F)) + 0.5F)));
+            const float fit = std::floor((span / std::max(tile, 1e-7F)) + 0.5F);
+            tiles = std::max(1, static_cast<int>(std::min(fit, static_cast<float>(kMaxTiles))));
         }
         if (mode == StyleBox::Stretch::Tile && tile > 0.0F && tiles <= kMaxTiles) {
             for (int t = 0; begin + (static_cast<float>(t) * tile) < middle_end; ++t) {

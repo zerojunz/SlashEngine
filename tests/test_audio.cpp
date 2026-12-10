@@ -2924,3 +2924,51 @@ TEST_CASE("project.json's audio settings are checked") {
     CHECK(errors(R"({"speaker_mode": "surround_61"})").front().path == "/audio/speaker_mode");
     CHECK(audio::parse_settings(parse("{}")) == audio::Settings{});
 }
+
+TEST_CASE("a band limit filter with zero resonance gives finite samples") {
+    TestContext context;
+    const std::vector<Frame> in = sine(440.0, 0.5F, 4 * audio::Server::kMixStep);
+    const auto instance =
+        effect(context, "band_limit_filter", R"({"cutoff_hz": 2000, "resonance": 0})");
+    const std::vector<Frame> out = run(*instance, in);
+    CHECK(std::ranges::all_of(out, [](const Frame& frame) {
+        return std::isfinite(frame.left) && std::isfinite(frame.right);
+    }));
+}
+
+TEST_CASE("interactive music switches at the end of a clip it has already played past") {
+    // a's beats end a fifth of a second in, though its sound is a second long and plays on.
+    audio::StreamFile beats;
+    beats.bpm = 600;
+    beats.beat_count = 2;
+    audio::StreamFile settings;
+    settings.clips.resize(2);
+    settings.clips[0].name = "a";
+    settings.clips[1].name = "b";
+    settings.transitions = {{.from_clip = 0,
+                             .to_clip = 1,
+                             .from_time = audio::TransitionFrom::End,
+                             .fade_mode = audio::FadeMode::Disabled}};
+    const auto music = audio::interactive_stream(
+        {steady_stream(kRate, {0.5F, 0.5F}, beats), steady_stream(kRate, {0.25F, 0.25F})},
+        settings);
+    auto playback = music->instantiate(kRate, 0);
+    playback->start(0.0);
+    std::vector<Frame> out(2048);
+    for (int i = 0; i < 11; ++i) {
+        REQUIRE(playback->mix(out.data(), 1.0F, 2048) == 2048);
+    }
+    CHECK(playback->clip() == "a");
+    playback->set_parameter("switch_to_clip", json::Value("b"));
+    REQUIRE(playback->mix(out.data(), 1.0F, 2048) == 2048);
+    CHECK(playback->clip() == "b");
+    // b starts with the buffer (its resampler's first frames are silent), not before it. a
+    // doesn't loop and the transition doesn't fade, so a plays on to its end under b.
+    check_frame(out[16], 0.75F, 0.75F);
+    check_frame(out[2000], 0.75F, 0.75F);
+    std::vector<audio::ClipChange> changes;
+    playback->take_clip_changes(changes);
+    REQUIRE(changes.size() == 2);
+    CHECK(changes[1].clip == "b");
+    CHECK(changes[1].waited >= 0.0);
+}

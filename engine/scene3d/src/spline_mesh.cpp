@@ -1,6 +1,7 @@
 #include "slash/scene3d/spline_mesh.hpp"
 
 #include "slash/core/json.hpp"
+#include "slash/core/math.hpp"
 #include "slash/world/tree3d.hpp"
 
 #include <algorithm>
@@ -69,8 +70,9 @@ Frame frame_at(const world::Curve3D& curve, float offset, float roll) {
               .right = normalized(at.x),
               .up = normalized(at.y)};
     if (roll != 0.0F) {
-        const auto c = static_cast<real_t>(std::cos(roll));
-        const auto s = static_cast<real_t>(std::sin(roll));
+        const Vec2f turn = cos_sin(roll);
+        const auto c = static_cast<real_t>(turn.x);
+        const auto s = static_cast<real_t>(turn.y);
         const Vec3 right = (out.right * c) + (out.up * s);
         const Vec3 up = (out.up * c) - (out.right * s);
         out.right = right;

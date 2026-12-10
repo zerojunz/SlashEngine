@@ -143,3 +143,47 @@ TEST_CASE("expression errors say where in the text they are") {
     CHECK(parse_error("99999999999999999999") ==
           "at character 1: the integer is too big; write it as a float");
 }
+
+TEST_CASE("expression lerp rounds the product before adding, with no fused multiply-add") {
+    volatile double step = (0.7 - 0.1) * 0.3;
+    const double expected = 0.1 + step;
+    CHECK(run("lerp(0.1, 0.7, 0.3)") == json::Value(expected));
+}
+
+TEST_CASE("expression text nested absurdly deep is an error, not a stack overflow") {
+    const std::string open(100000, '(');
+    CHECK(parse_error(open + "1" + std::string(100000, ')')).find("nested too deeply") !=
+          std::string::npos);
+    CHECK(parse_error(std::string(100000, '-') + "1").find("nested too deeply") !=
+          std::string::npos);
+    CHECK(parse_error(std::string(100000, '~') + "1").find("nested too deeply") !=
+          std::string::npos);
+    std::string nots;
+    for (int i = 0; i < 100000; ++i) {
+        nots += "not ";
+    }
+    CHECK(parse_error(nots + "1").find("nested too deeply") != std::string::npos);
+    std::string calls;
+    for (int i = 0; i < 100000; ++i) {
+        calls += "abs(";
+    }
+    CHECK(parse_error(calls + "1").find("nested too deeply") != std::string::npos);
+}
+
+TEST_CASE("expression chains of operators too long to run are an error") {
+    std::string sum = "1";
+    for (int i = 0; i < 100000; ++i) {
+        sum += "+1";
+    }
+    CHECK(parse_error(sum).find("too long") != std::string::npos);
+}
+
+TEST_CASE("expression text nested moderately deep still runs") {
+    CHECK(run(std::string(50, '(') + "1" + std::string(50, ')')) == json::Value(1));
+    CHECK(run(std::string(100, '-') + "3") == json::Value(3));
+    std::string sum = "1";
+    for (int i = 0; i < 200; ++i) {
+        sum += "+1";
+    }
+    CHECK(run(sum) == json::Value(201));
+}

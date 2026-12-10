@@ -4,6 +4,7 @@
 #include "slash/command/command.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
+#include "slash/core/math.hpp"
 #include "slash/render/device.hpp"
 #include "slash/scene3d/model.hpp"
 #include "slash/scene3d/spline_mesh.hpp"
@@ -351,4 +352,17 @@ TEST_CASE("spline_mesh.get says how a SplineMesh3D bends its model") {
     reply = call("spline_mesh.get", R"({"id": "nobody"})");
     CHECK_FALSE(reply.ok);
     std::filesystem::remove_all(root);
+}
+
+TEST_CASE("bend_mesh rolls the cross-section by the cos_sin of the roll") {
+    world::SplineMesh3D spline;
+    spline.start_roll = 1.23F;
+    spline.end_roll = 1.23F;
+    auto bent = scene3d::bend_mesh(plank(), "plank.obj", straight(2.0F), spline, entt::null);
+    REQUIRE(bent.ok());
+    // The plank's right edge at the start sits half a meter out along the rolled side axis.
+    const slash::Vec2f turn = slash::cos_sin(1.23F);
+    const render::Vertex3D& edge = vertex(bent.value(), 0, 4);
+    CHECK(edge.position[0] == -0.5F * turn.x);
+    CHECK(edge.position[1] == -0.5F * turn.y);
 }

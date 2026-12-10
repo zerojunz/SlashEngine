@@ -216,3 +216,41 @@ TEST_CASE("a SubtitleDisplay shows the lines of the sounds playing, and the comm
         {"file": "gone.srt", "problem": "no such file"},
         {"file": "a.txt", "problem": "not a .subtitles.json, .srt or .vtt file"}]})"));
 }
+
+TEST_CASE("a subtitles file that is written after it failed to load is shown once it exists") {
+    const std::string root = "subtitles_late_project";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root);
+    const std::vector<audio::Frame> silence(44100 * 5, audio::Frame{0.0F, 0.0F});
+    REQUIRE(platform::write_file(root + "/voice.wav", audio::encode_wav(silence, 44100)).ok());
+    REQUIRE(platform::write_file(root + "/project.json", R"({"format": 1, "name": "Late"})").ok());
+    REQUIRE(platform::write_file(root + "/main.scene.json", R"({"format": 1, "entities": {
+        "voice": {"components": {"SoundPlayer": {"stream": "voice.wav", "autoplay": true},
+                                 "Subtitles": {"file": "late.subtitles.json"}}}}})")
+                .ok());
+
+    world::ComponentRegistry components;
+    world::register_builtin_components(components);
+    command::Registry commands;
+    command::register_builtin_commands(commands);
+    command::Session session(components, commands, {.project_root = root});
+    const auto call = [&](std::string_view name, std::string_view params) {
+        command::Reply reply = session.call(name, parse(params));
+        REQUIRE_MESSAGE(reply.ok, reply.message);
+        return reply.value;
+    };
+    (void)call("scene.open", R"({"path": "main.scene.json"})");
+    (void)call("step", R"({"ticks": 10})");
+    const json::Value before = call("subtitles.get", "{}");
+    CHECK((before.find("lines") == nullptr || before.find("lines")->as_array().empty()));
+
+    REQUIRE(platform::write_file(root + "/late.subtitles.json",
+                                 R"({"cues": [{"start": 0, "end": 4, "text": "Hello"}]})")
+                .ok());
+    (void)call("step", R"({"ticks": 70})");
+    const json::Value shown = call("subtitles.get", "{}");
+    REQUIRE(shown.find("lines") != nullptr);
+    REQUIRE(shown.find("lines")->as_array().size() == 1);
+    CHECK(shown.find("lines")->as_array()[0].find("text")->as_string() == "Hello");
+    std::filesystem::remove_all(root);
+}

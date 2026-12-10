@@ -703,7 +703,7 @@ float omni_attenuation(float distance, float inv_range, float decay) {
     nd *= nd;
     nd = std::max(1.0F - nd, 0.0F);
     nd *= nd;
-    return nd * std::pow(std::max(distance, 0.0001F), -decay);
+    return nd * slash::exp(-decay * slash::ln(std::max(distance, 0.0001F)));
 }
 
 struct Cascades {
@@ -923,7 +923,8 @@ void light_cells(SdfgiState& state, std::size_t index, const SdfgiCascadePlan& p
                         const float scos = std::max(cos_angle, light.cos_spot_angle);
                         const float rim =
                             std::max(0.0001F, (1.0F - scos) / (1.0F - light.cos_spot_angle));
-                        attenuation *= 1.0F - std::pow(rim, light.inv_spot_attenuation);
+                        attenuation *=
+                            1.0F - slash::exp(light.inv_spot_attenuation * slash::ln(rim));
                     }
                 }
                 if (attenuation < 0.001F) {

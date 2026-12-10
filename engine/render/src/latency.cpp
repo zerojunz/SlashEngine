@@ -39,11 +39,14 @@ Result<void> add_latency_reducer(LatencyReducerInfo info) {
         return make_error(ErrorCode::InvalidArgument,
                           "latency reducer " + info.name + " makes nothing: it needs make");
     }
-    if (find_latency_reducer(info.name)) {
-        return make_error(ErrorCode::Conflict, "latency reducer " + info.name + " already exists");
-    }
+    // Looked up and added under one lock, so two threads can't both add a name.
     detail::Registry<LatencyReducerInfo>& added = detail::registry<LatencyReducerInfo>();
     const std::scoped_lock lock(added.mutex);
+    if (std::ranges::any_of(added.added, [&](const LatencyReducerInfo& other) {
+            return other.name == info.name;
+        })) {
+        return make_error(ErrorCode::Conflict, "latency reducer " + info.name + " already exists");
+    }
     added.added.push_back(std::move(info));
     return {};
 }

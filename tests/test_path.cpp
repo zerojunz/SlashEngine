@@ -560,3 +560,18 @@ TEST_CASE("SolidExtrusion3D's path mode pushes its polygon along a Spline3D") {
     CHECK(mesh->problems[0].message == "names a Spline3D with fewer than 2 points: give it more");
     CHECK(scene3d::check_csg(scene.world).size() >= 1);
 }
+
+TEST_CASE("Curves find the nearest point past a segment of no length") {
+    const world::Curve2D first_doubled({point2({0, 0}), point2({0, 0}), point2({0, 50})}, 5.0F);
+    CHECK(near(first_doubled.closest_point({50, 25}), {0, 25}));
+    CHECK(near(first_doubled.closest_offset({50, 25}), 25.0F));
+
+    const world::Curve2D middle_doubled(
+        {point2({0, 0}), point2({0, 50}), point2({0, 50}), point2({0, 100})}, 5.0F);
+    CHECK(near(middle_doubled.closest_point({50, 75}), {0, 75}));
+
+    const world::Curve3D flat_start({point({0, 0, 0}), point({0, 0, 0}), point({0, 50, 0})}, false,
+                                    0.2F, true);
+    CHECK(near(flat_start.closest_point({50, 25, 0}), {0, 25, 0}));
+    CHECK(near(flat_start.closest_offset({50, 25, 0}), 25.0F));
+}

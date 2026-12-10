@@ -366,3 +366,52 @@ TEST_CASE("texture.forms makes each texture's forms and reports their sizes and 
     std::filesystem::remove_all(folder);
     std::filesystem::remove_all(library);
 }
+
+TEST_CASE("texture.forms reports the maps that exports ship as they are with no forms") {
+    const std::filesystem::path folder = "texture_forms_exact_command";
+    const std::filesystem::path library = "texture_forms_exact_library";
+    std::filesystem::remove_all(folder);
+    std::filesystem::remove_all(library);
+    std::filesystem::create_directories(folder);
+    const auto write = [&](const std::string& path, std::string_view text) {
+        REQUIRE(slash::platform::write_file((folder / path).string(), text).ok());
+    };
+    write("project.json", R"({"format": 1, "name": "Forms", "main_scene": "main.scene.json",
+        "rendering": {"textures": {"compress_mode": "vram_compressed"}}})");
+    write("land.scene.json", R"({"format": 1, "entities": {
+        "land": {"components": {"Terrain3D": {"splatmap": "land.splat.png",
+                                              "colormap": "land.color.png"}}},
+        "flow": {"components": {"ParticleFlowField3D": {"texture": "flow.png"}}}}})");
+    write("hero.png", png_of(gradient(16, 16)));
+    write("land.splat.png", png_of(gradient(16, 16)));
+    write("land.color.png", png_of(gradient(16, 16)));
+    write("flow.png", png_of(gradient(16, 16)));
+
+    command::SessionOptions options;
+    options.project_root = folder.string();
+    options.library_dir = library.string();
+    Engine engine(options);
+    const command::Reply reply =
+        engine.session->call("texture.forms", parse(R"({"platforms": ["linux"]})"));
+    REQUIRE_MESSAGE(reply.ok, reply.message);
+    CHECK(reply.value.find("made")->as_int() == 1);
+    const json::Array& textures = reply.value.find("textures")->as_array();
+    REQUIRE(textures.size() == 4);
+    for (const json::Value& texture : textures) {
+        const std::string& path = texture.find("path")->as_string();
+        CAPTURE(path);
+        CHECK(texture.find("forms")->as_array().size() == (path == "hero.png" ? 1U : 0U));
+        // Each map says why it has none.
+        const json::Value* note = texture.find("note");
+        CHECK((note != nullptr) == (path != "hero.png"));
+        if (note != nullptr) {
+            CHECK(note->as_string() ==
+                  "a terrain or a particle flow field reads its texels, so it ships as it is");
+        }
+    }
+    // The hero in BC7 (a byte a texel) and the other three as they are, 4 bytes a texel.
+    CHECK(reply.value.find("platforms")->find("linux")->find("gpu_bytes")->as_int() ==
+          256 + (3 * 16 * 16 * 4));
+    std::filesystem::remove_all(folder);
+    std::filesystem::remove_all(library);
+}

@@ -607,3 +607,71 @@ TEST_CASE("video: a Video's sound plays on its bus with its picture") {
     CHECK(engine.sound().error == "audio_track 1 isn't one of the 1 audio tracks of the video");
     std::filesystem::remove_all(root);
 }
+
+TEST_CASE("video: a new mix rate leaves another player's voice alone when a Video restarts") {
+    const std::string root = "video_sound_mix_rate_project";
+    std::filesystem::remove_all(root);
+    REQUIRE(platform::create_directories(root).ok());
+    REQUIRE(platform::write_file(root + "/project.json", R"({"format": 1, "name": "Video",
+        "main_scene": "main.scene.json", "version": "1.0.0"})")
+                .ok());
+    const std::vector<render::Image> frames(10, flat({255, 0, 0}));
+    video::PcmAudio audio = stereo_tone(44100, 16384);
+    audio.sample_rate = 44100;
+    const auto clip = video::encode_matroska(frames, 10, 1, &audio);
+    REQUIRE(clip);
+    REQUIRE(platform::write_file(root + "/clip.mkv",
+                                 std::string(clip.value().begin(), clip.value().end()))
+                .ok());
+    const std::vector<audio::Frame> hum(48000 * 3, audio::Frame{0.5F, 0.5F});
+    REQUIRE(platform::write_file(root + "/hum.wav", audio::encode_wav(hum, 48000)).ok());
+    SoundEngine engine(root);
+    (void)engine.ok("entity.create", R"({"id": "tv", "components": {"Widget": {},
+        "Video": {"stream": "clip.mkv", "autoplay": true}}})");
+    (void)engine.ok("step", R"({"ticks": 4, "tick_seconds": 0.05})");
+    REQUIRE(engine.sound().voices == 1);
+
+    // A new mix rate starts the mixer over, so the video's sound is no longer playing; a sound
+    // started after it takes the first voice number of the new mixer.
+    audio::Settings settings = audio::settings(engine.session->world());
+    settings.mix_rate = 48000;
+    audio::set_settings(engine.session->world(), settings);
+    (void)engine.ok("entity.create", R"({"id": "hum", "components": {"SoundPlayer":
+        {"stream": "hum.wav", "autoplay": true}}})");
+    (void)engine.ok("step", R"({"ticks": 3, "tick_seconds": 0.05})");
+
+    // The video starts its own voice, and the other sound keeps playing.
+    CHECK(engine.sound().voices == 1);
+    CHECK(audio::server(engine.session->world())->playback_count() == 2);
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("video: Matroska EBML lace sizes that wrap when added are refused") {
+    // 256 frames whose 255 stored sizes are each about 2^56 and add up to exactly 2^64, so a sum
+    // in 64 bits comes to zero.
+    constexpr std::uint64_t kAverage = 0x0101010101010101ULL;
+    constexpr std::uint64_t kFirst = (std::uint64_t{1} << 56) - 2;
+    constexpr std::int64_t kBias = (std::int64_t{1} << 55) - 1;
+    std::vector<std::uint64_t> sizes{kFirst};
+    for (int i = 1; i < 254; ++i) {
+        sizes.push_back(kAverage);
+    }
+    sizes.push_back((2 * kAverage) + 1 - kFirst);
+
+    Bytes lacing{255};
+    for (std::size_t i = 0; i < sizes.size(); ++i) {
+        const std::uint64_t value =
+            i == 0 ? sizes[0]
+                   : static_cast<std::uint64_t>(static_cast<std::int64_t>(sizes[i]) -
+                                                static_cast<std::int64_t>(sizes[i - 1]) + kBias);
+        lacing.push_back(0x01);
+        for (int shift = 48; shift >= 0; shift -= 8) {
+            lacing.push_back(
+                static_cast<std::uint8_t>((value >> static_cast<unsigned>(shift)) & 0xFFU));
+        }
+    }
+    const Bytes laced = file_of(
+        video_track("V_AV1"),
+        element(0x1F43B675, join({number(0xE7, 0), block(0xA3, 1, 0x06, lacing, {1, 2, 3, 4})})));
+    CHECK(error_of(laced).find("has lace sizes past its end") != std::string::npos);
+}

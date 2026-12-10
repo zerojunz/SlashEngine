@@ -18,11 +18,13 @@ Result<void> add_denoiser(DenoiserInfo info) {
         return make_error(ErrorCode::InvalidArgument,
                           "denoiser " + info.name + " makes nothing: it needs make");
     }
-    if (find_denoiser(info.name)) {
-        return make_error(ErrorCode::Conflict, "denoiser " + info.name + " already exists");
-    }
+    // Looked up and added under one lock, so two threads can't both add a name.
     detail::Registry<DenoiserInfo>& added = detail::registry<DenoiserInfo>();
     const std::scoped_lock lock(added.mutex);
+    if (std::ranges::any_of(added.added,
+                            [&](const DenoiserInfo& other) { return other.name == info.name; })) {
+        return make_error(ErrorCode::Conflict, "denoiser " + info.name + " already exists");
+    }
     added.added.push_back(std::move(info));
     return {};
 }

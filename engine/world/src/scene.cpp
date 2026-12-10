@@ -8,6 +8,7 @@
 #include "slash/world/world.hpp"
 
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <map>
 #include <memory>
@@ -149,6 +150,37 @@ struct Made {
     std::string scene;                       // for a part, the scene its instance extends
 };
 
+// Whether an ID no instanced scene brings names a bone of a cut-out. The character_2d system
+// makes each Character2D's and Creature2D's bones entities named after it, "<owner>_<bone>",
+// which scenes save whole; under an owner an instance brings, those are entities no scene has.
+bool is_cutout_part(const std::map<std::string, Made, std::less<>>& parts,
+                    const json::Object& entries, std::string_view id) {
+    const auto draws_cutout = [](const json::Value* components) {
+        if (components == nullptr || !components->is_object()) {
+            return false;
+        }
+        static constexpr std::array<std::string_view, 2> kOwners{"Character2D", "Creature2D"};
+        return std::ranges::any_of(kOwners, [&](std::string_view name) {
+            const json::Value* found = components->find(name);
+            return found != nullptr && !found->is_null();
+        });
+    };
+    for (const auto& [owner, part] : parts) {
+        if (id.size() <= owner.size() + 1 || !id.starts_with(owner) || id[owner.size()] != '_') {
+            continue;
+        }
+        if (draws_cutout(&part.components)) {
+            return true;
+        }
+        if (const auto entry = entries.find(owner);
+            entry != entries.end() && entry->second.is_object() &&
+            draws_cutout(entry->second.find("components"))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // The entities a scene's entries make, sorted by ID: each entry's entity, and for an entry
 // that extends a scene, the scene's other entities under the entry's ID, changed or left out by
 // the entries for them. On failure path names the value at fault. A lenient expansion, for
@@ -213,7 +245,7 @@ Result<std::vector<Made>> expand(const ComponentRegistry& registry, const json::
         const std::string at = entity_path(id);
         const auto part = parts.find(id);
         if (part == parts.end()) {
-            if (lenient) {
+            if (lenient || (entry.is_object() && is_cutout_part(parts, entries, id))) {
                 if (entry.is_object()) {
                     made.push_back({id, effective_components(nullptr, entry.find("components")), "",
                                     nullptr, ""});

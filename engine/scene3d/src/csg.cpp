@@ -895,6 +895,43 @@ std::string status_name(manifold::Manifold::Error error) {
     }
 }
 
+// The union of parts, added one at a time in their order. Manifold's BatchBoolean adds the
+// smallest first through a heap, and which of two the same size comes first differs between
+// standard libraries (MSVC's heap isn't libstdc++'s), so its results differ between platforms.
+manifold::Manifold union_in_order(const std::vector<manifold::Manifold>& parts) {
+    manifold::Manifold sum = parts.front();
+    for (std::size_t i = 1; i < parts.size(); ++i) {
+        sum = sum + parts[i];
+        (void)sum.NumVert(); // worked out now, so the next add is one of two
+    }
+    return sum;
+}
+
+// The parts combined by one operation, a pair at a time in their order: the first with the
+// rest added or cut away from it, or all of them intersected. Manifold's BatchBoolean takes
+// them through a heap whose order differs between standard libraries.
+manifold::Manifold combine_in_order(const std::vector<manifold::Manifold>& parts,
+                                    manifold::OpType op) {
+    if (parts.size() == 1) {
+        return parts.front();
+    }
+    if (op == manifold::OpType::Add) {
+        return union_in_order(parts);
+    }
+    if (op == manifold::OpType::Subtract) {
+        const std::vector<manifold::Manifold> tools(parts.begin() + 1, parts.end());
+        manifold::Manifold result = parts.front() - union_in_order(tools);
+        (void)result.NumVert();
+        return result;
+    }
+    manifold::Manifold result = parts.front();
+    for (std::size_t i = 1; i < parts.size(); ++i) {
+        result = result ^ parts[i];
+        (void)result.NumVert();
+    }
+    return result;
+}
+
 // The shape's own faces, then its visible children's in order, each added to,
 // intersected with or cut from what came before.
 Brush brush_of(const CsgNode& node, std::vector<Problem>& problems) {
@@ -918,14 +955,14 @@ Brush brush_of(const CsgNode& node, std::vector<Problem>& problems) {
         manifold::Manifold packed = pack(brush, materials);
         const manifold::OpType op = op_of(csg_settings(child.shape).operation);
         if (op != current) {
-            manifold::Manifold done = manifold::Manifold::BatchBoolean(manifolds, current);
+            manifold::Manifold done = combine_in_order(manifolds, current);
             manifolds.clear();
             manifolds.push_back(std::move(done));
             current = op;
         }
         manifolds.push_back(std::move(packed));
     }
-    return unpack(manifold::Manifold::BatchBoolean(manifolds, current), materials);
+    return unpack(combine_in_order(manifolds, current), materials);
 }
 
 // A float's bits. std::bit_cast would do, but the glibc 2.31 sysroot Linux exports build
@@ -1309,18 +1346,6 @@ struct CutCells {
     std::vector<manifold::vec3> points;
     std::vector<int> owner; // each point's piece among cells, or -1
 };
-
-// The union of parts, added one at a time in their order. Manifold's BatchBoolean adds the
-// smallest first through a heap, and which of two the same size comes first differs between
-// standard libraries (MSVC's heap isn't libstdc++'s), so its results differ between platforms.
-manifold::Manifold union_in_order(const std::vector<manifold::Manifold>& parts) {
-    manifold::Manifold sum = parts.front();
-    for (std::size_t i = 1; i < parts.size(); ++i) {
-        sum = sum + parts[i];
-        (void)sum.NumVert(); // worked out now, so the next add is one of two
-    }
-    return sum;
-}
 
 // What lies on the normal's side of a plane, within a box: Manifold's Halfspace, which
 // TrimByPlane cuts with, turns its cube by angles from std::asin and std::atan2, whose last bits

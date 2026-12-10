@@ -718,6 +718,15 @@ TEST_CASE("distance_field_coverage reads a multichannel distance field") {
     CHECK(distance_field_coverage({0.4F, 0.4F, 0.4F, 0.2F}, outlined, 1.0F) == 0.0F);
 }
 
+TEST_CASE("distance_field_coverage takes an outline wider than a narrow pixel range") {
+    // With a range under 2 texels the outline's upper limit is below zero, so it is that limit.
+    const DistanceField narrow{.pixel_range = 1.0F, .outline = 1.0F};
+    CHECK(distance_field_coverage({0.4F, 0.4F, 0.4F, 0.4F}, narrow, 1.0F) == 0.0F);
+    // As the shader's clamp, min(max(outline, 0), limit): 1.5 texels of range give -0.25 texels.
+    const DistanceField thin{.pixel_range = 1.5F, .outline = 1.0F};
+    CHECK(distance_field_coverage({1.0F, 1.0F, 1.0F, 1.0F}, thin, 1.0F) == doctest::Approx(0.5F));
+}
+
 TEST_CASE("the software and GPU devices draw distance fields as distance_field_coverage does") {
     for (const auto& device : drawing_devices()) {
         CAPTURE(slash::render::backend_name(device->backend()));

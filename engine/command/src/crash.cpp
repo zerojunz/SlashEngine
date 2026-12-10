@@ -171,7 +171,8 @@ bool same_function(std::string_view qualified, std::string_view defined) {
 }
 
 bool source_file(std::string_view path) {
-    constexpr std::array<std::string_view, 5> kSuffixes = {".cpp", ".cc", ".cxx", ".hpp", ".h"};
+    constexpr std::array<std::string_view, 7> kSuffixes = {".cpp", ".cc", ".cxx", ".hpp",
+                                                           ".hh",  ".h",  ".inl"};
     return std::ranges::any_of(kSuffixes,
                                [&](std::string_view suffix) { return path.ends_with(suffix); });
 }

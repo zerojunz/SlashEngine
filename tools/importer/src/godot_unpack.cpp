@@ -527,7 +527,7 @@ std::string decode_ima_adpcm(std::string_view data, std::uint32_t channels) {
         12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767};
     static constexpr std::array<int, 16> kIndices = {-1, -1, -1, -1, 2, 4, 6, 8,
                                                      -1, -1, -1, -1, 2, 4, 6, 8};
-    const std::size_t frames = data.size() * 2 / channels;
+    const std::size_t frames = data.size() / channels * 2;
     std::string out;
     out.reserve(frames * channels * 2);
     std::array<int, 2> predictor{};

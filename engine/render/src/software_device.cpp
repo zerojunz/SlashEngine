@@ -2306,7 +2306,7 @@ private:
                     continue;
                 }
                 if (draw.material.shader != ShaderId::None &&
-                    shaders_.at(draw.material.shader)->vertex.has_value()) {
+                    find_shader(draw.material.shader)->vertex.has_value()) {
                     continue; // a game's vertex() places corners the slots pass wouldn't
                 }
                 const detail::Bounds& bounds = find_mesh(draw.mesh).bounds;
@@ -3119,7 +3119,7 @@ private:
             shader.voxel_gi = shader.slots[5].image;
         }
         if (material.shader != ShaderId::None) {
-            shader.game = shaders_.at(material.shader).get();
+            shader.game = find_shader(material.shader);
             shader.game_uniforms =
                 detail::spatial_uniforms(*frame_.scene, draw.transform, material, target.width(),
                                          target.height(), draw.previous);
@@ -3197,7 +3197,7 @@ private:
             unturned.cull = CullMode::Back;
             MeshShader shader{.material = &unturned, .surface = surface};
             if (material.shader != ShaderId::None) {
-                shader.game = shaders_.at(material.shader).get();
+                shader.game = find_shader(material.shader);
                 shader.game_uniforms = detail::shadow_spatial_uniforms(pass, draw);
                 const std::array<MaterialTexture, detail::kMeshTextures> slots =
                     detail::mesh_texture_slots(material);

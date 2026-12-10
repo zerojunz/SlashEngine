@@ -397,10 +397,26 @@ TEST_CASE("xr commands: xr.state reports and xr.set moves the test headset") {
     state = ok("xr.state", R"({"trackers": ["table"]})");
     CHECK(state.find("trackers")->find("table")->find("type")->as_string() == "anchor");
 
+    // So does one call whose later part fails.
+    const command::Reply partway = session.call(
+        "xr.set", parse(R"({"trackers": {"table": {"remove": true}}, "play_area_mode": "3dof"})"));
+    CHECK_FALSE(partway.ok);
+    ok("step", R"({"ticks": 1})");
+    state = ok("xr.state", R"({"trackers": ["table"]})");
+    CHECK(state.find("trackers")->find("table")->find("type")->as_string() == "anchor");
+
     // Stopping the headset takes its trackers away.
     ok("xr.set", R"({"initialize": false})");
     state = ok("xr.state", "{}");
     CHECK(state.find("trackers")->as_object().empty());
+    CHECK_FALSE(state.find("interfaces")->as_array()[0].find("initialized")->as_bool());
+
+    // A call that starts it and then fails leaves it stopped.
+    const command::Reply started = session.call(
+        "xr.set",
+        parse(R"({"initialize": true, "trackers": {"right_hnd": {"position": [0, 0, 0]}}})"));
+    CHECK_FALSE(started.ok);
+    state = ok("xr.state", "{}");
     CHECK_FALSE(state.find("interfaces")->as_array()[0].find("initialized")->as_bool());
     std::filesystem::remove_all(root);
 }

@@ -18,6 +18,7 @@
 #include <initializer_list>
 #include <memory>
 #include <numbers>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -347,4 +348,20 @@ TEST_CASE("audio.analyze measures sounds, .audio.json sounds and buses") {
     fails(R"({"bus": "Master", "loop": true})", command::code::kInvalidArgument);
     fails(R"({"bus": "Mastr"})", command::code::kNotFound);
     std::filesystem::remove_all(root);
+}
+
+TEST_CASE("a beat loop of many beats at a high mix rate ends where its beats end") {
+    audio::Sound sound;
+    sound.format = audio::Sound::Format::Vorbis;
+    sound.mix_rate = 96000;
+    sound.channels = 2;
+    sound.frames = 30000000;
+    audio::StreamFile settings;
+    settings.loop = true;
+    settings.bpm = 120.0;
+    settings.beat_count = 512;
+    const std::optional<audio::LoopPoints> loop = audio::loop_points(sound, &settings);
+    REQUIRE(loop.has_value());
+    CHECK(loop->start == 0);
+    CHECK(loop->end == 24576000);
 }

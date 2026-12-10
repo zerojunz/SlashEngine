@@ -23,6 +23,10 @@
 #include <utility>
 #include <vector>
 
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
 namespace json = slash::json;
 namespace command = slash::command;
 namespace exporter = slash::exporter;
@@ -944,5 +948,37 @@ TEST_CASE("SDK downloads are fetched once, checked against their SHA-256 and unp
     CHECK(std::distance(fs::directory_iterator(folder / "game" / ".slash" / "sdk-add"),
                         fs::directory_iterator()) == 0);
     fs::remove_all(folder);
+}
+#endif
+
+#ifndef _WIN32
+TEST_CASE("sdk.add leaves nothing behind when copying the package fails") {
+    if (geteuid() == 0) {
+        return; // root reads files whatever their mode
+    }
+    const fs::path folder = fs::absolute("sdk_add_copy_fails_project");
+    const fs::path elsewhere = fs::absolute("sdk_add_copy_fails_elsewhere");
+    fs::remove_all(folder);
+    fs::remove_all(elsewhere);
+    const std::string project_text =
+        R"({"format": 1, "name": "Game", "main_scene": "main.scene.json"})";
+    write(folder / "project.json", project_text);
+    write(elsewhere / "kit" / "sdk.json", kHello);
+    write(elsewhere / "kit" / "secret.txt", "closed");
+    fs::permissions(elsewhere / "kit" / "secret.txt", fs::perms::none);
+
+    exporter::AddSdkOptions options;
+    options.project = folder;
+    options.source = (elsewhere / "kit").string();
+    auto added = exporter::add_sdk(options);
+    CHECK_FALSE(added.ok());
+    CHECK_FALSE(fs::exists(folder / "sdks" / "hello"));
+    auto text = slash::platform::read_file((folder / "project.json").string());
+    REQUIRE(text.ok());
+    CHECK(parse(text.value()).find("sdks") == nullptr);
+
+    fs::permissions(elsewhere / "kit" / "secret.txt", fs::perms::owner_all);
+    fs::remove_all(folder);
+    fs::remove_all(elsewhere);
 }
 #endif

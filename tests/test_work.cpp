@@ -1104,3 +1104,37 @@ TEST_CASE("slash-mcp --watch offers only the work tools a watcher may use") {
     CHECK(*started.value.find("capabilities")->find("tools")->find("listChanged") ==
           json::Value(false));
 }
+
+TEST_CASE("test.run's private sessions leave their own commands out of the host's journal") {
+    const std::string root = fresh_project("private_sessions");
+    REQUIRE(slash::platform::create_directories(root + "/tests").ok());
+    REQUIRE(slash::platform::write_file(
+                root + "/project.json",
+                R"({"format": 1, "name": "Tests", "main_scene": "main.scene.json",
+                    "version": "1.0.0", "window": {"width": 320, "height": 180}})")
+                .ok());
+    REQUIRE(slash::platform::write_file(root + "/main.scene.json",
+                                        R"({"format": 1, "entities": {"a": {}}})")
+                .ok());
+    REQUIRE(slash::platform::write_file(root + "/tests/inner.test.json",
+                                        R"({"scene": "main.scene.json", "tests": {
+        "makes_and_steps": {"steps": [
+            {"command": "entity.create", "params": {"id": "b"}},
+            {"command": "step", "params": {"ticks": 2}}]},
+        "fails_on_purpose": {"steps": [
+            {"command": "entity.destroy", "params": {"id": "ghost"}}]}}})")
+                .ok());
+
+    Journaled run(root);
+    const command::Reply tested = run.call("test.run", R"({"paths": ["tests/inner.test.json"]})");
+    REQUIRE_MESSAGE(tested.ok, tested.message);
+    CHECK(tested.value.find("tests")->as_int() == 2);
+    CHECK(tested.value.find("passed")->as_int() == 1);
+
+    const std::vector<json::Value> lines = run.lines();
+    CHECK(find_command(lines, "test.run") != nullptr);
+    CHECK(find_command(lines, "scene.open") == nullptr);
+    CHECK(find_command(lines, "entity.create") == nullptr);
+    CHECK(find_command(lines, "entity.destroy") == nullptr);
+    CHECK(find_command(lines, "step") == nullptr);
+}

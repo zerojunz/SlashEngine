@@ -276,3 +276,73 @@ TEST_CASE("crash.analyze groups reports by cause and names the function in the g
     // Naming frames from debug information needs a binary in the project.
     CHECK_FALSE(session.call("crash.analyze", parse(R"({"symbols": "build/missing"})")).ok);
 }
+
+#if defined(__GNUC__) || defined(__clang__)
+TEST_CASE("crash.analyze names a function defined in a gameplay .inl or .hh file") {
+    const std::string root = fresh("crash_analyze_inline_sources");
+    REQUIRE(platform::create_directories(root + "/src").ok());
+    REQUIRE(platform::create_directories(root + "/.slash/crashes").ok());
+    REQUIRE(platform::write_file(root + "/project.json",
+                                 R"({"format": 1, "name": "Crashy", "version": "1.0.0",)"
+                                 R"( "gameplay": {"sources": ["src"]}})")
+                .ok());
+    REQUIRE(platform::write_file(root + "/src/spawner.inl", "namespace game {\n"
+                                                            "\n"
+                                                            "void Spawner::spawn(float dt) {\n"
+                                                            "    pool_->take(dt);\n"
+                                                            "}\n"
+                                                            "\n"
+                                                            "} // namespace game\n")
+                .ok());
+    REQUIRE(platform::write_file(root + "/src/mover.hh", "namespace game {\n"
+                                                         "\n"
+                                                         "void Mover::move(float dt) {\n"
+                                                         "    body_->push(dt);\n"
+                                                         "}\n"
+                                                         "\n"
+                                                         "} // namespace game\n")
+                .ok());
+    const std::string crashes = root + "/.slash/crashes/";
+    REQUIRE(platform::write_file(
+                crashes + "crash-1-1.crash.json",
+                synthetic("SIGSEGV", "2026-11-01T10:00:00Z", "1.0.0",
+                          R"({"module": "/lib/libc.so.6", "offset": 1000, "symbol": "memcpy"},)"
+                          R"({"module": "/game/libgame.so", "offset": 2000,)"
+                          R"( "symbol": "_ZN4game7Spawner5spawnEf"})"))
+                .ok());
+    REQUIRE(platform::write_file(
+                crashes + "crash-2-2.crash.json",
+                synthetic("SIGABRT", "2026-11-02T10:00:00Z", "1.0.0",
+                          R"({"module": "/lib/libc.so.6", "offset": 500, "symbol": "abort"},)"
+                          R"({"module": "/game/libgame.so", "offset": 2500,)"
+                          R"( "symbol": "_ZN4game5Mover4moveEf"})"))
+                .ok());
+
+    world::ComponentRegistry components;
+    world::register_builtin_components(components);
+    command::Registry commands;
+    command::register_builtin_commands(commands);
+    command::Session session(components, commands, {.project_root = root, .write_files = false});
+    const command::Reply reply = session.call("crash.analyze", parse("{}"));
+    REQUIRE_MESSAGE(reply.ok, json::write(reply.value));
+    const json::Array& groups = reply.value.find("groups")->as_array();
+    REQUIRE(groups.size() == 2);
+    bool spawner = false;
+    bool mover = false;
+    for (const json::Value& group : groups) {
+        const json::Value* cause = group.find("cause");
+        REQUIRE(cause != nullptr);
+        if (group.find("reason")->as_string() == "SIGSEGV") {
+            spawner = *cause == parse(R"({"frame": 1, "function": "game::Spawner::spawn",)"
+                                      R"( "file": "src/spawner.inl", "line": 3,)"
+                                      R"( "from": "definition"})");
+        } else {
+            mover = *cause == parse(R"({"frame": 1, "function": "game::Mover::move",)"
+                                    R"( "file": "src/mover.hh", "line": 3,)"
+                                    R"( "from": "definition"})");
+        }
+    }
+    CHECK(spawner);
+    CHECK(mover);
+}
+#endif

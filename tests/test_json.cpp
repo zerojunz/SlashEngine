@@ -146,3 +146,22 @@ TEST_CASE("base64_encode writes RFC 4648's test vectors") {
     CHECK(slash::base64_encode("foobar") == "Zm9vYmFy");
     CHECK(slash::base64_encode(std::string("\xff\xfe\x00\x3e\x3f", 5)) == "//4APj8=");
 }
+
+TEST_CASE("parse refuses nesting deeper than its limit instead of overflowing the stack") {
+    // yyjson is built to read 256 levels at most (cmake/Dependencies.cmake), which bounds
+    // everything that recurses over a parsed value.
+    auto deep = json::parse(std::string(100000, '[') + std::string(100000, ']'));
+    REQUIRE_FALSE(deep.ok());
+    CHECK(deep.error().message.find("depth limit exceeded") != std::string::npos);
+
+    std::string objects;
+    for (int i = 0; i < 100000; ++i) {
+        objects += "{\"a\":";
+    }
+    auto deep_objects = json::parse(objects + "1" + std::string(100000, '}'));
+    REQUIRE_FALSE(deep_objects.ok());
+    CHECK(deep_objects.error().message.find("depth limit exceeded") != std::string::npos);
+
+    CHECK(json::parse(std::string(200, '[') + std::string(200, ']')).ok());
+    CHECK_FALSE(json::parse(std::string(300, '[') + std::string(300, ']')).ok());
+}

@@ -244,8 +244,12 @@ Reply water_sample(Session& session, const json::Value& params) {
     }
     const json::Array& points = params.find("points")->as_array();
     json::Array out;
-    for (const json::Value& point : points) {
-        const json::Array& p = point.as_array();
+    for (std::size_t index = 0; index < points.size(); ++index) {
+        const json::Array& p = points[index].as_array();
+        if (!*flat && p.size() < 2) {
+            return param_error(code::kInvalidParams, "/points/" + std::to_string(index),
+                               "a 3d point is [x, z] or [x, y, z]");
+        }
         Vec3f at;
         if (*flat) {
             at = {static_cast<float>(p[0].as_double()),

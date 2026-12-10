@@ -295,6 +295,9 @@ Result<std::string> detokenize_gdscript(std::string_view bytes, int tab_size) {
                               "; versions 100 (Godot 4.3 and 4.4) and 101 (Godot 4.5) are read");
     }
     const std::uint32_t size = header.u32();
+    if (!header.ok()) {
+        return make_error(ErrorCode::InvalidArgument, "GDScript tokens are cut short");
+    }
     std::string contents;
     if (size == 0) {
         contents = std::string(bytes.substr(12));

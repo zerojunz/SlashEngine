@@ -785,3 +785,42 @@ TEST_CASE("the input recorder hears what is queued from outside the systems") {
     in.send(R"({"type": "key", "key": "Space", "pressed": false})");
     CHECK(heard.size() == 4);
 }
+
+TEST_CASE("A key a layout has no keycode for reads back from its recorded form as it was") {
+    Input in;
+    input::SdlReader reader;
+    SDL_Event key{};
+    key.type = SDL_EVENT_KEY_DOWN;
+    key.key.key = 0x0430; // a Cyrillic layout's letter on the A key
+    key.key.scancode = SDL_SCANCODE_A;
+    key.key.down = true;
+    reader.read(key, in.world);
+    in.step();
+    const auto events = input::events(in.world);
+    REQUIRE(events.size() == 1);
+
+    auto again =
+        input::parse_event(input::event_json(events[0], input::Use::Event), input::Use::Event);
+    REQUIRE(again);
+    CHECK(again.value().key == events[0].key);
+    CHECK(again.value().physical_key == events[0].physical_key);
+    CHECK(again.value().pressed == events[0].pressed);
+    CHECK(events[0].physical_key == input::Key::A);
+
+    // A key with no scancode the engine names takes its place from its keycode, the other way.
+    SDL_Event other{};
+    other.type = SDL_EVENT_KEY_DOWN;
+    other.key.key = SDLK_B;
+    other.key.scancode = SDL_SCANCODE_UNKNOWN;
+    other.key.down = true;
+    reader.read(other, in.world);
+    in.step();
+    const auto more = input::events(in.world);
+    REQUIRE(more.size() == 1);
+    auto back =
+        input::parse_event(input::event_json(more[0], input::Use::Event), input::Use::Event);
+    REQUIRE(back);
+    CHECK(back.value().key == more[0].key);
+    CHECK(back.value().physical_key == more[0].physical_key);
+    CHECK(more[0].physical_key == input::Key::B);
+}

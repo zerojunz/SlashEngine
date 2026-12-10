@@ -1055,15 +1055,15 @@ public:
             return checked.error();
         }
         const bool spatial = shader.type == ShaderType::Spatial;
-        GameShader made{.type = shader.type,
-                        .vertex = create_module(shader.wgsl_vertex),
-                        .fragment = create_module(shader.wgsl_fragment)};
-        if (spatial) {
-            made = {.type = ShaderType::Spatial,
-                    .fragment = create_module(shader.wgsl_fragment),
-                    .clustered = create_module(shader.clustered.wgsl),
-                    .normal = create_module(shader.normal_roughness.wgsl),
-                    .motion = create_module(shader.motion.wgsl)};
+        GameShader made{.type = shader.type};
+        if (!spatial) {
+            made.vertex = create_module(shader.wgsl_vertex);
+            made.fragment = create_module(shader.wgsl_fragment);
+        } else {
+            made.fragment = create_module(shader.wgsl_fragment);
+            made.clustered = create_module(shader.clustered.wgsl);
+            made.normal = create_module(shader.normal_roughness.wgsl);
+            made.motion = create_module(shader.motion.wgsl);
             if (shader.vertex_used) {
                 made.vertex = create_module(shader.wgsl_vertex);
                 made.motion_vertex = create_module(shader.motion_vertex.wgsl);
@@ -1090,13 +1090,17 @@ public:
         if (it == game_shaders_.end()) {
             return;
         }
-        // Its pipelines go with it, once the frame being built, which may draw with them, is sent.
-        const auto release = [&](WGPURenderPipeline pipeline) {
-            if (in_frame_) {
-                pending_pipelines_.push_back(pipeline);
-            } else {
-                wgpuRenderPipelineRelease(pipeline);
+        // The frame being built may still draw with it, so it goes once the frame is sent; until
+        // then nothing new draws with it.
+        if (in_frame_) {
+            if (!it->second.retired) {
+                it->second.retired = true;
+                retired_shaders_.push_back(shader);
             }
+            return;
+        }
+        const auto release = [&](WGPURenderPipeline pipeline) {
+            wgpuRenderPipelineRelease(pipeline);
         };
         const auto drop = [&](auto& list, auto owner) {
             std::erase_if(list, [&](const auto& made) {
@@ -2003,7 +2007,7 @@ public:
                     *frame.scene,
                     [&](ShaderId id) {
                         const auto found = game_shaders_.find(id);
-                        return found != game_shaders_.end() &&
+                        return found != game_shaders_.end() && !found->second.retired &&
                                found->second.type == ShaderType::Compositor;
                     },
                     [&](TextureId id) { return usable(id); });
@@ -2294,7 +2298,8 @@ public:
         }
         if (material.shader != ShaderId::None) {
             const auto found = game_shaders_.find(material.shader);
-            if (found == game_shaders_.end() || found->second.type != ShaderType::Spatial) {
+            if (found == game_shaders_.end() || found->second.retired ||
+                found->second.type != ShaderType::Spatial) {
                 return not_spatial_shader(material.shader);
             }
         }
@@ -3170,6 +3175,7 @@ private:
         WGPUShaderModule motion_vertex = nullptr;
         WGPUShaderModule shadow_vertex = nullptr;
         WGPUShaderModule shadow = nullptr;
+        bool retired = false; // destroyed while a frame was being built; gone once it is sent
     };
 
     struct ParticleSystem {
@@ -3264,7 +3270,8 @@ private:
                 material, frame_.target, [&](TextureId id) { return usable(id); },
                 [&](ShaderId id) {
                     const auto found = game_shaders_.find(id);
-                    return found != game_shaders_.end() && found->second.type == ShaderType::Canvas;
+                    return found != game_shaders_.end() && !found->second.retired &&
+                           found->second.type == ShaderType::Canvas;
                 });
             !checked) {
             return checked;
@@ -9239,6 +9246,10 @@ private:
         particle_vertices_ = 0;
         clear_particle_jobs();
         release_pending();
+        // The shaders destroyed while the frame was being built, which it drew with.
+        for (const ShaderId shader : std::exchange(retired_shaders_, {})) {
+            destroy_shader(shader);
+        }
     }
 
     void release_pending() {
@@ -9374,6 +9385,7 @@ private:
     std::array<WGPUShaderModule, kMeshBlendFragmentModule + 1> modules_{};
     std::vector<Pipeline> pipelines_;
     std::unordered_map<ShaderId, GameShader> game_shaders_;
+    std::vector<ShaderId> retired_shaders_; // destroyed during the frame being built
     std::uint32_t next_shader_ = 1;
     std::array<WGPUComputePipeline, kComputeKinds> compute_pipelines_{}; // by ComputeKind
     WGPUBindGroupLayout empty_layout_ = nullptr;

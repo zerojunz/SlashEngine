@@ -13,6 +13,9 @@ namespace {
 // A frame is at least a pixel, and a texture at most 16384 pixels on a side.
 constexpr std::int64_t kMaxFrames = 16384;
 
+// Most frames a sheet that leaves out "frames" may have, each made as its own entry.
+constexpr std::int64_t kMaxSheetFrames = 65536;
+
 json::Value integer(std::string_view description, std::int64_t minimum, std::int64_t fallback) {
     json::Value schema;
     schema["type"] = "integer";
@@ -107,6 +110,11 @@ std::vector<json::ValidationError> validate_sprite_frames(const json::Value& doc
                                    (vframes != nullptr ? vframes->as_int() : 1);
         const json::Value* frames = animation.find("frames");
         if (frames == nullptr) {
+            if (count > kMaxSheetFrames) {
+                errors.push_back(
+                    {at, "a sheet has at most " + std::to_string(kMaxSheetFrames) + " frames"});
+                continue;
+            }
             if (texture == nullptr) {
                 errors.push_back({at, R"(needs "frames", or a "texture" sheet to play)"});
             }

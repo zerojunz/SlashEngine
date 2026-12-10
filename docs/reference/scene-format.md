@@ -3115,7 +3115,9 @@ inside the scene follow them, so `hero`'s `Transform2D` `children` are `hero/spr
 
 - An entry keyed with `/` holds only that entity's overrides, as an instance's own entry does,
   and `null` leaves the entity out. It cannot have `extends`: the instanced scene decides that.
-  An entry for an entity no instanced scene brings is a load error that says why.
+  An entry for an entity no instanced scene brings is a load error that says why, unless it is
+  a bone of a `Character2D`'s or `Creature2D`'s cut-out under an entity an instance brings
+  (`hero/body_head` for `hero/body`), which is saved whole as other cut-out bones are.
 - A scene can instance scenes in turn, so IDs nest: a gun scene instanced as `gun` in the player
   scene gives `hero/gun/muzzle`. Scenes that instance each other in a loop are a load error.
 - Saving writes the instance's `extends` and overrides, an entry for each brought entity that
@@ -3630,7 +3632,7 @@ atlas and entry, from listed frames, a sliced sheet or frames generated from a r
 | --- | --- | --- |
 | `format` | Yes | Format version. Must be `1` |
 | `animations` | Yes | Animations keyed by name |
-| `animations/<name>/frames` | No | The frames in order. Each is a texture path (the whole image) or a frame number in the animation's sheet, counted along rows from 0. Left out, every frame of the sheet in order |
+| `animations/<name>/frames` | No | The frames in order. Each is a texture path (the whole image) or a frame number in the animation's sheet, counted along rows from 0. Left out, every frame of the sheet in order, which may then have at most 65536 frames |
 | `animations/<name>/texture` | No | The sprite sheet that frame numbers pick from |
 | `animations/<name>/hframes`, `vframes` | No | Columns and rows of frames in the sheet, 1 to 16384 (default 1) |
 | `animations/<name>/fps` | No | Frames per second, 0 or more (default 5) |

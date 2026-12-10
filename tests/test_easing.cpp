@@ -1,10 +1,12 @@
 #include "slash/core/easing.hpp"
+#include "slash/core/math.hpp"
 
 #include <doctest/doctest.h>
 
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <string_view>
 
 using namespace slash;
@@ -56,4 +58,23 @@ TEST_CASE("easing: the tween equations by name, from start to end") {
     CHECK_FALSE(parse_transition("springy", kind));
     Ease way = Ease::In;
     CHECK_FALSE(parse_ease("inout", way));
+}
+
+TEST_CASE("cos_sin stays within -1 to 1 for huge finite angles") {
+    for (const float magnitude :
+         {1e10F, 1e15F, 1e16F, 1e20F, 1e30F, std::numeric_limits<float>::max()}) {
+        for (const float radians : {magnitude, -magnitude}) {
+            CAPTURE(radians);
+            const Vec2f turn = cos_sin(radians);
+            CHECK(std::isfinite(turn.x));
+            CHECK(std::isfinite(turn.y));
+            CHECK(std::abs(turn.x) <= 1.0F + 1e-5F);
+            CHECK(std::abs(turn.y) <= 1.0F + 1e-5F);
+            CHECK(std::abs((turn.x * turn.x) + (turn.y * turn.y) - 1.0F) < 1e-5F);
+        }
+    }
+    CHECK(cos_sin(0.0F).x == 1.0F);
+    CHECK(cos_sin(0.5F).y == doctest::Approx(std::sin(0.5F)).epsilon(1e-6));
+    CHECK(cos_sin(-3.0F).x == doctest::Approx(std::cos(-3.0F)).epsilon(1e-6));
+    CHECK(cos_sin(100.0F).y == doctest::Approx(std::sin(100.0F)).epsilon(1e-5));
 }

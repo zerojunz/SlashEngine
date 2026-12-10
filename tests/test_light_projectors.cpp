@@ -348,3 +348,16 @@ TEST_CASE("spot and omni lights cast their projectors, scrolled, on every device
         CHECK(differing(draw(*device, omni), round) <= 8);
     }
 }
+
+TEST_CASE("IES profiles with negative or huge counts are refused, not read out of range") {
+    const auto refused = [](std::string_view text, std::string_view words) {
+        auto parsed = render::parse_ies(text);
+        REQUIRE_FALSE(parsed.ok());
+        CHECK_MESSAGE(parsed.error().message.find(words) != std::string::npos,
+                      parsed.error().message);
+    };
+    refused("TILT=NONE\n1 1000 1 -1 1 1 2 0.1 0.1 0 1 1 50 0 22.5 5", "no angles");
+    refused("TILT=NONE\n1 1000 1 1 -1 1 2 0.1 0.1 0 1 1 50 0 22.5 5", "no angles");
+    refused("TILT=NONE\n1 1000 1 1e30 1 1 2 0.1 0.1 0 1 1 50 0 22.5 5", "no angles");
+    refused("TILT=INCLUDE\n1 -1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1", "ends early");
+}

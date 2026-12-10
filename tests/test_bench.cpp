@@ -412,3 +412,25 @@ TEST_CASE("run_live takes any of a task's answers") {
     CHECK(failed[0].find("message")->as_string() ==
           "the final reply lacks \"1\" or \"one\": There are 2.");
 }
+
+TEST_CASE("run_live reports a provider error on the last turn once, not as running out of turns") {
+    const TaskFolder folder("bench_live_provider_error");
+    folder.add("count", R"({"format": 1, "prompt": "How many entities are there?",
+                            "answer": "1", "solution": [{"tool": "world_query"}]})");
+    folder.add_file("count", "scenes/level.scene.json", kLevel);
+    auto tasks = bench::load_tasks(folder.path);
+    REQUIRE(tasks.ok());
+    bench::Options options;
+    options.tasks = tasks.value();
+    options.work = "bench_live_provider_error_work";
+    options.with_session = builtin_session();
+    bench::Live live;
+    live.provider = std::make_shared<ScriptedModel>(std::vector<ai::Message>{});
+    live.max_turns = 1;
+    auto report = bench::run_live(options, live);
+    REQUIRE(report.ok());
+    const json::Array& failed = report.value().find("failed")->as_array();
+    REQUIRE(failed.size() == 1);
+    CHECK(failed[0].find("path")->as_string() == "/prompt");
+    CHECK(failed[0].find("message")->as_string() == "the script ran out");
+}

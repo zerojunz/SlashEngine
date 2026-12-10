@@ -35,9 +35,10 @@ std::string_view trimmed(std::string_view text) {
     return text;
 }
 
-// text with its comments and the insides of its string and character literals made spaces, so
-// braces and semicolons in them don't count; newlines stay, so offsets and lines match.
-std::string code_of(std::string_view text) {
+// text with its comments and the insides of its string and character literals made spaces (the
+// literals stay with keep_strings), so braces and semicolons in them don't count; newlines stay,
+// so offsets and lines match.
+std::string code_of(std::string_view text, bool keep_strings = false) {
     std::string out(text);
     for (std::size_t i = 0; i < out.size(); ++i) {
         if (out[i] == '/' && i + 1 < out.size() && out[i + 1] == '/') {
@@ -57,9 +58,14 @@ std::string code_of(std::string_view text) {
             const char quote = out[i];
             for (++i; i < out.size() && out[i] != quote && out[i] != '\n'; ++i) {
                 if (out[i] == '\\' && i + 1 < out.size()) {
-                    out[i++] = ' ';
+                    if (!keep_strings) {
+                        out[i] = ' ';
+                    }
+                    ++i;
                 }
-                out[i] = ' ';
+                if (!keep_strings) {
+                    out[i] = ' ';
+                }
             }
         }
     }
@@ -490,8 +496,8 @@ class UnrealReader {
 public:
     UnrealReader(std::string_view path, std::string_view header, std::string_view source,
                  std::string_view class_name)
-        : header_(header), header_code_(code_of(header)), source_(source),
-          source_code_(code_of(source)), class_name_(class_name) {
+        : header_(header), header_code_(code_of(header)), header_strings_(code_of(header, true)),
+          source_(source), source_code_(code_of(source)), class_name_(class_name) {
         script_.source = ScriptSource::UnrealCpp;
         script_.path = std::string(path);
         script_.class_name = std::string(class_name);
@@ -505,7 +511,8 @@ public:
             name_script();
             return std::move(script_);
         }
-        read_members(body + 1, closing(header_code_, body));
+        const std::size_t end = closing(header_code_, body);
+        read_members(body + 1, end == kNone ? header_code_.size() : end);
         name_script();
         return std::move(script_);
     }
@@ -593,10 +600,7 @@ private:
             delegate.declaration = one_line(std::string_view(header_).substr(at, close + 1 - at));
             const bool dynamic = macro.find("DYNAMIC") != kNone;
             const bool returns = macro.find("RetVal") != kNone;
-            std::size_t first = returns ? 2 : 1;
-            if (!dynamic && returns) {
-                first = 1; // DECLARE_DELEGATE_RetVal(Type, Name, ...)
-            }
+            const std::size_t first = returns ? 2 : 1;
             delegate.name = std::string(args[returns ? 1 : 0]);
             if (dynamic) {
                 for (std::size_t i = first; i + 1 < args.size(); i += 2) {
@@ -992,11 +996,20 @@ private:
         if (name.empty() || type.empty()) {
             return;
         }
+        // The statement and its value as written, with their strings.
+        const auto written = [&](std::string_view part) {
+            return part.empty()
+                       ? part
+                       : std::string_view(header_strings_)
+                             .substr(static_cast<std::size_t>(part.data() - header_code_.data()),
+                                     part.size());
+        };
+        value = written(value);
         if (is_static) {
             if (is_constant && !value.empty()) {
                 ScriptConstant constant;
                 constant.name = "k" + pascal_case(name);
-                constant.declaration = one_line(statement) + ";";
+                constant.declaration = one_line(written(statement)) + ";";
                 const Mapped mapped = types().map(type);
                 const std::string init = initializer(value, mapped.type, enums_);
                 if (init.starts_with(" = ")) {
@@ -1083,6 +1096,7 @@ private:
 
     std::string_view header_;
     std::string header_code_;
+    std::string header_strings_; // header_code_ with its string literals kept
     std::string_view source_;
     std::string source_code_;
     std::string class_name_;

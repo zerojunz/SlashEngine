@@ -757,3 +757,43 @@ TEST_CASE("sdk.json checks Android libraries, Maven coordinates and repositories
     }
     CHECK(linux_maven);
 }
+
+#ifndef _WIN32
+TEST_CASE("a dependency's range cannot name a folder outside the Maven cache") {
+    const fs::path folder = fs::absolute("maven_escape_range");
+    fs::remove_all(folder);
+    const Repository central{folder / "central"};
+    central.add("com.vendor", "root", "1.0",
+                "<dependencies>" +
+                    dependency("com.vendor", "../../../../../outside/x", "[1.0,2.0)") +
+                    "</dependencies>");
+    exporter::MavenOptions options;
+    options.repositories = {central.url()};
+    options.cache = folder / "cache";
+    auto lock = exporter::resolve_maven({"com.vendor:root:1.0"}, options);
+    REQUIRE_FALSE(lock.ok());
+    CHECK(contains(lock.error().message, "is not a Maven coordinate"));
+    CHECK_FALSE(fs::exists(folder / "outside"));
+    fs::remove_all(folder);
+}
+
+TEST_CASE("a dependency's classifier cannot name a file outside the Maven cache") {
+    const fs::path folder = fs::absolute("maven_escape_classifier");
+    fs::remove_all(folder);
+    const Repository central{folder / "central"};
+    central.add("com.vendor", "leaf", "1.0", "");
+    central.add("com.vendor", "root", "1.0",
+                "<dependencies>" +
+                    dependency("com.vendor", "leaf", "1.0",
+                               "<classifier>../../../../../outside/x</classifier>") +
+                    "</dependencies>");
+    exporter::MavenOptions options;
+    options.repositories = {central.url()};
+    options.cache = folder / "cache";
+    auto lock = exporter::resolve_maven({"com.vendor:root:1.0"}, options);
+    REQUIRE_FALSE(lock.ok());
+    CHECK(contains(lock.error().message, "is not a Maven coordinate"));
+    CHECK_FALSE(fs::exists(folder / "outside"));
+    fs::remove_all(folder);
+}
+#endif

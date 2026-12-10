@@ -2,6 +2,7 @@
 
 #include "space.hpp"
 
+#include "slash/core/math.hpp"
 #include "slash/scene3d/ragdoll.hpp"
 #include "slash/world/components.hpp"
 #include "slash/world/tree3d.hpp"
@@ -359,7 +360,8 @@ Push aircraft_forces(const VehicleRecipe& recipe, const Affine3D& global, Vec3 v
     const real_t area = recipe.wing_span * recipe.wing_chord;
     const real_t q = 0.5F * kAir * along * along;
     // Lift grows with the angle of attack until the wing stalls.
-    const real_t attack = std::atan2(-dot(velocity, up), along);
+    const real_t attack =
+        slash::atan2(static_cast<float>(-dot(velocity, up)), static_cast<float>(along));
     const real_t coefficient = p.lift * std::clamp<real_t>(0.25F + (4.0F * attack), -0.6F, 1.4F);
     out.force = out.force + (up * (q * area * coefficient));
     // Elevator, ailerons and rudder: nose up turns about -x (its left), banking left about -z.
@@ -786,7 +788,10 @@ Result<void> exit_vehicle(world::World& world, entt::entity rider) {
                 // Upright, turned as the vehicle is about y.
                 const Vec3 forward = global.basis({0.0F, 0.0F, 1.0F});
                 world::Transform3D upright;
-                upright.rotation = {0.0F, std::atan2(forward.x, forward.z), 0.0F};
+                upright.rotation = {
+                    0.0F,
+                    slash::atan2(static_cast<float>(forward.x), static_cast<float>(forward.z)),
+                    0.0F};
                 Affine3D at = world::affine(upright);
                 at.origin = global.apply(door) + Vec3{0.0F, 0.05F, 0.0F};
                 place_at(world, tree, rider, at);

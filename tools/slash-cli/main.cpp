@@ -1768,11 +1768,15 @@ int cmd_scene_format(const std::string& path, bool check) {
     // Formatting loads the file into a world, so it needs the game's code built: stand-ins would
     // leave its components out.
     world::ComponentRegistry registry = make_registry();
-    slash::plugin::Plugins plugins(registry);
+    std::optional<slash::plugin::Plugins> plugins(std::in_place, registry);
     const bool unbuilt =
-        add_project_types(registry, plugins, path) == slash::runtime::GameplayTypes::Declared;
+        add_project_types(registry, *plugins, path) == slash::runtime::GameplayTypes::Declared;
     if (unbuilt) {
+        // Drops the stand-ins and loads the plugins' components again.
+        plugins.reset();
         registry = make_registry();
+        plugins.emplace(registry);
+        (void)slash::runtime::load_plugins(*plugins, project_folder(path));
     }
     auto formatted = [&]() -> slash::Result<std::string> {
         if (path.ends_with(slash::canvas::kSpriteFramesSuffix)) {

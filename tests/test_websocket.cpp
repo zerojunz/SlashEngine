@@ -7,13 +7,24 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstring>
 #include <functional>
+#include <mbedtls/base64.h>
+#include <mbedtls/sha1.h>
 #include <memory>
 #include <string>
 #include <thread>
 #include <vector>
+
+#if !defined(_WIN32)
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 using namespace slash;
 
@@ -352,4 +363,153 @@ TEST_CASE("websocket: a world's multiplayer runs over it") {
     std::ranges::sort(heard);
     CHECK(heard ==
           std::vector<std::string>{"0 heard hi from a client", "2 heard hi from a client"});
+}
+
+#if !defined(_WIN32)
+namespace {
+
+// A server that answers a WebSocket upgrade and then sends nothing, so a client sees the
+// connection open and never gets a message. Driven from the test's poll loop.
+class SilentUpgradeServer {
+public:
+    SilentUpgradeServer() {
+        listener_ = ::socket(AF_INET, SOCK_STREAM, 0);
+        if (listener_ < 0) {
+            return;
+        }
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        address.sin_port = 0;
+        socklen_t length = sizeof(address);
+        if (::bind(listener_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 ||
+            ::listen(listener_, 1) != 0 ||
+            ::getsockname(listener_, reinterpret_cast<sockaddr*>(&address), &length) != 0) {
+            return;
+        }
+        ::fcntl(listener_, F_SETFL, O_NONBLOCK);
+        port_ = ntohs(address.sin_port);
+    }
+    ~SilentUpgradeServer() {
+        if (client_ >= 0) {
+            ::close(client_);
+        }
+        if (listener_ >= 0) {
+            ::close(listener_);
+        }
+    }
+    SilentUpgradeServer(const SilentUpgradeServer&) = delete;
+    SilentUpgradeServer& operator=(const SilentUpgradeServer&) = delete;
+
+    [[nodiscard]] int port() const { return port_; }
+    [[nodiscard]] bool answered() const { return answered_; }
+
+    void poll() {
+        if (port_ == 0 || answered_) {
+            return;
+        }
+        if (client_ < 0) {
+            client_ = ::accept(listener_, nullptr, nullptr);
+            if (client_ < 0) {
+                return;
+            }
+            ::fcntl(client_, F_SETFL, O_NONBLOCK);
+        }
+        std::array<char, 512> chunk{};
+        const ssize_t got = ::recv(client_, chunk.data(), chunk.size(), 0);
+        if (got > 0) {
+            request_.append(chunk.data(), static_cast<std::size_t>(got));
+        }
+        const std::string label = "Sec-WebSocket-Key: ";
+        const std::size_t at = request_.find(label);
+        const std::size_t end = request_.find("\r\n", at == std::string::npos ? 0 : at);
+        if (request_.find("\r\n\r\n") == std::string::npos || at == std::string::npos ||
+            end == std::string::npos) {
+            return;
+        }
+        const std::string key = request_.substr(at + label.size(), end - at - label.size()) +
+                                "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+        std::array<unsigned char, 20> sha{};
+        mbedtls_sha1(reinterpret_cast<const unsigned char*>(key.data()), key.size(), sha.data());
+        std::array<unsigned char, 40> accept{};
+        std::size_t written = 0;
+        mbedtls_base64_encode(accept.data(), accept.size(), &written, sha.data(), sha.size());
+        const std::string response =
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            "Sec-WebSocket-Accept: " +
+            std::string(reinterpret_cast<const char*>(accept.data()), written) + "\r\n\r\n";
+        ::send(client_, response.data(), response.size(), 0);
+        answered_ = true;
+    }
+
+private:
+    int listener_ = -1;
+    int client_ = -1;
+    int port_ = 0;
+    bool answered_ = false;
+    std::string request_;
+};
+
+} // namespace
+#endif
+
+TEST_CASE("websocket: a client gives up when the server never sends its peer ID") {
+#if !defined(_WIN32)
+    if (!net::websocket_server_supported()) {
+        return;
+    }
+    SilentUpgradeServer server;
+    REQUIRE(server.port() != 0);
+    net::WebSocketMultiplayerPeer client;
+    client.set_handshake_timeout(0.3);
+    REQUIRE(client.create_client("ws://127.0.0.1:" + std::to_string(server.port()) + "/game"));
+    CHECK(poll_until(
+        [&] {
+            server.poll();
+            client.poll();
+        },
+        [&] { return client.connection_status() == net::ConnectionStatus::Disconnected; }));
+    CHECK(server.answered());
+#endif
+}
+
+TEST_CASE("websocket: a peer used again starts with no ping outstanding") {
+    if (!net::websocket_server_supported()) {
+        return;
+    }
+    net::WebSocketMultiplayerPeer first;
+    REQUIRE(first.create_server(0, "127.0.0.1"));
+    net::WebSocketPeer client;
+    // Long enough that a busy machine still answers each ping within one.
+    client.set_heartbeat_interval(0.2);
+    REQUIRE(client.connect_to_url(url_of(first)));
+    REQUIRE(poll_until(
+        [&] {
+            first.poll();
+            client.poll();
+        },
+        [&] { return client.ready_state() == net::WebSocketState::Open; }));
+    // One poll past the interval sends a ping, which the server (no longer polled) never
+    // answers; closing then leaves the client waiting for a pong.
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    client.poll();
+    client.close(1000);
+    REQUIRE(client.ready_state() == net::WebSocketState::Closing);
+
+    net::WebSocketMultiplayerPeer second;
+    REQUIRE(second.create_server(0, "127.0.0.1"));
+    REQUIRE(client.connect_to_url(url_of(second)));
+    const auto poll_both = [&] {
+        second.poll();
+        client.poll();
+    };
+    REQUIRE(
+        poll_until(poll_both, [&] { return client.ready_state() == net::WebSocketState::Open; }));
+    // The new connection pings and gets its pongs, and stays open past two intervals.
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
+    while (std::chrono::steady_clock::now() < until) {
+        poll_both();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(client.ready_state() == net::WebSocketState::Open);
 }

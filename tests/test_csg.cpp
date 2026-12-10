@@ -613,3 +613,39 @@ TEST_CASE("CSG roots draw as root shapes, the same pixels as a primitive mesh") 
     CHECK(pixel(image, middle, image.height / 2)[0] < 128);     // through the door
     CHECK(pixel(image, middle, above) == Rgba{255, 0, 0, 255}); // the wall above it
 }
+
+TEST_CASE("a CSG root combines three or more equal-sized operands of one operation in order") {
+    Scene scene;
+    const auto make_root = [&](std::string_view id, std::string_view size,
+                               std::string_view operation) {
+        const entt::entity root = scene.create(
+            id, R"({"Transform3D": {}, "SolidBox3D": {"size": )" + std::string(size) + "}}");
+        for (int i = 0; i < 3; ++i) {
+            const float x = 0.25F * static_cast<float>(i);
+            const entt::entity child =
+                scene.create(std::string(id) + "_" + std::to_string(i),
+                             R"({"Transform3D": {"position": [)" + std::to_string(x) +
+                                 R"(, 0, 0]}, "SolidBox3D": {"size": [1, 1, 1], "operation": ")" +
+                                 std::string(operation) + R"("}})");
+            scene.adopt(root, child);
+        }
+        return root;
+    };
+
+    // Four unit boxes, the last three 0.25 apart, cover 1.5 along x.
+    const auto joined = scene.mesh(make_root("union", "[1, 1, 1]", "union"));
+    CHECK(joined->problems.empty());
+    CHECK(volume(*joined) == doctest::Approx(1.5));
+    CHECK(joined->min.x == doctest::Approx(-0.5F));
+    CHECK(joined->max.x == doctest::Approx(1.0F));
+
+    // Three tools covering 1.5 of a root 4 long leave 2.5.
+    const auto cut = scene.mesh(make_root("cut", "[4, 1, 1]", "subtraction"));
+    CHECK(cut->problems.empty());
+    CHECK(volume(*cut) == doctest::Approx(2.5));
+
+    // The root and three boxes share only 0.5 of the root.
+    const auto common = scene.mesh(make_root("common", "[1, 1, 1]", "intersection"));
+    CHECK(common->problems.empty());
+    CHECK(volume(*common) == doctest::Approx(0.5));
+}

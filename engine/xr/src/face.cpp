@@ -225,8 +225,9 @@ constexpr std::array<NameEntry, 143> kNameTable{{
     {51, {"lipsuckcornerleft"}},                                              // LipSuckCornerLeft
     {52, {"lipfunnelupperright", "lipfunnelerrt"}},                           // LipFunnelUpperRight
     {53, {"lipfunnelupperleft", "lipfunnelerlt"}},                            // LipFunnelUpperLeft
-    {54, {"lipfunnellowerright", "lipsuckrb"}},                               // LipFunnelLowerRight
-    {55, {"lipfunnellowerleft", "lipsucklb"}},                                // LipFunnelLowerLeft
+    // Meta's lower funnel names: the table this is ported from repeats lip suck's two here.
+    {54, {"lipfunnellowerright", "lipfunnelerrb"}},                           // LipFunnelLowerRight
+    {55, {"lipfunnellowerleft", "lipfunnelerlb"}},                            // LipFunnelLowerLeft
     {56, {"lippuckerupperright"}},                                            // LipPuckerUpperRight
     {57, {"lippuckerupperleft"}},                                             // LipPuckerUpperLeft
     {58, {"lippuckerlowerright"}},                                            // LipPuckerLowerRight

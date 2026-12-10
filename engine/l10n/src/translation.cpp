@@ -532,7 +532,7 @@ Result<TranslationFile> read_po(std::string_view text) {
 
 Result<TranslationFile> read_mo(std::string_view bytes) {
     const auto u32 = [bytes](std::size_t at) -> std::optional<std::uint32_t> {
-        if (at + 4 > bytes.size()) {
+        if (at > bytes.size() || bytes.size() - at < 4) {
             return std::nullopt;
         }
         std::uint32_t value = 0;
@@ -563,11 +563,13 @@ Result<TranslationFile> read_mo(std::string_view bytes) {
     // The string an entry of a table points to.
     const auto string_at = [&](std::uint32_t table,
                                std::uint32_t index) -> std::optional<std::string_view> {
-        const std::optional<std::uint32_t> length =
-            u32(std::size_t{table} + (std::size_t{index} * 8));
-        const std::optional<std::uint32_t> offset =
-            u32(std::size_t{table} + (std::size_t{index} * 8) + 4);
-        if (!length || !offset || std::size_t{*offset} + *length > bytes.size()) {
+        const std::uint64_t entry = std::uint64_t{table} + (std::uint64_t{index} * 8);
+        if (entry > bytes.size()) {
+            return std::nullopt;
+        }
+        const std::optional<std::uint32_t> length = u32(static_cast<std::size_t>(entry));
+        const std::optional<std::uint32_t> offset = u32(static_cast<std::size_t>(entry) + 4);
+        if (!length || !offset || *offset > bytes.size() || *length > bytes.size() - *offset) {
             return std::nullopt;
         }
         return bytes.substr(*offset, *length);

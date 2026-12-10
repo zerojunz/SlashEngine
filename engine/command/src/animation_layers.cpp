@@ -72,6 +72,12 @@ Result<LibraryFile> read_library(Session& session, const std::string& path, Prob
         return doc.error();
     }
     out.doc = std::move(doc).value();
+    const json::Value* animations = out.doc.find("animations");
+    if (!out.doc.is_object() ||
+        (animations != nullptr && !animations->is_null() && !animations->is_object())) {
+        return make_error(ErrorCode::InvalidArgument,
+                          quoted(path) + ": /animations must be an object");
+    }
     return out;
 }
 
@@ -88,7 +94,10 @@ Result<json::Value> apply_edit(json::Value doc, const std::string& name, const j
     if (const json::Value* set = params.find("set"); set != nullptr) {
         problem.path = "/set";
         if (set->is_null()) {
-            doc["animations"].as_object().erase(name);
+            if (json::Value* animations = doc.find("animations");
+                animations != nullptr && animations->is_object()) {
+                animations->as_object().erase(name);
+            }
             return doc;
         }
         entry = world::merge_patch(entry.is_null() ? json::Value(json::Object{}) : entry, *set);

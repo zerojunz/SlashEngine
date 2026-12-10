@@ -14,6 +14,7 @@
 #include "slash/core/hash.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/log.hpp"
+#include "slash/core/math.hpp"
 #include "slash/physics3d/physics3d.hpp"
 #include "slash/scene3d/fracture.hpp"
 #include "slash/scene3d/primitive.hpp"
@@ -118,6 +119,11 @@ Vec3 scaled(Vec3 v, Vec3 by) {
 
 float volume_scale(Vec3 scale) {
     return std::abs(scale.x * scale.y * scale.z);
+}
+
+// The cube root of a volume scale, the same bits on every platform (zero for zero or less).
+float cube_root(float x) {
+    return x > 0.0F ? slash::exp(slash::ln(x) / 3.0F) : 0.0F;
 }
 
 // What the groups of standing pieces need: settling again after a link or piece went.
@@ -364,7 +370,7 @@ std::string deform_body(world::World& world, entt::entity entity,
     const world::Transform3D place = placed(world, tree, entity);
     const world::Affine3D inverse = world::affine(place).inverse();
     const Vec3 local = inverse.apply(*at);
-    const float scale = std::max(std::cbrt(volume_scale(place.scale)), 1e-6F);
+    const float scale = std::max(cube_root(volume_scale(place.scale)), 1e-6F);
     const Vec3 middle = (bounds->first + bounds->second) * 0.5F;
     const Vec3 surface = clamped(local, *bounds);
     Vec3 along = middle - surface;
@@ -651,7 +657,7 @@ Result<std::vector<entt::entity>> break_body(world::World& world, entt::entity e
         }
     }
     const auto mean_volume = static_cast<float>(volume / static_cast<double>(pieces.size()));
-    const float area_scale = std::cbrt(volume_scale(place.scale) * volume_scale(place.scale));
+    const float area_scale = cube_root(volume_scale(place.scale) * volume_scale(place.scale));
 
     std::vector<entt::entity> made;
     made.reserve(pieces.size());

@@ -450,11 +450,13 @@ Result<json::Value> run_live(const Options& options, const Live& live) {
             ai::Usage usage;
             std::string answer;
             bool finished = false;
+            bool errored = false;
             while (turns < live.max_turns) {
                 ++turns;
                 auto response = live.provider->complete(request);
                 if (!response) {
                     failed.push_back(failure(task.name, "/prompt", response.error().message));
+                    errored = true;
                     break;
                 }
                 usage.input_tokens += response.value().usage.input_tokens;
@@ -516,7 +518,7 @@ Result<json::Value> run_live(const Options& options, const Live& live) {
                         failed.push_back(failure(task.name, "/answer", message));
                     }
                 }
-            } else if (turns >= live.max_turns) {
+            } else if (!errored && turns >= live.max_turns) {
                 failed.push_back(
                     failure(task.name, "/prompt",
                             "not done after " + std::to_string(live.max_turns) + " replies"));

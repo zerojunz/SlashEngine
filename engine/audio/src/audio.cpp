@@ -314,6 +314,11 @@ struct State {
             server = std::make_unique<Server>(std::max(settings.mix_rate, 8000), speakers());
             for (auto& [key, player] : players) {
                 player.voices.clear();
+                player.track_voice.reset();
+            }
+            track_streams.clear();
+            for (auto& [key, video] : videos) {
+                video.playback.reset();
             }
             carry = 0.0;
         }

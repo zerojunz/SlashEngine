@@ -644,3 +644,16 @@ TEST_CASE("a shaped line gives carets, selections, hit tests and words") {
     CHECK(rtl_line.hit_test(2.0F) == 2);
     CHECK(rtl_line.dominant_direction(0, 2) == text::Direction::Rtl);
 }
+
+TEST_CASE("a stray UTF-8 lead byte does not hide the line break after it") {
+    MemoryFiles files;
+    asset::Assets assets(files.source());
+    text::Fonts fonts(assets);
+
+    const std::string stray = "ab\xE2\ncd";
+    CHECK(lines_of(lay_out(fonts, stray), stray) == std::vector<std::string>{"ab\xE2", "cd"});
+    const std::string lead = "\xF0\n\n";
+    CHECK(lay_out(fonts, lead).lines.size() == 3);
+    const std::string euro = "\xE2\x82\xAC\nx";
+    CHECK(lines_of(lay_out(fonts, euro), euro) == std::vector<std::string>{"\xE2\x82\xAC", "x"});
+}

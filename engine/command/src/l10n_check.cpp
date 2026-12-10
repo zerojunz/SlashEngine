@@ -291,6 +291,7 @@ void check_scene(Session& host, const std::string& path, const std::vector<std::
     SessionOptions options = host.options();
     options.capture_logs = false;
     options.write_files = false;
+    options.journal = nullptr;
     Session session(host.components(), host.commands(), options);
     json::Value params;
     params["path"] = path;

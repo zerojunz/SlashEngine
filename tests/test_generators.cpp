@@ -901,3 +901,33 @@ TEST_CASE("asset.generate calls the generator providers.json names, once per req
     const json::Value providers = call("ai.providers", "{}");
     CHECK(providers.find("generators")->find("sd")->find("type")->as_string() == "automatic1111");
 }
+
+TEST_CASE("openai-speech keeps raw samples that start like an MP3 frame as a wav file") {
+    // A first sample of -1 is the bytes FF FF, which an MP3 frame header also starts with.
+    for (const std::string_view start :
+         {std::string_view("\xFF\xFF", 2), std::string_view("\xFF\xE5", 2)}) {
+        std::string samples(4800, '\x01');
+        samples.replace(0, 2, start);
+        auto speech = std::make_shared<ScriptedTransport>(
+            std::vector<ScriptedTransport::Reply>{{200, samples}});
+        auto spoken =
+            open(R"({"type": "openai-speech", "api_key_env": "TEST_KEY"})", speech, "sound")
+                .generator->generate(request("sound", "Hello."));
+        REQUIRE_MESSAGE(spoken.ok(), spoken.error().message);
+        CHECK(spoken.value().format == "wav");
+        library::Record record;
+        REQUIRE(library::describe_file(spoken.value().data, "line.wav", record).ok());
+        CHECK(record.sample_rate == 24000);
+        CHECK(record.seconds == doctest::Approx(0.1));
+    }
+
+    // A format asked for besides pcm is still known by its first bytes.
+    auto mp3 = std::make_shared<ScriptedTransport>(
+        std::vector<ScriptedTransport::Reply>{{200, std::string("ID3\x04\x00", 5)}});
+    auto sniffed = open(R"({"type": "openai-speech", "api_key_env": "TEST_KEY",
+                            "options": {"response_format": "mp3"}})",
+                        mp3, "sound")
+                       .generator->generate(request("sound", "Hello."));
+    REQUIRE_MESSAGE(sniffed.ok(), sniffed.error().message);
+    CHECK(sniffed.value().format == "mp3");
+}

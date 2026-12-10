@@ -417,3 +417,26 @@ TEST_CASE("scenes' npc agents are checked against their brains") {
     CHECK(errors[4].path == "/entities/c/components/NpcAgent/brain");
     CHECK(errors[5].message == "NPC brains are .npc.json files");
 }
+
+TEST_CASE("scenes' npc agents whose brain extends another are checked with it merged in") {
+    MemoryFiles files;
+    files.files["villager.npc.json"] = std::string(kVillager);
+    files.files["elder.npc.json"] =
+        R"({"format": 1, "extends": "villager.npc.json", "facts": {"calm": false}})";
+    files.files["orphan.npc.json"] =
+        R"({"format": 1, "extends": "missing.npc.json", "facts": {"calm": false}})";
+    const world::FileReader reader = [&](std::string_view path) -> slash::Result<std::string> {
+        const auto it = files.files.find(path);
+        if (it == files.files.end()) {
+            return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+        }
+        return it->second;
+    };
+    const auto errors = npc::check_scene(parse(R"({"entities": {
+        "a": {"components": {"NpcAgent": {"brain": "elder.npc.json", "facts": {"hungry": 0}}}},
+        "b": {"components": {"NpcAgent": {"brain": "orphan.npc.json"}}}}})"),
+                                         reader);
+    REQUIRE(errors.size() == 1);
+    CHECK(errors[0].path == "/entities/b/components/NpcAgent/brain");
+    CHECK(errors[0].message.find("extends needs the project's files") == std::string::npos);
+}

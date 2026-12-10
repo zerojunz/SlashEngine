@@ -499,6 +499,7 @@ void Editor::sync_prompt() {
         line(prompt_log_.size(), prompt_streamed_.empty() ? "..." : prompt_streamed_ + " ...",
              PromptLine::Kind::Reply);
     }
+    drop_from("prompt_line_", shown.size());
     set_children(world_.find("prompt_list"), shown);
     ecs.get<world::ScrollBox>(world_.find("prompt_scroll")).scroll_vertical = 1 << 30;
     ecs.get<world::Button>(world_.find("prompt_send")).disabled = running;

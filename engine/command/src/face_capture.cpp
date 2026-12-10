@@ -85,10 +85,13 @@ struct Key {
 // The keys left when those a straight line between their neighbors passes within tolerance of are
 // dropped (Ramer, Douglas and Peucker); one key when the track never leaves its first value.
 std::vector<Key> reduced(const std::vector<Key>& keys, double tolerance) {
-    if (keys.size() <= 2 || std::ranges::all_of(keys, [&](const Key& key) {
+    if (keys.empty() || std::ranges::all_of(keys, [&](const Key& key) {
             return std::abs(key.value - keys.front().value) <= tolerance;
         })) {
         return keys.empty() ? keys : std::vector<Key>{keys.front()};
+    }
+    if (keys.size() <= 2) {
+        return keys;
     }
     std::vector<bool> keep(keys.size(), false);
     keep.front() = true;

@@ -663,6 +663,10 @@ Reply grains_preview(Session& session, const json::Value& params) {
         }
         full = resolved.value();
         capture_at = capture->find("at")->as_double();
+        if (capture_at > 60.0) {
+            return param_error(code::kInvalidParams, "/capture/at",
+                               "give a time from 0 to 60 seconds into the stage");
+        }
         if (const json::Value* given = capture->find("size"); given != nullptr) {
             size = {static_cast<real_t>(given->as_array()[0].as_double()),
                     static_cast<real_t>(given->as_array()[1].as_double())};

@@ -1354,3 +1354,47 @@ TEST_CASE("Model3D's material_override draws a spatial material or a Surface3D")
     REQUIRE(problems.size() == 1);
     CHECK(problems[0].message.starts_with("expected a .material.json"));
 }
+
+TEST_CASE("every device draws a mesh whose spatial shader was destroyed after it was drawn") {
+    const render::CompiledShader glass_shader = compiled(glass());
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto target = device->create_texture({.width = 32, .height = 32, .render_target = true});
+        auto card = device->create_mesh(quad({0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, 4.0F), {});
+        REQUIRE(target.ok());
+        REQUIRE(card.ok());
+        const auto draw = [&](bool destroy) {
+            auto shader = device->create_shader(glass_shader);
+            REQUIRE_MESSAGE(shader.ok(), (shader.ok() ? "" : shader.error().message));
+            REQUIRE(device
+                        ->begin_frame({.target = target.value(),
+                                       .clear = {0.0F, 0.0F, 0.0F, 1.0F},
+                                       .scene = lit_scene(render::RenderMethod::Compatibility)})
+                        .ok());
+            render::Material3D material;
+            material.shader = shader.value();
+            material.transparency = render::Transparency::Alpha;
+            REQUIRE(device->draw_mesh(card.value(), placed(0, 0, 0, 0), material).ok());
+            if (destroy) {
+                device->destroy_shader(shader.value());
+                // Nothing new draws with it, on any device.
+                CHECK_FALSE(device->draw_mesh(card.value(), placed(0, 0, 0, 0), material).ok());
+            }
+            const auto ended = device->end_frame();
+            REQUIRE_MESSAGE(ended.ok(), (ended.ok() ? "" : ended.error().message));
+            if (!destroy) {
+                device->destroy_shader(shader.value());
+            }
+            auto image = device->read_texture(target.value());
+            REQUIRE(image.ok());
+            return image.value();
+        };
+        const render::Image kept = draw(false);
+        const render::Image destroyed = draw(true);
+        CHECK(kept.pixels == destroyed.pixels);
+        const std::size_t middle = ((std::size_t{16} * kept.width) + 16) * 4;
+        CHECK(kept.pixels.at(middle + 2) > 0);
+        device->destroy_mesh(card.value());
+        device->destroy_texture(target.value());
+    }
+}

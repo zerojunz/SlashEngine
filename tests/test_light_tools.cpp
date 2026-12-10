@@ -283,3 +283,19 @@ TEST_CASE("lighting.check and light.tune look at a 2D world's lights") {
     CHECK(empty.fails("light.tune", "{}", command::code::kInvalidParams).message ==
           "no light with an ID shines, so none can be tuned");
 }
+
+TEST_CASE("light.tune checks a share against the lights it can tune, at most 32 of them") {
+    Project project("light_tune_many_project", "");
+    std::string batch = R"({"commands": [)";
+    for (int i = 0; i <= 32; ++i) {
+        const std::string id = std::string("l") + (i < 10 ? "0" : "") + std::to_string(i);
+        batch += std::string(i == 0 ? "" : ",") +
+                 R"({"command": "entity.create", "params": {"id": ")" + id +
+                 R"(", "components": {"PointLight3D": {}, "Transform3D": {}}}})";
+    }
+    batch += "]}";
+    project.ok("batch", batch);
+    // The 33rd light is past the 32 that are tuned, so a share on it is refused.
+    CHECK(project.fails("light.tune", R"({"shares": {"l32": 0.5}})", command::code::kNotFound)
+              .message.rfind("/shares/l32: ", 0) == 0);
+}

@@ -333,11 +333,13 @@ Result<void> add_upscaler(UpscalerInfo info) {
                               (info.temporal ? "a temporal upscaler needs make_temporal"
                                              : "an upscaler needs make"));
     }
-    if (find_upscaler(info.name)) {
-        return make_error(ErrorCode::Conflict, "upscaler " + info.name + " already exists");
-    }
+    // Looked up and added under one lock, so two threads can't both add a name.
+    const auto named = [&](const UpscalerInfo& other) { return other.name == info.name; };
     detail::Registry<UpscalerInfo>& added = detail::registry<UpscalerInfo>();
     const std::scoped_lock lock(added.mutex);
+    if (std::ranges::any_of(built_in(), named) || std::ranges::any_of(added.added, named)) {
+        return make_error(ErrorCode::Conflict, "upscaler " + info.name + " already exists");
+    }
     added.added.push_back(std::move(info));
     return {};
 }

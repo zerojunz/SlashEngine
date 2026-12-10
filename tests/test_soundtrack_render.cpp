@@ -1,3 +1,4 @@
+#include "slash/audio/audio.hpp"
 #include "slash/command/builtin.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
@@ -15,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -288,4 +290,36 @@ TEST_CASE("soundtrack.render writes stems a game plays and audio.analyze checks"
     reply = call("soundtrack.render", R"({"path": "music/theme.mid"})");
     REQUIRE_FALSE(reply.ok);
     CHECK(reply.message == "/path: expected a .score.json file");
+}
+
+TEST_CASE("a beat loop of many beats at a high rate loops at the beats' length") {
+    // Two seconds of a tone at 96 kHz; 400 beats at 24000 a minute last one second.
+    constexpr int kRate = 96000;
+    std::vector<float> samples(static_cast<std::size_t>(kRate) * 2 * 2);
+    for (std::size_t i = 0; i < samples.size(); ++i) {
+        samples[i] = 0.25F * std::sin(static_cast<float>(i / 2) * 0.05F);
+    }
+    auto ogg = soundtrack::encode_ogg(samples, kRate, 0.5, 3);
+    REQUIRE(ogg.ok());
+    auto sound = slash::audio::decode_sound(ogg.value(), "tone.ogg");
+    REQUIRE(sound.ok());
+    REQUIRE(sound.value().mix_rate == kRate);
+    slash::audio::StreamFile settings;
+    settings.loop = true;
+    settings.bpm = 24000.0;
+    settings.beat_count = 400;
+    const auto stream = slash::audio::sound_stream(
+        std::make_shared<slash::audio::Sound>(std::move(sound).value()), settings);
+    auto playback = stream->instantiate(kRate, 0);
+    playback->start(0.0);
+    std::vector<slash::audio::Frame> out(4096);
+    for (int i = 0; i < 4; ++i) {
+        REQUIRE(playback->mix(out.data(), 1.0F, 4096) == 4096);
+    }
+    CHECK(playback->loop_count() == 0);
+    for (int i = 0; i < 20; ++i) {
+        REQUIRE(playback->mix(out.data(), 1.0F, 4096) == 4096);
+    }
+    // 98304 frames in: past the first second, before the second's end.
+    CHECK(playback->loop_count() == 1);
 }

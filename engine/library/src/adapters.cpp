@@ -726,18 +726,19 @@ protected:
     [[nodiscard]] Result<Generated> read(const GenerateRequest& /*request*/,
                                          const ai::HttpResponse& reply) const override {
         Generated out{.data = {}, .format = {}, .model = service().model, .seed = std::nullopt};
-        const std::string_view format = sound_format(reply.body);
-        if (!format.empty()) {
+        const json::Value* asked =
+            service().options.is_object() ? service().options.find("response_format") : nullptr;
+        // Raw samples have no header, so only another format is known by its first bytes.
+        if (asked != nullptr && !(asked->is_string() && asked->as_string() == "pcm")) {
+            const std::string_view format = sound_format(reply.body);
+            if (format.empty()) {
+                return make_error(ErrorCode::PlatformFailure,
+                                  who() + " returned audio the library can't read; set "
+                                          "response_format to wav, mp3 or pcm");
+            }
             out.data = reply.body;
             out.format = std::string(format);
             return out;
-        }
-        const json::Value* asked =
-            service().options.is_object() ? service().options.find("response_format") : nullptr;
-        if (asked != nullptr && !(asked->is_string() && asked->as_string() == "pcm")) {
-            return make_error(ErrorCode::PlatformFailure,
-                              who() + " returned audio the library can't read; set "
-                                      "response_format to wav, mp3 or pcm");
         }
         out.data = wav_file(reply.body, kSpeechSampleRate, 1);
         out.format = "wav";

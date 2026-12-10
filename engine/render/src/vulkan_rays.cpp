@@ -249,6 +249,7 @@ public:
         for (Buffer& buffer : retired_buffers_) {
             release(buffer);
         }
+        release(mesh_scratch_);
         for (VkPipeline pipeline : light_pipelines_) {
             if (pipeline != VK_NULL_HANDLE) {
                 calls_.destroy_pipeline(device_, pipeline, nullptr);
@@ -1062,6 +1063,23 @@ private:
                   const unsigned char* spirv, std::size_t spirv_size,
                   VkDescriptorSetLayout& set_layout, VkPipelineLayout& pipeline_layout,
                   std::span<VkPipeline> pipelines, const std::string& what) {
+        // Lets go of what a failure leaves, so a later call starts clean.
+        const auto discard = [&](std::size_t made_pipelines) {
+            for (std::size_t i = 0; i < made_pipelines; ++i) {
+                if (pipelines[i] != VK_NULL_HANDLE) {
+                    calls_.destroy_pipeline(device_, pipelines[i], nullptr);
+                    pipelines[i] = VK_NULL_HANDLE;
+                }
+            }
+            if (pipeline_layout != VK_NULL_HANDLE) {
+                calls_.destroy_pipeline_layout(device_, pipeline_layout, nullptr);
+                pipeline_layout = VK_NULL_HANDLE;
+            }
+            if (set_layout != VK_NULL_HANDLE) {
+                calls_.destroy_set_layout(device_, set_layout, nullptr);
+                set_layout = VK_NULL_HANDLE;
+            }
+        };
         std::vector<VkDescriptorSetLayoutBinding> bindings;
         for (const auto& [type, count] : types) {
             VkDescriptorSetLayoutBinding& binding = bindings.emplace_back();
@@ -1076,6 +1094,7 @@ private:
         layout.pBindings = bindings.data();
         if (const VkResult made = calls_.create_set_layout(device_, &layout, nullptr, &set_layout);
             made != VK_SUCCESS) {
+            discard(0);
             return vulkan_error("making the " + what + " descriptor set layout", made);
         }
         VkPipelineLayoutCreateInfo layout_info{};
@@ -1085,6 +1104,7 @@ private:
         if (const VkResult made =
                 calls_.create_pipeline_layout(device_, &layout_info, nullptr, &pipeline_layout);
             made != VK_SUCCESS) {
+            discard(0);
             return vulkan_error("making the " + what + " pipeline layout", made);
         }
         VkShaderModuleCreateInfo module{};
@@ -1095,6 +1115,7 @@ private:
         VkShaderModule shader = VK_NULL_HANDLE;
         if (const VkResult made = calls_.create_shader(device_, &module, nullptr, &shader);
             made != VK_SUCCESS) {
+            discard(0);
             return vulkan_error("making the " + what + " shader", made);
         }
         for (std::size_t i = 0; i < pipelines.size(); ++i) {
@@ -1118,6 +1139,8 @@ private:
                 calls_.create_pipelines(device_, VK_NULL_HANDLE, 1, &info, nullptr, &pipelines[i]);
             if (made != VK_SUCCESS) {
                 calls_.destroy_shader(device_, shader, nullptr);
+                pipelines[i] = VK_NULL_HANDLE;
+                discard(i);
                 return vulkan_error("making the " + what + " pipeline", made);
             }
         }
@@ -1247,8 +1270,9 @@ private:
         if (buffer.buffer != VK_NULL_HANDLE && buffer.size >= size) {
             return {};
         }
+        const VkDeviceSize doubled = buffer.size * 2;
         release(buffer);
-        auto made = make_buffer(std::max(size, buffer.size * 2), usage, host);
+        auto made = make_buffer(std::max(size, doubled), usage, host);
         if (!made) {
             return made.error();
         }
@@ -1381,8 +1405,16 @@ private:
                               .firstVertex = 0,
                               .transformOffset = 0});
         }
-        if (auto fitted = fit(mesh_scratch_, scratch + scratch_alignment_,
-                              VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
+        // Frames recorded earlier may still build with the scratch, so a buffer that is too
+        // small is kept until every slot is idle.
+        VkDeviceSize scratch_size = scratch + scratch_alignment_;
+        if (mesh_scratch_.buffer != VK_NULL_HANDLE && mesh_scratch_.size < scratch_size) {
+            scratch_size = std::max(scratch_size, mesh_scratch_.size * 2);
+            retired_buffers_.push_back(mesh_scratch_);
+            mesh_scratch_ = Buffer{};
+        }
+        if (auto fitted =
+                fit(mesh_scratch_, scratch_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
             !fitted) {
             return fitted;
         }

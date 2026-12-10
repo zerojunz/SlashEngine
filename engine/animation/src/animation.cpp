@@ -5,6 +5,7 @@
 #include "internal.hpp"
 
 #include "slash/core/json_schema.hpp"
+#include "slash/core/math.hpp"
 #include "slash/core/text.hpp"
 #include "slash/scene3d/skeleton.hpp"
 #include "slash/world/aliases.hpp"
@@ -292,17 +293,28 @@ double wrap_angle(double angle) {
     return std::fmod(std::fmod(angle + std::numbers::pi, kTau) + kTau, kTau) - std::numbers::pi;
 }
 
+// x to the power y for x of 0 or more, through slash::exp and ln so it is the same on every
+// platform.
+double pow_of(double x, double y) {
+    return x <= 0.0 ? 0.0
+                    : static_cast<double>(
+                          slash::exp(static_cast<float>(y * slash::ln(static_cast<float>(x)))));
+}
+
 // An ease curve: the weight x, from 0 to 1, shaped by c.
 double ease(double x, double c) {
     x = std::clamp(x, 0.0, 1.0);
+    if (c == 1.0) {
+        return x; // a linear key's weight is exact
+    }
     if (c > 0.0) {
-        return c < 1.0 ? 1.0 - std::pow(1.0 - x, 1.0 / c) : std::pow(x, c);
+        return c < 1.0 ? 1.0 - pow_of(1.0 - x, 1.0 / c) : pow_of(x, c);
     }
     if (c < 0.0) {
         if (x < 0.5) {
-            return std::pow(x * 2.0, -c) * 0.5;
+            return pow_of(x * 2.0, -c) * 0.5;
         }
-        return ((1.0 - std::pow(1.0 - ((x - 0.5) * 2.0), -c)) * 0.5) + 0.5;
+        return ((1.0 - pow_of(1.0 - ((x - 0.5) * 2.0), -c)) * 0.5) + 0.5;
     }
     return 0.0;
 }

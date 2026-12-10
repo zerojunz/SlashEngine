@@ -121,7 +121,8 @@ Result<std::vector<render::Image>> sliced_frames(Session& session, const json::V
     const int cell_width = number(sheet, "cell_width", 0);
     const int cell_height = number(sheet, "cell_height", 0);
     at = "/sheet";
-    if ((columns > 0) == (cell_width > 0) || (rows > 0) == (cell_height > 0)) {
+    if ((columns > 0) == (cell_width > 0) || (rows > 0) == (cell_height > 0) ||
+        (columns > 0) != (rows > 0)) {
         return make_error(ErrorCode::InvalidArgument,
                           "give columns and rows, or cell_width and cell_height");
     }

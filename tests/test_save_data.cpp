@@ -172,3 +172,19 @@ TEST_CASE("save.* commands read and write the project's save slots") {
     CHECK_FALSE(tests.call("save.write", parse(R"({"slot": "a", "data": 1})")).ok);
     CHECK(tests.call("save.list", parse("{}")).ok);
 }
+
+TEST_CASE("Save slots named after Windows devices are refused, near misses are kept") {
+    const platform::SaveStore store{.folder = fresh("save_data_devices") + "/saves",
+                                    .game_version = "1.0.0"};
+    for (const std::string_view slot : {"con", "aux", "nul", "prn", "com1", "lpt9"}) {
+        CHECK_FALSE(platform::valid_save_slot(slot));
+        const auto refused = platform::save_game(store, slot, json::Value(1));
+        REQUIRE_FALSE(refused.ok());
+        CHECK(refused.error().code == slash::ErrorCode::InvalidArgument);
+        CHECK(refused.error().message.find("a name Windows keeps for a device") !=
+              std::string::npos);
+    }
+    for (const std::string_view slot : {"console", "com0", "com10", "lpt", "auxiliary"}) {
+        CHECK(platform::valid_save_slot(slot));
+    }
+}

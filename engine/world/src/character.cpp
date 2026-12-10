@@ -304,7 +304,8 @@ std::string cutout_key(const CharacterRecipe& recipe, const Character2D& charact
         for (const CutoutShape& shape : bone.shapes) {
             key += ":" + std::to_string(shape.points.size()) + "," + std::to_string(shape.color.x) +
                    "," + std::to_string(shape.color.y) + "," + std::to_string(shape.color.z) + "," +
-                   std::to_string(shape.points[0].x) + "," + std::to_string(shape.points[0].y);
+                   std::to_string(shape.color.w) + "," + std::to_string(shape.points[0].x) + "," +
+                   std::to_string(shape.points[0].y);
         }
     }
     return key;
@@ -358,9 +359,15 @@ void run_character(World& world, entt::entity entity, CutoutState& state) {
         entt::entity part = world.find(id);
         const entt::entity parent =
             bone.parent < 0 ? entity : made[static_cast<std::size_t>(bone.parent)];
+        if (parent == entt::null) {
+            continue;
+        }
         if (part == entt::null) {
-            auto created = world.create(id);
+            auto created =
+                owner.find('/') != std::string::npos ? world.create_part(id) : world.create(id);
             if (!created) {
+                log::warn("character part can't be made",
+                          {{"id", id}, {"problem", created.error().message}});
                 continue;
             }
             part = created.value();

@@ -546,6 +546,15 @@ Result<MidiImport> read_midi(std::string_view data, int grid) {
         score.bar_beats = 4;
     }
     const double ticks_per_beat = division * 4.0 / score.beat_unit;
+    const std::int64_t bar_units = static_cast<std::int64_t>(score.bar_beats) * grid;
+    const std::int64_t end_units =
+        std::llround(static_cast<double>(last_tick) / ticks_per_beat * grid);
+    const std::int64_t end_bars = (end_units + bar_units - 1) / bar_units;
+    if (end_bars > kMaxBars) {
+        return make_error(ErrorCode::InvalidArgument, "is " + std::to_string(end_bars) +
+                                                          " bars long; a score holds " +
+                                                          std::to_string(kMaxBars));
+    }
     const double quarter_bpm = kMicroseconds / static_cast<double>(tempo);
     score.bpm =
         std::clamp(std::round(quarter_bpm * score.beat_unit / 4.0 * 100.0) / 100.0, 1.0, 400.0);
@@ -630,11 +639,7 @@ Result<MidiImport> read_midi(std::string_view data, int grid) {
         problems.push_back(plural(moved, "note", "notes") + " moved to the nearest 1/" +
                            std::to_string(grid) + " of a beat");
     }
-    const std::int64_t bar_units = static_cast<std::int64_t>(score.bar_beats) * grid;
-    const std::int64_t end_units =
-        std::llround(static_cast<double>(last_tick) / ticks_per_beat * grid);
-    score.bars = std::max<int>(static_cast<int>(longest),
-                               static_cast<int>((end_units + bar_units - 1) / bar_units));
+    score.bars = std::max<int>(static_cast<int>(longest), static_cast<int>(end_bars));
     score.bars = std::max(score.bars, 1);
     if (score.bars > kMaxBars) {
         return make_error(ErrorCode::InvalidArgument, "is " + std::to_string(score.bars) +

@@ -1053,7 +1053,10 @@ private:
         if (soft_shadowing) {
             const bool use_soft_shadows = light.size > 0.0F;
             const std::uint32_t ray_count = kAaSamples;
-            const std::uint32_t total_ray_count = use_soft_shadows ? settings_.rays : ray_count;
+            // Each of the AA samples takes a distinct place in the Vogel disk, so at least that
+            // many.
+            const std::uint32_t total_ray_count =
+                use_soft_shadows ? std::max(settings_.rays, ray_count) : ray_count;
             const std::uint32_t shadowing_ray_count = std::max(1U, settings_.rays / ray_count);
             const float shadowing_ray_count_sqrt = std::sqrt(static_cast<float>(total_ray_count));
             // Samples over the texel...

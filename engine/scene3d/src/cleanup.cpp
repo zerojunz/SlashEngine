@@ -160,7 +160,7 @@ Result<void> simplify(Model& model, std::size_t budget) {
                                      from.vertices.front().position.data(), from.vertices.size(),
                                      sizeof(render::Vertex3D), target * 3, 1.0F, 0, nullptr);
                 indices.resize(count);
-                into.vertices = from.vertices;
+                into = from;
                 into.indices = std::move(indices);
                 compact(into);
             }

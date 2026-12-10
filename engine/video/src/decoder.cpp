@@ -95,6 +95,9 @@ struct Decoder::State {
                 have = true;
             } else if (sent < 0) {
                 dav1d_data_unref(&data);
+                if (have) {
+                    dav1d_picture_unref(&picture);
+                }
                 return dav1d_error("frame " + std::to_string(index) + " didn't decode", sent);
             }
         }

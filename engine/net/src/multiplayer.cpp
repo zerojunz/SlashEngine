@@ -802,7 +802,7 @@ struct Multiplayer::State {
         if ((node_target & 0x80000000U) != 0U) {
             // The full ID, not cached yet, after the arguments.
             const auto offset = static_cast<int>(node_target & 0x7FFFFFFFU);
-            if (offset >= length) {
+            if (offset < min_size || offset >= length) {
                 log::error("invalid network packet: shorter than it says", {{"peer", from}});
                 return;
             }

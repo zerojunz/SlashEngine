@@ -2012,15 +2012,20 @@ Result<json::Value> add_sdk(const AddSdkOptions& options) {
     if (!options.dry_run) {
         if (copied) {
             fs::create_directories(destination.parent_path(), error);
-            fs::copy(root, destination,
-                     fs::copy_options::recursive | fs::copy_options::copy_symlinks, error);
-            fs::remove_all(destination / ".git", error);
-            if (error) {
-                clean_up();
-                return make_error(ErrorCode::PlatformFailure, "could not copy the package into " +
-                                                                  location + ": " +
-                                                                  error.message());
+            if (!error) {
+                fs::copy(root, destination,
+                         fs::copy_options::recursive | fs::copy_options::copy_symlinks, error);
             }
+            if (error) {
+                const std::string message = error.message();
+                std::error_code ignored;
+                fs::remove_all(destination, ignored);
+                clean_up();
+                return make_error(ErrorCode::PlatformFailure,
+                                  "could not copy the package into " + location + ": " + message);
+            }
+            std::error_code ignored;
+            fs::remove_all(destination / ".git", ignored);
         }
         if (!listed) {
             list.push_back(location);

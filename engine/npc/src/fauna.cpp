@@ -401,7 +401,7 @@ void step_creature(Tick& tick, FaunaState& state, const Thing& self) {
                                              [](const Thing& /*other*/) { return true; });
             if (person != nullptr) {
                 lead = person->entity;
-                lead_place = person->place;
+                lead_place = seen(self, *person);
                 distance = d;
             }
         }

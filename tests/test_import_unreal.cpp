@@ -1646,3 +1646,65 @@ r.DefaultFeature.AutoExposure=False
           "aces");
     fs::remove_all(project);
 }
+
+TEST_CASE("an Unreal delegate that returns a value takes the parameters after its name") {
+    constexpr std::string_view header = R"cpp(#pragma once
+
+DECLARE_DELEGATE_RetVal_OneParam(bool, FCanDo, int32);
+
+UCLASS()
+class CRATERUN_API ACheck : public AActor {
+    GENERATED_BODY()
+
+public:
+    FCanDo OnCheck;
+};
+)cpp";
+    const importer::Script script =
+        importer::read_unreal_class("unreal/Source/CrateRun/Check.h", header, "", "ACheck");
+    REQUIRE(script.signals.size() == 1);
+    CHECK(script.signals[0].name == "OnCheck");
+    REQUIRE(script.signals[0].params.size() == 1);
+    CHECK(script.signals[0].params[0].source == "int32 Param1");
+}
+
+TEST_CASE("an Unreal field's and constant's text default keeps its string") {
+    constexpr std::string_view header = R"cpp(#pragma once
+
+UCLASS()
+class CRATERUN_API ALabelled : public AActor {
+    GENERATED_BODY()
+
+public:
+    UPROPERTY(EditAnywhere)
+    FString Label = TEXT("Hello world");
+
+    static const FString kTag = TEXT("a b");
+};
+)cpp";
+    const importer::Script script =
+        importer::read_unreal_class("unreal/Source/CrateRun/Labelled.h", header, "", "ALabelled");
+    REQUIRE(script.fields.size() == 1);
+    CHECK(script.fields[0].source_name == "Label");
+    CHECK(script.fields[0].init == R"({"Hello world"})");
+    REQUIRE(script.constants.size() == 1);
+    CHECK(script.constants[0].declaration == R"(static const FString kTag = TEXT("a b");)");
+}
+
+TEST_CASE("an Unreal class whose braces never close still reads the members it has") {
+    constexpr std::string_view header = R"cpp(#pragma once
+
+UCLASS()
+class CRATERUN_API ACut : public AActor {
+    GENERATED_BODY()
+
+public:
+    UPROPERTY(EditAnywhere)
+    int32 Points = 3;
+)cpp";
+    const importer::Script script =
+        importer::read_unreal_class("unreal/Source/CrateRun/Cut.h", header, "", "ACut");
+    REQUIRE(script.fields.size() == 1);
+    CHECK(script.fields[0].source_name == "Points");
+    CHECK(script.fields[0].init == " = 3");
+}

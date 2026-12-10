@@ -153,3 +153,127 @@ TEST_CASE("a world far from the origin draws as it does near it, in double-preci
     CHECK(drawn_near.value().meshes == 2);
     CHECK(drawn_far.value().image.pixels == drawn_near.value().image.pixels);
 }
+
+namespace {
+
+// A world like Scene's, whose assets come from files given as text.
+struct FileBackedScene {
+    std::map<std::string, std::string, std::less<>> files;
+    asset::Assets assets{{
+        .read = [this](std::string_view path) -> slash::Result<std::string> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+            }
+            return it->second;
+        },
+        .stamp = [this](std::string_view path) -> std::optional<asset::FileStamp> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return std::nullopt;
+            }
+            return asset::FileStamp{.modified = 1, .size = it->second.size()};
+        },
+    }};
+    world::ComponentRegistry components;
+    world::World world{components};
+
+    FileBackedScene() {
+        world::register_builtin_components(components);
+        canvas::install(world, assets);
+        slash::ui::Settings ui;
+        ui.viewport = {64.0F, 64.0F};
+        slash::ui::set_settings(world, ui);
+    }
+
+    entt::entity create(std::string_view id, std::string_view components_json) {
+        const entt::entity entity = world.create(id).value();
+        const json::Value values = parse(components_json);
+        for (const auto& [name, fields] : values.as_object()) {
+            std::string path;
+            const auto assigned = components.find(name)->assign(world, entity, fields, path);
+            REQUIRE_MESSAGE(assigned.ok(), (assigned.ok() ? "" : assigned.error().message));
+        }
+        return entity;
+    }
+
+    void move_all(Vec3 offset) {
+        for (const auto [entity, transform] : world.ecs().view<world::Transform3D>().each()) {
+            transform.position = transform.position + offset;
+        }
+    }
+};
+
+} // namespace
+
+TEST_CASE("hair far from the origin faces the camera as it does near it") {
+    constexpr std::string_view kHead = R"({"format": 1,
+        "materials": {"skin": {"albedo_color": [0.8, 0.6, 0.5, 1]},
+                      "scalp": {"albedo_color": [0.3, 0.2, 0.1, 1]}},
+        "parts": [{"name": "head", "shape": "sphere", "radius": 0.12, "material": "skin",
+                   "children": [{"name": "scalp", "shape": "sphere", "radius": 0.118,
+                                 "position": [0, 0.03, 0], "material": "scalp",
+                                 "operation": "union"}]}]})";
+    constexpr std::string_view kGroom = R"({"format": 1, "guides": 12, "density": 3000,
+        "max_strands": 200, "segments": 5, "length": 0.2, "lift": 0.2, "comb": [0, -1, 0],
+        "width": 0.03, "tip_width": 0.03})";
+    const auto make = [&](FileBackedScene& scene, bool hair) {
+        scene.files["head.model.json"] = std::string(kHead);
+        scene.files["long.groom.json"] = std::string(kGroom);
+        scene.create("camera", R"({"Transform3D": {"position": [0, 0, 0.8]},
+                                   "Camera3D": {"current": true}})");
+        scene.create("sun", R"({"Transform3D": {"rotation": [-0.8, 0.4, 0]},
+                                "SunLight3D": {"light_energy": 1.0}})");
+        scene.create("head",
+                     hair ? R"({"Transform3D": {}, "Model3D": {"mesh": "head.model.json"},
+                                        "Hair3D": {"groom": "long.groom.json",
+                                                   "section": "scalp", "simulate": false}})"
+                          : R"({"Transform3D": {}, "Model3D": {"mesh": "head.model.json"}})");
+    };
+    FileBackedScene bald;
+    make(bald, false);
+    FileBackedScene near;
+    make(near, true);
+    FileBackedScene far;
+    make(far, true);
+    const real_t out = kDouble ? 4096.0 : 0.0;
+    far.move_all({out, 0.0, -out});
+
+    const auto drawn_bald = canvas::capture(bald.world, bald.assets);
+    const auto drawn_near = canvas::capture(near.world, near.assets);
+    const auto drawn_far = canvas::capture(far.world, far.assets);
+    REQUIRE(drawn_bald.ok());
+    REQUIRE(drawn_near.ok());
+    REQUIRE(drawn_far.ok());
+    CHECK(drawn_near.value().image.pixels != drawn_bald.value().image.pixels);
+    CHECK(drawn_far.value().image.pixels == drawn_near.value().image.pixels);
+}
+
+TEST_CASE("an ocean far from the origin is drawn round the camera") {
+    constexpr std::string_view kSea = R"({"format": 1, "name": "Sea", "kind": "ocean",
+        "waves": [{"direction": [1, 0], "wavelength": 12, "amplitude": 0.1, "steepness": 0.3}]})";
+    const auto make = [&](FileBackedScene& scene, bool water) {
+        scene.files["sea.water.json"] = std::string(kSea);
+        scene.create("camera", R"({"Transform3D": {"position": [0, 1, 4]},
+                                   "Camera3D": {"far": 300, "current": true}})");
+        scene.create("sun", R"({"Transform3D": {"rotation": [-0.8, 0.4, 0]},
+                                "SunLight3D": {"light_energy": 1.0}})");
+        if (water) {
+            scene.create("sea", R"({"Transform3D": {},
+                                    "Water3D": {"recipe": "sea.water.json"}})");
+        }
+    };
+    FileBackedScene dry;
+    make(dry, false);
+    FileBackedScene wet;
+    make(wet, true);
+    const real_t out = kDouble ? 4096.0 : 0.0;
+    dry.move_all({out, 0.0, -out});
+    wet.move_all({out, 0.0, -out});
+
+    const auto drawn_dry = canvas::capture(dry.world, dry.assets);
+    const auto drawn_wet = canvas::capture(wet.world, wet.assets);
+    REQUIRE(drawn_dry.ok());
+    REQUIRE(drawn_wet.ok());
+    CHECK(drawn_wet.value().image.pixels != drawn_dry.value().image.pixels);
+}

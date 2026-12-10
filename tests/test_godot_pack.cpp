@@ -1,3 +1,5 @@
+#include "../tools/importer/src/godot_binary.hpp"
+
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
 #include "slash/command/session.hpp"
@@ -868,4 +870,88 @@ TEST_CASE("project.import unpacks an exported game into the session's project") 
         session.call("project.import", parse(R"({"source": "downloads/notes.txt"})"));
     CHECK_FALSE(not_game.ok);
     CHECK(contains(not_game.message, "no Godot pack"));
+}
+
+TEST_CASE("stereo IMA-ADPCM data of an odd size drops its incomplete last byte group") {
+    // Three bytes hold one whole interleaved pair (two frames) and a stray byte.
+    Files files;
+    files.merge(imported(
+        "odd.wav", "AudioStreamWAV", ".sample",
+        sample(std::string("\x07\x00\x07", 3), "format = 2\nstereo = true\nmix_rate = 11025\n")));
+    const auto sounds = unpack(files);
+    CHECK(samples_of(sounds.files.at("odd.wav")).size() == 4);
+}
+
+namespace {
+
+// The offset just past the string key `key` as a binary resource's dictionary writes it, which
+// is where its value's variant starts.
+std::size_t value_at(const std::string& file, std::string_view key) {
+    std::string needle(4, '\0');
+    needle[0] = static_cast<char>(key.size() + 1);
+    needle += key;
+    needle += '\0';
+    const std::size_t at = file.find(needle);
+    REQUIRE(at != std::string::npos);
+    return at + needle.size();
+}
+
+void put_u32(std::string& file, std::size_t at, std::uint32_t value) {
+    for (std::size_t i = 0; i < 4; ++i) {
+        file[at + i] = static_cast<char>((value >> (8U * i)) & 0xFFU);
+    }
+}
+
+// A scene of a root and one child, as a binary resource.
+std::string two_node_scene() {
+    return unwrap(godot::write_binary_resource(unwrap(
+        godot::parse_resource("[gd_scene format=3]\n\n[node name=\"Root\" type=\"Node2D\"]\n\n"
+                              "[node name=\"Child\" type=\"Node2D\" parent=\".\"]\n"))));
+}
+
+} // namespace
+
+TEST_CASE("a binary scene whose node names an owner it doesn't have is read without it") {
+    std::string scene = two_node_scene();
+    REQUIRE(godot::read_binary_resource(scene).ok());
+    // The packed ints are a type and a count, then 7 for the root; the child's owner is the
+    // second of its 7.
+    const std::size_t ints = value_at(scene, "nodes") + 8;
+    const std::size_t owner = ints + (7 + 1) * 4;
+    REQUIRE(static_cast<std::uint8_t>(scene[owner]) == 0);
+    put_u32(scene, owner, 0x00FFFFFFU);
+    const auto read = godot::read_binary_resource(scene);
+    REQUIRE(read.ok());
+    // The header, the root and the child.
+    REQUIRE(read.value().sections.size() == 3);
+    CHECK(read.value().sections[2].field("owner") == nullptr);
+}
+
+TEST_CASE("a binary scene whose counts don't match its data is refused") {
+    const std::string scene = two_node_scene();
+    for (const std::string_view key : {"node_count", "conn_count"}) {
+        for (const std::uint32_t count : {0xFFFFFFFFU, 0x7FFFFFFFU}) {
+            std::string broken = scene;
+            const std::size_t at = value_at(broken, key);
+            REQUIRE(static_cast<std::uint8_t>(broken[at]) == godot::kVariantInt);
+            put_u32(broken, at + 4, count);
+            CHECK_FALSE(godot::read_binary_resource(broken).ok());
+        }
+    }
+}
+
+TEST_CASE("compressed resources and token files that claim more than they hold are refused") {
+    std::string rscc = "RSCC";
+    for (const std::uint32_t word : {2U, 1U, 0xFFFFFFFEU}) {
+        rscc.append(4, '\0');
+        put_u32(rscc, rscc.size() - 4, word);
+    }
+    CHECK_FALSE(godot::read_binary_resource(rscc).ok());
+
+    // A header with no size, and a size no zstd frame backs.
+    std::string tokens = std::string("GDSC") + std::string("\x64\0\0\0", 4);
+    CHECK_FALSE(godot::detokenize_gdscript(tokens).ok());
+    tokens.append(4, '\xFF');
+    tokens += "not zstd";
+    CHECK_FALSE(godot::detokenize_gdscript(tokens).ok());
 }

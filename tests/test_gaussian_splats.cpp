@@ -318,3 +318,26 @@ TEST_CASE("GaussianSplat3Ds name .ply files that read as splats") {
                        "mesh /components/Splat3D/splats: \"rock.glb\" is no .ply file of Gaussian "
                        "splats"});
 }
+
+TEST_CASE("a .ply header's huge element counts are refused instead of reserved or looped over") {
+    std::string properties;
+    for (const char* name : {"x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", "opacity", "scale_0",
+                             "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3"}) {
+        properties += std::string("property float ") + name + "\n";
+    }
+    const std::string row = "1 2 3 0 0 0 0 0 0 0 1 0 0 0\n";
+    const auto ply = [&](const std::string& before, const std::string& count) {
+        return "ply\nformat ascii 1.0\n" + before + "element vertex " + count + "\n" + properties +
+               "end_header\n" + row;
+    };
+    CHECK(render::read_splat_ply(ply("", "4000000000")).error().message ==
+          "the .ply file ends before its 4000000000 vertices do");
+    CHECK(render::read_splat_ply(ply("element camera 1000000000000000\nproperty float fx\n", "1"))
+              .error()
+              .message == "the .ply file ends before its 1 vertices do");
+    CHECK(render::read_splat_ply(ply("", "1e30")).error().message ==
+          "the .ply file's element vertex has no count");
+    CHECK(
+        render::read_splat_ply(ply("element camera 1\nproperty float fx\n", "1")).error().message ==
+        "the .ply file ends before its 1 vertices do");
+}

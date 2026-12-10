@@ -337,3 +337,68 @@ TEST_CASE("every device bakes texture graphs as the CPU twin does") {
         }
     }
 }
+
+TEST_CASE("texture graphs that extend another are checked as patches over it") {
+    const auto errors = [](std::string_view text) {
+        return procedural::validate_texture_graph(parse(text));
+    };
+    // A patch changes one setting of a node the base file defines, with no op of its own.
+    CHECK(errors(R"({"format": 1, "type": "graph", "extends": "wall.texture.json",
+                     "nodes": {"grain": {"noise": {"seed": 3}}}})")
+              .empty());
+    // Or points the outputs at a node only the base file has, or drops a node.
+    CHECK(errors(R"({"format": 1, "type": "graph", "extends": "wall.texture.json",
+                     "nodes": {"unused": null},
+                     "outputs": [{"name": "albedo", "node": "color"}]})")
+              .empty());
+    // What the patch holds itself is still checked.
+    CHECK_FALSE(errors(R"({"format": 1, "type": "graph", "extends": "wall.texture.json",
+                           "width": 0, "nodes": {"grain": {"noise": {"seed": 3}}}})")
+                    .empty());
+    CHECK_FALSE(errors(R"({"format": 1, "type": "graph", "extends": "wall.texture.json",
+                           "nodes": []})")
+                    .empty());
+    CHECK_FALSE(errors(R"({"format": 1, "type": "graph", "extends": "wall.texture.json",
+                           "nodes": {"grain": 5}})")
+                    .empty());
+    CHECK_FALSE(errors(R"({"format": 1, "type": "graph", "extends": "wall.texture.json",
+                           "outputs": [{"name": "albedo"}]})")
+                    .empty());
+    // A graph that extends nothing still needs an op on every node.
+    CHECK_FALSE(errors(R"({"format": 1, "type": "graph",
+                           "nodes": {"grain": {"noise": {"seed": 3}}},
+                           "outputs": [{"name": "n", "node": "grain"}]})")
+                    .empty());
+}
+
+TEST_CASE("an image node's text is drawn as written, even when it starts with $ or =") {
+    MemoryFiles files;
+    std::vector<std::string> drawn;
+    double size = 0.0;
+    procedural::GraphReader reader = reader_of(files);
+    reader.text_image = [&drawn, &size](const json::Value& text, std::uint32_t,
+                                        std::uint32_t) -> Result<render::Image> {
+        drawn.push_back(text.find("text")->as_string());
+        size = text.find("size")->as_double();
+        render::Image image;
+        image.width = 1;
+        image.height = 1;
+        image.pixels = {255, 255, 255, 255};
+        return image;
+    };
+    for (const char* words : {"$5 off", "=", "=)", "$"}) {
+        CAPTURE(words);
+        json::Value doc = parse(R"({"format": 1, "type": "graph", "width": 4, "height": 4,
+            "parameters": {"px": 12},
+            "nodes": {"t": {"op": "image", "text": {"text": "x", "size": "$px"}}},
+            "outputs": [{"name": "t", "node": "t"}]})");
+        doc["nodes"]["t"]["text"]["text"] = words;
+        CHECK(procedural::validate_texture_graph(doc).empty());
+        drawn.clear();
+        auto compiled = procedural::compile_texture_graph(doc, reader);
+        REQUIRE_MESSAGE(compiled.ok(), compiled.error().message);
+        REQUIRE(drawn.size() == 1);
+        CHECK(drawn.front() == words);
+        CHECK(size == 12.0);
+    }
+}

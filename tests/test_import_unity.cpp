@@ -6144,3 +6144,93 @@ TEST_CASE("Unity's skinned meshes: posed nodes, objects on bones and unpacked mo
     CHECK(unsupported(report, "change to a model's inner object").is_null());
     CHECK(unsupported(report, "component SkinnedMeshRenderer").is_null());
 }
+
+TEST_CASE("Unity YAML decodes a double-quoted string's escapes alike in flow collections") {
+    auto doc = unity::parse_document("Obj:\n  m_Block: \"\\u00FC\\tx\"\n"
+                                     "  m_List: [\"\\u00FC\\tx\", \"\\xE9\"]\n"
+                                     "  m_Map: {name: \"\\u00FC\\tx\"}\n");
+    REQUIRE(doc.ok());
+    CHECK(doc.value().string_at("Obj.m_Block") == "\xC3\xBC\tx");
+    CHECK(doc.value().string_at("Obj.m_List.0") == "\xC3\xBC\tx");
+    CHECK(doc.value().string_at("Obj.m_List.1") == "\xC3\xA9");
+    CHECK(doc.value().string_at("Obj.m_Map.name") == "\xC3\xBC\tx");
+}
+
+TEST_CASE("a Unity file that ends in a document header with no body is an error") {
+    CHECK_FALSE(unity::parse_file("--- !u!1 &1").ok());
+    CHECK_FALSE(unity::parse_file("--- !u!1 &1\n").ok());
+}
+
+TEST_CASE("Unity picks each of a model's meshes of one name by its own index") {
+    const fs::path project = "import_unity_same_name_meshes";
+    fs::remove_all(project);
+    const fs::path folder = project / "unity";
+    write(folder / "ProjectSettings/ProjectVersion.txt", "m_EditorVersion: 2022.3.20f1\n");
+    write(folder / "ProjectSettings/ProjectSettings.asset",
+          std::string(kHeader) + "--- !u!129 &1\nPlayerSettings:\n  productName: Rocks\n");
+    constexpr std::string_view kRocksObj = "a6000000000000000000000000000001";
+    // xxHash64 of "Type:Mesh->Rock0" and "Type:Mesh->Rock1", read as signed.
+    constexpr std::int64_t kFirstRock = 4013275331872712965;
+    constexpr std::int64_t kSecondRock = 2600289885735097105;
+    write(folder / "Assets/Models/Rocks.obj", "o Rock\nv 0 0 0\nv 1 0 0\nv 0 1 0\n"
+                                              "vn 0 0 1\nf 1//1 2//1 3//1\n"
+                                              "o Rock\nv 0 0 1\nv 1 0 1\nv 0 1 1\n"
+                                              "vn 0 0 1\nf 4//2 5//2 6//2\n");
+    write(folder / "Assets/Models/Rocks.obj.meta",
+          meta(kRocksObj, "ModelImporter", "  serializedVersion: 19\n"));
+    std::string scene(kHeader);
+    scene += game_object(10, "First", {11, 12, 13});
+    scene += transform_3d(11, 10, "{x: 0, y: 0, z: 0}", kNoTurn, kOne);
+    scene += component(33, "MeshFilter", 12, 10, "  m_Mesh: " + ref(kFirstRock, kRocksObj) + "\n");
+    scene += renderer_of(13, 10, {});
+    scene += game_object(20, "Second", {21, 22, 23});
+    scene += transform_3d(21, 20, "{x: 2, y: 0, z: 0}", kNoTurn, kOne);
+    scene += component(33, "MeshFilter", 22, 20, "  m_Mesh: " + ref(kSecondRock, kRocksObj) + "\n");
+    scene += renderer_of(23, 20, {});
+    write(folder / "Assets/Scenes/Rocks.unity", scene);
+    write(folder / "Assets/Scenes/Rocks.unity.meta", meta("a6000000000000000000000000000002"));
+
+    const auto files = files_of(plan_inside(project));
+    const std::string rocks = "unity/Assets/Scenes/Rocks.scene.json";
+    REQUIRE(files.contains(rocks));
+    const json::Value first = entity(files, rocks, "first");
+    const json::Value second = entity(files, rocks, "second");
+    REQUIRE(first.find("Model3D") != nullptr);
+    REQUIRE(second.find("Model3D") != nullptr);
+    CHECK(first.find("Model3D")->find("mesh")->as_string() ==
+          "unity/Assets/Models/Rocks_Rock.gltf");
+    CHECK(second.find("Model3D")->find("mesh")->as_string() ==
+          "unity/Assets/Models/Rocks_Rock_2.gltf");
+    CHECK(unsupported(parse(files.at("import/unity.json")), "mesh from a model").is_null());
+}
+
+TEST_CASE("a Unity script's list of asset references takes the type of what the scene fills in") {
+    const fs::path project = "import_unity_list_fields";
+    fs::remove_all(project);
+    const fs::path folder = project / "unity";
+    constexpr std::string_view kTurretCs = "a6000000000000000000000000000011";
+    write(folder / "ProjectSettings/ProjectVersion.txt", "m_EditorVersion: 2022.3.20f1\n");
+    write(folder / "ProjectSettings/ProjectSettings.asset",
+          std::string(kHeader) + "--- !u!129 &1\nPlayerSettings:\n  productName: Turrets\n");
+    write(folder / "Assets/Audio/hit.ogg", "OggS");
+    write(folder / "Assets/Audio/hit.ogg.meta", meta(kHitOgg, "AudioImporter"));
+    write(folder / "Assets/Scripts/Turret.cs",
+          "using System.Collections.Generic;\nusing UnityEngine;\n\n"
+          "public class Turret : MonoBehaviour\n{\n    public List<GameObject> targets;\n}\n");
+    write(folder / "Assets/Scripts/Turret.cs.meta", meta(kTurretCs, "MonoImporter"));
+    std::string scene(kHeader);
+    scene += game_object(10, "Turret", {11, 12});
+    scene += transform(11, 10, "{x: 0, y: 0, z: 0}");
+    scene += component(114, "MonoBehaviour", 12, 10,
+                       "  m_Script: " + ref(11500000, kTurretCs) +
+                           "\n  m_Name: \n  m_EditorClassIdentifier: \n  targets:\n  - " +
+                           ref(8300000, kHitOgg) + "\n  - {fileID: 0}\n");
+    write(folder / "Assets/Scenes/Turrets.unity", scene);
+    write(folder / "Assets/Scenes/Turrets.unity.meta", meta("a6000000000000000000000000000012"));
+
+    const auto files = files_of(plan_inside(project));
+    const std::string& skeleton = files.at("src/imported/turret.cpp");
+    CHECK(skeleton.find("std::vector<std::string> targets") != std::string::npos);
+    CHECK(*entity(files, "unity/Assets/Scenes/Turrets.scene.json", "turret").find("Turret") ==
+          parse(R"({"targets": ["unity/Assets/Audio/hit.ogg"]})"));
+}

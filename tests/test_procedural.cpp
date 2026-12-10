@@ -1339,3 +1339,50 @@ TEST_CASE("scatter.run places what scatter rules ask for") {
     CHECK(reply.message.find("has no TileLayer2D") != std::string::npos);
     std::filesystem::remove_all(root);
 }
+
+TEST_CASE("scatter.run fails and changes nothing when a generated entity id is taken") {
+    world::ComponentRegistry components;
+    world::register_builtin_components(components);
+    command::Registry commands;
+    command::register_builtin_commands(commands);
+    command::SessionOptions options;
+    options.capture_logs = false;
+    command::Session session(components, commands, options);
+    world::World& world = session.world();
+    const auto call = [&](std::string_view name, std::string_view params) {
+        return session.call(name, parse(params));
+    };
+
+    // An entity outside the parent already has an id the first layer would make.
+    REQUIRE(call("entity.create", R"({"id": "forest_tree_1", "components": {
+        "Transform3D": {}}})")
+                .ok);
+    command::Reply reply = call("scatter.run", R"({"into": "forest", "rules": {"format": 1,
+        "layers": [{"name": "tree", "mesh": "m.glb", "area": [0, 0, 10, 10], "count": 3}]}})");
+    CHECK_FALSE(reply.ok);
+    CHECK(reply.message.find("already in use") != std::string::npos);
+    CHECK_FALSE(world.valid(world.find("forest")));
+    CHECK(world.valid(world.find("forest_tree_1")));
+
+    // Two layers whose ids meet: "tree" makes forest_tree_1 and "tree_1" is a multimesh of that id.
+    REQUIRE(call("entity.destroy", R"({"id": "forest_tree_1"})").ok);
+    reply = call("scatter.run", R"({"into": "forest", "rules": {"format": 1, "layers": [
+        {"name": "tree", "mesh": "m.glb", "area": [0, 0, 10, 10], "count": 3},
+        {"name": "tree_1", "mesh": "m.glb", "as": "multimesh", "area": [0, 0, 10, 10],
+         "count": 3}]}})");
+    CHECK_FALSE(reply.ok);
+    CHECK(reply.message.find("already in use") != std::string::npos);
+    CHECK_FALSE(world.valid(world.find("forest")));
+    CHECK_FALSE(world.valid(world.find("forest_tree_1")));
+}
+
+TEST_CASE("one dimensional noise adds its offset before the two dimensional noise does again") {
+    // As FastNoiseLite::get_noise_1d, which offsets x and then calls get_noise_2d.
+    procedural::NoiseSettings settings;
+    settings.offset = {3.0F, 5.0F, 0.0F};
+    const procedural::Noise noise(settings);
+    for (int i = 0; i < 8; ++i) {
+        const float x = 42.0F + static_cast<float>(i) * 17.3F;
+        CHECK(noise.get_noise_1d(x) == noise.get_noise_2d(x + 3.0F, 0.0F));
+    }
+}

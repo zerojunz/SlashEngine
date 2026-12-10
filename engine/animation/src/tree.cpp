@@ -1369,7 +1369,7 @@ std::vector<TreeParameter> tree_parameters(const AnimationTreeResource& tree) {
 std::string check_parameter(const AnimationTreeResource& tree, const TreeParameter& parameter,
                             const json::Value& value) {
     const TreeNode& node = tree.nodes[static_cast<std::size_t>(parameter.node)];
-    if (parameter.name == "request") {
+    if (parameter.name == "request" && node.type == TreeNodeType::OneShot) {
         if (!value.is_string() ||
             std::ranges::find(kRequests, value.as_string()) == kRequests.end()) {
             std::string message = R"(expected "none", "fire", "abort" or "fade_out")";
@@ -1392,7 +1392,7 @@ std::string check_parameter(const AnimationTreeResource& tree, const TreeParamet
                    ? std::string()
                    : check_state_path(tree, parameter.node, value.as_string());
     }
-    if (parameter.name == "transition_request") {
+    if (parameter.name == "transition_request" && node.type == TreeNodeType::Transition) {
         if (!value.is_string()) {
             return "expected the name of one of the Transition's inputs";
         }

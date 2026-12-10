@@ -124,7 +124,8 @@ Noise::Noise(Noise&&) noexcept = default;
 Noise& Noise::operator=(Noise&&) noexcept = default;
 Noise::~Noise() = default;
 
-// The 1D noise: the offset added, warped in x alone, then 2D noise at y 0.
+// The 1D noise: the offset added, warped in x alone, then 2D noise at y 0, which adds the offset
+// and warps again. FastNoiseLite::get_noise_1d does both twice, so this does too.
 float Noise::get_noise_1d(float x) const {
     x += settings_.offset.x;
     if (settings_.domain_warp_enabled) {

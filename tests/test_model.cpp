@@ -31,6 +31,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -2794,4 +2795,98 @@ TEST_CASE("check_geometry finds holes, triangles with no area and texel density"
     const auto missing = scene3d::check_geometry(textured.value(), files.reader());
     REQUIRE_FALSE(missing.ok());
     CHECK(missing.error().message.starts_with("\"props/paint.png\""));
+}
+
+TEST_CASE("cubic spline animations with endless key times bake a bounded number of keys") {
+    constexpr std::size_t kMostKeys = (30 * 3600) + 1;
+    constexpr float kEndless = std::numeric_limits<float>::infinity();
+    slash::test::Gltf gltf = slash::test::face();
+
+    // The morph target weights channel becomes a cubic spline whose last key is never reached.
+    json::Value& weights = gltf.document["animations"].as_array()[0]["samplers"].as_array()[0];
+    weights["interpolation"] = "CUBICSPLINE";
+    weights["input"] = gltf.floats({0.0F, kEndless}, "SCALAR");
+    weights["output"] = gltf.floats(std::vector<float>(12, 0.5F), "SCALAR");
+
+    // So does a translation channel of the node.
+    json::Value sampler;
+    sampler["interpolation"] = "CUBICSPLINE";
+    sampler["input"] = gltf.floats({0.0F, 1.0e10F}, "SCALAR");
+    sampler["output"] = gltf.floats(std::vector<float>(18, 1.0F), "VEC3");
+    json::Value animation;
+    animation["name"] = "Slide";
+    animation["samplers"].push_back(std::move(sampler));
+    animation["channels"] =
+        parse(R"([{"sampler": 0, "target": {"node": 0, "path": "translation"}}])");
+    gltf.document["animations"].push_back(std::move(animation));
+
+    MemoryFiles files;
+    files.files["endless.gltf"] = gltf.gltf();
+    const auto loaded = load(files, "endless.gltf");
+    REQUIRE_MESSAGE(loaded.ok(), error_of(loaded));
+    const scene3d::Model& model = loaded.value();
+    REQUIRE(model.animations.size() == 2);
+    REQUIRE(model.animations[0].blend_tracks.size() == 2);
+    for (const scene3d::BlendShapeTrack& track : model.animations[0].blend_tracks) {
+        CHECK(track.times.size() > 2);
+        CHECK(track.times.size() <= kMostKeys);
+        CHECK(track.values.size() == track.times.size());
+    }
+    REQUIRE(model.animations[1].tracks.size() == 1);
+    CHECK(model.animations[1].tracks[0].times.size() > 2);
+    CHECK(model.animations[1].tracks[0].times.size() <= kMostKeys);
+}
+
+TEST_CASE(
+    "cleanup_model keeps each vertex's blend shape offsets when it simplifies in several passes") {
+    MemoryFiles files;
+    files.files["props/ball.model.json"] = R"({"format": 1, "parts": [
+        {"name": "ball", "shape": "sphere", "radius": 0.5, "rings": 24, "radial_segments": 48}]})";
+    auto loaded = load(files, "props/ball.model.json");
+    REQUIRE_MESSAGE(loaded.ok(), error_of(loaded));
+    scene3d::Model model = loaded.value();
+    REQUIRE(model.meshes.size() == 1);
+    REQUIRE(model.meshes[0].surfaces.size() == 1);
+    scene3d::ModelSurface& ball = model.meshes[0].surfaces[0];
+    REQUIRE(ball.indices.size() / 3 > 1000);
+    // A blend shape whose offsets say which vertex they belong to.
+    scene3d::SurfaceBlendShape shape;
+    for (const render::Vertex3D& vertex : ball.vertices) {
+        shape.positions.push_back(vertex.position);
+        shape.normals.push_back(vertex.normal);
+        shape.tangents.push_back({vertex.position[0] * 2.0F, 0.0F, 0.0F});
+    }
+    ball.blend_shapes.push_back(std::move(shape));
+    model.meshes[0].blend_shapes.push_back("shape");
+    model.meshes[0].blend_weights.push_back(0.0F);
+    // Single triangles that can't get any smaller, so the first pass is left over the budget and
+    // the surfaces are simplified again.
+    for (int i = 0; i < 40; ++i) {
+        scene3d::ModelSurface triangle;
+        for (const auto& [x, y] :
+             std::array<std::array<float, 2>, 3>{{{0.0F, 0.0F}, {1.0F, 0.0F}, {0.0F, 1.0F}}}) {
+            render::Vertex3D vertex{};
+            vertex.position = {10.0F + (3.0F * static_cast<float>(i)) + x, y, 0.0F};
+            vertex.normal = {0.0F, 0.0F, 1.0F};
+            triangle.vertices.push_back(vertex);
+        }
+        triangle.indices = {0, 2, 1};
+        model.meshes[0].surfaces.push_back(std::move(triangle));
+    }
+
+    auto report = scene3d::cleanup_model(model, {.triangles = 400});
+    REQUIRE_MESSAGE(report.ok(), error_of(report));
+    CHECK(report.value().triangles <= 400);
+    const scene3d::ModelSurface& simplified = model.meshes[0].surfaces[0];
+    REQUIRE(simplified.blend_shapes.size() == 1);
+    const scene3d::SurfaceBlendShape& kept = simplified.blend_shapes[0];
+    REQUIRE(kept.positions.size() == simplified.vertices.size());
+    REQUIRE(kept.normals.size() == simplified.vertices.size());
+    REQUIRE(kept.tangents.size() == simplified.vertices.size());
+    for (std::size_t i = 0; i < simplified.vertices.size(); ++i) {
+        const render::Vertex3D& vertex = simplified.vertices[i];
+        CHECK(near(kept.positions[i], vertex.position));
+        CHECK(near(kept.normals[i], vertex.normal));
+        CHECK(near(kept.tangents[i], std::array<float, 3>{vertex.position[0] * 2.0F, 0.0F, 0.0F}));
+    }
 }

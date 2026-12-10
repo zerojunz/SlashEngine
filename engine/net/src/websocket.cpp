@@ -752,6 +752,7 @@ struct WebSocketPeer::State {
         selected_protocol.clear();
         session_key.clear();
         was_string = false;
+        heartbeat_waiting = false;
         in_buffer.clear();
         in_bytes = 0;
         pending_message = {};
@@ -1959,10 +1960,9 @@ void WebSocketMultiplayerPeer::poll() {
         WebSocketPeer& ws = *s.peers[1];
         ws.poll();
         if (ws.ready_state() == WebSocketState::Open) {
-            if (s.status == ConnectionStatus::Connecting) {
-                if (ws.available_packet_count() == 0) {
-                    return; // still waiting for an ID
-                }
+            // _poll_client returns while it waits for an ID, so its timeout below never runs;
+            // this goes on to it.
+            if (s.status == ConnectionStatus::Connecting && ws.available_packet_count() > 0) {
                 auto id = ws.get_packet();
                 std::int32_t got = 0;
                 if (id && id.value().size() == 4) {
@@ -1979,7 +1979,9 @@ void WebSocketMultiplayerPeer::poll() {
                 s.pending.clear();
                 peer_connected(1);
             }
-            s.take_packets(1, ws);
+            if (s.status == ConnectionStatus::Connected) {
+                s.take_packets(1, ws);
+            }
         } else if (ws.ready_state() == WebSocketState::Closed) {
             if (s.status == ConnectionStatus::Connected) {
                 peer_disconnected(1);

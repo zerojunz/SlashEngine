@@ -5431,3 +5431,69 @@ TEST_CASE("model.retarget renames a rigged humanoid's bones for the humanoid ske
                  command::code::kInvalidParams);
     std::filesystem::remove_all(root);
 }
+
+TEST_CASE("scene.save leaves the scene root as it was when the save fails") {
+    command::SessionOptions options;
+    options.write_files = false;
+    Engine engine(options);
+    engine.ok("scene.new", R"({"path": "player.scene.json"})");
+    engine.ok("entity.create", R"({"id": "player"})");
+
+    engine.fails("scene.save", R"({"root": "player"})", command::code::kPermissionDenied);
+    CHECK(engine.session->world().scene_root().empty());
+
+    // A dry run's batch puts the root back with the rest of the world.
+    engine.ok("batch", R"({"dry_run": true, "commands": [
+        {"command": "scene.save", "params": {"root": "player"}}]})");
+    CHECK(engine.session->world().scene_root().empty());
+}
+
+TEST_CASE(
+    "model.bake_maps bakes again when a part or material is renamed and nothing else changes") {
+    const std::string root = "command_mesh_maps_rename_project";
+    std::filesystem::remove_all(root);
+    REQUIRE(slash::platform::create_directories(root + "/props").ok());
+    const auto write_model = [&](std::string_view low_name) {
+        REQUIRE(slash::platform::write_file(
+                    root + "/props/pair.model.json",
+                    R"({"format": 1, "parts": [{"name": ")" + std::string(low_name) +
+                        R"(", "shape": "box", "size": [1, 1, 1], "position": [0, 0.5, 0]},
+                  {"name": "high", "shape": "box", "size": [0.5, 0.5, 0.5],
+                   "position": [0, 1.25, 0]}]})")
+                    .ok());
+    };
+    write_model("low");
+    command::SessionOptions options;
+    options.project_root = root;
+    Engine engine(options);
+    const char* const call =
+        R"({"path": "props/pair.model.json", "size": 16, "rays": 2, "maps": ["part_id"]})";
+
+    const json::Value made = engine.ok("model.bake_maps", call);
+    CHECK(made.find("parts")->as_array()[0].find("name")->as_string() == "low");
+    CHECK(engine.ok("model.bake_maps", call).find("cached")->as_bool());
+
+    write_model("base_box");
+    const json::Value renamed = engine.ok("model.bake_maps", call);
+    CHECK(renamed.find("cached") == nullptr);
+    CHECK(renamed.find("parts")->as_array()[0].find("name")->as_string() == "base_box");
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("display.set changes nothing when its path_trace can't be applied") {
+    auto platform = slash::platform::Platform::create({.headless = true});
+    REQUIRE(platform.ok());
+    auto loop = slash::platform::Loop::create(platform.value(), {.tick_hz = 60.0, .max_ticks = 10});
+    REQUIRE(loop.ok());
+    const auto device = render::create_software_device();
+    Engine engine;
+    command::register_live_commands(
+        engine.commands,
+        {.platform = &platform.value(), .loop = &loop.value(), .renderer = device.get()});
+    const json::Value before = *engine.ok("display.list").find("scaling");
+    const command::Reply refused =
+        engine.fails("display.set", R"({"scaling": {"scale": 0.5}, "path_trace": {}})",
+                     command::code::kInvalidArgument);
+    CHECK(contains(refused.message, "/path_trace"));
+    CHECK(*engine.ok("display.list").find("scaling") == before);
+}

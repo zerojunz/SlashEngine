@@ -675,3 +675,70 @@ TEST_CASE("paint.bake wears a stack by damage into a profile's states") {
     CHECK(refused.message.find("\"wear\"") != std::string::npos);
     std::filesystem::remove_all(root);
 }
+
+namespace {
+
+// A project holding a 16 x 16 sprite, a disc of orange, as disc.png.
+std::string make_sprite_project(const std::string& root) {
+    std::filesystem::remove_all(root);
+    REQUIRE(slash::platform::create_directories(root).ok());
+    render::Image disc;
+    disc.width = 16;
+    disc.height = 16;
+    disc.pixels.assign(16 * 16 * 4, 0);
+    for (std::uint32_t y = 0; y < 16; ++y) {
+        for (std::uint32_t x = 0; x < 16; ++x) {
+            const float dx = static_cast<float>(x) + 0.5F - 8.0F;
+            const float dy = static_cast<float>(y) + 0.5F - 8.0F;
+            std::uint8_t* px = &disc.pixels[((std::size_t{y} * 16) + x) * 4];
+            px[0] = 200;
+            px[1] = 100;
+            px[2] = 50;
+            px[3] = (dx * dx) + (dy * dy) < 36.0F ? 255 : 0;
+        }
+    }
+    auto png = render::encode_png(disc);
+    REQUIRE(png.ok());
+    REQUIRE(slash::platform::write_file(root + "/disc.png", png.value()).ok());
+    return root;
+}
+
+} // namespace
+
+TEST_CASE("paint.bake refuses a sprite's damage states when the stack bakes no albedo") {
+    const std::string root = make_sprite_project("command_paint_sprite_damage_project");
+    Engine engine(root);
+    REQUIRE(slash::platform::write_file(root + "/disc.paint.json",
+                                        R"({"format": 1, "type": "paint", "sprite": "disc.png",
+            "parameters": {"wear": 0}, "outputs": ["normal"],
+            "layers": [{"name": "base", "fill": {"albedo": [1, 1, 1]}}],
+            "damage": {"profile": "disc.damage.json"}})")
+                .ok());
+    const command::Reply refused = engine.call("paint.bake", R"({"path": "disc.paint.json"})");
+    CHECK_FALSE(refused.ok);
+    CHECK(refused.message.find("albedo") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(root + "/disc.damage.json"));
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("paint.preview draws a sprite's albedo wherever its outputs list it") {
+    const std::string root = make_sprite_project("command_paint_sprite_preview_project");
+    Engine engine(root);
+    const auto write = [&](std::string_view file, std::string_view outputs) {
+        const std::string text = R"({"format": 1, "type": "paint", "sprite": "disc.png",
+            "outputs": )" + std::string(outputs) +
+                                 R"(, "layers": [{"name": "base", "fill": {"albedo": [1, 1, 1]},
+                                                  "mask": {"map": "curvature", "above": 0.8}}]})";
+        REQUIRE(slash::platform::write_file(root + "/" + std::string(file), text).ok());
+    };
+    write("first.paint.json", R"(["albedo", "normal"])");
+    write("second.paint.json", R"(["normal", "albedo"])");
+    write("none.paint.json", R"(["normal"])");
+    const json::Value first = engine.ok("paint.preview", R"({"path": "first.paint.json"})");
+    const json::Value second = engine.ok("paint.preview", R"({"path": "second.paint.json"})");
+    CHECK(*first.find("views") == *second.find("views"));
+    const command::Reply none = engine.call("paint.preview", R"({"path": "none.paint.json"})");
+    CHECK_FALSE(none.ok);
+    CHECK(none.message.find("albedo") != std::string::npos);
+    std::filesystem::remove_all(root);
+}

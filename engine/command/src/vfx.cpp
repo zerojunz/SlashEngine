@@ -620,6 +620,10 @@ Reply vfx_preview(Session& session, const json::Value& params) {
         }
         full = resolved.value();
         capture_at = capture->find("at")->as_double();
+        if (capture_at > 600.0) {
+            return param_error(code::kInvalidParams, "/capture/at",
+                               "give a time from 0 to 600 seconds into the effect");
+        }
     }
     Session stage(session.components(), session.commands(), stage_options(session));
     world::World& world = stage.world();

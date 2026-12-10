@@ -38,6 +38,10 @@
 namespace slash::scene3d {
 namespace {
 
+// The most keys a baked cubic spline gets: an hour at 30 a second, so a key time that is huge or
+// not finite can't make the bake run on.
+constexpr int kMaxBakedFrames = 30 * 3600;
+
 // The extensions a model may require: those load_model reads, and lights, which it leaves out
 // as it leaves out cameras.
 constexpr std::array<std::string_view, 7> kRequirable{"EXT_mesh_gpu_instancing",
@@ -743,7 +747,7 @@ void read_weights(const cgltf_animation_sampler& sampler, std::size_t node, cons
                 }
                 track.times.push_back(t);
                 track.values.push_back(v);
-                if (t >= last) {
+                if (t >= last || frame >= kMaxBakedFrames) {
                     break;
                 }
             }
@@ -863,7 +867,7 @@ void read_animations(const cgltf_data& data, const SceneReader& scene, Model& mo
                     }
                     channel.track.times.push_back(t);
                     channel.track.values.push_back(v);
-                    if (t >= end) {
+                    if (t >= end || frame >= kMaxBakedFrames) {
                         break;
                     }
                 }

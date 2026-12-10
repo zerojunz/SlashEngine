@@ -1681,3 +1681,147 @@ TEST_CASE("the Scenes tab lists the project's scenes and opens one here or in a 
                     .visible);
     std::filesystem::remove_all(root);
 }
+
+TEST_CASE("a 3D pick between identical boxes takes the smaller ID whatever the creation order") {
+    const std::vector<std::vector<std::string>> orders = {
+        {"a", "b", "c", "d"}, {"d", "c", "b", "a"}, {"c", "a", "d", "b"}, {"b", "d", "a", "c"}};
+    for (const std::vector<std::string>& order : orders) {
+        Editing editing;
+        editing.ok("entity.create", R"({"id": "eye", "components": {
+            "Transform3D": {"position": [0, 0, 5]}, "Camera3D": {"current": true}}})");
+        for (const std::string& id : order) {
+            editing.ok("entity.create",
+                       "{\"id\": \"" + id +
+                           "\", \"components\": {"
+                           "\"Transform3D\": {}, \"Model3D\": {}, \"BoxGeometry\": {}}}");
+        }
+        Drawing drawing(editing);
+        drawing.draw();
+        const Vec2 middle = editing.panels->viewport().size * 0.5F;
+        CHECK(editing.ok("editor.pick", "{\"at\": [" + std::to_string(middle.x) + ", " +
+                                            std::to_string(middle.y) + "]}")["id"] ==
+              json::Value("a"));
+    }
+}
+
+TEST_CASE("starting a new chat removes the old chat's lines from the panel") {
+    Editing editing;
+    auto model = std::make_shared<Scripted>(std::vector<slash::ai::Message>{says("Hello.")});
+    editing.panels->set_assistant(model, "scripted");
+    editing.ok("editor.prompt", R"({"text": "hi"})");
+    finish(editing);
+    editing.tick();
+    const world::World& shown = *editing.panels->world();
+    CHECK((shown.find("prompt_line_0") != entt::null));
+
+    editing.panels->new_chat();
+    editing.tick();
+    CHECK((shown.find("prompt_line_0") == entt::null));
+    CHECK((shown.find("prompt_line_1") == entt::null));
+    CHECK(shown.ecs().get<world::Widget>(shown.find("prompt_list")).children.empty());
+}
+
+TEST_CASE("the code panel's file list drops the rows of files that are gone") {
+    const std::string root = "editor_code_rows_project";
+    std::filesystem::remove_all(root);
+    REQUIRE(slash::platform::create_directories(root + "/src").ok());
+    REQUIRE(slash::platform::write_file(root + "/project.json",
+                                        R"({"name": "Rows", "gameplay": {"sources": ["src"]}})")
+                .ok());
+    REQUIRE(slash::platform::write_file(root + "/src/a.cpp", "int a() { return 1; }\n").ok());
+    REQUIRE(slash::platform::write_file(root + "/src/b.cpp", "int b() { return 2; }\n").ok());
+    {
+        Editing editing(root);
+        editing.tick();
+        editing.panels->show_code(true);
+        editing.tick();
+        const world::World& shown = *editing.panels->world();
+        CHECK((shown.find("code_file_1") != entt::null));
+        CHECK(shown.ecs().get<world::Widget>(shown.find("code_files")).children.size() == 2);
+
+        REQUIRE(slash::platform::remove_file(root + "/src/b.cpp").ok());
+        editing.ok("entity.create", R"({"id": "marker"})");
+        editing.tick();
+        CHECK((shown.find("code_file_0") != entt::null));
+        CHECK((shown.find("code_file_1") == entt::null));
+        CHECK(shown.ecs().get<world::Widget>(shown.find("code_files")).children.size() == 1);
+    }
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("Ctrl+S saves the code panel's file while its text has focus") {
+    const std::string root = "editor_code_focus_project";
+    std::filesystem::remove_all(root);
+    REQUIRE(slash::platform::create_directories(root + "/src").ok());
+    REQUIRE(slash::platform::write_file(root + "/project.json",
+                                        R"({"name": "Focus", "gameplay": {"sources": ["src"]}})")
+                .ok());
+    REQUIRE(slash::platform::write_file(root + "/src/a.cpp", "int a() { return 1; }\n").ok());
+    {
+        Editing editing(root);
+        editing.tick();
+        editing.panels->show_code(true);
+        editing.tick();
+        CHECK(editing.click(editing.center_of("code_file_0")));
+        editing.tick();
+        REQUIRE(editing.panels->code_path() == "src/a.cpp");
+
+        CHECK(editing.click(editing.center_of("code_text")));
+        editing.tick();
+        const world::World& shown = *editing.panels->world();
+        REQUIRE(ui::focus_owner(shown) == shown.find("code_text"));
+
+        editing.panels->set_code_text("int a() { return 5; }\n");
+        REQUIRE(editing.panels->code_dirty());
+        input::Event save;
+        save.type = input::EventType::Key;
+        save.key = input::Key::S;
+        save.modifiers.ctrl = true;
+        save.pressed = true;
+        CHECK(editing.panels->handle(save));
+        CHECK_FALSE(editing.panels->code_dirty());
+        CHECK(slash::platform::read_file(root + "/src/a.cpp").value() == "int a() { return 5; }\n");
+    }
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("a refused file click needs a second click only while the same edits are unsaved") {
+    const std::string root = "editor_code_asked_project";
+    std::filesystem::remove_all(root);
+    REQUIRE(slash::platform::create_directories(root + "/src").ok());
+    REQUIRE(slash::platform::write_file(root + "/project.json",
+                                        R"({"name": "Asked", "gameplay": {"sources": ["src"]}})")
+                .ok());
+    REQUIRE(slash::platform::write_file(root + "/src/a.cpp", "int a() { return 1; }\n").ok());
+    REQUIRE(slash::platform::write_file(root + "/src/b.cpp", "int b() { return 2; }\n").ok());
+    {
+        Editing editing(root);
+        editing.tick();
+        editing.panels->show_code(true);
+        editing.tick();
+        CHECK(editing.click(editing.center_of("code_file_0")));
+        editing.tick();
+        REQUIRE(editing.panels->code_path() == "src/a.cpp");
+
+        // The first click on the other file is refused.
+        editing.panels->set_code_text("int a() { return 2; }\n");
+        CHECK(editing.click(editing.center_of("code_file_1")));
+        editing.tick();
+        CHECK(editing.panels->code_path() == "src/a.cpp");
+
+        // After saving and editing again, the click is refused again, and the edits stay.
+        REQUIRE(editing.panels->save_code().ok());
+        editing.tick();
+        editing.panels->set_code_text("int a() { return 3; }\n");
+        CHECK(editing.click(editing.center_of("code_file_1")));
+        editing.tick();
+        CHECK(editing.panels->code_path() == "src/a.cpp");
+        CHECK(editing.panels->code_text() == "int a() { return 3; }\n");
+
+        // A second click on the same file drops them.
+        CHECK(editing.click(editing.center_of("code_file_1")));
+        editing.tick();
+        CHECK(editing.panels->code_path() == "src/b.cpp");
+    }
+    std::filesystem::remove_all(root);
+}

@@ -1162,12 +1162,12 @@ float grain_noise(std::uint32_t x, std::uint32_t y, std::uint32_t seed) {
 }
 
 // How much of a lens flare's sample at (u, v) shows: 1 in the middle, fading to 0 at the corners.
-float flare_fade(float u, float v, float power) {
+float flare_fade(float u, float v, float exponent) {
     const float du = 0.5F - u;
     const float dv = 0.5F - v;
     const float fade =
         std::clamp(1.0F - (std::sqrt((du * du) + (dv * dv)) / 0.70710678F), 0.0F, 1.0F);
-    return std::pow(fade, power);
+    return power(fade, exponent);
 }
 
 // Lens flares at (u, v): glow mirrored through the middle as ghosts, and a halo.

@@ -126,7 +126,8 @@ public:
         }
         last_event_ms_ = now;
         add(name, params, now);
-        if (static_cast<int>(queue_.size() - in_flight_) >= endpoint_.batch_size) {
+        if (static_cast<int>(queue_.size() - in_flight_) >= endpoint_.batch_size &&
+            now >= retry_at_ms_) {
             send();
         }
     }
@@ -301,6 +302,21 @@ private:
         }
     }
 
+    // Whether a stored event has the fields, of the types, that sending it reads.
+    [[nodiscard]] static bool stored_event(const json::Value& event) {
+        if (!event.is_object()) {
+            return false;
+        }
+        const json::Value* name = event.find("event");
+        const json::Value* time = event.find("time");
+        const json::Value* session = event.find("session");
+        const json::Value* user = event.find("user_id");
+        const json::Value* params = event.find("params");
+        return name != nullptr && name->is_string() && time != nullptr && time->is_int() &&
+               session != nullptr && session->is_string() &&
+               (user == nullptr || user->is_string()) && (params == nullptr || params->is_object());
+    }
+
     void load() {
         if (options_.store_path.empty()) {
             return;
@@ -319,14 +335,13 @@ private:
             device_ = device->as_string();
         }
         if (const json::Value* sequence = value.find("seq");
-            sequence != nullptr && sequence->is_number()) {
+            sequence != nullptr && sequence->is_int()) {
             sequence_ = static_cast<std::uint64_t>(sequence->as_int());
         }
         if (const json::Value* events = value.find("events");
             events != nullptr && events->is_array()) {
             for (const json::Value& event : events->as_array()) {
-                if (event.is_object() && event.find("event") != nullptr &&
-                    event.find("time") != nullptr && event.find("session") != nullptr) {
+                if (stored_event(event)) {
                     queue_.push_back(event);
                 }
             }

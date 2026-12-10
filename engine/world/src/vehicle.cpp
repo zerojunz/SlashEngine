@@ -951,6 +951,13 @@ std::vector<json::ValidationError> validate_vehicle(const json::Value& doc) {
     // A center of mass outside the body tips it over.
     if (!has_extends) {
         const VehicleRecipe recipe = recipe_of(doc);
+        const bool idle_reported =
+            std::any_of(errors.begin(), errors.end(), [](const json::ValidationError& error) {
+                return error.path == "/physics/engine/idle_rpm";
+            });
+        if (!idle_reported && recipe.physics.engine.idle_rpm >= recipe.physics.engine.max_rpm) {
+            errors.push_back({"/physics/engine/idle_rpm", "idle must be below max_rpm"});
+        }
         const Vec3 c = recipe.physics.center_of_mass;
         const VehicleBody& b = recipe.body;
         const real_t reach = recipe.kind == "aircraft" ? recipe.wing_span * 0.5F : b.width * 0.5F;

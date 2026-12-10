@@ -568,3 +568,19 @@ TEST_CASE("unpacking refuses encrypted bundles and reports AssetRipper's failure
     CHECK(missing.error().code == slash::ErrorCode::PlatformFailure);
     CHECK(missing.error().message.starts_with("could not start AssetRipper"));
 }
+
+TEST_CASE("a script loose in Assets/Scripts is left alone, the assembly's scripts are counted") {
+    const Unpacking unpacking("unity_unpack_loose_script");
+    write(unpacking.project / "Assets/Scripts/Loose.cs", "class Loose {}\n");
+    write(unpacking.project / "Assets/Scripts/Loose.cs.meta",
+          "guid: 0123456789abcdef0123456789abcdef\n");
+    write(unpacking.project / "Assets/Scripts/Game/Crate.cs", "class Crate {}\n");
+    const fs::path game = unpacking.root / "Hopper";
+    write(game / "Hopper.x86_64");
+    write(game / "Hopper_Data/globalgamemanagers");
+    auto unpacked = unpacking.unpack(game);
+    REQUIRE_MESSAGE(unpacked.ok(), (unpacked.ok() ? std::string() : unpacked.error().message));
+    const slash::json::Value* scripts = unpacked.value().report.find("scripts");
+    REQUIRE(scripts != nullptr);
+    CHECK(scripts->as_int() == 1);
+}

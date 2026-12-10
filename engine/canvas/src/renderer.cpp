@@ -3288,7 +3288,7 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
 
     gather_reflections(state);
 
-    std::ranges::sort(items, [](const Item& a, const Item& b) {
+    std::ranges::stable_sort(items, [](const Item& a, const Item& b) {
         if (a.canvas != b.canvas) {
             return a.canvas < b.canvas;
         }

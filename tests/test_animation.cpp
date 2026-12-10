@@ -4,6 +4,7 @@
 #include "slash/asset/assets.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/log.hpp"
+#include "slash/core/math.hpp"
 #include "slash/scene3d/model.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
@@ -995,4 +996,26 @@ TEST_CASE("seeking sets what an animation's tracks set there, its started player
     CHECK(failed.error().message ==
           "scene.anim.json has no animation \"outro\"; did you mean \"intro\"?");
     REQUIRE_FALSE(animation::seek(scene.world, scene.assets, director, 5).ok());
+}
+
+TEST_CASE("key transitions ease through the portable exp and ln") {
+    const auto pow_of = [](double x, double y) {
+        return static_cast<double>(
+            slash::exp(static_cast<float>(y * slash::ln(static_cast<float>(x)))));
+    };
+    const auto eased = [](double transition) {
+        return animation_of(library(R"({"path": "Transform2D/rotation", "keys": [
+            {"time": 0, "value": 0, "transition": )" +
+                                    std::to_string(transition) +
+                                    R"(}, {"time": 1, "value": 10}]})"));
+    };
+    const double x = 0.3;
+    CHECK(number_at(eased(2.0), x) == 10.0 * pow_of(x, 2.0));
+    CHECK(number_at(eased(0.5), x) == 10.0 * (1.0 - pow_of(1.0 - x, 2.0)));
+    CHECK(number_at(eased(-2.0), x) == 10.0 * (pow_of(x * 2.0, 2.0) * 0.5));
+    CHECK(number_at(eased(2.0), 0.0) == 0.0);
+    CHECK(number_at(eased(2.0), 1.0) == 10.0);
+    // A linear key's weight is the time's share, exactly.
+    CHECK(number_at(eased(1.0), x) == 10.0 * x);
+    CHECK(number_at(eased(2.0), x) == doctest::Approx(0.9).epsilon(1e-5));
 }

@@ -25,11 +25,13 @@ Result<void> add_frame_generator(FrameGeneratorInfo info) {
             "frame generator " + info.name + " makes 1 to " + std::to_string(kMaxGeneratedFrames) +
                 " frames between two drawn ones, not " + std::to_string(info.max_frames));
     }
-    if (info.name == kFsr3FrameGeneration || find_frame_generator(info.name)) {
-        return make_error(ErrorCode::Conflict, "frame generator " + info.name + " already exists");
-    }
     detail::Registry<FrameGeneratorInfo>& added = detail::registry<FrameGeneratorInfo>();
     const std::scoped_lock lock(added.mutex);
+    if (info.name == kFsr3FrameGeneration ||
+        std::any_of(added.added.begin(), added.added.end(),
+                    [&](const FrameGeneratorInfo& other) { return other.name == info.name; })) {
+        return make_error(ErrorCode::Conflict, "frame generator " + info.name + " already exists");
+    }
     added.added.push_back(std::move(info));
     return {};
 }

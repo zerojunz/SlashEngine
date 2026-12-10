@@ -370,7 +370,11 @@ Reply scatter_run(Session& session, const json::Value& params) {
         const std::string layer_path = layers_path + std::to_string(i);
         const std::string prefix = into + "_" + layer.name;
         if (layer.as == "multimesh") {
-            const entt::entity entity = world.create(prefix).value();
+            auto created = world.create(prefix);
+            if (!created) {
+                return param_error(code::kInvalidParams, layer_path, created.error().message);
+            }
+            const entt::entity entity = created.value();
             ecs.emplace<world::Transform3D>(entity);
             world::ModelInstances3D multimesh;
             multimesh.mesh = layer.mesh;
@@ -383,8 +387,11 @@ Reply scatter_run(Session& session, const json::Value& params) {
             children.push_back(entity);
         } else {
             for (std::size_t k = 0; k < result.places.size(); ++k) {
-                const entt::entity entity =
-                    world.create(prefix + "_" + std::to_string(k + 1)).value();
+                auto created = world.create(prefix + "_" + std::to_string(k + 1));
+                if (!created) {
+                    return param_error(code::kInvalidParams, layer_path, created.error().message);
+                }
+                const entt::entity entity = created.value();
                 if (!layer.prefab.empty()) {
                     if (auto made = world::instantiate_prefab(world, entity, layer.prefab); !made) {
                         return param_error(code::kInvalidArgument, layer_path + "/prefab",

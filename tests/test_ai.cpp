@@ -2204,3 +2204,15 @@ TEST_CASE("l10n.translate drafts what a locale lacks and keeps only drafts that 
     CHECK(read(root + "/pl.po") == po);
     std::filesystem::remove_all(root);
 }
+
+TEST_CASE("a streamed gemini reply with no candidates is refused or fails as a plain reply does") {
+    auto blocked = std::make_shared<FakeTransport>(std::vector<FakeTransport::Reply>{
+        {200, sse({{"", R"({"promptFeedback":{"blockReason":"SAFETY"}})"}})}});
+    auto refused = adapter("gemini", blocked)->complete(ask("Hi"), [](std::string_view) {});
+    REQUIRE(refused.ok());
+    CHECK(refused.value().stop == ai::StopReason::Refused);
+
+    auto empty = std::make_shared<FakeTransport>(std::vector<FakeTransport::Reply>{
+        {200, sse({{"", R"({"usageMetadata":{"promptTokenCount":1}})"}})}});
+    CHECK_FALSE(adapter("gemini", empty)->complete(ask("Hi"), [](std::string_view) {}).ok());
+}

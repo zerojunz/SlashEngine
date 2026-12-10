@@ -515,6 +515,12 @@ Result<void> bake_damage(Session& session, const Prepared& p, const json::Object
         if (!baked) {
             return baked.error();
         }
+        if (p.model.empty() && std::ranges::find(baked.value().compiled.outputs, "albedo") ==
+                                   baked.value().compiled.outputs.end()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "/damage: a sprite's damage states draw its albedo; add \"albedo\" "
+                              "to outputs");
+        }
         const std::string suffix = "_d" + std::to_string(i + 1);
         json::Value one;
         one["below"] = *state.find("below");
@@ -883,6 +889,7 @@ Result<render::Image> draw_model(Session& host, const Prepared& prepared, const 
     SessionOptions options = host.options();
     options.capture_logs = false;
     options.write_files = false;
+    options.journal = nullptr;
     std::erase(options.capabilities, Capability::Build);
     std::erase(options.capabilities, Capability::Network);
     Session stage(host.components(), host.commands(), options);
@@ -1028,7 +1035,14 @@ Reply paint_preview(Session& session, const json::Value& params) {
     summarize(baked.value(), prepared.value(), result);
     render::Image picture;
     if (prepared.value().surface.sprite) {
-        picture = draw_sprite(baked.value().images.front());
+        const auto& outputs = baked.value().compiled.outputs;
+        const auto albedo = std::ranges::find(outputs, "albedo");
+        if (albedo == outputs.end()) {
+            return param_error(code::kInvalidArgument, "/path",
+                               quoted(path) + " has no albedo output to preview");
+        }
+        picture =
+            draw_sprite(baked.value().images[static_cast<std::size_t>(albedo - outputs.begin())]);
         views = 1;
     } else {
         auto drawn = draw_model(session, prepared.value(), baked.value(), views, size);

@@ -191,8 +191,8 @@ Result<std::string> make_image(const GenerateRequest& request, std::int64_t seed
     const int band = 2 + hash.below(6);
     const int cell = std::max(4, width / 6);
     const auto stone = [&](int row, int column) {
-        auto mixed = static_cast<std::uint32_t>(row * 73856093) ^
-                     static_cast<std::uint32_t>(column * 19349663) ^
+        auto mixed = static_cast<std::uint32_t>(row) * 73856093U ^
+                     static_cast<std::uint32_t>(column) * 19349663U ^
                      static_cast<std::uint32_t>(seed);
         mixed ^= mixed >> 13;
         mixed *= 0x5bd1e995U;

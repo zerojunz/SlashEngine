@@ -38,21 +38,24 @@ inline Reply unknown_id(const world::World& world, std::string_view id, const st
 }
 
 // What a stage's session may do: what the host's may, but write files, export, call models or
-// capture logs.
+// capture logs. It keeps no work journal, since the commands it runs are not the host's.
 inline SessionOptions stage_options(const Session& host) {
     SessionOptions options = host.options();
     options.capture_logs = false;
     options.write_files = false;
+    options.journal = nullptr;
     std::erase(options.capabilities, Capability::Build);
     std::erase(options.capabilities, Capability::Network);
     return options;
 }
 
 // What a stage's session may do: what the host's may, but write files, export or capture logs.
+// It keeps no work journal either.
 inline SessionOptions stage_options_with_network(const Session& host) {
     SessionOptions options = host.options();
     options.capture_logs = false;
     options.write_files = false;
+    options.journal = nullptr;
     std::erase(options.capabilities, Capability::Build);
     return options;
 }

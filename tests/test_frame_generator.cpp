@@ -20,12 +20,14 @@
 #include <doctest/doctest.h>
 
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -403,4 +405,35 @@ TEST_CASE("project.json names the frame generator and how many frames it makes")
     CHECK(render::frame_generator(none).empty());
     CHECK(render::generated_frames(none) == 1);
     CHECK(render::generated_frames(json::parse(R"({"generated_frames": 9})").value()) == 3);
+}
+
+TEST_CASE("Threads adding one frame generator name at once leave a single entry") {
+    render::clear_added_frame_generators();
+    const auto make = [] { return std::unique_ptr<render::FrameGenerator>(); };
+    constexpr int kThreads = 8;
+    constexpr int kRounds = 50;
+    for (int round = 0; round < kRounds; ++round) {
+        const std::string name = "racy_" + std::to_string(round);
+        std::atomic<bool> go{false};
+        std::atomic<int> added{0};
+        std::vector<std::thread> threads;
+        for (int i = 0; i < kThreads; ++i) {
+            threads.emplace_back([&] {
+                while (!go.load()) {
+                    std::this_thread::yield();
+                }
+                if (render::add_frame_generator({.name = name, .make = make}).ok()) {
+                    ++added;
+                }
+            });
+        }
+        go = true;
+        for (std::thread& thread : threads) {
+            thread.join();
+        }
+        CHECK(added.load() == 1);
+    }
+    const std::vector<std::string> names = render::frame_generator_names();
+    CHECK(names.size() == static_cast<std::size_t>(kRounds) + 1);
+    render::clear_added_frame_generators();
 }

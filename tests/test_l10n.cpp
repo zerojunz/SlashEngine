@@ -830,3 +830,42 @@ TEST_CASE("l10n.check finds placeholders, missing messages and text that doesn't
     REQUIRE_MESSAGE(reply.ok, reply.message);
     CHECK(reply.value.find("failed")->as_array().size() == 3);
 }
+
+TEST_CASE("an untranslated .po message falls back to the next locale and then the source text") {
+    const std::string po = "msgid \"\"\nmsgstr \"Language: pl\\n\"\n"
+                           "\"Plural-Forms: nplurals=3; plural=(n==1 ? 0 : n%10>=2 && n%10<=4 && "
+                           "(n%100<10 || n%100>=20) ? 1 : 2);\\n\"\n\n"
+                           "msgid \"Quit\"\nmsgstr \"\"\n\n"
+                           "msgid \"Play\"\nmsgstr \"\"\n\n"
+                           "msgid \"%d coin\"\nmsgid_plural \"%d coins\"\n"
+                           "msgstr[0] \"\"\nmsgstr[1] \"\"\nmsgstr[2] \"\"\n";
+    Project project("untranslated",
+                    R"({"translations": ["pl.po", "en.csv"], "test": "pl", "fallback": "en"})",
+                    {{"pl.po", po}, {"en.csv", "keys,en\nPlay,Start\n"}}, "{}");
+    world::World& world = project.world();
+    CHECK(l10n::tr(world, "Quit") == "Quit");
+    CHECK(l10n::tr(world, "Play") == "Start");
+    CHECK(l10n::tr_n(world, "%d coin", "%d coins", 2) == "%d coins");
+    CHECK(l10n::tr_n(world, "%d coin", "%d coins", 1) == "%d coin");
+}
+
+TEST_CASE(".mo files whose offsets point past the end are refused") {
+    std::string mo = mo_file(
+        {{"", "Language: pl\nPlural-Forms: nplurals=2; plural=(n!=1);\n"}, {"Quit", "Wyjdź"}});
+    REQUIRE(l10n::read_mo(mo).ok());
+    // The first original string starts 0xFFFFFFF0 bytes in and is 0x20 long.
+    std::string far = mo;
+    far.replace(28, 8, std::string());
+    std::string entry;
+    put32(entry, 0x20);
+    put32(entry, 0xFFFFFFF0U);
+    far.insert(28, entry);
+    CHECK_FALSE(l10n::read_mo(far).ok());
+    // The table of originals starts 4 bytes before the end of the file.
+    std::string table = mo;
+    table.replace(12, 4, std::string());
+    std::string at;
+    put32(at, static_cast<std::uint32_t>(table.size() - 4));
+    table.insert(12, at);
+    CHECK_FALSE(l10n::read_mo(table).ok());
+}

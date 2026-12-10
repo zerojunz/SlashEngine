@@ -13,6 +13,7 @@
 
 #include <chrono>
 #include <future>
+#include <httplib.h>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -340,4 +341,19 @@ TEST_CASE("http_status maps command errors") {
     CHECK(server::http_status(command::code::kPermissionDenied) == 403);
     CHECK(server::http_status(command::code::kNotFound) == 404);
     CHECK(server::http_status(command::code::kInternalError) == 500);
+}
+
+TEST_CASE("the watch page tells browsers not to keep it") {
+    server::ServerOptions options;
+    options.watch_only = true;
+    options.watch_session = "20261122-150000-cache";
+    Live live(options);
+    const server::Endpoint endpoint = live.http->endpoint();
+    const bool no_store = live.serve_while([&] {
+        httplib::Client client(endpoint.host, endpoint.port);
+        auto response = client.Get("/watch");
+        return response && response->status == 200 &&
+               response->get_header_value("Cache-Control") == "no-store";
+    });
+    CHECK(no_store);
 }

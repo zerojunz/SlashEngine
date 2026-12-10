@@ -200,6 +200,60 @@ std::size_t key_end(std::string_view content) {
 
 // --- Flow collections --------------------------------------------------------------------------
 
+std::string utf8(std::uint32_t code) {
+    std::string out;
+    if (code < 0x80) {
+        out += static_cast<char>(code);
+    } else if (code < 0x800) {
+        out += static_cast<char>(0xC0 | (code >> 6));
+        out += static_cast<char>(0x80 | (code & 0x3F));
+    } else if (code < 0x10000) {
+        out += static_cast<char>(0xE0 | (code >> 12));
+        out += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (code & 0x3F));
+    } else {
+        out += static_cast<char>(0xF0 | (code >> 18));
+        out += static_cast<char>(0x80 | ((code >> 12) & 0x3F));
+        out += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (code & 0x3F));
+    }
+    return out;
+}
+
+// The text a double-quoted string's escape stands for, with i at its backslash; i ends at the last
+// character the escape used.
+std::string unescape(std::string_view line, std::size_t& i) {
+    const char c = line[++i];
+    const auto hex = [&](std::size_t digits) {
+        std::uint32_t code = 0;
+        const std::string_view part = line.substr(i + 1, digits);
+        const auto [end, error] = std::from_chars(part.data(), part.data() + part.size(), code, 16);
+        if (error != std::errc() || end != part.data() + part.size() || part.size() < digits) {
+            return std::string(1, c);
+        }
+        i += digits;
+        return utf8(code);
+    };
+    switch (c) {
+    case 'n':
+        return "\n";
+    case 't':
+        return "\t";
+    case 'r':
+        return "\r";
+    case '0':
+        return {"\0", 1};
+    case 'x':
+        return hex(2);
+    case 'u':
+        return hex(4);
+    case 'U':
+        return hex(8);
+    default:
+        return {&c, 1};
+    }
+}
+
 class FlowParser {
 public:
     FlowParser(std::string_view text, int line) : text_(text), line_(line) {}
@@ -268,27 +322,14 @@ private:
                 return out;
             }
             if (quote == '"' && c == '\\' && at_ < text_.size()) {
-                out += escape(text_[at_++]);
+                std::size_t i = at_ - 1;
+                out += unescape(text_, i);
+                at_ = i + 1;
                 continue;
             }
             out += c;
         }
         return parse_error(line_, "a quoted string with no end");
-    }
-
-    static char escape(char c) {
-        switch (c) {
-        case 'n':
-            return '\n';
-        case 't':
-            return '\t';
-        case 'r':
-            return '\r';
-        case '0':
-            return '\0';
-        default:
-            return c;
-        }
     }
 
     Result<Node> map() {
@@ -627,59 +668,6 @@ private:
         }
     }
 
-    static std::string unescape(std::string_view line, std::size_t& i) {
-        const char c = line[++i];
-        const auto hex = [&](std::size_t digits) {
-            std::uint32_t code = 0;
-            const std::string_view part = line.substr(i + 1, digits);
-            const auto [end, error] =
-                std::from_chars(part.data(), part.data() + part.size(), code, 16);
-            if (error != std::errc() || end != part.data() + part.size() || part.size() < digits) {
-                return std::string(1, c);
-            }
-            i += digits;
-            return utf8(code);
-        };
-        switch (c) {
-        case 'n':
-            return "\n";
-        case 't':
-            return "\t";
-        case 'r':
-            return "\r";
-        case '0':
-            return {"\0", 1};
-        case 'x':
-            return hex(2);
-        case 'u':
-            return hex(4);
-        case 'U':
-            return hex(8);
-        default:
-            return {&c, 1};
-        }
-    }
-
-    static std::string utf8(std::uint32_t code) {
-        std::string out;
-        if (code < 0x80) {
-            out += static_cast<char>(code);
-        } else if (code < 0x800) {
-            out += static_cast<char>(0xC0 | (code >> 6));
-            out += static_cast<char>(0x80 | (code & 0x3F));
-        } else if (code < 0x10000) {
-            out += static_cast<char>(0xE0 | (code >> 12));
-            out += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
-            out += static_cast<char>(0x80 | (code & 0x3F));
-        } else {
-            out += static_cast<char>(0xF0 | (code >> 18));
-            out += static_cast<char>(0x80 | ((code >> 12) & 0x3F));
-            out += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
-            out += static_cast<char>(0x80 | (code & 0x3F));
-        }
-        return out;
-    }
-
     // A literal (|) or folded (>) block scalar: the lines after it indented past owner.
     std::string block_scalar(int owner, bool literal) {
         std::string out;
@@ -796,7 +784,7 @@ Result<std::vector<Object>> parse_file(std::string_view text) {
             if (!current) {
                 return parse_error(number, "expected \"--- !u!<class> &<file ID>\"");
             }
-            body_start = end + 1;
+            body_start = std::min(end + 1, text.size());
             body_line = number + 1;
         } else if (!current && !line.starts_with("%") && !trim_blanks(line).empty()) {
             return parse_error(number, "text before the first \"---\"");

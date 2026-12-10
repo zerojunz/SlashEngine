@@ -175,7 +175,7 @@ and `z_as_relative` to `Sprite2D`. Values convert by the field's type:
   `specular_color` and `specular_shininess` beside it, so lights shade it as in Godot. Its
   `texture_filter` and `texture_repeat` are reported: the node's own are used. A light's
   `range_layer_min` and `range_layer_max` keep which canvas layers it lights.
-- A menu's `item_count` and each item's `text`, `icon`, `checkable` (0, 1, 2 for `none`,
+- A menu's `item_count` (at most 4097 items are made) and each item's `text`, `icon`, `checkable` (0, 1, 2 for `none`,
   `check`, `radio`), `checked`, `id` (left out when it is the item's index), `disabled` and
   `separator` become its `items`; other item properties, such as shortcuts and submenus, are
   reported. An `OptionButton`'s `text` and `icon` are its selected option's, and a
@@ -638,7 +638,7 @@ on its top.
 | `physics/jolt_physics_3d/simulation/*`, `collisions/*` and `limits/*` | `physics_3d.<the same name>`, angles in radians as `project.godot` keeps them |
 | `physics/jolt_physics_3d/motion_queries/recovery_iterations`, `recovery_amount`, `use_enhanced_internal_edge_removal` | `physics_3d.recovery_iterations`, `recovery_amount`, `motion_use_enhanced_internal_edge_removal` |
 | `rendering/environment/defaults/default_clear_color` | `rendering.clear_color` |
-| `rendering/textures/canvas_textures/default_texture_filter` | `rendering.texture_filter` |
+| `rendering/textures/canvas_textures/default_texture_filter` | `rendering.texture_filter`: `nearest` for 0 and 3 (Nearest, Nearest Mipmap), `linear` for 1 and 2 (Linear, Linear Mipmap) |
 | `rendering/renderer/rendering_method` | `rendering.renderer` `compatibility` and `rendering.driver` `opengl` when it is `gl_compatibility`, or `opengl_es` when `rendering/gl_compatibility/driver` is `opengl3_es`; Forward+ and Mobile draw as `forward_plus` |
 | `rendering/rendering_device/fallback_to_opengl3` | `rendering.fallback_to_opengl` |
 | `rendering/camera/depth_of_field/*` | `rendering.depth_of_field`: `bokeh_shape`, `bokeh_quality` and `jitter` |

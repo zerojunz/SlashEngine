@@ -3719,7 +3719,8 @@ private:
         const bool list = field.kind == FieldKind::Entities;
         const json::Value* sample = &value;
         if (list) {
-            const auto& items = value.is_array() ? value.as_array() : json::Array{};
+            static const json::Array kNoItems;
+            const json::Array& items = value.is_array() ? value.as_array() : kNoItems;
             const auto set = std::ranges::find_if(
                 items, [](const json::Value& item) { return !item.is_null(); });
             if (set == items.end()) {
@@ -12273,8 +12274,11 @@ private:
                     return i;
                 }
             }
+            std::set<std::string_view> counted;
             for (const std::string& name : names) {
-                ++seen[name];
+                if (counted.insert(name).second) {
+                    ++seen[name];
+                }
             }
         }
         return std::nullopt;

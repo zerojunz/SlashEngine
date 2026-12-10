@@ -103,6 +103,16 @@ float horizontal_of(float x, float y) {
     return angle;
 }
 
+// A count read from the file: a whole-number part no larger than limit, which also refuses
+// negative values and NaN.
+std::optional<std::size_t> count_of(float value, std::size_t limit) {
+    const bool fits = value >= 0.0F && value <= static_cast<float>(limit); // false for NaN
+    if (!fits) {
+        return std::nullopt;
+    }
+    return static_cast<std::size_t>(value);
+}
+
 } // namespace
 
 Result<IesProfile> parse_ies(std::string_view text) {
@@ -136,8 +146,11 @@ Result<IesProfile> parse_ies(std::string_view text) {
         if (numbers.size() < 2) {
             return ies_error("the tilt table ends early");
         }
-        const auto pairs = static_cast<std::size_t>(numbers[1]);
-        at = 2 + (2 * pairs);
+        const std::optional<std::size_t> pairs = count_of(numbers[1], numbers.size());
+        if (!pairs) {
+            return ies_error("the tilt table ends early");
+        }
+        at = 2 + (2 * *pairs);
     } else if (tilt_value != "NONE") {
         return ies_error("TILT=" + std::string(tilt_value) +
                          " names a tilt file; put its table in the profile with TILT=INCLUDE");
@@ -149,16 +162,24 @@ Result<IesProfile> parse_ies(std::string_view text) {
     const float lamps = numbers[at];
     const float lumens = numbers[at + 1];
     const float multiplier = numbers[at + 2];
-    const auto vertical_count = static_cast<std::size_t>(numbers[at + 3]);
-    const auto horizontal_count = static_cast<std::size_t>(numbers[at + 4]);
-    const auto type = static_cast<int>(numbers[at + 5]);
+    const std::optional<std::size_t> vertical = count_of(numbers[at + 3], numbers.size());
+    const std::optional<std::size_t> horizontal = count_of(numbers[at + 4], numbers.size());
+    // 1 is type C, 2 type B and 3 type A; anything else is no type, and may not fit an int.
+    const float type_number = numbers[at + 5];
+    const bool known = type_number >= 1.0F && type_number <= 3.0F; // false for NaN
+    if (!known) {
+        return ies_error("the photometric type is not 1 (C), 2 (B) or 3 (A)");
+    }
+    const auto type = static_cast<int>(type_number);
     if (type != 1) {
         return ies_error("photometric type " + std::to_string(type) +
                          " (type B or A) is not taken; only type C");
     }
-    if (vertical_count == 0 || horizontal_count == 0) {
+    if (!vertical || !horizontal || *vertical == 0 || *horizontal == 0) {
         return ies_error("no angles");
     }
+    const std::size_t vertical_count = *vertical;
+    const std::size_t horizontal_count = *horizontal;
     profile.lumens = lumens > 0.0F ? lamps * lumens : 0.0F;
     at += 13; // the ten numbers above, then the ballast factor, a future use and the watts
     const std::size_t needed =

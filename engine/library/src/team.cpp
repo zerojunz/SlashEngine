@@ -42,6 +42,10 @@ Result<Record> describe_upload(std::string_view data, const Record& sent, const 
         !described) {
         return described.error();
     }
+    // A sound sent as music stays music.
+    if (holds(sent.type, "." + record.format)) {
+        record.type = sent.type;
+    }
     return record;
 }
 
