@@ -137,6 +137,17 @@ def export_gltf(asset, path):
     return bool(ok) and os.path.isfile(path)
 
 
+def write_gltf(asset, folder, noun, package, entry):
+    path = file_for(OUT + '/' + folder, package, '.glb')
+    try:
+        if export_gltf(asset, path):
+            entry['file'] = file_for(folder, package, '.glb')
+        else:
+            problem(noun + ' the glTF exporter did not write', package)
+    except Exception as error:
+        problem(noun + ' the glTF exporter did not write', package, str(error))
+
+
 def bounds_of(asset):
     b = call(None, asset.get_bounds)
     if b is None:
@@ -180,14 +191,7 @@ def use_mesh(asset, skeletal):
     if package in meshes:
         return package
     entry = {'skeletal': skeletal}
-    path = file_for(OUT + '/meshes', package, '.glb')
-    try:
-        if export_gltf(asset, path):
-            entry['file'] = file_for('meshes', package, '.glb')
-        else:
-            problem('mesh the glTF exporter did not write', package)
-    except Exception as error:
-        problem('mesh the glTF exporter did not write', package, str(error))
+    write_gltf(asset, 'meshes', 'mesh', package, entry)
     bounds = bounds_of(asset)
     if bounds is not None:
         entry['bounds'] = bounds
@@ -367,14 +371,7 @@ def use_material(asset):
         return package
     entry = {'class': asset.get_class().get_name()}
     check_aligned(asset)
-    path = file_for(OUT + '/materials', package, '.glb')
-    try:
-        if export_gltf(asset, path):
-            entry['file'] = file_for('materials', package, '.glb')
-        else:
-            problem('material the glTF exporter did not write', package)
-    except Exception as error:
-        problem('material the glTF exporter did not write', package, str(error))
+    write_gltf(asset, 'materials', 'material', package, entry)
     materials[package] = entry
     return package
 
@@ -389,14 +386,7 @@ def use_animation(asset):
                 entry['class'] + ': only animation sequences export with their keys')
         animations[package] = entry
         return package
-    path = file_for(OUT + '/animations', package, '.glb')
-    try:
-        if export_gltf(asset, path):
-            entry['file'] = file_for('animations', package, '.glb')
-        else:
-            problem('animation the glTF exporter did not write', package)
-    except Exception as error:
-        problem('animation the glTF exporter did not write', package, str(error))
+    write_gltf(asset, 'animations', 'animation', package, entry)
     length = call(None, asset.get_play_length)
     if length is not None:
         entry['length'] = float(length)

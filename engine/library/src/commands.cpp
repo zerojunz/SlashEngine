@@ -1608,6 +1608,23 @@ Reply apply_theme(Session& session, const std::string& id, Asked& asked) {
 Reply asset_review(Session& session, const json::Value& params);
 Reply asset_use(Session& session, const json::Value& params);
 
+// Uses the asset at path in the project and copies the reply's fields but "id" into out.
+Reply use_into(Session& session, const json::Value& id, const std::string& path, json::Value& out) {
+    json::Value use;
+    use["id"] = id;
+    use["path"] = path;
+    Reply used = asset_use(session, use);
+    if (!used.ok) {
+        return used;
+    }
+    for (auto& [key, value] : used.value.as_object()) {
+        if (key != "id") {
+            out[key] = std::move(value);
+        }
+    }
+    return Reply::success({});
+}
+
 // The reasons a review gives for rejecting a model: its errors, then the problems the model saw.
 std::vector<std::string> rejections(const json::Value& review) {
     std::vector<std::string> out;
@@ -1850,17 +1867,8 @@ Reply generate_model(Session& session, const json::Value& params, Asked asked) {
         out["attempts"] = std::move(attempts);
     }
     if (!path.empty() && accepted) {
-        json::Value use;
-        use["id"] = out["id"];
-        use["path"] = path;
-        Reply used = asset_use(session, use);
-        if (!used.ok) {
+        if (Reply used = use_into(session, out["id"], path, out); !used.ok) {
             return used;
-        }
-        for (auto& [key, value] : used.value.as_object()) {
-            if (key != "id") {
-                out[key] = std::move(value);
-            }
         }
     } else if (!path.empty()) {
         out["note"] = "no model made was accepted, so none was copied to path";
@@ -2023,17 +2031,8 @@ Reply generate_material(Session& session, const json::Value& params, Asked asked
     out["maps"]["normal"] = short_id(normal.value().id);
     out["maps"]["roughness"] = short_id(rough.value().id);
     if (!asked.path.empty()) {
-        json::Value use;
-        use["id"] = stored.value().id;
-        use["path"] = asked.path;
-        Reply used = asset_use(session, use);
-        if (!used.ok) {
+        if (Reply used = use_into(session, stored.value().id, asked.path, out); !used.ok) {
             return used;
-        }
-        for (auto& [key, value] : used.value.as_object()) {
-            if (key != "id") {
-                out[key] = std::move(value);
-            }
         }
     }
     return libs.value().noted(Reply::success(std::move(out)));
@@ -3010,24 +3009,30 @@ Result<std::map<std::string, std::string>> project_assets(Session& session) {
     return assets;
 }
 
-// The checks library.json keeps for the models the project took from the library, by project
-// path.
-std::map<std::string, json::Value> project_checks(Session& session) {
-    std::map<std::string, json::Value> out;
+// The assets object of the project's library.json, empty when the file is missing or unreadable.
+json::Value project_asset_entries(Session& session) {
     auto read = session.read_project_file(kProjectFile);
     if (!read) {
-        return out;
+        return json::Object{};
     }
     const std::optional<std::string>& text = read.value();
     if (!text) {
-        return out;
+        return json::Object{};
     }
     auto list = json::parse(*text);
     const json::Value* entries = list ? list.value().find("assets") : nullptr;
     if (entries == nullptr || !entries->is_object()) {
-        return out;
+        return json::Object{};
     }
-    for (const auto& [path, entry] : entries->as_object()) {
+    return *entries;
+}
+
+// The checks library.json keeps for the models the project took from the library, by project
+// path.
+std::map<std::string, json::Value> project_checks(Session& session) {
+    std::map<std::string, json::Value> out;
+    const json::Value entries = project_asset_entries(session);
+    for (const auto& [path, entry] : entries.as_object()) {
         if (const json::Value* checks = entry.is_object() ? entry.find("checks") : nullptr;
             checks != nullptr && checks->is_object()) {
             out.emplace(path, *checks);
@@ -3040,20 +3045,8 @@ std::map<std::string, json::Value> project_checks(Session& session) {
 // path, from library.json.
 std::map<std::string, std::string> project_sources(Session& session) {
     std::map<std::string, std::string> out;
-    auto read = session.read_project_file(kProjectFile);
-    if (!read) {
-        return out;
-    }
-    const std::optional<std::string>& text = read.value();
-    if (!text) {
-        return out;
-    }
-    auto list = json::parse(*text);
-    const json::Value* entries = list ? list.value().find("assets") : nullptr;
-    if (entries == nullptr || !entries->is_object()) {
-        return out;
-    }
-    for (const auto& [path, entry] : entries->as_object()) {
+    const json::Value entries = project_asset_entries(session);
+    for (const auto& [path, entry] : entries.as_object()) {
         if (const json::Value* sha256 = entry.is_object() ? entry.find("source_sha256") : nullptr;
             sha256 != nullptr && sha256->is_string()) {
             out.emplace(path, sha256->as_string());

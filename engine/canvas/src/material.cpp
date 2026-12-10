@@ -511,8 +511,6 @@ json::Value param_schema(bool textures) {
         param["properties"]["filter"]["default"] = "inherit";
         param["properties"]["filter"]["description"] =
             "Textures: how it is sampled; inherit uses the sprite's filter.";
-    }
-    if (textures) {
         param["properties"]["source_color"]["type"] = "boolean";
         param["properties"]["source_color"]["default"] = false;
         param["properties"]["source_color"]["description"] =

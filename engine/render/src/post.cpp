@@ -1,4 +1,5 @@
 #include "post_shading.hpp"
+#include "vector_math.hpp"
 
 #include "slash/core/math.hpp"
 #include "slash/render/image.hpp"
@@ -23,24 +24,6 @@ float power(float x, float y) {
 }
 
 constexpr float kLn2 = std::numbers::ln2_v<float>;
-
-// The 3x3 matrix whose rows are r, times the column c, as HLSL's mul(float3x3(r...), c).
-Float3 rows_times(const std::array<Float3, 3>& r, const Float3& c) {
-    Float3 out{};
-    for (std::size_t i = 0; i < 3; ++i) {
-        out.at(i) = (r.at(i)[0] * c[0]) + (r.at(i)[1] * c[1]) + (r.at(i)[2] * c[2]);
-    }
-    return out;
-}
-
-// The row c times the 3x3 matrix whose rows are r, as HLSL's mul(c, float3x3(r...)).
-Float3 times_rows(const Float3& c, const std::array<Float3, 3>& r) {
-    Float3 out{};
-    for (std::size_t j = 0; j < 3; ++j) {
-        out.at(j) = (c[0] * r[0].at(j)) + (c[1] * r[1].at(j)) + (c[2] * r[2].at(j));
-    }
-    return out;
-}
 
 Float3 tonemap_reinhard(const Float3& color, float white) {
     const float white_squared = white * white;

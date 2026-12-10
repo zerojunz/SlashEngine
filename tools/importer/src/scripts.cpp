@@ -25,22 +25,8 @@ bool is_space(char c) {
     return c == ' ' || c == '\t' || c == '\r';
 }
 
-bool is_identifier_char(char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
-}
-
 bool is_digit_char(char c) {
     return c >= '0' && c <= '9';
-}
-
-std::string_view trimmed(std::string_view text) {
-    while (!text.empty() && is_space(text.front())) {
-        text.remove_prefix(1);
-    }
-    while (!text.empty() && is_space(text.back())) {
-        text.remove_suffix(1);
-    }
-    return text;
 }
 
 // The identifier text starts with, or "".
@@ -106,7 +92,7 @@ std::string_view without_comment(std::string_view text) {
             break;
         }
     }
-    return trimmed(text.substr(0, end));
+    return trim_blanks(text.substr(0, end));
 }
 
 // Where the first of chars is outside brackets and strings, or npos.
@@ -128,12 +114,12 @@ std::vector<std::string_view> split_top(std::string_view text, char separator) {
     std::size_t start = 0;
     scan_code(text, [&](std::size_t i, int depth) {
         if (depth == 0 && text[i] == separator) {
-            parts.push_back(trimmed(text.substr(start, i - start)));
+            parts.push_back(trim_blanks(text.substr(start, i - start)));
             start = i + 1;
         }
         return true;
     });
-    if (const std::string_view last = trimmed(text.substr(start));
+    if (const std::string_view last = trim_blanks(text.substr(start));
         !last.empty() || !parts.empty()) {
         parts.push_back(last);
     }
@@ -306,6 +292,22 @@ struct Mapped {
     FieldKind kind = FieldKind::Value;
 };
 
+Mapped vector_of(const Mapped& item, const std::string& name) {
+    return {.type = "std::vector<" + item.type + ">",
+            .comment = item.comment.empty() ? "" : name,
+            .kind = item.kind == FieldKind::Entity ? FieldKind::Entities : FieldKind::Value};
+}
+
+Mapped string_map_of(const Mapped& item, const std::string& name) {
+    return {.type = "std::map<std::string, " + item.type + ">",
+            .comment = item.comment.empty() ? "" : name};
+}
+
+// An initializer() result as a standalone C++ expression.
+std::string as_expression(const std::string& init, const std::string& type) {
+    return init.starts_with(" = ") ? init.substr(3) : type + init;
+}
+
 bool is_resource_type(std::string_view type) {
     static constexpr auto kNames = std::to_array<std::string_view>(
         {"Resource",        "PackedScene", "Shader",        "Theme",
@@ -344,7 +346,7 @@ struct Context {
 };
 
 Mapped map_type(std::string_view type, const Context& context) {
-    type = trimmed(type);
+    type = trim_blanks(type);
     const std::string name(type);
     if (type.empty() || type == "Variant") {
         return {.type = "slash::json::Value"};
@@ -393,17 +395,14 @@ Mapped map_type(std::string_view type, const Context& context) {
     }
     if (type.starts_with("Array[") && type.ends_with("]")) {
         const Mapped item = map_type(type.substr(6, type.size() - 7), context);
-        return {.type = "std::vector<" + item.type + ">",
-                .comment = item.comment.empty() ? "" : name,
-                .kind = item.kind == FieldKind::Entity ? FieldKind::Entities : FieldKind::Value};
+        return vector_of(item, name);
     }
     if (type.starts_with("Dictionary[") && type.ends_with("]")) {
         const auto parts = split_top(type.substr(11, type.size() - 12), ',');
         if (parts.size() == 2 && (parts[0] == "String" || parts[0] == "StringName")) {
             const Mapped value = map_type(parts[1], context);
             if (value.kind == FieldKind::Value) {
-                return {.type = "std::map<std::string, " + value.type + ">",
-                        .comment = value.comment.empty() ? "" : name};
+                return string_map_of(value, name);
             }
         }
         return {.type = "slash::json::Value", .comment = name};
@@ -559,6 +558,14 @@ std::string double_text(double value) {
     return text;
 }
 
+// Where the identifier that ends at `end` starts.
+std::size_t identifier_start(std::string_view text, std::size_t end, bool at_sign = false) {
+    while (end > 0 && (is_identifier_char(text[end - 1]) || (at_sign && text[end - 1] == '@'))) {
+        --end;
+    }
+    return end;
+}
+
 std::string vec4_text(const std::array<float, 4>& color) {
     return "slash::Vec4{" + float_text(color[0]) + ", " + float_text(color[1]) + ", " +
            float_text(color[2]) + ", " + float_text(color[3]) + "}";
@@ -705,7 +712,7 @@ std::optional<Translated> color(std::string_view text, const Context& context) {
 }
 
 std::optional<Translated> translate(std::string_view text, const Context& context) {
-    text = trimmed(text);
+    text = trim_blanks(text);
     if (text.empty()) {
         return std::nullopt;
     }
@@ -803,9 +810,6 @@ std::optional<std::string> initializer(const Translated& value, const std::strin
         }
         return " = " + text;
     }
-    if (type == "int" && value.type == "int") {
-        return " = " + value.value;
-    }
     if (type == "std::int64_t" && value.type == "int") {
         return " = " + value.value;
     }
@@ -860,20 +864,18 @@ std::string detab(std::string_view line) {
 }
 
 // A function's body: the indented lines after its declaration, one indent less.
-std::vector<std::string> body_lines(const std::vector<Line>& lines, std::size_t from,
-                                    std::size_t& next) {
+std::vector<std::string> body_lines(const std::vector<Line>& lines, std::size_t from) {
     std::size_t end = from;
     while (end < lines.size()) {
         const std::string_view text = lines[end].text;
-        if (!trimmed(text).empty() && !indented(text) && !text.starts_with('#')) {
+        if (!trim_blanks(text).empty() && !indented(text) && !text.starts_with('#')) {
             break;
         }
         ++end;
     }
-    next = end;
     // Comments and blank lines at the end belong to what follows.
     while (end > from &&
-           (trimmed(lines[end - 1].text).empty() || lines[end - 1].text.starts_with('#'))) {
+           (trim_blanks(lines[end - 1].text).empty() || lines[end - 1].text.starts_with('#'))) {
         --end;
     }
     std::vector<std::string> body;
@@ -904,7 +906,7 @@ struct Annotated {
 
 Annotated annotations_of(std::string_view text) {
     Annotated out;
-    text = trimmed(text);
+    text = trim_blanks(text);
     while (text.starts_with('@')) {
         const std::string_view name = leading_identifier(text.substr(1));
         std::string_view rest = text.substr(1 + name.size());
@@ -917,7 +919,7 @@ Annotated annotations_of(std::string_view text) {
             }
         }
         out.annotations.emplace_back(std::string(name), std::move(args));
-        text = trimmed(rest);
+        text = trim_blanks(rest);
     }
     out.rest = text;
     return out;
@@ -928,30 +930,28 @@ struct Declared {
     std::string name;
     std::string type;       // as written, or "" when inferred or left out
     std::string value;      // as written, or ""
-    bool inferred = false;  // ":="
     bool accessors = false; // a setter or getter follows
 };
 
 Declared declared(std::string_view text) {
     Declared out;
-    text = trimmed(text);
+    text = trim_blanks(text);
     out.name = std::string(leading_identifier(text));
-    std::string_view rest = trimmed(text.substr(out.name.size()));
+    std::string_view rest = trim_blanks(text.substr(out.name.size()));
     // A setter or getter starts at a ':' after the value, or right after the type.
     const auto take_value = [&](std::string_view value) {
         if (const std::size_t colon = find_top(value, ":"); colon != std::string_view::npos) {
             out.accessors = true;
             value = value.substr(0, colon);
         }
-        out.value = std::string(trimmed(value));
+        out.value = std::string(trim_blanks(value));
     };
     if (rest.starts_with(":=")) {
-        out.inferred = true;
         take_value(rest.substr(2));
     } else if (rest.starts_with(':')) {
-        rest = trimmed(rest.substr(1));
+        rest = trim_blanks(rest.substr(1));
         const std::size_t end = find_top(rest, "=:");
-        out.type = std::string(trimmed(rest.substr(0, end)));
+        out.type = std::string(trim_blanks(rest.substr(0, end)));
         if (end != std::string_view::npos && rest[end] == '=') {
             take_value(rest.substr(end + 1));
         } else if (end != std::string_view::npos) {
@@ -1003,7 +1003,7 @@ Typed typed(Mapped mapped, std::string_view text, const std::optional<Translated
                 translated = false;
                 break;
             }
-            items.push_back(init->starts_with(" = ") ? init->substr(3) : item_type + *init);
+            items.push_back(as_expression(*init, item_type));
         }
         if (translated) {
             out.init = "{" + join(items, ", ") + "}";
@@ -1183,7 +1183,7 @@ std::vector<Declaration> declarations_of(const std::vector<Line>& lines, std::st
     bool member = false; // a declaration other than extends and class_name seen
     for (std::size_t i = 0; i < lines.size();) {
         const std::string_view line = lines[i].text;
-        if (trimmed(line).empty()) {
+        if (trim_blanks(line).empty()) {
             if (!member && !doc.empty() && class_doc.empty()) {
                 class_doc = doc;
             }
@@ -1192,7 +1192,7 @@ std::vector<Declaration> declarations_of(const std::vector<Line>& lines, std::st
             continue;
         }
         if (line.starts_with("##")) {
-            const std::string_view words = trimmed(line.substr(2));
+            const std::string_view words = trim_blanks(line.substr(2));
             if (!words.empty()) {
                 doc += (doc.empty() ? "" : " ") + std::string(words);
             }
@@ -1212,9 +1212,9 @@ std::vector<Declaration> declarations_of(const std::vector<Line>& lines, std::st
             if (continued) {
                 part.remove_suffix(1);
             }
-            if (!trimmed(part).empty()) {
+            if (!trim_blanks(part).empty()) {
                 declaration.code +=
-                    (declaration.code.empty() ? "" : " ") + std::string(trimmed(part));
+                    (declaration.code.empty() ? "" : " ") + std::string(trim_blanks(part));
             }
             ++j;
             if (!continued &&
@@ -1256,7 +1256,7 @@ ScriptConstant read_constant(std::string_view code, const Context& context) {
         const Mapped mapped = map_type(declaration.type, context);
         if (auto init = initializer(*value, mapped.type); init && !init->empty()) {
             constant.type = mapped.type;
-            constant.value = init->starts_with(" = ") ? init->substr(3) : mapped.type + *init;
+            constant.value = as_expression(*init, mapped.type);
         }
     }
     if (constant.type == "std::string") {
@@ -1270,7 +1270,7 @@ std::optional<ScriptEnum> read_enum(std::string_view code, Context& context) {
     ScriptEnum out;
     out.declaration = "enum " + std::string(code);
     const std::string name(leading_identifier(code));
-    const std::string_view rest = trimmed(code.substr(name.size()));
+    const std::string_view rest = trim_blanks(code.substr(name.size()));
     if (!rest.starts_with('{')) {
         return std::nullopt;
     }
@@ -1290,7 +1290,7 @@ std::optional<ScriptEnum> read_enum(std::string_view code, Context& context) {
             if (number_value && number_value->type == "int") {
                 value += " = " + number_value->value;
             } else {
-                value += " /* = " + std::string(trimmed(item.substr(equals + 1))) + " */";
+                value += " /* = " + std::string(trim_blanks(item.substr(equals + 1))) + " */";
             }
         }
         const std::string cpp = out.name.empty() ? constant_name(value_name)
@@ -1378,20 +1378,20 @@ ScriptFunction read_function(std::string_view code, const Declaration& declarati
                              const std::vector<Line>& lines, const Context& context) {
     ScriptFunction function;
     function.line = declaration.line;
-    std::string_view rest = trimmed(code);
+    std::string_view rest = trim_blanks(code);
     function.source_name = std::string(leading_identifier(rest));
-    rest = trimmed(rest.substr(function.source_name.size()));
+    rest = trim_blanks(rest.substr(function.source_name.size()));
     if (rest.starts_with('(')) {
         std::size_t close = 0;
         if (const auto inside = bracketed(rest, 0, &close); inside) {
             function.params = parameters(*inside, context);
-            rest = trimmed(rest.substr(close + 1));
+            rest = trim_blanks(rest.substr(close + 1));
         }
     }
     if (rest.starts_with("->")) {
-        rest = trimmed(rest.substr(2));
+        rest = trim_blanks(rest.substr(2));
         const std::size_t colon = find_top(rest, ":");
-        const std::string_view type = trimmed(rest.substr(0, colon));
+        const std::string_view type = trim_blanks(rest.substr(0, colon));
         if (type != "void") {
             function.returns = map_type(type, context).type;
         }
@@ -1400,26 +1400,30 @@ ScriptFunction read_function(std::string_view code, const Declaration& declarati
     const std::string_view whole = declaration.code;
     const std::size_t colon = find_top(whole, ":");
     function.declaration = std::string(
-        trimmed(whole.substr(0, colon == std::string_view::npos ? whole.size() : colon + 1)));
-    if (rest.starts_with(':') && !trimmed(rest.substr(1)).empty()) {
-        function.body.emplace_back(trimmed(rest.substr(1))); // func f(): return 1
+        trim_blanks(whole.substr(0, colon == std::string_view::npos ? whole.size() : colon + 1)));
+    if (rest.starts_with(':') && !trim_blanks(rest.substr(1)).empty()) {
+        function.body.emplace_back(trim_blanks(rest.substr(1))); // func f(): return 1
     }
-    std::size_t next = 0;
-    std::vector<std::string> body = body_lines(lines, declaration.next, next);
+    std::vector<std::string> body = body_lines(lines, declaration.next);
     function.body.insert(function.body.end(), body.begin(), body.end());
     return function;
 }
 
-} // namespace
-
-Script read_gdscript(std::string_view path, std::string_view text, const GdscriptOptions& options) {
-    Script script;
+// Sets the script's path and the names its code takes from the file's.
+void name_script(Script& script, std::string_view path) {
     script.path = std::string(path);
     std::string stem = snake_case(file_stem(path));
     std::ranges::replace(stem, '-', '_');
     script.ns = cpp_identifier(stem);
     script.system = script.ns;
     script.component = pascal_case(file_stem(path));
+}
+
+} // namespace
+
+Script read_gdscript(std::string_view path, std::string_view text, const GdscriptOptions& options) {
+    Script script;
+    name_script(script, path);
     const std::vector<Line> lines = lines_of(text);
     const std::vector<Declaration> declarations = declarations_of(lines, script.doc);
 
@@ -1430,13 +1434,13 @@ Script read_gdscript(std::string_view path, std::string_view text, const Gdscrip
     for (const Declaration& declaration : declarations) {
         const std::string_view code = annotations_of(declaration.code).rest;
         if (code.starts_with("enum ")) {
-            const std::string_view name = leading_identifier(trimmed(code.substr(5)));
+            const std::string_view name = leading_identifier(trim_blanks(code.substr(5)));
             if (!name.empty()) {
                 context.enums.emplace(name);
             }
         } else if (code.starts_with("signal ")) {
             functions_taken.insert("emit_" +
-                                   member_name(leading_identifier(trimmed(code.substr(7)))));
+                                   member_name(leading_identifier(trim_blanks(code.substr(7)))));
         }
     }
 
@@ -1444,25 +1448,25 @@ Script read_gdscript(std::string_view path, std::string_view text, const Gdscrip
     for (const Declaration& declaration : declarations) {
         std::string_view code = annotations_of(declaration.code).rest;
         if (code.starts_with("class_name ")) {
-            code = trimmed(code.substr(11));
+            code = trim_blanks(code.substr(11));
             script.class_name = std::string(leading_identifier(code));
-            code = trimmed(code.substr(script.class_name.size()));
+            code = trim_blanks(code.substr(script.class_name.size()));
         }
         if (code.starts_with("extends ")) {
-            script.extends = std::string(trimmed(code.substr(8)));
+            script.extends = std::string(trim_blanks(code.substr(8)));
             if (const auto quoted = string_literal(script.extends); quoted) {
                 script.notes.push_back("It extends the script " + *quoted +
                                        ", whose variables and functions aren't here.");
                 script.extends = *quoted;
             }
         } else if (code.starts_with("const ")) {
-            ScriptConstant constant = read_constant(trimmed(code.substr(6)), context);
-            context.constants[std::string(leading_identifier(trimmed(code.substr(6))))] = {
+            ScriptConstant constant = read_constant(trim_blanks(code.substr(6)), context);
+            context.constants[std::string(leading_identifier(trim_blanks(code.substr(6))))] = {
                 constant.name, constant.type};
             functions_taken.insert(constant.name);
             script.constants.push_back(std::move(constant));
         } else if (code.starts_with("enum ") || code.starts_with("enum{")) {
-            if (auto read = read_enum(trimmed(code.substr(4)), context); read) {
+            if (auto read = read_enum(trim_blanks(code.substr(4)), context); read) {
                 functions_taken.insert(read->name);
                 script.enums.push_back(std::move(*read));
             }
@@ -1499,7 +1503,7 @@ Script read_gdscript(std::string_view path, std::string_view text, const Gdscrip
         std::string_view code = annotated.rest;
         const bool is_static = code.starts_with("static ");
         if (is_static) {
-            code = trimmed(code.substr(7));
+            code = trim_blanks(code.substr(7));
         }
         const bool onready = std::ranges::any_of(
             annotations, [](const auto& annotation) { return annotation.first == "onready"; });
@@ -1526,9 +1530,9 @@ Script read_gdscript(std::string_view path, std::string_view text, const Gdscrip
         } else if (code.starts_with("signal ")) {
             ScriptSignal signal;
             signal.declaration = std::string(code);
-            const std::string_view rest = trimmed(code.substr(7));
+            const std::string_view rest = trim_blanks(code.substr(7));
             signal.name = std::string(leading_identifier(rest));
-            if (const std::string_view after = trimmed(rest.substr(signal.name.size()));
+            if (const std::string_view after = trim_blanks(rest.substr(signal.name.size()));
                 after.starts_with('(')) {
                 if (const auto inside = bracketed(after, 0); inside) {
                     signal.params = parameters(*inside, context);
@@ -1542,7 +1546,7 @@ Script read_gdscript(std::string_view path, std::string_view text, const Gdscrip
             script.functions.push_back(std::move(function));
         } else if (code.starts_with("class ")) {
             script.notes.push_back("The inner class " +
-                                   std::string(leading_identifier(trimmed(code.substr(6)))) +
+                                   std::string(leading_identifier(trim_blanks(code.substr(6)))) +
                                    ": port it as a struct of its own.");
         }
     }
@@ -2081,8 +2085,7 @@ std::string gdscript_value(std::string_view text, std::string_view type, ScriptS
                 if (!n) {
                     return {};
                 }
-                parts.push_back(float_text(static_cast<float>(std::stod(n->value) / 255.0)));
-                parts.back().pop_back(); // the F
+                parts.push_back(double_text(std::stod(n->value) / 255.0));
             }
             return "Color(" + join(parts, ", ") + ")";
         }
@@ -2120,9 +2123,7 @@ std::string gdscript_value(std::string_view text, std::string_view type, ScriptS
                 }
                 std::vector<std::string> parts;
                 for (const float channel : *named) {
-                    std::string part = float_text(channel);
-                    part.pop_back();
-                    parts.push_back(part);
+                    parts.push_back(double_text(channel));
                 }
                 return "Color(" + join(parts, ", ") + ")";
             }
@@ -2153,9 +2154,6 @@ std::string gdscript_value(std::string_view text, std::string_view type, ScriptS
         }
         if (owner.starts_with("Vector")) {
             return owner + "." + upper_snake(member);
-        }
-        if (owner == "Color" && member.starts_with("FromHtml")) {
-            return value;
         }
     }
     if (value.starts_with("Color.FromHtml(")) {
@@ -2270,12 +2268,7 @@ public:
     CsharpReader(std::string_view path, std::string_view text, ScriptSource source)
         : text_(text), code_text_(csharp_code(text)), source_(source) {
         script_.source = source;
-        script_.path = std::string(path);
-        std::string stem = snake_case(file_stem(path));
-        std::ranges::replace(stem, '-', '_');
-        script_.ns = cpp_identifier(stem);
-        script_.system = script_.ns;
-        script_.component = pascal_case(file_stem(path));
+        name_script(script_, path);
     }
 
     Script read() {
@@ -2553,11 +2546,7 @@ private:
             }
             const std::size_t equals = assignment_at(part);
             const std::string_view declared = stripped(part.substr(0, equals));
-            std::size_t name_start = declared.size();
-            while (name_start > 0 && (is_identifier_char(declared[name_start - 1]) ||
-                                      declared[name_start - 1] == '@')) {
-                --name_start;
-            }
+            const std::size_t name_start = identifier_start(declared, declared.size(), true);
             ScriptParam param;
             param.source = one_line(written);
             param.name = unique_name(csharp_member_name(declared.substr(name_start)), taken);
@@ -2576,10 +2565,7 @@ private:
         }
         if (type.ends_with("[]")) {
             const Mapped item = map_csharp(std::string_view(type).substr(0, type.size() - 2));
-            return {.type = "std::vector<" + item.type + ">",
-                    .comment = item.comment.empty() ? "" : type,
-                    .kind =
-                        item.kind == FieldKind::Entity ? FieldKind::Entities : FieldKind::Value};
+            return vector_of(item, type);
         }
         if (type.find('[') != std::string::npos) {
             return {.type = "slash::json::Value", .comment = type}; // int[,] and the like
@@ -2621,10 +2607,7 @@ private:
              generic == "IEnumerable" || generic == "Array" || generic == "ICollection") &&
             args.size() == 1) {
             const Mapped item = map_csharp(args[0]);
-            return {.type = "std::vector<" + item.type + ">",
-                    .comment = item.comment.empty() ? "" : type,
-                    .kind =
-                        item.kind == FieldKind::Entity ? FieldKind::Entities : FieldKind::Value};
+            return vector_of(item, type);
         }
         if ((generic == "Dictionary" || generic == "IDictionary" ||
              generic == "IReadOnlyDictionary") &&
@@ -2632,8 +2615,7 @@ private:
             const Mapped key = map_csharp(args[0]);
             const Mapped item = map_csharp(args[1]);
             if (key.type == "std::string" && item.kind == FieldKind::Value) {
-                return {.type = "std::map<std::string, " + item.type + ">",
-                        .comment = item.comment.empty() ? "" : type};
+                return string_map_of(item, type);
             }
             return {.type = "slash::json::Value", .comment = type};
         }
@@ -2840,10 +2822,7 @@ private:
                 continue;
             }
             const std::string_view left = stripped(piece.substr(0, equals));
-            std::size_t name_start = left.size();
-            while (name_start > 0 && is_identifier_char(left[name_start - 1])) {
-                --name_start;
-            }
+            const std::size_t name_start = identifier_start(left, left.size());
             const std::string name(left.substr(name_start));
             const std::string_view type = stripped(left.substr(0, name_start));
             // The value as written: the same piece of the text.
@@ -2857,8 +2836,7 @@ private:
             if (const auto translated = translate_value(value, type); translated) {
                 if (auto init = initializer(*translated, mapped.type); init && !init->empty()) {
                     constant.type = mapped.type == "std::string" ? "std::string_view" : mapped.type;
-                    constant.value =
-                        init->starts_with(" = ") ? init->substr(3) : mapped.type + *init;
+                    constant.value = as_expression(*init, mapped.type);
                 }
             }
             context_.constants[name] = {
@@ -2873,20 +2851,14 @@ private:
         const std::size_t paren = parsed.code.find('(');
         if (attribute(parsed, "Signal") == nullptr || paren == kNone) {
             const std::size_t name_end = paren == kNone ? parsed.code.size() : paren;
-            std::size_t name_start = name_end;
-            while (name_start > 0 && is_identifier_char(parsed.code[name_start - 1])) {
-                --name_start;
-            }
+            const std::size_t name_start = identifier_start(parsed.code, name_end);
             script_.notes.push_back(
                 "The delegate type " +
                 std::string(parsed.code.substr(name_start, name_end - name_start)) +
                 ": call the functions it names directly.");
             return;
         }
-        std::size_t name_start = paren;
-        while (name_start > 0 && is_identifier_char(parsed.code[name_start - 1])) {
-            --name_start;
-        }
+        const std::size_t name_start = identifier_start(parsed.code, paren);
         std::string name(parsed.code.substr(name_start, paren - name_start));
         if (name.ends_with("EventHandler") && name.size() > 12) {
             name.resize(name.size() - 12);
@@ -2912,10 +2884,7 @@ private:
                 name_end = equals;
             }
             const std::string_view left = stripped(piece.substr(0, name_end));
-            std::size_t name_start = left.size();
-            while (name_start > 0 && is_identifier_char(left[name_start - 1])) {
-                --name_start;
-            }
+            const std::size_t name_start = identifier_start(left, left.size());
             const std::string name(left.substr(name_start));
             const std::string type = plain_type(left.substr(0, name_start));
             if (name.empty()) {
@@ -2958,10 +2927,7 @@ private:
                 }
             }
         }
-        std::size_t name_start = name_end;
-        while (name_start > 0 && is_identifier_char(parsed.code[name_start - 1])) {
-            --name_start;
-        }
+        const std::size_t name_start = identifier_start(parsed.code, name_end);
         const std::string source_name(parsed.code.substr(name_start, name_end - name_start));
         const std::string_view returns = stripped(parsed.code.substr(0, name_start));
         if (source_name.empty() || returns.ends_with("operator") || source_name == "operator") {
@@ -3022,10 +2988,7 @@ private:
     void read_property(const Member& member, const Parsed& parsed) {
         const std::size_t arrow = arrow_at(parsed.code);
         const std::string_view head = stripped(parsed.code.substr(0, arrow));
-        std::size_t name_start = head.size();
-        while (name_start > 0 && is_identifier_char(head[name_start - 1])) {
-            --name_start;
-        }
+        const std::size_t name_start = identifier_start(head, head.size());
         const std::string name(head.substr(name_start));
         const std::string_view type = stripped(head.substr(0, name_start));
         if (name.empty() || name == "this" || type.ends_with("this")) {
@@ -3104,10 +3067,7 @@ private:
             const auto offset = static_cast<std::size_t>(piece.data() - parsed.code.data());
             const std::size_t equals = assignment_at(piece);
             const std::string_view left = stripped(piece.substr(0, equals));
-            std::size_t name_start = left.size();
-            while (name_start > 0 && is_identifier_char(left[name_start - 1])) {
-                --name_start;
-            }
+            const std::size_t name_start = identifier_start(left, left.size());
             const std::string name(left.substr(name_start));
             if (name.empty()) {
                 continue;

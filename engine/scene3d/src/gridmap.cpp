@@ -1,6 +1,8 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/scene3d/gridmap.hpp"
 
+#include "world_access.hpp"
+
 #include "slash/core/json_schema.hpp"
 #include "slash/core/text.hpp"
 #include "slash/world/aliases.hpp"
@@ -27,15 +29,7 @@ namespace {
 constexpr std::string_view kNavigationMeshSuffix = ".navmesh.json";
 constexpr std::size_t kMaxItemName = 64;
 
-// The engine's own components, whose schemas items' primitives, materials and shapes follow.
-const world::ComponentRegistry& builtin_components() {
-    static const std::unique_ptr<const world::ComponentRegistry> registry = [] {
-        auto made = std::make_unique<world::ComponentRegistry>();
-        world::register_builtin_components(*made);
-        return std::unique_ptr<const world::ComponentRegistry>(std::move(made));
-    }();
-    return *registry;
-}
+using detail::builtin_components;
 
 json::Value vec3_schema(std::string_view description, Vec3 fallback) {
     json::Value out;
@@ -777,18 +771,7 @@ GridCache* find_cache(const world::World& world) {
     return found != nullptr ? found->get() : nullptr;
 }
 
-Result<std::string> read_file(const world::World& world, const std::string& path) {
-    const world::FileReader& reader = world.file_reader();
-    if (!reader) {
-        return Error{.code = ErrorCode::NotFound, .message = "files can't be read here"};
-    }
-    auto bytes = reader(path);
-    if (!bytes) {
-        return Error{.code = bytes.error().code,
-                     .message = "\"" + path + "\" could not be read: " + bytes.error().message};
-    }
-    return bytes;
-}
+using detail::read_file;
 
 // Reads models and libraries through the world's file reader, for worlds without
 // install_gridmap.

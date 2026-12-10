@@ -1,5 +1,8 @@
 #include "slash/world/grains.hpp"
 
+#include "hash_math.hpp"
+#include "json_fields.hpp"
+
 #include "slash/asset/assets.hpp"
 #include "slash/core/assert.hpp"
 #include "slash/core/hash.hpp"
@@ -30,6 +33,10 @@
 namespace slash::world {
 
 namespace {
+
+using detail::color_of;
+using detail::number;
+using detail::unit;
 
 constexpr std::string_view kSchema = R"({
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -107,24 +114,6 @@ constexpr std::string_view kSchema = R"({
 // The most neighbors a grain looks at: a packed grain has 12 touching in 3D.
 constexpr std::size_t kMaxNeighbors = kGrainNeighborSlots;
 
-float number(const json::Value* value, float fallback) {
-    return value != nullptr && value->is_number() ? static_cast<float>(value->as_double())
-                                                  : fallback;
-}
-
-Vec4 color_of(const json::Value* value, Vec4 fallback) {
-    if (value == nullptr || !value->is_array()) {
-        return fallback;
-    }
-    const json::Array& items = value->as_array();
-    Vec4 out = fallback;
-    out.x = static_cast<float>(items[0].as_double());
-    out.y = static_cast<float>(items[1].as_double());
-    out.z = static_cast<float>(items[2].as_double());
-    out.w = items.size() > 3 ? static_cast<float>(items[3].as_double()) : 1.0F;
-    return out;
-}
-
 float dot(Vec3f a, Vec3f b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
 }
@@ -134,10 +123,6 @@ float length(Vec3f v) {
 }
 
 // A value from 0 to 1 from a hash.
-float unit(std::uint32_t h) {
-    return static_cast<float>(lowbias32(h) >> 8U) * (1.0F / 16777216.0F);
-}
-
 Vec3f apply(const Affine3D& place, Vec3f p) {
     return to_float(place.apply(Vec3{p.x, p.y, p.z}));
 }

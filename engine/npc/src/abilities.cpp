@@ -247,19 +247,14 @@ float distance(Vec3 a, Vec3 b) {
     return static_cast<float>(std::sqrt((dx * dx) + (dy * dy) + (dz * dz)));
 }
 
-// Where an entity is, for an ability's range, and whether in 2D.
-struct Spot {
-    Vec3 at{};
-    bool flat = false;
-};
-
-std::optional<Spot> spot_of(const world::World& world, entt::entity entity) {
+// Where an entity is, for an ability's range.
+std::optional<Vec3> spot_of(const world::World& world, entt::entity entity) {
     if (world.ecs().all_of<world::Transform3D>(entity)) {
-        return Spot{.at = world::Tree3D(world).global(entity).origin};
+        return world::Tree3D(world).global(entity).origin;
     }
     if (world.ecs().all_of<world::Transform2D>(entity)) {
         const world::Transform2D global = world::Tree2D(world).global(entity);
-        return Spot{.at = {global.position.x, global.position.y, 0.0F}, .flat = true};
+        return Vec3{global.position.x, global.position.y, 0.0F};
     }
     return std::nullopt;
 }
@@ -736,10 +731,10 @@ Result<AbilityOutcome> run_ability(world::World& world, entt::entity user, std::
             }
         }
         if (ability.range > 0.0F && to != user) {
-            const std::optional<Spot> from = spot_of(world, user);
-            const std::optional<Spot> there = spot_of(world, to);
+            const std::optional<Vec3> from = spot_of(world, user);
+            const std::optional<Vec3> there = spot_of(world, to);
             if (from && there) {
-                const auto away = distance(there->at, from->at);
+                const auto away = distance(*there, *from);
                 if (away > ability.range) {
                     return fail("the target is " + number(away) + " away; its range is " +
                                 number(ability.range));

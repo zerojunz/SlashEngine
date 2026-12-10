@@ -51,6 +51,10 @@ struct ButtonStatus {
     double feedback = 0.0; // seconds its shortcut's highlight has left
 };
 
+bool by_index(entt::entity a, entt::entity b) {
+    return entt::to_entity(a) < entt::to_entity(b);
+}
+
 constexpr double kSliderRepeatDelay = 0.5; // Slider's DEFAULT_GAMEPAD_EVENT_DELAY_MS, in seconds
 
 // What Slider keeps between events, for one slider: its drag (its grab) and the value it last
@@ -379,9 +383,7 @@ public:
         for (const auto [entity, control] : world.ecs().view<world::Widget>().each()) {
             controls.push_back(entity);
         }
-        std::ranges::sort(controls, [](entt::entity a, entt::entity b) {
-            return entt::to_entity(a) < entt::to_entity(b);
-        });
+        std::ranges::sort(controls, by_index);
         for (const entt::entity entity : controls) {
             for (const entt::entity child : world.ecs().get<world::Widget>(entity).children) {
                 if (child != entity && world.valid(child) && is_control(world, child)) {
@@ -1315,9 +1317,7 @@ void unpress_group(world::World& world, GuiState& state, entt::entity entity) {
     collect(world.ecs().view<world::Dropdown>());
     collect(world.ecs().view<world::MenuButton>());
     collect(world.ecs().view<world::ImageButton>());
-    std::ranges::sort(group, [](entt::entity a, entt::entity b) {
-        return entt::to_entity(a) < entt::to_entity(b);
-    });
+    std::ranges::sort(group, by_index);
     for (const entt::entity other : group) {
         const std::optional<Base> each = base_of(world, other);
         if (!each || !each->toggle_mode || !each->button_pressed) {
@@ -1587,7 +1587,6 @@ void fire(world::World& world, GuiState& state, entt::entity entity, bool by_mou
 
 // A Slider: a held gamepad direction steps it again after half a second, then 20 times a
 // second.
-constexpr double kRepeatDelay = kSliderRepeatDelay;
 constexpr double kRepeatRate = 1.0 / 20.0;
 
 // Range::set_value on a slider: its value kept in range, written and value_changed emitted when
@@ -1673,7 +1672,7 @@ void repeat_sliders(world::World& world, GuiState& state, double tick_seconds) {
         };
         if (released("ui_left") || released("ui_right") || released("ui_up") ||
             released("ui_down")) {
-            status.repeat = kRepeatDelay;
+            status.repeat = kSliderRepeatDelay;
             status.repeating = false;
             continue;
         }
@@ -5305,9 +5304,7 @@ void popup_upkeep(world::World& world, GuiState& state) {
             shown.push_back(entity);
         }
     }
-    std::ranges::sort(shown, [](entt::entity a, entt::entity b) {
-        return entt::to_entity(a) < entt::to_entity(b);
-    });
+    std::ranges::sort(shown, by_index);
     for (const entt::entity entity : shown) {
         show_popup(world, state, entity, false);
     }
@@ -5580,9 +5577,7 @@ std::vector<PopupState> popup_states(const world::World& world) {
             untracked.push_back(entity);
         }
     }
-    std::ranges::sort(untracked, [](entt::entity a, entt::entity b) {
-        return entt::to_entity(a) < entt::to_entity(b);
-    });
+    std::ranges::sort(untracked, by_index);
     for (const entt::entity entity : untracked) {
         out.push_back({.owner = entity, .focused = -1, .scroll = 0.0F, .scroll_to = -1});
     }

@@ -31,10 +31,6 @@ constexpr std::string_view kListening = "Now listening on: http://";
 // How long loading or exporting a build may take.
 constexpr auto kRipTimeout = std::chrono::hours(4);
 
-Error failure(std::string message) {
-    return Error{.code = ErrorCode::InvalidArgument, .message = std::move(message)};
-}
-
 // AssetRipper failed, rather than the build.
 Error ripper_failure(std::string message) {
     return Error{.code = ErrorCode::PlatformFailure, .message = std::move(message)};
@@ -392,8 +388,9 @@ Result<std::string> find_assetripper(const UnpackOptions& options) {
     }
     const auto toolchain = exporter::assetripper();
     if (!toolchain) {
-        return failure("AssetRipper has no build for this computer; set SLASH_ASSETRIPPER to its "
-                       "program");
+        return invalid_argument(
+            "AssetRipper has no build for this computer; set SLASH_ASSETRIPPER to its "
+            "program");
     }
     const fs::path dir = exporter::toolchains_dir();
     auto folder = exporter::installed_toolchain(*toolchain, dir);
@@ -791,19 +788,19 @@ Result<std::string> decompress_web_data(std::string_view bytes) {
         data = unbrotli(bytes);
     }
     if (!data || !data.value().starts_with(kWebDataMagic)) {
-        return failure("not Unity web data: once decompressed it doesn't start with "
-                       "UnityWebData1.0");
+        return invalid_argument("not Unity web data: once decompressed it doesn't start with "
+                                "UnityWebData1.0");
     }
     return data;
 }
 
 Result<std::vector<WebFile>> read_web_data(std::string_view bytes) {
     if (!bytes.starts_with(kWebDataMagic) || bytes.size() < kWebDataMagic.size() + 4) {
-        return failure("not Unity web data: it doesn't start with UnityWebData1.0");
+        return invalid_argument("not Unity web data: it doesn't start with UnityWebData1.0");
     }
     const std::size_t header = little(bytes, kWebDataMagic.size(), 4);
     if (header > bytes.size()) {
-        return failure("Unity web data cut short: its header is longer than the file");
+        return invalid_argument("Unity web data cut short: its header is longer than the file");
     }
     std::vector<WebFile> files;
     std::size_t at = kWebDataMagic.size() + 4;
@@ -813,7 +810,8 @@ Result<std::vector<WebFile>> read_web_data(std::string_view bytes) {
         const std::size_t name_size = little(bytes, at + 8, 4);
         at += 12;
         if (at + name_size > header || offset > bytes.size() || size > bytes.size() - offset) {
-            return failure("Unity web data cut short: an entry runs past the end of the file");
+            return invalid_argument(
+                "Unity web data cut short: an entry runs past the end of the file");
         }
         files.push_back({std::string(bytes.substr(at, name_size)), bytes.substr(offset, size)});
         at += name_size;
@@ -832,7 +830,8 @@ Result<UnpackedBuild> unpack_build(const Build& build, const UnpackOptions& opti
         }
         auto data = decompress_web_data(bytes.value());
         if (!data) {
-            return failure(build.web_data.filename().string() + ": " + data.error().message);
+            return invalid_argument(build.web_data.filename().string() + ": " +
+                                    data.error().message);
         }
         web_data = std::move(data.value());
         auto files = read_web_data(web_data);
@@ -874,7 +873,7 @@ Result<UnpackedBuild> unpack_build(const Build& build, const UnpackOptions& opti
                 }
                 auto contents = decompress_file(file_name, bytes.value());
                 if (!contents) {
-                    return failure(file_name + ": " + contents.error().message);
+                    return invalid_argument(file_name + ": " + contents.error().message);
                 }
                 file_name.resize(file_name.size() - compression_suffix(file_name));
                 if (auto written =

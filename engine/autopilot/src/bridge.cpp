@@ -591,27 +591,9 @@ std::string action_for_key(const world::World& world, Key key) {
     return found;
 }
 
-double number_arg(const json::Value& args, std::string_view key, double fallback) {
-    const json::Value* found = args.find(key);
-    return found != nullptr && found->is_number() ? found->as_double() : fallback;
-}
-
-std::string string_arg(const json::Value& args, std::string_view key,
-                       std::string_view fallback = {}) {
-    const json::Value* found = args.find(key);
-    if (found == nullptr || found->is_null()) {
-        return std::string(fallback);
-    }
-    if (found->is_string()) {
-        return found->as_string();
-    }
-    return json::write(*found, json::Style::Compact);
-}
-
-bool bool_arg(const json::Value& args, std::string_view key, bool fallback) {
-    const json::Value* found = args.find(key);
-    return found != nullptr && found->is_bool() ? found->as_bool() : fallback;
-}
+using detail::bool_arg;
+using detail::number_arg;
+using detail::string_arg;
 
 // Replaces runs of digits with '#', as the addon's _normalize, for signatures.
 std::string normalized(std::string_view text) {

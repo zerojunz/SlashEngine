@@ -323,24 +323,22 @@ json::Value number_property(std::string_view description, double minimum, double
     return schema;
 }
 
-json::Value point_property(std::string_view description) {
+json::Value number_array_property(std::string_view description, int count) {
     json::Value schema;
     schema["type"] = "array";
     schema["items"]["type"] = "number";
-    schema["minItems"] = 2;
-    schema["maxItems"] = 2;
+    schema["minItems"] = count;
+    schema["maxItems"] = count;
     schema["description"] = description;
     return schema;
 }
 
+json::Value point_property(std::string_view description) {
+    return number_array_property(description, 2);
+}
+
 json::Value vector_property(std::string_view description) {
-    json::Value schema;
-    schema["type"] = "array";
-    schema["items"]["type"] = "number";
-    schema["minItems"] = 3;
-    schema["maxItems"] = 3;
-    schema["description"] = description;
-    return schema;
+    return number_array_property(description, 3);
 }
 
 Vec3f vector(const json::Value& value) {
@@ -699,15 +697,21 @@ std::vector<json::ValidationError> validate_event(const json::Value& doc, Use us
     return errors;
 }
 
+namespace {
+Error first_error_message(const std::vector<json::ValidationError>& errors) {
+    return Error{ErrorCode::InvalidArgument,
+                 (errors.front().path.empty() ? "" : errors.front().path + ": ") +
+                     errors.front().message};
+}
+} // namespace
+
 Result<Event> parse_event(const json::Value& doc, Use use) {
     if (use == Use::Event && is_text(doc)) {
         return make_error(ErrorCode::InvalidArgument,
                           "a text event is several key presses; read it with parse_events");
     }
     if (const auto errors = validate_event(doc, use); !errors.empty()) {
-        return make_error(ErrorCode::InvalidArgument,
-                          (errors.front().path.empty() ? "" : errors.front().path + ": ") +
-                              errors.front().message);
+        return first_error_message(errors);
     }
     Event event;
     event.type = type_of(doc);
@@ -813,9 +817,7 @@ Result<std::vector<Event>> parse_events(const json::Value& doc) {
         return std::vector<Event>{std::move(event).value()};
     }
     if (const auto errors = validate_event(doc, Use::Event); !errors.empty()) {
-        return make_error(ErrorCode::InvalidArgument,
-                          (errors.front().path.empty() ? "" : errors.front().path + ": ") +
-                              errors.front().message);
+        return first_error_message(errors);
     }
     std::vector<Event> events = text_events(doc.find("text")->as_string());
     if (const json::Value* device = doc.find("device"); device != nullptr) {

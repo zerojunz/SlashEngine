@@ -618,6 +618,12 @@ std::optional<std::vector<std::int16_t>> read_wav(std::string_view data) {
     return samples;
 }
 
+// A triangle wave's sample, -32767 to 32767, at a 32-bit phase.
+std::int32_t triangle(std::uint32_t phase) {
+    const auto ramp = static_cast<std::int32_t>(phase >> 15U); // 0 to 131071
+    return ramp < 65536 ? ramp - 32768 : 98303 - ramp;
+}
+
 std::vector<std::int16_t> make_samples(const GenerateRequest& request, std::int64_t seed) {
     const std::vector<std::string> found = words(request.prompt);
     Hash hash(request.prompt, seed);
@@ -654,8 +660,7 @@ std::vector<std::int16_t> make_samples(const GenerateRequest& request, std::int6
         } else if (square) {
             wave = (phase >> 31U) != 0 ? 32767 : -32767;
         } else {
-            const auto ramp = static_cast<std::int32_t>(phase >> 15U); // 0 to 131071
-            wave = ramp < 65536 ? ramp - 32768 : 98303 - ramp;
+            wave = triangle(phase);
         }
         const std::int64_t envelope =
             held ? 1000 : static_cast<std::int64_t>(1000 - 1000 * i / count);
@@ -722,12 +727,6 @@ std::uint64_t note_millihertz(int semitones) {
     const std::uint64_t base = kOctave4.at(static_cast<std::size_t>(semitones - (octave * 12)));
     return octave >= 0 ? base << static_cast<unsigned>(octave)
                        : base >> static_cast<unsigned>(-octave);
-}
-
-// A triangle wave's sample, -32767 to 32767, at a 32-bit phase.
-std::int32_t triangle(std::uint32_t phase) {
-    const auto ramp = static_cast<std::int32_t>(phase >> 15U); // 0 to 131071
-    return ramp < 65536 ? ramp - 32768 : 98303 - ramp;
 }
 
 struct Chord {

@@ -133,6 +133,19 @@ std::string with_session(const std::string& message, const std::string& session)
     return slash::json::write(request, slash::json::Style::Compact);
 }
 
+// Reads the next line of standard input that is not blank, without its trailing carriage return.
+bool next_message(std::string& line) {
+    while (std::getline(std::cin, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        if (line.find_first_not_of(" \t") != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // slash-mcp --watch: the work tools over a session of its own that changes nothing, each call
 // looking at the watched session, which it reaches through its watch server.
 int serve_watcher(const std::string& project, const std::string& pinned) {
@@ -147,13 +160,7 @@ int serve_watcher(const std::string& project, const std::string& pinned) {
     command::mcp::Server server(session, command::mcp::Tools::Watch);
     slash::log::info("slash-mcp watching", {{"project", project}, {"session", pinned}});
     std::string line;
-    while (std::getline(std::cin, line)) {
-        if (!line.empty() && line.back() == '\r') {
-            line.pop_back();
-        }
-        if (line.find_first_not_of(" \t") == std::string::npos) {
-            continue;
-        }
+    while (next_message(line)) {
         // The newest running session for each call, unless one was named, so a new agent's
         // session is picked up.
         const std::string watched = pinned.empty() ? command::work::pick_session(project) : pinned;
@@ -251,13 +258,7 @@ int main(int argc, char** argv) {
         // The endpoint is read for every message, so a restarted game is picked up.
         slash::log::info("slash-mcp forwarding to the running game",
                          {{"project", options.project_root}});
-        while (std::getline(std::cin, line)) {
-            if (!line.empty() && line.back() == '\r') {
-                line.pop_back();
-            }
-            if (line.find_first_not_of(" \t") == std::string::npos) {
-                continue;
-            }
+        while (next_message(line)) {
             const std::string response = slash::server::forward_mcp(
                 slash::server::read_endpoint(options.project_root), line);
             if (!response.empty()) {

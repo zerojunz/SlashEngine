@@ -97,13 +97,7 @@ void Editor::sync_scenes() {
         button.flat = scene_files_[i] != session_->scene_path();
         rows.push_back(made);
     }
-    for (std::size_t i = scene_files_.size();; ++i) {
-        const entt::entity gone = world_.find("scene_file_" + std::to_string(i));
-        if (gone == entt::null) {
-            break;
-        }
-        world_.destroy(gone);
-    }
+    drop_from("scene_file_", scene_files_.size());
     set_children(world_.find("scenes_list"), rows);
     ecs.get<world::Label>(world_.find("scenes_note")).text =
         scenes_note_.empty()

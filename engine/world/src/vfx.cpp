@@ -1,5 +1,8 @@
 #include "slash/world/vfx.hpp"
 
+#include "hash_math.hpp"
+#include "json_fields.hpp"
+
 #include "slash/asset/assets.hpp"
 #include "slash/core/assert.hpp"
 #include "slash/core/expression.hpp"
@@ -22,7 +25,6 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
-#include <limits>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -33,6 +35,9 @@
 namespace slash::world {
 
 namespace {
+
+using detail::lattice;
+using detail::number;
 
 constexpr std::string_view kSchema = R"({
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -116,11 +121,6 @@ constexpr std::array<std::string_view, 3> kSounds = {"SoundPlayer", "SoundPlayer
 
 bool is_one_of(std::string_view name, std::span<const std::string_view> names) {
     return std::ranges::find(names, name) != names.end();
-}
-
-float number(const json::Value* value, float fallback) {
-    return value != nullptr && value->is_number() ? static_cast<float>(value->as_double())
-                                                  : fallback;
 }
 
 // Every expression in a value, with the JSON Pointer of each.
@@ -247,14 +247,6 @@ Result<void> set_path(World& world, entt::entity entity, std::string_view path,
                           (at.empty() ? std::string() : at + ": ") + assigned.error().message);
     }
     return {};
-}
-
-// Smooth noise from -1 to 1 along a line, of whole numbers hashed with a seed.
-float lattice(std::int64_t at, std::uint32_t seed) {
-    std::uint32_t state = (static_cast<std::uint32_t>(at) * 747796405U) + 2891336453U + seed;
-    state ^= static_cast<std::uint32_t>(static_cast<std::uint64_t>(at) >> 32U) * 2654435761U;
-    const std::uint32_t word = ((state >> ((state >> 28U) + 4U)) ^ state) * 277803737U;
-    return static_cast<float>(((word >> 22U) ^ word) >> 8U) * (1.0F / 16777216.0F);
 }
 
 float shake_noise(double x, std::uint32_t seed) {
@@ -1251,10 +1243,7 @@ Result<json::Value> vfx_components(const VfxLayer& layer, const json::Value& par
         if (emitter == nullptr || detail >= 1.0F) {
             continue;
         }
-        const json::Value* amount = emitter->find("amount");
-        const float full = amount != nullptr && amount->is_number()
-                               ? static_cast<float>(amount->as_double())
-                               : 8.0F;
+        const float full = number(emitter->find("amount"), 8.0F);
         (*emitter)["amount"] =
             static_cast<std::int64_t>(std::max(1.0F, std::floor((full * detail) + 0.5F)));
     }

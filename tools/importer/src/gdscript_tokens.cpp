@@ -259,6 +259,28 @@ bool calls_with(std::uint8_t type) {
            type == kFunc || type == kLiteral || type == kAwait || type == kYield;
 }
 
+std::string utf8(std::u32string_view text) {
+    std::string out;
+    for (const char32_t code : text) {
+        if (code < 0x80) {
+            out += static_cast<char>(code);
+        } else if (code < 0x800) {
+            out += static_cast<char>(0xC0 | (code >> 6U));
+            out += static_cast<char>(0x80 | (code & 0x3FU));
+        } else if (code < 0x10000) {
+            out += static_cast<char>(0xE0 | (code >> 12U));
+            out += static_cast<char>(0x80 | ((code >> 6U) & 0x3FU));
+            out += static_cast<char>(0x80 | (code & 0x3FU));
+        } else {
+            out += static_cast<char>(0xF0 | (code >> 18U));
+            out += static_cast<char>(0x80 | ((code >> 12U) & 0x3FU));
+            out += static_cast<char>(0x80 | ((code >> 6U) & 0x3FU));
+            out += static_cast<char>(0x80 | (code & 0x3FU));
+        }
+    }
+    return out;
+}
+
 } // namespace
 
 Result<std::string> detokenize_gdscript(std::string_view bytes, int tab_size) {
@@ -295,30 +317,15 @@ Result<std::string> detokenize_gdscript(std::string_view bytes, int tab_size) {
     std::vector<std::string> identifiers;
     for (std::uint32_t i = 0; i < identifier_count && reader.ok(); ++i) {
         const std::uint32_t length = reader.u32();
-        std::string text;
+        std::u32string units;
         for (std::uint32_t j = 0; j < length && reader.ok(); ++j) {
             std::uint32_t code = 0;
             for (std::uint32_t k = 0; k < 4; ++k) {
                 code |= static_cast<std::uint32_t>(reader.u8() ^ 0xB6U) << (8U * k);
             }
-            // UTF-32 to UTF-8.
-            if (code < 0x80) {
-                text += static_cast<char>(code);
-            } else if (code < 0x800) {
-                text += static_cast<char>(0xC0 | (code >> 6U));
-                text += static_cast<char>(0x80 | (code & 0x3FU));
-            } else if (code < 0x10000) {
-                text += static_cast<char>(0xE0 | (code >> 12U));
-                text += static_cast<char>(0x80 | ((code >> 6U) & 0x3FU));
-                text += static_cast<char>(0x80 | (code & 0x3FU));
-            } else {
-                text += static_cast<char>(0xF0 | (code >> 18U));
-                text += static_cast<char>(0x80 | ((code >> 12U) & 0x3FU));
-                text += static_cast<char>(0x80 | ((code >> 6U) & 0x3FU));
-                text += static_cast<char>(0x80 | (code & 0x3FU));
-            }
+            units += static_cast<char32_t>(code);
         }
-        identifiers.push_back(std::move(text));
+        identifiers.push_back(utf8(units));
     }
     std::vector<Value> constants;
     for (std::uint32_t i = 0; i < constant_count && reader.ok(); ++i) {
@@ -506,28 +513,6 @@ std::u32string utf32(std::string_view text) {
         }
         out += code;
         i += length;
-    }
-    return out;
-}
-
-std::string utf8(std::u32string_view text) {
-    std::string out;
-    for (const char32_t code : text) {
-        if (code < 0x80) {
-            out += static_cast<char>(code);
-        } else if (code < 0x800) {
-            out += static_cast<char>(0xC0 | (code >> 6U));
-            out += static_cast<char>(0x80 | (code & 0x3FU));
-        } else if (code < 0x10000) {
-            out += static_cast<char>(0xE0 | (code >> 12U));
-            out += static_cast<char>(0x80 | ((code >> 6U) & 0x3FU));
-            out += static_cast<char>(0x80 | (code & 0x3FU));
-        } else {
-            out += static_cast<char>(0xF0 | (code >> 18U));
-            out += static_cast<char>(0x80 | ((code >> 12U) & 0x3FU));
-            out += static_cast<char>(0x80 | ((code >> 6U) & 0x3FU));
-            out += static_cast<char>(0x80 | (code & 0x3FU));
-        }
     }
     return out;
 }

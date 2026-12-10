@@ -52,10 +52,6 @@ std::uint64_t gpu_bytes(const render::Image& image, TextureFormat format) {
                                   .format = format});
 }
 
-bool is_texture_path(std::string_view name) {
-    return render::is_image_path(name);
-}
-
 // Whether a texture's project path is one of paths or under one of them; any when there are none.
 bool selected(std::string_view file, std::span<const std::string> paths) {
     if (paths.empty()) {
@@ -183,7 +179,7 @@ Result<json::Value> describe_texture_forms(const std::string& project_dir,
             continue;
         }
         const std::string file = it->path().lexically_relative(root).generic_string();
-        if (is_texture_path(file) && selected(file, paths)) {
+        if (render::is_image_path(file) && selected(file, paths)) {
             files.push_back(file);
         }
     }

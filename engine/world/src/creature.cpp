@@ -3,6 +3,8 @@
 #include "slash/world/creature.hpp"
 
 #include "creature_cutout.hpp"
+#include "extends_chain.hpp"
+#include "json_fields.hpp"
 
 #include "slash/asset/assets.hpp"
 #include "slash/core/log.hpp"
@@ -23,6 +25,9 @@
 namespace slash::world {
 
 namespace {
+
+using detail::read;
+using detail::section;
 
 constexpr std::string_view kSchema = R"({
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -152,7 +157,6 @@ constexpr std::string_view kMotionSchema = R"({
   }
 })";
 
-constexpr int kMaxExtends = 8;
 constexpr std::size_t kMaxTuned = 64;
 constexpr float kPi = std::numbers::pi_v<float>;
 
@@ -174,21 +178,6 @@ void read(const json::Value& doc, std::string_view key, bool& out) {
     }
 }
 
-void read(const json::Value& doc, std::string_view key, std::string& out) {
-    if (const json::Value* value = doc.find(key); value != nullptr) {
-        out = value->as_string();
-    }
-}
-
-void read(const json::Value& doc, std::string_view key, Vec4& out) {
-    if (const json::Value* value = doc.find(key); value != nullptr) {
-        const json::Array& items = value->as_array();
-        out = {static_cast<float>(items[0].as_double()), static_cast<float>(items[1].as_double()),
-               static_cast<float>(items[2].as_double()),
-               items.size() > 3 ? static_cast<float>(items[3].as_double()) : 1.0F};
-    }
-}
-
 void read(const json::Value& doc, std::string_view key, std::vector<std::string>& out) {
     if (const json::Value* value = doc.find(key); value != nullptr) {
         out.clear();
@@ -198,52 +187,11 @@ void read(const json::Value& doc, std::string_view key, std::vector<std::string>
     }
 }
 
-const json::Value* section(const json::Value& doc, std::string_view key) {
-    const json::Value* value = doc.find(key);
-    return value != nullptr && value->is_object() ? value : nullptr;
-}
-
 Result<json::Value> resolve(const json::Value& doc, const FileReader& read_file,
                             std::vector<std::string>& chain) {
-    const json::Value* extends = doc.find("extends");
-    if (extends == nullptr) {
-        return doc;
-    }
-    const std::string& path = extends->as_string();
-    if (std::ranges::find(chain, path) != chain.end()) {
-        return make_error(ErrorCode::InvalidArgument, "\"" + path + "\" extends itself");
-    }
-    if (chain.size() >= kMaxExtends) {
-        return make_error(ErrorCode::InvalidArgument, "creatures extend others at most " +
-                                                          std::to_string(kMaxExtends) + " deep");
-    }
-    if (!read_file) {
-        return make_error(ErrorCode::InvalidArgument,
-                          "extends needs the project's files to read \"" + path + "\"");
-    }
-    auto text = read_file(path);
-    if (!text) {
-        return make_error(text.error().code, "\"" + path + "\": " + text.error().message);
-    }
-    auto parsed = json::parse(text.value());
-    if (!parsed) {
-        return make_error(ErrorCode::InvalidArgument,
-                          "\"" + path + "\": " + parsed.error().message);
-    }
-    if (const auto errors = json::validate(parsed.value(), creature_schema()); !errors.empty()) {
-        return make_error(
-            ErrorCode::InvalidArgument,
-            "\"" + path + "\": " + (errors.front().path.empty() ? "root" : errors.front().path) +
-                ": " + errors.front().message);
-    }
-    chain.push_back(path);
-    auto parent = resolve(parsed.value(), read_file, chain);
-    if (!parent) {
-        return parent.error();
-    }
-    json::Value patch = doc;
-    patch.as_object().erase("extends");
-    return merge_patch(parent.value(), patch);
+    return detail::resolve_extends(
+        doc, read_file, chain, "creatures", "extends", false,
+        [](const json::Value& file) { return json::validate(file, creature_schema()); });
 }
 
 // The plan a recipe's JSON says, or its kind's; "" when neither is in it.
@@ -660,8 +608,7 @@ Result<CreatureRecipe> parse_creature(const json::Value& source, const FileReade
     }
     out.vfx = read_vfx_hooks(doc);
     if (const json::Value* motion = doc.find("motion"); motion != nullptr) {
-        std::vector<json::ValidationError> problems;
-        auto parsed = parse_creature_motion(out, *motion, &problems);
+        auto parsed = parse_creature_motion(out, *motion);
         if (!parsed) {
             return make_error(ErrorCode::InvalidArgument, "/motion" + parsed.error().message);
         }
@@ -1575,13 +1522,7 @@ load_creature(const World& world, std::string_view path, const json::Value& moti
 }
 
 std::string creature_bone_id(std::string_view owner, std::string_view bone) {
-    std::string id(owner);
-    id += '_';
-    id += bone;
-    if (id.size() > 64) {
-        id.resize(64);
-    }
-    return id;
+    return detail::bone_entity_id(owner, bone);
 }
 
 namespace detail {

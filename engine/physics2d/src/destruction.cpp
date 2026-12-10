@@ -455,6 +455,23 @@ Result<entt::entity> create_piece(world::World& world, std::string_view body, st
     }
 }
 
+// Takes a piece out of its neighbors' links and marks its group to settle again.
+void unlink_from_neighbors(world::World& world, const std::string& id,
+                           const FracturePiece2D& piece) {
+    auto& ecs = world.ecs();
+    for (const world::FractureLink& link : piece.links) {
+        if (const entt::entity other = world.find(link.piece); other != entt::null) {
+            if (auto* there = ecs.try_get<FracturePiece2D>(other); there != nullptr) {
+                std::erase_if(there->links,
+                              [&](const world::FractureLink& l) { return l.piece == id; });
+            }
+        }
+    }
+    if (!piece.group.empty()) {
+        state_of(world).unsettled.insert(piece.group);
+    }
+}
+
 void set_loose(world::World& world, entt::entity entity, float lifetime) {
     auto& ecs = world.ecs();
     auto* piece = ecs.try_get<FracturePiece2D>(entity);
@@ -468,20 +485,9 @@ void set_loose(world::World& world, entt::entity entity, float lifetime) {
             piece->lifetime = lifetime;
         }
     }
-    const std::string id(world.id_of(entity));
-    for (const world::FractureLink& link : piece->links) {
-        if (const entt::entity other = world.find(link.piece); other != entt::null) {
-            if (auto* there = ecs.try_get<FracturePiece2D>(other); there != nullptr) {
-                std::erase_if(there->links,
-                              [&](const world::FractureLink& l) { return l.piece == id; });
-            }
-        }
-    }
+    unlink_from_neighbors(world, std::string(world.id_of(entity)), *piece);
     piece->links.clear();
     piece->anchored = false;
-    if (!piece->group.empty()) {
-        state_of(world).unsettled.insert(piece->group);
-    }
 }
 
 void show_state(world::World& world, entt::entity entity, const world::DamageProfile& profile,
@@ -1119,17 +1125,7 @@ Result<std::vector<entt::entity>> break_body_2d(world::World& world, entt::entit
         }
         state_of(world).unsettled.insert(group);
     } else if (own_piece != nullptr && !own_piece->links.empty()) {
-        for (const world::FractureLink& link : own_piece->links) {
-            if (const entt::entity other = world.find(link.piece); other != entt::null) {
-                if (auto* there = ecs.try_get<FracturePiece2D>(other); there != nullptr) {
-                    std::erase_if(there->links,
-                                  [&](const world::FractureLink& l) { return l.piece == id; });
-                }
-            }
-        }
-        if (!own_piece->group.empty()) {
-            state_of(world).unsettled.insert(own_piece->group);
-        }
+        unlink_from_neighbors(world, id, *own_piece);
     }
     world.destroy(entity);
     json::Value data;

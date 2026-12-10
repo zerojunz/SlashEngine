@@ -58,6 +58,14 @@ inline constexpr std::uint32_t kChainEmits = 2U;
 // Threads in particles_emit.hlsl's one group.
 inline constexpr std::uint32_t kEmitThreads = 256;
 
+// Appends a word for every four curves' point counts, words of them, the ones past curves zero.
+void pack_curve_counts(std::span<const ParticleCurve* const> curves, std::size_t words,
+                       std::vector<Word>& out);
+// Appends each curve's points, kCurveWords words a curve, the ones past its size zero.
+void pack_curve_points(std::span<const ParticleCurve* const> curves, std::vector<Word>& out);
+// Appends the two gradients' offsets and colors, kGradientWords words each.
+void pack_gradients(const ParticleGradient& color_ramp, const ParticleGradient& initial_ramp,
+                    std::vector<Word>& out);
 // Appends a process material's words.
 void pack_particle_process(const ParticleProcess& process, std::vector<Word>& out);
 // Appends the shapes the steps collide with, each a word {point count, closed, 0, 0} then its

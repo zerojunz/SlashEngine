@@ -356,22 +356,6 @@ const std::string* XmlElement::attribute(std::string_view attribute_name) const 
     return found == attributes.end() ? nullptr : &found->second;
 }
 
-void XmlElement::set_attribute(std::string_view attribute_name, std::string value) {
-    const auto found =
-        std::ranges::find(attributes, attribute_name, &std::pair<std::string, std::string>::first);
-    if (found != attributes.end()) {
-        found->second = std::move(value);
-    } else {
-        attributes.emplace_back(std::string(attribute_name), std::move(value));
-    }
-}
-
-void XmlElement::remove_attribute(std::string_view attribute_name) {
-    std::erase_if(attributes, [&](const std::pair<std::string, std::string>& attribute) {
-        return attribute.first == attribute_name;
-    });
-}
-
 const XmlElement* XmlElement::child(std::string_view child_name) const {
     const auto found = std::ranges::find(children, child_name, &XmlElement::name);
     return found == children.end() ? nullptr : &*found;

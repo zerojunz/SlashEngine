@@ -8,7 +8,6 @@
 #include "slash/core/text.hpp"
 #include "slash/navigation/navigation.hpp"
 #include "slash/procedural/scatter.hpp"
-#include "slash/render/device.hpp"
 #include "slash/render/image.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/path.hpp"
@@ -50,6 +49,18 @@ constexpr std::uint32_t kPickSalt = 0x91C4U;
 // A number as replies give it: four decimals.
 double num(real_t value) {
     return std::round(static_cast<double>(value) * 10000.0) / 10000.0;
+}
+
+// Puts warnings in a reply, when there are any.
+void add_warnings(json::Value& out, std::vector<std::string>& warnings) {
+    if (warnings.empty()) {
+        return;
+    }
+    json::Array list;
+    for (std::string& warning : warnings) {
+        list.emplace_back(std::move(warning));
+    }
+    out["warnings"] = std::move(list);
 }
 
 json::Value point_json(Vec3 p, bool flat) {
@@ -304,7 +315,7 @@ std::vector<entt::entity> story_entities(const world::World& world,
 
 // Positions of what difference and near measure from: earlier nodes' points, entities and
 // storyboard places.
-std::optional<Reply> targets_of(const Scene& scene, const Loaded& loaded, const PcgNode& node,
+std::optional<Reply> targets_of(const Scene& scene, const PcgNode& node,
                                 const std::map<std::string, std::size_t>& index_of,
                                 const std::vector<std::vector<PcgPoint>>& done,
                                 const std::string& path, std::vector<Vec3>& out) {
@@ -326,7 +337,6 @@ std::optional<Reply> targets_of(const Scene& scene, const Loaded& loaded, const 
             out.push_back(entity_point(scene, entity).position);
         }
     }
-    (void)loaded;
     return std::nullopt;
 }
 
@@ -631,8 +641,7 @@ std::optional<Reply> evaluate(Session& session, const Loaded& loaded, entt::enti
             points = procedural::pcg_prune(points, number_of(f, "spacing", 0.0F), loaded.flat);
         } else if (node.op == "difference" || node.op == "near") {
             std::vector<Vec3> targets;
-            if (auto failed =
-                    targets_of(scene, loaded, node, index_of, out.points, path, targets)) {
+            if (auto failed = targets_of(scene, node, index_of, out.points, path, targets)) {
                 return failed;
             }
             points = node.op == "near"
@@ -1142,13 +1151,7 @@ Reply pcg_run(Session& session, const json::Value& params) {
     out["into"] = into;
     out["nodes"] = std::move(report);
     out["made"] = static_cast<std::int64_t>(made_total);
-    if (!done.warnings.empty()) {
-        json::Array list;
-        for (std::string& warning : done.warnings) {
-            list.emplace_back(std::move(warning));
-        }
-        out["warnings"] = std::move(list);
-    }
+    add_warnings(out, done.warnings);
     return Reply::success(std::move(out));
 }
 
@@ -1286,13 +1289,7 @@ Reply pcg_preview(Session& session, const json::Value& params) {
         }
         out["legend"] = std::move(legend);
     }
-    if (!done.warnings.empty()) {
-        json::Array list;
-        for (std::string& warning : done.warnings) {
-            list.emplace_back(std::move(warning));
-        }
-        out["warnings"] = std::move(list);
-    }
+    add_warnings(out, done.warnings);
     return Reply::success(std::move(out));
 }
 
@@ -1462,13 +1459,7 @@ Reply pcg_check(Session& session, const json::Value& params) {
     if (!problems.empty()) {
         out["problems"] = std::move(problems);
     }
-    if (!done.warnings.empty()) {
-        json::Array list;
-        for (std::string& warning : done.warnings) {
-            list.emplace_back(std::move(warning));
-        }
-        out["warnings"] = std::move(list);
-    }
+    add_warnings(out, done.warnings);
     return Reply::success(std::move(out));
 }
 

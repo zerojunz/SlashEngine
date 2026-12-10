@@ -388,9 +388,7 @@ std::vector<Family> read_families() {
 // Whether a family is for the language or script: a tag with the same language ("ja" for
 // "ja-JP") or the same script ("und-Arab" for "Arab").
 bool fits(const Family& family, std::string_view language, std::string_view script) {
-    const std::string primary = language.substr(0, language.find('-')).empty()
-                                    ? std::string()
-                                    : std::string(language.substr(0, language.find('-')));
+    const std::string primary(language.substr(0, language.find('-')));
     for (const std::string& tag : family.languages) {
         const std::vector<std::string> parts = split(tag, '-');
         if (parts.empty()) {

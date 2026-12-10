@@ -1,8 +1,10 @@
 #include "slash/command/builtin.hpp"
 
+#include "params.hpp"
 #include "playtest.hpp"
 #include "procedural.hpp"
 #include "project_map.hpp"
+#include "schemas.hpp"
 #include "selection.hpp"
 #include "skeleton2d.hpp"
 
@@ -157,12 +159,6 @@ constexpr std::int64_t kMaxZIndex = 4096;
 
 // ---- Params schemas ----
 
-json::Value any_property(std::string_view description) {
-    json::Value schema;
-    schema["description"] = description;
-    return schema;
-}
-
 // An entity ID: up to 64 characters, or 255 for one an instanced scene brings ("hero/sprite").
 json::Value id_property(std::string_view description) {
     json::Value schema = property("string", description);
@@ -180,12 +176,6 @@ json::Value integer_property(std::string_view description, std::int64_t minimum,
     return schema;
 }
 
-json::Value components_property(std::string_view description) {
-    json::Value schema = property("object", description);
-    schema["additionalProperties"]["type"] = "object";
-    return schema;
-}
-
 // The params schema of a command that takes none.
 json::Value no_params() {
     json::Value schema;
@@ -195,11 +185,6 @@ json::Value no_params() {
 }
 
 // ---- Params access ----
-
-bool flag(const json::Value& params, std::string_view key) {
-    const json::Value* value = params.find(key);
-    return value != nullptr && value->is_bool() && value->as_bool();
-}
 
 std::int64_t integer(const json::Value& params, std::string_view key, std::int64_t fallback) {
     const json::Value* value = params.find(key);
@@ -216,10 +201,14 @@ void add_hint(std::string& message, std::string_view name, const Range& candidat
     }
 }
 
-Reply unknown_entity(const world::World& world, std::string_view id, std::string_view path) {
+std::string unknown_entity_message(const world::World& world, std::string_view id) {
     std::string message = "no entity has the id " + quoted(id);
     add_hint(message, id, world.ids());
-    return param_error(code::kNotFound, path, message);
+    return message;
+}
+
+Reply unknown_entity(const world::World& world, std::string_view id, std::string_view path) {
+    return param_error(code::kNotFound, path, unknown_entity_message(world, id));
 }
 
 Reply unknown_component(const world::ComponentRegistry& components, std::string_view name,
@@ -1568,6 +1557,19 @@ json::Value changed_json(const std::string& id, std::size_t changed) {
     return result;
 }
 
+// Sets a cell to a tile, or erases it when there is none, and says how many cells changed.
+std::size_t put_cell(canvas::Cells& cells, Vec2i cell, const std::optional<canvas::TileRef>& tile) {
+    if (!tile) {
+        return cells.erase(cell);
+    }
+    const auto it = cells.find(cell);
+    if (it == cells.end() || !(it->second == *tile)) {
+        cells.insert_or_assign(cell, *tile);
+        return 1;
+    }
+    return 0;
+}
+
 Reply tilemap_set(Session& session, const json::Value& params) {
     const std::string id = string_at(params, "id");
     LayerTarget target;
@@ -1589,60 +1591,12 @@ Reply tilemap_set(Session& session, const json::Value& params) {
     }
     std::size_t changed = 0;
     for (const Vec2i cell : cells) {
-        if (!ref) {
-            changed += target.cells.erase(cell);
-            continue;
-        }
-        const auto it = target.cells.find(cell);
-        if (it == target.cells.end() || !(it->second == *ref)) {
-            target.cells.insert_or_assign(cell, *ref);
-            ++changed;
-        }
+        changed += put_cell(target.cells, cell, ref);
     }
     if (changed > 0) {
         store_cells(session, target);
     }
     return Reply::success(changed_json(id, changed));
-}
-
-Reply tilemap_paint(Session& session, const json::Value& params) {
-    const std::string id = string_at(params, "id");
-    LayerTarget target;
-    if (auto failed = find_layer(session, id, target)) {
-        return std::move(*failed);
-    }
-    std::vector<Vec2i> cells;
-    if (auto failed = target_cells(params, cells)) {
-        return std::move(*failed);
-    }
-    const canvas::TileSet& set = *target.set;
-    const json::Value& name = *params.find("terrain");
-    int terrain = -1;
-    if (!name.is_null()) {
-        terrain = set.terrain(name.as_string());
-        if (terrain < 0) {
-            if (set.terrains.empty()) {
-                return param_error(code::kNotFound, "/terrain",
-                                   "the tile set has no terrains; its terrain_sets name them");
-            }
-            std::vector<std::string_view> names;
-            names.reserve(set.terrains.size());
-            for (const canvas::Terrain& each : set.terrains) {
-                names.emplace_back(each.name);
-            }
-            std::string message = "the tile set has no terrain " + quoted(name.as_string());
-            add_hint(message, name.as_string(), names);
-            return param_error(code::kNotFound, "/terrain", message);
-        }
-    }
-    auto changed = canvas::paint_terrain(target.cells, set, cells, terrain);
-    if (!changed) {
-        return param_error(changed.error(), "/terrain");
-    }
-    if (changed.value() > 0) {
-        store_cells(session, target);
-    }
-    return Reply::success(changed_json(id, changed.value()));
 }
 
 // The terrain a band of tilemap.generate paints, by name, or the reply to fail with.
@@ -1668,6 +1622,32 @@ std::optional<Reply> band_terrain(const canvas::TileSet& set, const json::Value&
     std::string message = "the tile set has no terrain " + quoted(name.as_string());
     add_hint(message, name.as_string(), names);
     return param_error(code::kNotFound, at, message);
+}
+
+Reply tilemap_paint(Session& session, const json::Value& params) {
+    const std::string id = string_at(params, "id");
+    LayerTarget target;
+    if (auto failed = find_layer(session, id, target)) {
+        return std::move(*failed);
+    }
+    std::vector<Vec2i> cells;
+    if (auto failed = target_cells(params, cells)) {
+        return std::move(*failed);
+    }
+    const canvas::TileSet& set = *target.set;
+    const json::Value& name = *params.find("terrain");
+    int terrain = -1;
+    if (auto failed = band_terrain(set, name, "/terrain", terrain)) {
+        return std::move(*failed);
+    }
+    auto changed = canvas::paint_terrain(target.cells, set, cells, terrain);
+    if (!changed) {
+        return param_error(changed.error(), "/terrain");
+    }
+    if (changed.value() > 0) {
+        store_cells(session, target);
+    }
+    return Reply::success(changed_json(id, changed.value()));
 }
 
 // Fills a rect of a TileLayer2D by noise: each cell takes the first band whose "below" its
@@ -1762,15 +1742,7 @@ Reply tilemap_generate(Session& session, const json::Value& params) {
             continue;
         }
         for (const Vec2i cell : band.cells) {
-            if (!band.tile) {
-                changed += target.cells.erase(cell);
-                continue;
-            }
-            const auto it = target.cells.find(cell);
-            if (it == target.cells.end() || !(it->second == *band.tile)) {
-                target.cells.insert_or_assign(cell, *band.tile);
-                ++changed;
-            }
+            changed += put_cell(target.cells, cell, band.tile);
         }
     }
     if (changed > 0) {
@@ -1973,6 +1945,20 @@ std::optional<Reply> query_filter(const world::World& world, const json::Value& 
 }
 
 // physics.raycast with [x, y, z] points, in 3D physics.
+// The "hit" of a raycast reply with the fields both dimensions give.
+template <typename Hit>
+json::Value& hit_json(const world::World& world, json::Value& result, const Hit& hit) {
+    json::Value& found = result["hit"];
+    found["id"] = world.id_of(hit.entity);
+    found["point"] = point_value(hit.point);
+    found["normal"] = point_value(hit.normal);
+    found["fraction"] = rounded(hit.fraction);
+    if (!hit.surface.empty()) {
+        found["surface"] = hit.surface;
+    }
+    return found;
+}
+
 Reply physics_raycast_3d(Session& session, const json::Value& params) {
     world::World& world = session.world();
     physics3d::QueryFilter filter;
@@ -1986,14 +1972,7 @@ Reply physics_raycast_3d(Session& session, const json::Value& params) {
         result["hit"] = nullptr;
         return Reply::success(std::move(result));
     }
-    json::Value& found = result["hit"];
-    found["id"] = world.id_of(hit->entity);
-    found["point"] = point_value(hit->point);
-    found["normal"] = point_value(hit->normal);
-    found["fraction"] = rounded(hit->fraction);
-    if (!hit->surface.empty()) {
-        found["surface"] = hit->surface;
-    }
+    json::Value& found = hit_json(world, result, *hit);
     // A Foliage3D's instance hit, as its group and index.
     if (hit->cell && world.ecs().all_of<world::Foliage3D>(hit->entity)) {
         found["instance"] = json::Array{hit->cell->x, hit->cell->y};
@@ -2032,14 +2011,7 @@ Reply physics_raycast(Session& session, const json::Value& params) {
         result["hit"] = nullptr;
         return Reply::success(std::move(result));
     }
-    json::Value& found = result["hit"];
-    found["id"] = world.id_of(hit->entity);
-    found["point"] = point_value(hit->point);
-    found["normal"] = point_value(hit->normal);
-    found["fraction"] = rounded(hit->fraction);
-    if (!hit->surface.empty()) {
-        found["surface"] = hit->surface;
-    }
+    json::Value& found = hit_json(world, result, *hit);
     // A Foliage2D's instance hit, as its group and index, or a TileLayer2D's cell.
     if (hit->cell && world.ecs().all_of<world::Foliage2D>(hit->entity) &&
         !world.ecs().all_of<world::TileLayer2D>(hit->entity)) {
@@ -2374,6 +2346,19 @@ Reply physics_break(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
+// A body's gravity as physics.gravity reports it.
+template <typename G>
+json::Value gravity_json(const world::World& world, const G& found) {
+    json::Value body;
+    body["gravity"] = point_value(found.gravity);
+    body["linear_damp"] = rounded(found.linear_damp);
+    body["angular_damp"] = rounded(found.angular_damp);
+    if (!found.areas.empty()) {
+        body["areas"] = id_array(world, found.areas);
+    }
+    return body;
+}
+
 Reply physics_gravity(Session& session, const json::Value& params) {
     world::World& world = session.world();
     json::Object bodies;
@@ -2390,14 +2375,7 @@ Reply physics_gravity(Session& session, const json::Value& params) {
                 return param_error(code::kInvalidParams, item_path("/ids", i),
                                    quoted(id) + " is no physics body");
             }
-            json::Value body;
-            body["gravity"] = point_value(found->gravity);
-            body["linear_damp"] = rounded(found->linear_damp);
-            body["angular_damp"] = rounded(found->angular_damp);
-            if (!found->areas.empty()) {
-                body["areas"] = id_array(world, found->areas);
-            }
-            bodies[id] = std::move(body);
+            bodies[id] = gravity_json(world, *found);
             continue;
         }
         const std::optional<physics2d::Gravity> found = physics2d::gravity(world, entity);
@@ -2405,14 +2383,7 @@ Reply physics_gravity(Session& session, const json::Value& params) {
             return param_error(code::kInvalidParams, item_path("/ids", i),
                                quoted(id) + " is no physics body");
         }
-        json::Value body;
-        body["gravity"] = point_value(found->gravity);
-        body["linear_damp"] = rounded(found->linear_damp);
-        body["angular_damp"] = rounded(found->angular_damp);
-        if (!found->areas.empty()) {
-            body["areas"] = id_array(world, found->areas);
-        }
-        bodies[id] = std::move(body);
+        bodies[id] = gravity_json(world, *found);
     }
     json::Value result;
     result["bodies"] = std::move(bodies);
@@ -2768,7 +2739,7 @@ json::Value line_edit_json(const world::World& world, entt::entity entity,
 
 // A rect of a control's on screen: the bounds of its corners, turned and scaled as it draws, as
 // [x, y, w, h].
-json::Value screen_rect(const ui::Transform& transform, Vec2 position, Vec2 size) {
+std::pair<Vec2, Vec2> screen_bounds(const ui::Transform& transform, Vec2 position, Vec2 size) {
     const std::array<Vec2, 4> corners{
         transform.apply(position),
         transform.apply(position + Vec2{size.x, 0.0F}),
@@ -2781,6 +2752,11 @@ json::Value screen_rect(const ui::Transform& transform, Vec2 position, Vec2 size
         low = {std::min(low.x, corner.x), std::min(low.y, corner.y)};
         high = {std::max(high.x, corner.x), std::max(high.y, corner.y)};
     }
+    return {low, high};
+}
+
+json::Value screen_rect(const ui::Transform& transform, Vec2 position, Vec2 size) {
+    const auto [low, high] = screen_bounds(transform, position, size);
     return rounded(json::Array{low.x, low.y, high.x - low.x, high.y - low.y});
 }
 
@@ -2890,18 +2866,7 @@ Reply ui_layout(Session& session, const json::Value& params) {
             continue;
         }
         // The rect's bounds on screen, turned and scaled as it draws.
-        const std::array<Vec2, 4> corners{
-            placed.transform.apply({0.0F, 0.0F}),
-            placed.transform.apply({placed.size.x, 0.0F}),
-            placed.transform.apply({0.0F, placed.size.y}),
-            placed.transform.apply({placed.size.x, placed.size.y}),
-        };
-        Vec2 low = corners[0];
-        Vec2 high = corners[0];
-        for (const Vec2 corner : corners) {
-            low = {std::min(low.x, corner.x), std::min(low.y, corner.y)};
-            high = {std::max(high.x, corner.x), std::max(high.y, corner.y)};
-        }
+        const auto [low, high] = screen_bounds(placed.transform, {0.0F, 0.0F}, placed.size);
         json::Value item;
         item["id"] = id;
         item["rect"] = rounded(json::Array{low.x, low.y, high.x - low.x, high.y - low.y});
@@ -3379,6 +3344,19 @@ Reply motion_matching_get(Session& session, const json::Value& params) {
 }
 
 // A glTF model's meshes, materials, images and parts, as a Model3D draws them.
+// The fields of a Surface3D that differ from the defaults, rounded.
+json::Value changed_surface_fields(const world::World& world, const world::Surface3D& surface,
+                                   const json::Value& defaults) {
+    json::Value standard = world::to_json(world, surface);
+    json::Object changed;
+    for (auto& [field, value] : standard.as_object()) {
+        if (value != *defaults.find(field)) {
+            changed.emplace(field, std::move(value));
+        }
+    }
+    return rounded(json::Value(std::move(changed)));
+}
+
 Reply model_inspect(Session& session, const json::Value& params) {
     const std::string id = string_at(params, "id");
     std::string path = string_at(params, "path");
@@ -3458,16 +3436,9 @@ Reply model_inspect(Session& session, const json::Value& params) {
     const json::Value defaults = world::to_json(world, world::Surface3D{});
     result["materials"] = json::Array{};
     for (const scene3d::ModelMaterial& material : model.materials) {
-        json::Value standard = world::to_json(world, material.standard);
-        json::Object changed;
-        for (auto& [field, value] : standard.as_object()) {
-            if (value != *defaults.find(field)) {
-                changed.emplace(field, std::move(value));
-            }
-        }
         json::Value out;
         out["name"] = material.name;
-        out["standard"] = rounded(json::Value(std::move(changed)));
+        out["standard"] = changed_surface_fields(world, material.standard, defaults);
         const auto texture = [&](std::string_view name, int image) {
             if (image >= 0) {
                 out["textures"][name] = image;
@@ -3696,14 +3667,7 @@ Reply solid_get(Session& session, const json::Value& params) {
         out["triangles"] = surface.indices.size() / 3;
         const scene3d::SurfaceMaterial& material = surface.material;
         if (material.standard) {
-            json::Value standard = world::to_json(world, *material.standard);
-            json::Object changed;
-            for (auto& [field, value] : standard.as_object()) {
-                if (value != *defaults.find(field)) {
-                    changed.emplace(field, std::move(value));
-                }
-            }
-            out["material"] = rounded(json::Value(std::move(changed)));
+            out["material"] = changed_surface_fields(world, *material.standard, defaults);
         } else if (material.model != nullptr) {
             out["model"] = material.model_path;
             out["model_material"] = material.model_material;
@@ -4308,9 +4272,7 @@ Reply ui_accessibility_action(Session& session, const json::Value& params) {
 Result<entt::entity> popup_owner(const world::World& world, const std::string& id) {
     const entt::entity entity = world.find(id);
     if (entity == entt::null) {
-        std::string message = "no entity has the id " + quoted(id);
-        add_hint(message, id, world.ids());
-        return make_error(ErrorCode::NotFound, std::move(message));
+        return make_error(ErrorCode::NotFound, unknown_entity_message(world, id));
     }
     if (!world.ecs().any_of<world::PopupList, world::Dropdown, world::MenuButton>(entity)) {
         return make_error(ErrorCode::InvalidArgument,
@@ -4425,9 +4387,7 @@ Reply ui_select(Session& session, const json::Value& params) {
 Result<entt::entity> control_named(const world::World& world, const std::string& id) {
     const entt::entity entity = world.find(id);
     if (entity == entt::null) {
-        std::string message = "no entity has the id " + quoted(id);
-        add_hint(message, id, world.ids());
-        return make_error(ErrorCode::NotFound, std::move(message));
+        return make_error(ErrorCode::NotFound, unknown_entity_message(world, id));
     }
     if (!ui::is_control(world, entity)) {
         return make_error(ErrorCode::InvalidArgument,

@@ -7,6 +7,12 @@
 namespace slash::world {
 namespace {
 
+// The current name for an old one in a list sorted by old name, else the name itself.
+std::string_view current_name(std::span<const NameAlias> list, std::string_view name) {
+    const auto it = std::ranges::lower_bound(list, name, std::less<>{}, &NameAlias::old_name);
+    return it != list.end() && it->old_name == name ? it->name : name;
+}
+
 // Sorted by old name.
 constexpr std::array kComponents = std::to_array<NameAlias>({
     {"AnimatableBody2D", "MovingBody2D"},
@@ -422,9 +428,7 @@ std::span<const FieldAlias> field_aliases() {
 }
 
 std::string_view current_component_name(std::string_view name) {
-    const std::span<const NameAlias> list = kComponents;
-    const auto it = std::ranges::lower_bound(list, name, std::less<>{}, &NameAlias::old_name);
-    return it != list.end() && it->old_name == name ? it->name : name;
+    return current_name(kComponents, name);
 }
 
 std::string_view current_field_name(std::string_view component, std::string_view field) {
@@ -874,9 +878,7 @@ std::span<const NameAlias> command_aliases() {
 }
 
 std::string_view current_command_name(std::string_view name) {
-    const std::span<const NameAlias> list = kCommands;
-    const auto it = std::ranges::lower_bound(list, name, std::less<>{}, &NameAlias::old_name);
-    return it != list.end() && it->old_name == name ? it->name : name;
+    return current_name(kCommands, name);
 }
 
 namespace {

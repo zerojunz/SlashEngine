@@ -1,6 +1,7 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/scene3d/csg.hpp"
 
+#include "geometry.hpp"
 #include "model_internal.hpp"
 
 #include "slash/core/jobs.hpp"
@@ -29,23 +30,12 @@ namespace {
 
 constexpr double kPi = std::numbers::pi;
 constexpr double kTau = 2.0 * std::numbers::pi;
-constexpr float kCmpEpsilon = 0.00001F; // the epsilon for approximate comparisons
+
+using detail::cross;
+using detail::equal_approx;
+using detail::normalized;
 
 // ---- Math, operation for operation, so faces are bit for bit the same everywhere ----
-
-Vec3 cross(Vec3 a, Vec3 b) {
-    return {(a.y * b.z) - (a.z * b.y), (a.z * b.x) - (a.x * b.z), (a.x * b.y) - (a.y * b.x)};
-}
-
-// Vector3::normalize: divided by the length, or zero for a zero vector.
-Vec3 normalized(Vec3 v) {
-    const float length_squared = (v.x * v.x) + (v.y * v.y) + (v.z * v.z);
-    if (length_squared == 0.0F) {
-        return {};
-    }
-    const float length = std::sqrt(length_squared);
-    return {v.x / length, v.y / length, v.z / length};
-}
 
 // Plane(a, b, c)'s normal: faces are clockwise, so it points out of them.
 Vec3 plane_normal(Vec3 a, Vec3 b, Vec3 c) {
@@ -60,17 +50,8 @@ Vec3 negated(Vec3 v) {
     return {-v.x, -v.y, -v.z};
 }
 
-bool is_equal_approx(float a, float b) {
-    if (a == b) {
-        return true;
-    }
-    const float tolerance = std::max(kCmpEpsilon * std::abs(a), kCmpEpsilon);
-    return std::abs(a - b) < tolerance;
-}
-
-bool is_equal_approx(const std::array<float, 3>& a, const std::array<float, 3>& b) {
-    return is_equal_approx(a[0], b[0]) && is_equal_approx(a[1], b[1]) &&
-           is_equal_approx(a[2], b[2]);
+bool equal_approx(const std::array<float, 3>& a, const std::array<float, 3>& b) {
+    return equal_approx(a[0], b[0]) && equal_approx(a[1], b[1]) && equal_approx(a[2], b[2]);
 }
 
 // An angle in radians as float math leaves it after a double multiply.
@@ -172,7 +153,7 @@ bool snip(const std::vector<Vec2>& contour, int u, int v, int w, int n, const st
     const Vec2 c = at(w);
     // Zero-area triangles are allowed only once all else failed, so three points in a line can
     // still close the last triangle.
-    const float threshold = relaxed ? -kCmpEpsilon : kCmpEpsilon;
+    const float threshold = relaxed ? -detail::kEpsilon : detail::kEpsilon;
     if (threshold > (((b.x - a.x) * (c.y - a.y)) - ((b.y - a.y) * (c.x - a.x)))) {
         return false;
     }
@@ -729,8 +710,8 @@ Brush mesh_brush(const CsgNode& node, bool flip) {
                 face.uvs[k] = {v.uv[0], v.uv[1]};
                 normals[k] = v.normal;
             }
-            face.smooth = !(is_equal_approx(normals[0], normals[1]) &&
-                            is_equal_approx(normals[0], normals[2]));
+            face.smooth =
+                !(equal_approx(normals[0], normals[1]) && equal_approx(normals[0], normals[2]));
             face.invert = flip;
             face.material = material;
             brush.faces.push_back(face);
@@ -1116,6 +1097,12 @@ struct CsgCache {
             part.bytes += bytes_of(*entry.mesh);
             triangles += entry.mesh->triangles;
         }
+        const auto count_pieces = [&](const Fracture& fracture) {
+            for (const FracturePiece& piece : fracture.pieces) {
+                part.bytes += bytes_of(piece.mesh) + (piece.hull.size() * sizeof(Vec3));
+                triangles += piece.mesh.triangles;
+            }
+        };
         // Pieces of one fracture share it, so count each once.
         std::vector<const Fracture*> counted;
         for (const auto& [entity, entry] : fractures) {
@@ -1123,16 +1110,10 @@ struct CsgCache {
                 continue;
             }
             counted.push_back(entry.fracture.get());
-            for (const FracturePiece& piece : entry.fracture->pieces) {
-                part.bytes += bytes_of(piece.mesh) + (piece.hull.size() * sizeof(Vec3));
-                triangles += piece.mesh.triangles;
-            }
+            count_pieces(*entry.fracture);
         }
         for (const auto& [entity, entry] : damaged) {
-            for (const FracturePiece& piece : entry.fracture->pieces) {
-                part.bytes += bytes_of(piece.mesh) + (piece.hull.size() * sizeof(Vec3));
-                triangles += piece.mesh.triangles;
-            }
+            count_pieces(*entry.fracture);
         }
         part.counts = {{"meshes", entries.size()},
                        {"fractures", counted.size()},
@@ -1202,6 +1183,18 @@ void read_mesh(CsgNode& node, const world::World& world, entt::entity entity,
     } else {
         node.primitive = primitive;
     }
+}
+
+CsgNode mesh_node_of(const world::World& world, entt::entity entity, const std::string& mesh,
+                     const ModelLoader& load) {
+    CsgNode node;
+    node.shape = world::SolidMesh3D{.mesh = mesh};
+    if (const auto* standard = world.ecs().try_get<const world::Surface3D>(entity);
+        standard != nullptr) {
+        node.material = *standard;
+    }
+    read_mesh(node, world, entity, mesh, load);
+    return node;
 }
 
 CsgNode node_of(const world::World& world, const world::Tree3D& tree, entt::entity entity,
@@ -1914,14 +1907,7 @@ Result<std::shared_ptr<const Fracture>> fracture_of(const world::World& world, e
     key.back().index = 0;
     CsgCache* cache = find_cache(world);
     const auto read = [&](const ModelLoader& load) {
-        CsgNode node;
-        node.shape = world::SolidMesh3D{.mesh = instance->mesh};
-        if (const auto* standard = world.ecs().try_get<const world::Surface3D>(entity);
-            standard != nullptr) {
-            node.material = *standard;
-        }
-        read_mesh(node, world, entity, instance->mesh, load);
-        return node;
+        return mesh_node_of(world, entity, instance->mesh, load);
     };
     const auto made =
         [](std::shared_ptr<const Fracture> fracture) -> Result<std::shared_ptr<const Fracture>> {
@@ -2005,14 +1991,7 @@ Result<std::shared_ptr<const FracturePiece>> damaged_piece_of(const world::World
     }
     const After after{.index = index, .dents = &destructible.dents, .carves = &destructible.carves};
     const auto read = [&](const ModelLoader& load) {
-        CsgNode node;
-        node.shape = world::SolidMesh3D{.mesh = instance->mesh};
-        if (const auto* standard = ecs.try_get<const world::Surface3D>(entity);
-            standard != nullptr) {
-            node.material = *standard;
-        }
-        read_mesh(node, world, entity, instance->mesh, load);
-        return node;
+        return mesh_node_of(world, entity, instance->mesh, load);
     };
     const auto made = [](const std::shared_ptr<const Fracture>& fracture)
         -> Result<std::shared_ptr<const FracturePiece>> {

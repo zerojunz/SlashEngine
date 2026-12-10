@@ -1,7 +1,9 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/scene3d/surface_tool.hpp"
 
+#include "made_order.hpp"
 #include "model_internal.hpp"
+#include "small_helpers.hpp"
 
 #include "slash/asset/assets.hpp"
 
@@ -16,20 +18,13 @@
 namespace slash::scene3d {
 namespace {
 
-std::uint8_t byte_of(float value) {
-    return static_cast<std::uint8_t>(std::lround(std::clamp(value, 0.0F, 1.0F) * 255.0F));
-}
-
-Vec3 normalized(Vec3 v) {
-    const float length = std::sqrt((v.x * v.x) + (v.y * v.y) + (v.z * v.z));
-    return length > 0.0F ? v * (1.0F / length) : Vec3{};
-}
+using detail::normalized_or_zero;
 
 // Plane(p1, p2, p3).normal, for clockwise front faces.
 Vec3 face_normal(Vec3 p1, Vec3 p2, Vec3 p3) {
     const Vec3 a = p1 - p3;
     const Vec3 b = p1 - p2;
-    return normalized(
+    return normalized_or_zero(
         {(a.y * b.z) - (a.z * b.y), (a.z * b.x) - (a.x * b.z), (a.x * b.y) - (a.y * b.x)});
 }
 
@@ -53,7 +48,7 @@ void SurfaceTool::add_vertex(Vec3 position) {
     v.vertex.tangent = {tangent_.x, tangent_.y, tangent_.z, tangent_.w};
     v.vertex.uv = {static_cast<float>(uv_.x), static_cast<float>(uv_.y)};
     v.vertex.uv2 = {static_cast<float>(uv2_.x), static_cast<float>(uv2_.y)};
-    v.vertex.rgba = {byte_of(color_.x), byte_of(color_.y), byte_of(color_.z), byte_of(color_.w)};
+    v.vertex.rgba = {to_byte(color_.x), to_byte(color_.y), to_byte(color_.z), to_byte(color_.w)};
     v.smooth_group = smooth_group_;
     vertices_.push_back(v);
 }
@@ -124,7 +119,8 @@ void SurfaceTool::generate_normals(bool flip) {
     }
     for (Vertex& vertex : vertices_) {
         if (vertex.smooth_group != kFlat) {
-            const Vec3 n = normalized(smooth.at(smooth_key(vertex.vertex, vertex.smooth_group)));
+            const Vec3 n =
+                normalized_or_zero(smooth.at(smooth_key(vertex.vertex, vertex.smooth_group)));
             vertex.vertex.normal = {static_cast<float>(n.x), static_cast<float>(n.y),
                                     static_cast<float>(n.z)};
         }

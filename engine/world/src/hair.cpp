@@ -1,6 +1,8 @@
 // Hair's grooms, its strand solver and the colliders it keeps out of, shared by 2D and 3D hair.
 #include "slash/world/hair.hpp"
 
+#include "json_fields.hpp"
+
 #include "slash/asset/assets.hpp"
 #include "slash/core/hash.hpp"
 #include "slash/world/components.hpp"
@@ -16,6 +18,8 @@
 namespace slash::world {
 
 namespace {
+
+using detail::read;
 
 constexpr std::string_view kSchema = R"({
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -91,21 +95,6 @@ void read(const json::Value& doc, std::string_view key, int& out) {
 void read(const json::Value& doc, std::string_view key, bool& out) {
     if (const json::Value* value = doc.find(key); value != nullptr) {
         out = value->as_bool();
-    }
-}
-
-void read(const json::Value& doc, std::string_view key, std::string& out) {
-    if (const json::Value* value = doc.find(key); value != nullptr) {
-        out = value->as_string();
-    }
-}
-
-void read(const json::Value& doc, std::string_view key, Vec4& out) {
-    if (const json::Value* value = doc.find(key); value != nullptr) {
-        const json::Array& items = value->as_array();
-        out = {static_cast<float>(items[0].as_double()), static_cast<float>(items[1].as_double()),
-               static_cast<float>(items[2].as_double()),
-               items.size() > 3 ? static_cast<float>(items[3].as_double()) : 1.0F};
     }
 }
 

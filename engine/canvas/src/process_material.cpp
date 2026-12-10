@@ -201,24 +201,74 @@ bool xyz_curve(std::size_t param) {
            param == static_cast<std::size_t>(ParticleParam::OrbitVelocity);
 }
 
+// Adds a curve's points as a document gives them.
+void read_points(const json::Value& points, render::ParticleCurve& curve) {
+    for (const json::Value& point : points.as_array()) {
+        curve.push_back(vec2(point));
+    }
+}
+
 // A curve as a document gives it: one curve, or {x, y, z} of them. 2D takes x's.
 render::ParticleCurve3 read_curve3(const json::Value& value) {
     render::ParticleCurve3 out;
-    const auto read = [](const json::Value& points, render::ParticleCurve& curve) {
-        for (const json::Value& point : points.as_array()) {
-            curve.push_back(vec2(point));
-        }
-    };
     if (value.is_array()) {
-        read(value, out.axes[0]);
+        read_points(value, out.axes[0]);
         out.axes[1] = out.axes[0];
         out.axes[2] = out.axes[0];
     } else {
-        read(*value.find("x"), out.axes[0]);
-        read(*value.find("y"), out.axes[1]);
-        read(*value.find("z"), out.axes[2]);
+        read_points(*value.find("x"), out.axes[0]);
+        read_points(*value.find("y"), out.axes[1]);
+        read_points(*value.find("z"), out.axes[2]);
     }
     return out;
+}
+
+void read_real(const json::Value& doc, std::string_view key, float& field) {
+    if (const json::Value* value = doc.find(key); value != nullptr) {
+        field = static_cast<float>(value->as_double());
+    }
+}
+
+void read_flag(const json::Value& doc, std::string_view key, bool& field) {
+    if (const json::Value* value = doc.find(key); value != nullptr) {
+        field = value->as_bool();
+    }
+}
+
+void read_curve(const json::Value& doc, std::string_view key, render::ParticleCurve& field) {
+    if (const json::Value* value = doc.find(key); value != nullptr) {
+        read_points(*value, field);
+    }
+}
+
+void read_gradient(const json::Value& doc, std::string_view key, render::ParticleGradient& field) {
+    if (const json::Value* value = doc.find(key); value != nullptr) {
+        for (const json::Value& stop : value->as_array()) {
+            field.push_back({.offset = static_cast<float>(stop.find("offset")->as_double()),
+                             .color = vec4(*stop.find("color"))});
+        }
+    }
+}
+
+// Sets out to the table's value for the text the key holds, if it names one.
+template <class E, std::size_t N>
+void read_choice(const json::Value& doc, std::string_view key,
+                 const std::array<std::pair<std::string_view, E>, N>& table, E& out) {
+    if (const json::Value* value = doc.find(key); value != nullptr) {
+        for (const auto& [name, choice] : table) {
+            if (value->as_string() == name) {
+                out = choice;
+            }
+        }
+    }
+}
+
+void read_colors(const json::Value& doc, std::vector<Vec4>& colors) {
+    if (const json::Value* list = doc.find("emission_colors"); list != nullptr) {
+        for (const json::Value& color : list->as_array()) {
+            colors.push_back(vec4(color));
+        }
+    }
 }
 
 // The schema; list_ops lists the graphs' ops, which validation leaves to the compiler, so it can
@@ -520,46 +570,15 @@ Result<render::ParticleProcess> parse_process_material(const json::Value& doc) {
                               first.message);
     }
     render::ParticleProcess out;
-    const auto real = [&](std::string_view key, float& field) {
-        if (const json::Value* value = doc.find(key); value != nullptr) {
-            field = static_cast<float>(value->as_double());
-        }
-    };
     const auto pair = [&](std::string_view key, Vec2f& field) {
         if (const json::Value* value = doc.find(key); value != nullptr) {
             field = vec2(*value);
         }
     };
-    const auto flag = [&](std::string_view key, bool& field) {
-        if (const json::Value* value = doc.find(key); value != nullptr) {
-            field = value->as_bool();
-        }
-    };
-    const auto curve = [&](std::string_view key, render::ParticleCurve& field) {
-        if (const json::Value* value = doc.find(key); value != nullptr) {
-            for (const json::Value& point : value->as_array()) {
-                field.push_back(vec2(point));
-            }
-        }
-    };
-    const auto gradient = [&](std::string_view key, render::ParticleGradient& field) {
-        if (const json::Value* value = doc.find(key); value != nullptr) {
-            for (const json::Value& stop : value->as_array()) {
-                field.push_back({.offset = static_cast<float>(stop.find("offset")->as_double()),
-                                 .color = vec4(*stop.find("color"))});
-            }
-        }
-    };
-    if (const json::Value* shape = doc.find("emission_shape"); shape != nullptr) {
-        for (const auto& [name, value] : kShapes) {
-            if (shape->as_string() == name) {
-                out.emission_shape = value;
-            }
-        }
-    }
+    read_choice(doc, "emission_shape", kShapes, out.emission_shape);
     pair("emission_shape_offset", out.emission_shape_offset);
     pair("emission_shape_scale", out.emission_shape_scale);
-    real("emission_sphere_radius", out.emission_sphere_radius);
+    read_real(doc, "emission_sphere_radius", out.emission_sphere_radius);
     pair("emission_box_extents", out.emission_box_extents);
     for (const auto& [key, field] : {std::pair{"emission_points", &out.emission_points},
                                      std::pair{"emission_normals", &out.emission_normals}}) {
@@ -569,68 +588,52 @@ Result<render::ParticleProcess> parse_process_material(const json::Value& doc) {
             }
         }
     }
-    if (const json::Value* list = doc.find("emission_colors"); list != nullptr) {
-        for (const json::Value& color : list->as_array()) {
-            out.emission_colors.push_back(vec4(color));
-        }
-    }
-    real("emission_ring_radius", out.emission_ring_radius);
-    real("emission_ring_inner_radius", out.emission_ring_inner_radius);
+    read_colors(doc, out.emission_colors);
+    read_real(doc, "emission_ring_radius", out.emission_ring_radius);
+    read_real(doc, "emission_ring_inner_radius", out.emission_ring_inner_radius);
     pair("direction", out.direction);
-    real("spread", out.spread);
-    real("inherit_velocity_ratio", out.inherit_velocity_ratio);
+    read_real(doc, "spread", out.spread);
+    read_real(doc, "inherit_velocity_ratio", out.inherit_velocity_ratio);
     pair("velocity_pivot", out.velocity_pivot);
     pair("gravity", out.gravity);
     for (std::size_t i = 0; i < kParams.size(); ++i) {
-        real(param_name(i, "_min"), out.param_min.at(i));
-        real(param_name(i, "_max"), out.param_max.at(i));
+        read_real(doc, param_name(i, "_min"), out.param_min.at(i));
+        read_real(doc, param_name(i, "_max"), out.param_max.at(i));
         if (xyz_curve(i)) {
             if (const json::Value* value = doc.find(curve_name(i)); value != nullptr) {
                 out.param_curve.at(i) = read_curve3(*value).axes[0];
             }
         } else if (kParams.at(i).curve) {
-            curve(curve_name(i), out.param_curve.at(i));
+            read_curve(doc, curve_name(i), out.param_curve.at(i));
         }
     }
-    curve("velocity_limit_curve", out.velocity_limit_curve);
-    curve("alpha_curve", out.alpha_curve);
-    curve("emission_curve", out.emission_curve);
+    read_curve(doc, "velocity_limit_curve", out.velocity_limit_curve);
+    read_curve(doc, "alpha_curve", out.alpha_curve);
+    read_curve(doc, "emission_curve", out.emission_curve);
     if (const json::Value* color = doc.find("color"); color != nullptr) {
         out.color = vec4(*color);
     }
-    gradient("color_ramp", out.color_ramp);
-    gradient("color_initial_ramp", out.color_initial_ramp);
-    real("lifetime_randomness", out.lifetime_randomness);
-    flag("particle_flag_align_y", out.align_y);
-    flag("particle_flag_damping_as_friction", out.damping_as_friction);
-    flag("turbulence_enabled", out.turbulence_enabled);
-    real("turbulence_noise_strength", out.turbulence_noise_strength);
-    real("turbulence_noise_scale", out.turbulence_noise_scale);
+    read_gradient(doc, "color_ramp", out.color_ramp);
+    read_gradient(doc, "color_initial_ramp", out.color_initial_ramp);
+    read_real(doc, "lifetime_randomness", out.lifetime_randomness);
+    read_flag(doc, "particle_flag_align_y", out.align_y);
+    read_flag(doc, "particle_flag_damping_as_friction", out.damping_as_friction);
+    read_flag(doc, "turbulence_enabled", out.turbulence_enabled);
+    read_real(doc, "turbulence_noise_strength", out.turbulence_noise_strength);
+    read_real(doc, "turbulence_noise_scale", out.turbulence_noise_scale);
     if (const json::Value* speed = doc.find("turbulence_noise_speed"); speed != nullptr) {
         const json::Array& items = speed->as_array();
         out.turbulence_noise_speed = {static_cast<float>(items[0].as_double()),
                                       static_cast<float>(items[1].as_double()),
                                       static_cast<float>(items[2].as_double())};
     }
-    real("turbulence_noise_speed_random", out.turbulence_noise_speed_random);
-    if (const json::Value* mode = doc.find("collision_mode"); mode != nullptr) {
-        for (const auto& [name, value] : kCollisionModes) {
-            if (mode->as_string() == name) {
-                out.collision_mode = value;
-            }
-        }
-    }
-    real("collision_friction", out.collision_friction);
-    real("collision_bounce", out.collision_bounce);
-    flag("collision_use_scale", out.collision_use_scale);
-    if (const json::Value* mode = doc.find("sub_emitter_mode"); mode != nullptr) {
-        for (const auto& [name, value] : kSubEmitterModes) {
-            if (mode->as_string() == name) {
-                out.sub_emitter_mode = value;
-            }
-        }
-    }
-    real("sub_emitter_frequency", out.sub_emitter_frequency);
+    read_real(doc, "turbulence_noise_speed_random", out.turbulence_noise_speed_random);
+    read_choice(doc, "collision_mode", kCollisionModes, out.collision_mode);
+    read_real(doc, "collision_friction", out.collision_friction);
+    read_real(doc, "collision_bounce", out.collision_bounce);
+    read_flag(doc, "collision_use_scale", out.collision_use_scale);
+    read_choice(doc, "sub_emitter_mode", kSubEmitterModes, out.sub_emitter_mode);
+    read_real(doc, "sub_emitter_frequency", out.sub_emitter_frequency);
     for (const auto& [key, field] :
          {std::pair{"sub_emitter_amount_at_end", &out.sub_emitter_amount_at_end},
           std::pair{"sub_emitter_amount_at_collision", &out.sub_emitter_amount_at_collision},
@@ -640,7 +643,7 @@ Result<render::ParticleProcess> parse_process_material(const json::Value& doc) {
                 std::min<std::int64_t>(value->as_int(), std::numeric_limits<std::uint32_t>::max()));
         }
     }
-    flag("sub_emitter_keep_velocity", out.sub_emitter_keep_velocity);
+    read_flag(doc, "sub_emitter_keep_velocity", out.sub_emitter_keep_velocity);
     // Validated above, so the graphs compile.
     (void)detail::compile_particle_graphs(doc, &out.start_program, &out.process_program);
     return out;
@@ -654,11 +657,6 @@ Result<render::ParticleProcess3D> parse_process_material_3d(const json::Value& d
                               first.message);
     }
     render::ParticleProcess3D out;
-    const auto real = [&](std::string_view key, float& field) {
-        if (const json::Value* value = doc.find(key); value != nullptr) {
-            field = static_cast<float>(value->as_double());
-        }
-    };
     // A vector given as [x, y] keeps the 3D default's z.
     const auto triple = [&](std::string_view key, Vec3f& field) {
         if (const json::Value* value = doc.find(key); value != nullptr) {
@@ -669,41 +667,15 @@ Result<render::ParticleProcess3D> parse_process_material_3d(const json::Value& d
             }
         }
     };
-    const auto flag = [&](std::string_view key, bool& field) {
-        if (const json::Value* value = doc.find(key); value != nullptr) {
-            field = value->as_bool();
-        }
-    };
-    const auto curve = [&](std::string_view key, render::ParticleCurve& field) {
-        if (const json::Value* value = doc.find(key); value != nullptr) {
-            for (const json::Value& point : value->as_array()) {
-                field.push_back(vec2(point));
-            }
-        }
-    };
     const auto curve3 = [&](std::string_view key, render::ParticleCurve3& field) {
         if (const json::Value* value = doc.find(key); value != nullptr) {
             field = read_curve3(*value);
         }
     };
-    const auto gradient = [&](std::string_view key, render::ParticleGradient& field) {
-        if (const json::Value* value = doc.find(key); value != nullptr) {
-            for (const json::Value& stop : value->as_array()) {
-                field.push_back({.offset = static_cast<float>(stop.find("offset")->as_double()),
-                                 .color = vec4(*stop.find("color"))});
-            }
-        }
-    };
-    if (const json::Value* shape = doc.find("emission_shape"); shape != nullptr) {
-        for (const auto& [name, value] : kShapes) {
-            if (shape->as_string() == name) {
-                out.emission_shape = value;
-            }
-        }
-    }
+    read_choice(doc, "emission_shape", kShapes, out.emission_shape);
     triple("emission_shape_offset", out.emission_shape_offset);
     triple("emission_shape_scale", out.emission_shape_scale);
-    real("emission_sphere_radius", out.emission_sphere_radius);
+    read_real(doc, "emission_sphere_radius", out.emission_sphere_radius);
     triple("emission_box_extents", out.emission_box_extents);
     for (const auto& [key, field] : {std::pair{"emission_points", &out.emission_points},
                                      std::pair{"emission_normals", &out.emission_normals}}) {
@@ -713,68 +685,58 @@ Result<render::ParticleProcess3D> parse_process_material_3d(const json::Value& d
             }
         }
     }
-    if (const json::Value* list = doc.find("emission_colors"); list != nullptr) {
-        for (const json::Value& color : list->as_array()) {
-            out.emission_colors.push_back(vec4(color));
-        }
-    }
+    read_colors(doc, out.emission_colors);
     triple("emission_ring_axis", out.emission_ring_axis);
-    real("emission_ring_height", out.emission_ring_height);
-    real("emission_ring_radius", out.emission_ring_radius);
-    real("emission_ring_inner_radius", out.emission_ring_inner_radius);
-    real("emission_ring_cone_angle", out.emission_ring_cone_angle);
+    read_real(doc, "emission_ring_height", out.emission_ring_height);
+    read_real(doc, "emission_ring_radius", out.emission_ring_radius);
+    read_real(doc, "emission_ring_inner_radius", out.emission_ring_inner_radius);
+    read_real(doc, "emission_ring_cone_angle", out.emission_ring_cone_angle);
     triple("direction", out.direction);
-    real("spread", out.spread);
-    real("flatness", out.flatness);
-    real("inherit_velocity_ratio", out.inherit_velocity_ratio);
+    read_real(doc, "spread", out.spread);
+    read_real(doc, "flatness", out.flatness);
+    read_real(doc, "inherit_velocity_ratio", out.inherit_velocity_ratio);
     triple("velocity_pivot", out.velocity_pivot);
     triple("gravity", out.gravity);
     for (std::size_t i = 0; i < kParams.size(); ++i) {
-        real(param_name(i, "_min"), out.param_min.at(i));
-        real(param_name(i, "_max"), out.param_max.at(i));
+        read_real(doc, param_name(i, "_min"), out.param_min.at(i));
+        read_real(doc, param_name(i, "_max"), out.param_max.at(i));
         if (kParams.at(i).curve && !xyz_curve(i)) {
-            curve(curve_name(i), out.param_curve.at(i));
+            read_curve(doc, curve_name(i), out.param_curve.at(i));
         }
     }
     curve3(curve_name(static_cast<std::size_t>(ParticleParam::Scale)), out.scale_curve);
     curve3(curve_name(static_cast<std::size_t>(ParticleParam::OrbitVelocity)),
            out.orbit_velocity_curve);
-    real("directional_velocity_min", out.directional_velocity_min);
-    real("directional_velocity_max", out.directional_velocity_max);
+    read_real(doc, "directional_velocity_min", out.directional_velocity_min);
+    read_real(doc, "directional_velocity_max", out.directional_velocity_max);
     curve3("directional_velocity_curve", out.directional_velocity_curve);
-    flag("directional_velocity_global", out.directional_velocity_global);
-    real("scale_over_velocity_min", out.scale_over_velocity_min);
-    real("scale_over_velocity_max", out.scale_over_velocity_max);
+    read_flag(doc, "directional_velocity_global", out.directional_velocity_global);
+    read_real(doc, "scale_over_velocity_min", out.scale_over_velocity_min);
+    read_real(doc, "scale_over_velocity_max", out.scale_over_velocity_max);
     curve3("scale_over_velocity_curve", out.scale_over_velocity_curve);
-    curve("velocity_limit_curve", out.velocity_limit_curve);
-    curve("alpha_curve", out.alpha_curve);
-    curve("emission_curve", out.emission_curve);
+    read_curve(doc, "velocity_limit_curve", out.velocity_limit_curve);
+    read_curve(doc, "alpha_curve", out.alpha_curve);
+    read_curve(doc, "emission_curve", out.emission_curve);
     if (const json::Value* color = doc.find("color"); color != nullptr) {
         out.color = vec4(*color);
     }
-    gradient("color_ramp", out.color_ramp);
-    gradient("color_initial_ramp", out.color_initial_ramp);
-    real("lifetime_randomness", out.lifetime_randomness);
-    flag("particle_flag_align_y", out.align_y);
-    flag("particle_flag_rotate_y", out.rotate_y);
-    flag("particle_flag_disable_z", out.disable_z);
-    flag("particle_flag_damping_as_friction", out.damping_as_friction);
-    flag("turbulence_enabled", out.turbulence_enabled);
-    real("turbulence_noise_strength", out.turbulence_noise_strength);
-    real("turbulence_noise_scale", out.turbulence_noise_scale);
+    read_gradient(doc, "color_ramp", out.color_ramp);
+    read_gradient(doc, "color_initial_ramp", out.color_initial_ramp);
+    read_real(doc, "lifetime_randomness", out.lifetime_randomness);
+    read_flag(doc, "particle_flag_align_y", out.align_y);
+    read_flag(doc, "particle_flag_rotate_y", out.rotate_y);
+    read_flag(doc, "particle_flag_disable_z", out.disable_z);
+    read_flag(doc, "particle_flag_damping_as_friction", out.damping_as_friction);
+    read_flag(doc, "turbulence_enabled", out.turbulence_enabled);
+    read_real(doc, "turbulence_noise_strength", out.turbulence_noise_strength);
+    read_real(doc, "turbulence_noise_scale", out.turbulence_noise_scale);
     triple("turbulence_noise_speed", out.turbulence_noise_speed);
-    real("turbulence_noise_speed_random", out.turbulence_noise_speed_random);
-    flag("attractor_interaction_enabled", out.attractor_interaction);
-    if (const json::Value* mode = doc.find("collision_mode"); mode != nullptr) {
-        for (const auto& [name, value] : kCollisionModes) {
-            if (mode->as_string() == name) {
-                out.collision_mode = value;
-            }
-        }
-    }
-    real("collision_friction", out.collision_friction);
-    real("collision_bounce", out.collision_bounce);
-    flag("collision_use_scale", out.collision_use_scale);
+    read_real(doc, "turbulence_noise_speed_random", out.turbulence_noise_speed_random);
+    read_flag(doc, "attractor_interaction_enabled", out.attractor_interaction);
+    read_choice(doc, "collision_mode", kCollisionModes, out.collision_mode);
+    read_real(doc, "collision_friction", out.collision_friction);
+    read_real(doc, "collision_bounce", out.collision_bounce);
+    read_flag(doc, "collision_use_scale", out.collision_use_scale);
     return out;
 }
 

@@ -93,7 +93,6 @@ bool invert3(Vec3 a, Vec3 b, Vec3 c, std::array<real_t, 9>& out) {
 }
 
 struct Builder {
-    const Anatomy& anatomy;
     FleshBody& body;
 
     void add_point(const AnatomyMuscle& mu, int index, std::size_t ring, Vec3 at, Vec3 axis_from,
@@ -477,7 +476,7 @@ struct Solver {
 FleshBody build_flesh(const Anatomy& anatomy) {
     FleshBody body;
     body.dimensions = anatomy.dimensions;
-    Builder builder{anatomy, body};
+    Builder builder{body};
     for (const AnatomyMuscle& mu : anatomy.muscles) {
         builder.muscle(mu);
     }

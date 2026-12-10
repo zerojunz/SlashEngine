@@ -383,6 +383,26 @@ bool excluded(const std::set<std::string>& exclusions, const PomDependency& depe
     });
 }
 
+// The newest of some versions.
+const std::string& newest_version(const std::vector<std::string>& versions) {
+    return *std::ranges::max_element(
+        versions, [](const auto& a, const auto& b) { return compare_maven_versions(a, b) < 0; });
+}
+
+// text split at each ':'.
+std::vector<std::string_view> split_colons(std::string_view text) {
+    std::vector<std::string_view> parts;
+    while (true) {
+        const std::size_t colon = text.find(':');
+        parts.push_back(text.substr(0, colon));
+        if (colon == std::string_view::npos) {
+            break;
+        }
+        text = text.substr(colon + 1);
+    }
+    return parts;
+}
+
 class Resolver {
 public:
     explicit Resolver(const MavenOptions& options)
@@ -678,9 +698,7 @@ Result<MavenLock> Resolver::resolve(const std::vector<std::string>& dependencies
                 version = found->second;
             } else {
                 const std::vector<std::string>& versions = requested[module];
-                version = *std::ranges::max_element(versions, [](const auto& a, const auto& b) {
-                    return compare_maven_versions(a, b) < 0;
-                });
+                version = newest_version(versions);
             }
             auto loaded = pom(node.group, node.artifact, version, 0);
             if (!loaded) {
@@ -715,9 +733,7 @@ Result<MavenLock> Resolver::resolve(const std::vector<std::string>& dependencies
         }
         std::map<std::string, std::string> newest;
         for (const auto& [module, versions] : requested) {
-            newest[module] = *std::ranges::max_element(versions, [](const auto& a, const auto& b) {
-                return compare_maven_versions(a, b) < 0;
-            });
+            newest[module] = newest_version(versions);
         }
         settled = newest == selected;
         selected = std::move(newest);
@@ -828,15 +844,7 @@ Result<MavenCoordinate> parse_maven_coordinate(std::string_view text) {
             return invalid("the type after '@' must be aar or jar");
         }
     }
-    std::vector<std::string_view> parts;
-    while (true) {
-        const std::size_t colon = rest.find(':');
-        parts.push_back(rest.substr(0, colon));
-        if (colon == std::string_view::npos) {
-            break;
-        }
-        rest = rest.substr(colon + 1);
-    }
+    std::vector<std::string_view> parts = split_colons(rest);
     if (parts.size() < 3 || parts.size() > 4) {
         return invalid("it needs a group, an artifact and a version");
     }
@@ -940,16 +948,7 @@ merge_maven_artifacts(const std::vector<std::vector<MavenArtifact>>& graphs) {
 }
 
 fs::path maven_artifact_path(const MavenArtifact& artifact, const fs::path& cache) {
-    std::vector<std::string_view> parts;
-    std::string_view rest = artifact.id;
-    while (true) {
-        const std::size_t colon = rest.find(':');
-        parts.push_back(rest.substr(0, colon));
-        if (colon == std::string_view::npos) {
-            break;
-        }
-        rest = rest.substr(colon + 1);
-    }
+    std::vector<std::string_view> parts = split_colons(artifact.id);
     parts.resize(4);
     return cache / maven_folder(parts[0], parts[1], parts[2]) /
            file_name(parts[1], parts[2], parts[3], artifact.type);

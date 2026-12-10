@@ -1,5 +1,7 @@
 #include "slash/command/save.hpp"
 
+#include "schemas.hpp"
+
 #include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/platform/save_data.hpp"
@@ -11,12 +13,6 @@
 
 namespace slash::command {
 namespace {
-
-json::Value any_json(std::string_view description) {
-    json::Value schema;
-    schema["description"] = description;
-    return schema;
-}
 
 json::Value slot_property() {
     json::Value schema = property("string", "The slot: lowercase letters, digits, '_' and '-'.");
@@ -141,7 +137,7 @@ void register_save_commands(Registry& registry) {
         .capabilities = {Filesystem},
         .effect = Effect::Read,
         .params = params_schema(
-            {{"slot", slot_property()}, {"data", any_json("The game's data, any JSON.")}},
+            {{"slot", slot_property()}, {"data", any_property("The game's data, any JSON.")}},
             {"slot", "data"}),
         .handler = save_write,
     });

@@ -63,26 +63,6 @@ json::Value quest_data(std::string_view quest) {
     return data;
 }
 
-// Puts a quest at a stage, finishing it if the stage is an end.
-void enter_stage(world::World& world, std::string_view id, const std::string& path,
-                 const Quest& quest, const Stage& stage, world::QuestProgress& progress) {
-    json::Value data = quest_data(path);
-    data["stage"] = stage.id;
-    data["previous"] = progress.stage;
-    progress.stage = stage.id;
-    progress.reached.push_back(stage.id);
-    progress.done.clear();
-    world.emit("quest_stage_changed", id, std::move(data));
-    (void)quest;
-    if (stage.end != Stage::End::None) {
-        const bool success = stage.end == Stage::End::Success;
-        progress.state = success ? "succeeded" : "failed";
-        json::Value finished = quest_data(path);
-        finished["result"] = progress.state;
-        world.emit("quest_finished", id, std::move(finished));
-    }
-}
-
 void finish(world::World& world, std::string_view id, const std::string& path,
             world::QuestProgress& progress, bool success) {
     progress.state = success ? "succeeded" : "failed";
@@ -91,13 +71,28 @@ void finish(world::World& world, std::string_view id, const std::string& path,
     world.emit("quest_finished", id, std::move(data));
 }
 
+// Puts a quest at a stage, finishing it if the stage is an end.
+void enter_stage(world::World& world, std::string_view id, const std::string& path,
+                 const Stage& stage, world::QuestProgress& progress) {
+    json::Value data = quest_data(path);
+    data["stage"] = stage.id;
+    data["previous"] = progress.stage;
+    progress.stage = stage.id;
+    progress.reached.push_back(stage.id);
+    progress.done.clear();
+    world.emit("quest_stage_changed", id, std::move(data));
+    if (stage.end != Stage::End::None) {
+        finish(world, id, path, progress, stage.end == Stage::End::Success);
+    }
+}
+
 // One move of an active quest; true when anything changed.
 bool step_quest(world::World& world, std::string_view id, const std::string& path,
                 const Quest& quest, world::QuestLog& log, world::QuestProgress& progress) {
     const Stage* stage = quest.stage(progress.stage);
     if (stage == nullptr) {
         // The file changed under it: start again from the first stage.
-        enter_stage(world, id, path, quest, quest.stages.front(), progress);
+        enter_stage(world, id, path, quest.stages.front(), progress);
         return true;
     }
     if (!stage->fail_when.empty() && holds_in(stage->fail_when, log.facts)) {
@@ -146,7 +141,7 @@ bool step_quest(world::World& world, std::string_view id, const std::string& pat
         }
     }
     log.facts = std::move(after);
-    enter_stage(world, id, path, quest, *next, progress);
+    enter_stage(world, id, path, *next, progress);
     return true;
 }
 
@@ -210,8 +205,8 @@ const Branch* first_holding(world::World& world, entt::entity listener, entt::en
 }
 
 // Says a line: its effects, the quest it starts and its event.
-void say(world::World& world, entt::entity listener, const Dialogue& dialogue,
-         world::Conversation& conversation, const Line& line) {
+void say(world::World& world, entt::entity listener, world::Conversation& conversation,
+         const Line& line) {
     conversation.line = line.id;
     conversation.said.push_back(line.id);
     const entt::entity speaker = conversation.speaker;
@@ -225,7 +220,6 @@ void say(world::World& world, entt::entity listener, const Dialogue& dialogue,
     data["line"] = line.id;
     data["speaker"] = world.valid(speaker) ? std::string(world.id_of(speaker)) : std::string();
     world.emit("dialogue_line", world.id_of(listener), std::move(data));
-    (void)dialogue;
 }
 
 void end_conversation(world::World& world, entt::entity listener) {
@@ -291,8 +285,7 @@ Result<void> start_quest(world::World& world, entt::entity log, std::string_view
     }
     at->second.state = "active";
     world.emit("quest_started", world.id_of(log), quest_data(path));
-    enter_stage(world, world.id_of(log), at->first, *quest.value(), quest.value()->stages.front(),
-                at->second);
+    enter_stage(world, world.id_of(log), at->first, quest.value()->stages.front(), at->second);
     update_quests(world, log);
     return {};
 }
@@ -317,7 +310,7 @@ void update_quests(world::World& world, entt::entity log) {
             if (progress.state == "waiting" && holds_in(file.start_when, quests->facts)) {
                 progress.state = "active";
                 world.emit("quest_started", id, quest_data(path));
-                enter_stage(world, id, path, file, file.stages.front(), progress);
+                enter_stage(world, id, path, file.stages.front(), progress);
                 changed = true;
             }
             if (progress.state == "active" &&
@@ -400,7 +393,7 @@ Result<void> start_dialogue(world::World& world, entt::entity listener, entt::en
     auto& conversation = world.ecs().emplace_or_replace<world::Conversation>(listener);
     conversation.dialogue = std::string(path);
     conversation.speaker = speaker;
-    say(world, listener, file, conversation, *first);
+    say(world, listener, conversation, *first);
     return {};
 }
 
@@ -449,7 +442,7 @@ Result<void> advance_dialogue(world::World& world, entt::entity listener,
         end_conversation(world, listener);
         return {};
     }
-    say(world, listener, file, world.ecs().get<world::Conversation>(listener), *following);
+    say(world, listener, world.ecs().get<world::Conversation>(listener), *following);
     return {};
 }
 

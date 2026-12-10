@@ -28,9 +28,8 @@ enum class TerrainMap : std::uint8_t {
 };
 inline constexpr std::size_t kTerrainMapTypes = 8;
 
-// What data.hterrain says: its version and, for each map type, the ID of each map.
+// What data.hterrain says: for each map type, the ID of each map.
 struct TerrainMetadata {
-    std::string version;
     std::array<std::vector<int>, kTerrainMapTypes> maps;
 };
 

@@ -7,7 +7,9 @@
 
 #include "slash/scene3d/voxel_gi.hpp"
 
+#include "base64_values.hpp"
 #include "geometry.hpp"
+#include "world_access.hpp"
 
 #include "slash/asset/assets.hpp"
 #include "slash/core/bits.hpp"
@@ -40,6 +42,10 @@ namespace slash::scene3d {
 namespace {
 
 using namespace detail;
+using detail::at_or_under;
+using detail::decode_values;
+using detail::encode_values;
+using detail::made;
 
 static_assert(std::endian::native == std::endian::little,
               ".voxellight.json files hold the machine's bytes, little-endian");
@@ -50,28 +56,6 @@ constexpr std::size_t kMaxLevels = 10;
 // The width of the scan of a cell for its color.
 constexpr int kScan = 4;
 constexpr int kMaterialSize = static_cast<int>(kVoxelGIMaterialSize);
-
-template <typename T>
-std::string encode_values(const std::vector<T>& values) {
-    std::string bytes(values.size() * sizeof(T), '\0');
-    if (!values.empty()) {
-        std::memcpy(bytes.data(), values.data(), bytes.size());
-    }
-    return base64_encode(bytes);
-}
-
-template <typename T>
-std::optional<std::vector<T>> decode_values(const std::string& text) {
-    const std::optional<std::string> bytes = base64_decode(text);
-    if (!bytes || bytes->size() % sizeof(T) != 0) {
-        return std::nullopt;
-    }
-    std::vector<T> out(bytes->size() / sizeof(T));
-    if (!out.empty()) {
-        std::memcpy(out.data(), bytes->data(), bytes->size());
-    }
-    return out;
-}
 
 Vec3 vec(const std::array<float, 3>& v) {
     return {v[0], v[1], v[2]};
@@ -842,7 +826,6 @@ void run(jobs::Pool* pool, std::size_t count, const std::function<void(std::size
 struct LitCell {
     Vec3 pos;    // its middle, in cells
     Vec3 albedo; // unpackUnorm4x8
-    float solid = 0.0F;
     std::uint8_t solid_byte = 0;
     Vec3 emission; // RGBE9995 decoded
     Vec3 normal;   // unpackSnorm4x8
@@ -862,7 +845,6 @@ LitCell lit_cell(const VoxelGICell& cell) {
                   static_cast<float>((cell[1] >> 8U) & 0xFFU) / 255.0F,
                   static_cast<float>((cell[1] >> 16U) & 0xFFU) / 255.0F};
     out.solid_byte = static_cast<std::uint8_t>(cell[1] >> 24U);
-    out.solid = static_cast<float>(out.solid_byte) / 255.0F;
     const int exponent = static_cast<int>(cell[2] >> 27U) - 15 - 9;
     out.emission =
         Vec3{static_cast<float>(cell[2] & 0x1FFU), static_cast<float>((cell[2] >> 9U) & 0x1FFU),
@@ -1304,30 +1286,6 @@ private:
 };
 
 // ---- Baking a world
-
-// Whether entity is in the subtree under scope, or is scope (every entity for a null scope), as
-// VoxelGI::_find_meshes walks from its parent.
-bool at_or_under(const world::Tree3D& tree, entt::entity entity, entt::entity scope) {
-    if (scope == entt::null) {
-        return true;
-    }
-    for (entt::entity at = entity; at != entt::null; at = tree.parent(at)) {
-        if (at == scope) {
-            return true;
-        }
-    }
-    return false;
-}
-
-template <typename T>
-std::vector<entt::entity> made(const world::World& world) {
-    std::vector<entt::entity> out;
-    for (const entt::entity entity : world.ecs().view<const T>()) {
-        out.push_back(entity);
-    }
-    std::ranges::sort(out, {}, [](entt::entity entity) { return entt::to_entity(entity); });
-    return out;
-}
 
 // The box around a mesh's vertices placed by transform, as Transform3D::xform(AABB).
 Box placed_box(std::span<const render::Vertex3D> vertices, const world::Affine3D& transform) {

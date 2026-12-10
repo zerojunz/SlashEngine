@@ -1,4 +1,6 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+#include "small_helpers.hpp"
+
 #include "slash/core/math.hpp"
 #include "slash/scene3d/humanoid.hpp"
 #include "slash/scene3d/skeleton.hpp"
@@ -235,10 +237,7 @@ Quat quat_of(const std::array<float, 4>& v) {
     return {v[0], v[1], v[2], v[3]};
 }
 
-std::array<float, 4> array_of(const Quat& q) {
-    return {static_cast<float>(q.x), static_cast<float>(q.y), static_cast<float>(q.z),
-            static_cast<float>(q.w)};
-}
+using detail::array_of;
 
 } // namespace
 

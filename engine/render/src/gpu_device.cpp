@@ -104,7 +104,6 @@
 #include <initializer_list>
 #include <limits>
 #include <memory>
-#include <numeric>
 #include <optional>
 #include <span>
 #include <string>
@@ -581,10 +580,6 @@ SDL_GPUColorTargetBlendState blend_state(BlendMode mode) {
         break;
     }
     return blend;
-}
-
-Error sdl_error(std::string_view what) {
-    return make_error(ErrorCode::PlatformFailure, std::string(what) + ": " + SDL_GetError());
 }
 
 Backend backend_of(SDL_GPUDevice* device) {
@@ -1192,6 +1187,10 @@ public:
         return out;
     }
 
+    static std::span<const unsigned char> spirv_bytes(const std::vector<std::uint32_t>& words) {
+        return {reinterpret_cast<const unsigned char*>(words.data()), words.size() * 4};
+    }
+
     Result<ShaderId> make_game_shader(const CompiledShader& shader) {
         if (auto checked = check_compiled_shader(shader, backend_); !checked) {
             return checked.error();
@@ -1199,18 +1198,14 @@ public:
         if (shader.type == ShaderType::Spatial) {
             return create_spatial_shader(shader);
         }
-        const auto bytes = [](const std::vector<std::uint32_t>& words) {
-            return std::span<const unsigned char>(
-                reinterpret_cast<const unsigned char*>(words.data()), words.size() * 4);
-        };
+        const ShaderCode code{.vertex_spirv = spirv_bytes(shader.spirv_vertex),
+                              .fragment_spirv = spirv_bytes(shader.spirv_fragment),
+                              .vertex_msl = shader.msl_vertex,
+                              .fragment_msl = shader.msl_fragment,
+                              .hlsl = shader.hlsl};
         if (shader.type == ShaderType::Compositor) {
             // One triangle over the world, reading the screen, depth, normals and the params'
             // textures, with CompositorUniforms.
-            const ShaderCode code{.vertex_spirv = bytes(shader.spirv_vertex),
-                                  .fragment_spirv = bytes(shader.spirv_fragment),
-                                  .vertex_msl = shader.msl_vertex,
-                                  .fragment_msl = shader.msl_fragment,
-                                  .hlsl = shader.hlsl};
             auto vertex = make_gpu_shader(SDL_GPU_SHADERSTAGE_VERTEX, code, 0, 0);
             if (!vertex) {
                 return vertex.error();
@@ -1235,22 +1230,11 @@ public:
                                  .effect_pipelines = {}};
             return id;
         }
-        auto vertex = make_gpu_shader(SDL_GPU_SHADERSTAGE_VERTEX,
-                                      {.vertex_spirv = bytes(shader.spirv_vertex),
-                                       .fragment_spirv = bytes(shader.spirv_fragment),
-                                       .vertex_msl = shader.msl_vertex,
-                                       .fragment_msl = shader.msl_fragment,
-                                       .hlsl = shader.hlsl},
-                                      0, 2);
+        auto vertex = make_gpu_shader(SDL_GPU_SHADERSTAGE_VERTEX, code, 0, 2);
         if (!vertex) {
             return vertex.error();
         }
-        auto fragment = make_gpu_shader(SDL_GPU_SHADERSTAGE_FRAGMENT,
-                                        {.vertex_spirv = bytes(shader.spirv_vertex),
-                                         .fragment_spirv = bytes(shader.spirv_fragment),
-                                         .vertex_msl = shader.msl_vertex,
-                                         .fragment_msl = shader.msl_fragment,
-                                         .hlsl = shader.hlsl},
+        auto fragment = make_gpu_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, code,
                                         static_cast<std::uint32_t>(kMaterialSamplers), 2);
         if (!fragment) {
             SDL_ReleaseGPUShader(device_, vertex.value());
@@ -1645,30 +1629,8 @@ public:
                 return pipeline.error();
             }
         }
-        // The vertices are written where update_mesh writes them, into a buffer the shader can
-        // write, the ones drawn before kept for TAA as update_mesh keeps them.
-        const auto bytes = static_cast<std::uint32_t>(found.vertex_count * sizeof(Vertex3D));
-        if (!found.moved) {
-            if (found.previous == nullptr) {
-                found.previous = make_mesh_vertices(bytes);
-                found.previous_storage = true;
-                if (found.previous == nullptr) {
-                    return sdl_error("making room for a mesh's vertices failed");
-                }
-            }
-            std::swap(found.vertices, found.previous);
-            std::swap(found.storage, found.previous_storage);
-            found.moved = true;
-        }
-        if (!found.storage) {
-            SDL_GPUBuffer* writable = make_mesh_vertices(bytes);
-            if (writable == nullptr) {
-                return sdl_error("making room for a mesh's vertices failed");
-            }
-            // SDL releases the old buffer once the frames that read it are done.
-            SDL_ReleaseGPUBuffer(device_, found.vertices);
-            found.vertices = writable;
-            found.storage = true;
+        if (auto ready = make_vertices_writable(found); !ready) {
+            return ready;
         }
         ParticleSystem3D& emitter = system->second;
         // Bound, but unread, unless the pass is sorted. Never the particles' own buffer: SDL's
@@ -1902,7 +1864,8 @@ public:
             // A skin without weights or shapes still binds a buffer of a word.
             static const std::vector<std::uint32_t> kOne{0};
             const std::vector<std::uint32_t>& from = sources.at(k)->empty() ? kOne : *sources.at(k);
-            auto made = make_skin_buffer(from);
+            auto made = make_graph_buffer(std::as_bytes(std::span<const std::uint32_t>(from)),
+                                          SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ, "a skin");
             if (!made) {
                 release_skin(skin.buffers);
                 return made.error();
@@ -1944,31 +1907,9 @@ public:
                                   " vertices can't move a mesh of " +
                                   std::to_string(found.vertex_count));
         }
-        // The vertices are written where update_mesh writes them, into a buffer the shader can
-        // write, the ones drawn before kept for TAA as update_mesh keeps them.
         found.version = ++mesh_versions_;
-        const auto bytes = static_cast<std::uint32_t>(found.vertex_count * sizeof(Vertex3D));
-        if (!found.moved) {
-            if (found.previous == nullptr) {
-                found.previous = make_mesh_vertices(bytes);
-                found.previous_storage = true;
-                if (found.previous == nullptr) {
-                    return sdl_error("making room for a mesh's vertices failed");
-                }
-            }
-            std::swap(found.vertices, found.previous);
-            std::swap(found.storage, found.previous_storage);
-            found.moved = true;
-        }
-        if (!found.storage) {
-            SDL_GPUBuffer* writable = make_mesh_vertices(bytes);
-            if (writable == nullptr) {
-                return sdl_error("making room for a mesh's vertices failed");
-            }
-            // SDL releases the old buffer once the frames that read it are done.
-            SDL_ReleaseGPUBuffer(device_, found.vertices);
-            found.vertices = writable;
-            found.storage = true;
+        if (auto ready = make_vertices_writable(found); !ready) {
+            return ready;
         }
         found.bounds = {.low = low, .high = high};
         std::erase_if(skin_jobs_, [&](const SkinJob& job) { return job.mesh == mesh; });
@@ -2116,7 +2057,8 @@ public:
     // A storage buffer compute reads, holding bytes, uploaded once.
     Result<SDL_GPUBuffer*>
     make_graph_buffer(std::span<const std::byte> bytes,
-                      SDL_GPUBufferUsageFlags usage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ) {
+                      SDL_GPUBufferUsageFlags usage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ,
+                      std::string_view what = "a texture graph's image") {
         const auto size = static_cast<std::uint32_t>(bytes.size());
         SDL_GPUBufferCreateInfo info{};
         info.usage = usage;
@@ -2130,14 +2072,14 @@ public:
             if (buffer != nullptr) {
                 SDL_ReleaseGPUBuffer(device_, buffer);
             }
-            return sdl_error("making room for a texture graph's image failed");
+            return sdl_error("making room for " + std::string(what) + " failed");
         }
         std::memcpy(mapped, bytes.data(), size);
         SDL_UnmapGPUTransferBuffer(device_, transfer.get());
         SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device_);
         if (commands == nullptr) {
             SDL_ReleaseGPUBuffer(device_, buffer);
-            return sdl_error("uploading a texture graph's image failed");
+            return sdl_error("uploading " + std::string(what) + " failed");
         }
         SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
         const SDL_GPUTransferBufferLocation source{.transfer_buffer = transfer.get(), .offset = 0};
@@ -2146,7 +2088,7 @@ public:
         SDL_EndGPUCopyPass(copy);
         if (!SDL_SubmitGPUCommandBuffer(commands)) {
             SDL_ReleaseGPUBuffer(device_, buffer);
-            return sdl_error("uploading a texture graph's image failed");
+            return sdl_error("uploading " + std::string(what) + " failed");
         }
         return buffer;
     }
@@ -2247,42 +2189,6 @@ public:
         std::erase_if(skin_jobs_, [&](const SkinJob& job) { return job.skin == skin; });
         release_skin(it->second.buffers);
         skins_.erase(it);
-    }
-
-    // A storage buffer holding words, uploaded once.
-    Result<SDL_GPUBuffer*> make_skin_buffer(std::span<const std::uint32_t> words) {
-        const auto bytes = static_cast<std::uint32_t>(words.size_bytes());
-        SDL_GPUBufferCreateInfo info{};
-        info.usage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ;
-        info.size = bytes;
-        SDL_GPUBuffer* buffer = SDL_CreateGPUBuffer(device_, &info);
-        const TransferBuffer transfer(device_, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, bytes);
-        void* mapped = buffer == nullptr || transfer.get() == nullptr
-                           ? nullptr
-                           : SDL_MapGPUTransferBuffer(device_, transfer.get(), false);
-        if (mapped == nullptr) {
-            if (buffer != nullptr) {
-                SDL_ReleaseGPUBuffer(device_, buffer);
-            }
-            return sdl_error("making room for a skin failed");
-        }
-        std::memcpy(mapped, words.data(), bytes);
-        SDL_UnmapGPUTransferBuffer(device_, transfer.get());
-        SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device_);
-        if (commands == nullptr) {
-            SDL_ReleaseGPUBuffer(device_, buffer);
-            return sdl_error("uploading a skin failed");
-        }
-        SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
-        const SDL_GPUTransferBufferLocation source{.transfer_buffer = transfer.get(), .offset = 0};
-        const SDL_GPUBufferRegion destination{.buffer = buffer, .offset = 0, .size = bytes};
-        SDL_UploadToGPUBuffer(copy, &source, &destination, false);
-        SDL_EndGPUCopyPass(copy);
-        if (!SDL_SubmitGPUCommandBuffer(commands)) {
-            SDL_ReleaseGPUBuffer(device_, buffer);
-            return sdl_error("uploading a skin failed");
-        }
-        return buffer;
     }
 
     void release_skin(std::array<SDL_GPUBuffer*, 3>& buffers) {
@@ -3581,19 +3487,15 @@ private:
     // A spatial shader's fragment stages: the compatibility renderer's, the clustered renderer's
     // and the prepasses', each reading the material's uniforms after the mesh shader's.
     Result<ShaderId> create_spatial_shader(const CompiledShader& shader) {
-        const auto bytes = [](const std::vector<std::uint32_t>& words) {
-            return std::span<const unsigned char>(
-                reinterpret_cast<const unsigned char*>(words.data()), words.size() * 4);
-        };
         const auto code = [&](const ShaderStage& stage) {
             return ShaderCode{.vertex_spirv = {},
-                              .fragment_spirv = bytes(stage.spirv),
+                              .fragment_spirv = spirv_bytes(stage.spirv),
                               .vertex_msl = {},
                               .fragment_msl = stage.msl,
                               .hlsl = stage.hlsl};
         };
         const ShaderCode compatibility{.vertex_spirv = {},
-                                       .fragment_spirv = bytes(shader.spirv_fragment),
+                                       .fragment_spirv = spirv_bytes(shader.spirv_fragment),
                                        .vertex_msl = {},
                                        .fragment_msl = shader.msl_fragment,
                                        .hlsl = shader.hlsl};
@@ -3631,14 +3533,14 @@ private:
         // vertex() reads its textures in the vertex stage, in the same slots, and the
         // material's uniforms after the mesh shader's.
         const auto vertex_code = [&](const ShaderStage& vertex) {
-            return ShaderCode{.vertex_spirv = bytes(vertex.spirv),
+            return ShaderCode{.vertex_spirv = spirv_bytes(vertex.spirv),
                               .fragment_spirv = {},
                               .vertex_msl = vertex.msl,
                               .fragment_msl = {},
                               .hlsl = vertex.hlsl};
         };
         if (stage && shader.vertex_used) {
-            const ShaderCode moved{.vertex_spirv = bytes(shader.spirv_vertex),
+            const ShaderCode moved{.vertex_spirv = spirv_bytes(shader.spirv_vertex),
                                    .fragment_spirv = {},
                                    .vertex_msl = shader.msl_vertex,
                                    .fragment_msl = {},
@@ -4004,6 +3906,35 @@ private:
         }
         std::memcpy(out.data(), mapped, size);
         SDL_UnmapGPUTransferBuffer(device_, transfer.get());
+        return {};
+    }
+
+    // The vertices are written where update_mesh writes them, into a buffer the shader can
+    // write, the ones drawn before kept for TAA as update_mesh keeps them.
+    Result<void> make_vertices_writable(Mesh& found) {
+        const auto bytes = static_cast<std::uint32_t>(found.vertex_count * sizeof(Vertex3D));
+        if (!found.moved) {
+            if (found.previous == nullptr) {
+                found.previous = make_mesh_vertices(bytes);
+                found.previous_storage = true;
+                if (found.previous == nullptr) {
+                    return sdl_error("making room for a mesh's vertices failed");
+                }
+            }
+            std::swap(found.vertices, found.previous);
+            std::swap(found.storage, found.previous_storage);
+            found.moved = true;
+        }
+        if (!found.storage) {
+            SDL_GPUBuffer* writable = make_mesh_vertices(bytes);
+            if (writable == nullptr) {
+                return sdl_error("making room for a mesh's vertices failed");
+            }
+            // SDL releases the old buffer once the frames that read it are done.
+            SDL_ReleaseGPUBuffer(device_, found.vertices);
+            found.vertices = writable;
+            found.storage = true;
+        }
         return {};
     }
 
@@ -5388,14 +5319,7 @@ private:
                     blur_motion_ = targets[1].texture;
                 }
             }
-            SDL_GPUDepthStencilTargetInfo prepass_depth{};
-            prepass_depth.texture = prepass_.depth;
-            prepass_depth.clear_depth = 0.0F;
-            prepass_depth.load_op = SDL_GPU_LOADOP_CLEAR;
-            prepass_depth.store_op = SDL_GPU_STOREOP_STORE;
-            prepass_depth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
-            prepass_depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
-            prepass_depth.cycle = true;
+            const SDL_GPUDepthStencilTargetInfo prepass_depth = shadow_target(prepass_.depth);
             SDL_GPURenderPass* pass =
                 SDL_BeginGPURenderPass(commands, targets.data(), motion ? 2 : 1, &prepass_depth);
             draw_batches(pass, Draws::Prepass);
@@ -10643,6 +10567,10 @@ private:
 };
 
 } // namespace
+
+Error sdl_error(std::string_view what) {
+    return make_error(ErrorCode::PlatformFailure, std::string(what) + ": " + SDL_GetError());
+}
 
 Result<void> init_video() {
     if (SDL_InitSubSystem(SDL_INIT_VIDEO)) {

@@ -291,7 +291,7 @@ SLASH_REFLECT(ChainIKSetting, root_bone, end_bone, extend_end_bone, end_bone_dir
 // max_iterations steps, each turning a bone at most angular_delta_limit radians, until the end is
 // within min_distance of the target. Unless deterministic, a chain carries on from where the last
 // tick left it, so it eases toward a target that jumps.
-struct FabrikIK3D {
+struct IterativeIK3D {
     std::vector<ChainIKSetting> settings;
     double min_distance = 0.001;
     double angular_delta_limit = 0.03490658503988659; // 2 degrees
@@ -301,36 +301,22 @@ struct FabrikIK3D {
     bool mutable_bone_axes = true;
     bool deterministic = false;
 
+    friend bool operator==(const IterativeIK3D&, const IterativeIK3D&) = default;
+};
+
+struct FabrikIK3D : IterativeIK3D {
     friend bool operator==(const FabrikIK3D&, const FabrikIK3D&) = default;
 };
 SLASH_COMPONENT(FabrikIK3D, settings, active, influence, mutable_bone_axes, max_iterations,
                 min_distance, angular_delta_limit, deterministic)
 
-struct CcdIK3D {
-    std::vector<ChainIKSetting> settings;
-    double min_distance = 0.001;
-    double angular_delta_limit = 0.03490658503988659;
-    int max_iterations = 4;
-    float influence = 1.0F;
-    bool active = true;
-    bool mutable_bone_axes = true;
-    bool deterministic = false;
-
+struct CcdIK3D : IterativeIK3D {
     friend bool operator==(const CcdIK3D&, const CcdIK3D&) = default;
 };
 SLASH_COMPONENT(CcdIK3D, settings, active, influence, mutable_bone_axes, max_iterations,
                 min_distance, angular_delta_limit, deterministic)
 
-struct JacobianIK3D {
-    std::vector<ChainIKSetting> settings;
-    double min_distance = 0.001;
-    double angular_delta_limit = 0.03490658503988659;
-    int max_iterations = 4;
-    float influence = 1.0F;
-    bool active = true;
-    bool mutable_bone_axes = true;
-    bool deterministic = false;
-
+struct JacobianIK3D : IterativeIK3D {
     friend bool operator==(const JacobianIK3D&, const JacobianIK3D&) = default;
 };
 SLASH_COMPONENT(JacobianIK3D, settings, active, influence, mutable_bone_axes, max_iterations,

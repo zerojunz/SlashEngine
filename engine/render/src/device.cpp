@@ -24,7 +24,6 @@
 #include <string>
 #include <tuple>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -304,6 +303,38 @@ Result<void> check_curves(const Process& process) {
 // The most emission points a process material has.
 constexpr std::size_t kMaxEmissionPoints = 65536;
 
+// That a process material has no more emission points than a device takes.
+template <typename Process>
+Result<void> check_emission_points(const Process& process) {
+    if (process.emission_points.size() > kMaxEmissionPoints) {
+        return make_error(ErrorCode::InvalidArgument, "a process material has at most " +
+                                                          std::to_string(kMaxEmissionPoints) +
+                                                          " emission points");
+    }
+    return {};
+}
+
+// That a particle step's lifetime and delta are numbers in range.
+template <typename Step>
+Result<void> check_step_timing(const Step& step) {
+    if (!(step.lifetime > 0.0F) || !finite(step.lifetime) || !(step.delta >= 0.0F) ||
+        !finite(step.delta)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a particle step's lifetime is more than 0 and its delta 0 or more");
+    }
+    return {};
+}
+
+// That a particle step's collision size is a number of 0 or more.
+template <typename Step>
+Result<void> check_collision_size(const Step& step) {
+    if (!(step.collision_size >= 0.0F) || !finite(step.collision_size)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a particle step's collision size is 0 or more");
+    }
+    return {};
+}
+
 } // namespace
 
 Result<void> check_particle_process(const ParticleProcess& process,
@@ -334,20 +365,15 @@ Result<void> check_particle_process(const ParticleProcess& process,
                               std::string(what) + ": " + checked.error().message);
         }
     }
-    if (process.emission_points.size() > kMaxEmissionPoints) {
-        return make_error(ErrorCode::InvalidArgument, "a process material has at most " +
-                                                          std::to_string(kMaxEmissionPoints) +
-                                                          " emission points");
+    if (auto checked = check_emission_points(process); !checked) {
+        return checked;
     }
     for (const ParticleStep& step : steps) {
-        if (!(step.lifetime > 0.0F) || !finite(step.lifetime) || !(step.delta >= 0.0F) ||
-            !finite(step.delta)) {
-            return make_error(ErrorCode::InvalidArgument,
-                              "a particle step's lifetime is more than 0 and its delta 0 or more");
+        if (auto checked = check_step_timing(step); !checked) {
+            return checked;
         }
-        if (!(step.collision_size >= 0.0F) || !finite(step.collision_size)) {
-            return make_error(ErrorCode::InvalidArgument,
-                              "a particle step's collision size is 0 or more");
+        if (auto checked = check_collision_size(step); !checked) {
+            return checked;
         }
         if (step.trail_steps < 1 || step.trail_steps > kMaxParticleTrailSteps) {
             return make_error(ErrorCode::InvalidArgument,
@@ -413,16 +439,12 @@ Result<void> check_particle_process_3d(const ParticleProcess3D& process,
             }
         }
     }
-    if (process.emission_points.size() > kMaxEmissionPoints) {
-        return make_error(ErrorCode::InvalidArgument, "a process material has at most " +
-                                                          std::to_string(kMaxEmissionPoints) +
-                                                          " emission points");
+    if (auto checked = check_emission_points(process); !checked) {
+        return checked;
     }
     for (const ParticleStep3D& step : steps) {
-        if (!(step.lifetime > 0.0F) || !finite(step.lifetime) || !(step.delta >= 0.0F) ||
-            !finite(step.delta)) {
-            return make_error(ErrorCode::InvalidArgument,
-                              "a particle step's lifetime is more than 0 and its delta 0 or more");
+        if (auto checked = check_step_timing(step); !checked) {
+            return checked;
         }
         if (step.attractors.size() > kMaxParticleAttractors3D) {
             return make_error(ErrorCode::InvalidArgument,
@@ -434,9 +456,8 @@ Result<void> check_particle_process_3d(const ParticleProcess3D& process,
                               "a particle step has at most " +
                                   std::to_string(kMaxParticleColliders3D) + " colliders");
         }
-        if (!(step.collision_size >= 0.0F) || !finite(step.collision_size)) {
-            return make_error(ErrorCode::InvalidArgument,
-                              "a particle step's collision size is 0 or more");
+        if (auto checked = check_collision_size(step); !checked) {
+            return checked;
         }
         const ParticleStages3D& stages = step.stages;
         for (const float value : {stages.separation, stages.cohesion, stages.alignment,

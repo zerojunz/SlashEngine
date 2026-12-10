@@ -1,5 +1,8 @@
 #include "slash/command/navigation.hpp"
 
+#include "schemas.hpp"
+#include "values.hpp"
+
 #include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/text.hpp"
@@ -25,42 +28,11 @@ json::Value number_property(std::string_view description) {
     return schema;
 }
 
-json::Value enum_property(json::Array values, std::string_view description) {
-    json::Value schema;
-    schema["enum"] = std::move(values);
-    schema["description"] = description;
-    return schema;
-}
-
 json::Value ids_property(std::string_view description) {
     json::Value schema = property("array", description);
     schema["items"]["type"] = "string";
     schema["items"]["minLength"] = 1;
     return schema;
-}
-
-// A number rounded to four decimals, with no ".0" on whole ones, so replies stay short.
-json::Value short_number(float value) {
-    constexpr double kScale = 10000.0;
-    const double out = std::round(static_cast<double>(value) * kScale) / kScale;
-    if (out == std::floor(out) && std::abs(out) < 1.0e15) {
-        return static_cast<std::int64_t>(out);
-    }
-    return out;
-}
-
-json::Value point_value(Vec2 point) {
-    return json::Array{short_number(point.x), short_number(point.y)};
-}
-
-json::Value point_value(Vec3 point) {
-    return json::Array{short_number(point.x), short_number(point.y), short_number(point.z)};
-}
-
-Vec3 vec3_of(const json::Value& value) {
-    const json::Array& xyz = value.as_array();
-    return {static_cast<float>(xyz[0].as_double()), static_cast<float>(xyz[1].as_double()),
-            static_cast<float>(xyz[2].as_double())};
 }
 
 Vec2 vec2_of(const json::Value& value) {

@@ -176,6 +176,8 @@ public:
                                      int to_column) const;
     // Text::set_ime: a line shown with the input method's text in it, or as it is (empty).
     void set_ime(int line, std::u32string shown);
+    // set_ime with the composition put into the line at a column (clamped to the line).
+    void set_ime_at(int line, int column, const std::u32string& composed);
     void clear_ime();
     // The line as shown: with the input method's text if it has some (get_text_with_ime).
     [[nodiscard]] const std::u32string& shown(int line) const;
@@ -189,8 +191,6 @@ public:
     // shaped_text_next_character_pos and _prev_character_pos.
     [[nodiscard]] int next_character(int line, int column) const;
     [[nodiscard]] int previous_character(int line, int column) const;
-    // Whether a column is between two user-perceived characters (a character break).
-    [[nodiscard]] bool at_character_break(int line, int column) const;
     // shaped_text_get_dominant_direction_in_range.
     [[nodiscard]] text::Direction dominant_direction(int line, int from, int to) const;
 
@@ -211,11 +211,9 @@ public:
     [[nodiscard]] int visible_line_count() const;
     [[nodiscard]] int first_visible_line() const;
     [[nodiscard]] int first_visible_wrap() const { return first_visible_wrap_; }
-    [[nodiscard]] int first_visible_col() const { return first_visible_col_; }
     [[nodiscard]] double v_scroll() const { return v_.value; }
     [[nodiscard]] int h_scroll() const { return static_cast<int>(h_.value); }
     [[nodiscard]] bool v_scroll_visible() const { return v_.visible; }
-    [[nodiscard]] bool h_scroll_visible() const { return h_.visible; }
     // set_v_scroll and set_h_scroll: within what the scroll bars allow.
     void set_v_scroll(double value);
     void set_h_scroll(double value);

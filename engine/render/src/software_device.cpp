@@ -48,7 +48,6 @@
 #include <cstring>
 #include <limits>
 #include <memory>
-#include <numeric>
 #include <optional>
 #include <unordered_map>
 #include <utility>
@@ -446,16 +445,14 @@ public:
         textures_.erase(it);
         forget_ssr_history(texture);
         forget_taa_history(texture);
-        std::erase_if(fsr2_states_, [&](const auto& entry) { return entry.first == texture; });
-        std::erase_if(fog_states_, [&](const auto& entry) { return entry.first == texture; });
-        std::erase_if(sdfgi_states_, [&](const auto& entry) { return entry.first == texture; });
-        std::erase_if(restir_states_, [&](const auto& entry) { return entry.first == texture; });
-        std::erase_if(path_states_, [&](const auto& entry) { return entry.first == texture; });
-        std::erase_if(frame_generation_states_,
-                      [&](const auto& entry) { return entry.first == texture; });
-        std::erase_if(motion_blur_states_,
-                      [&](const auto& entry) { return entry.first == texture; });
-        std::erase_if(denoiser_states_, [&](const auto& entry) { return entry.first == texture; });
+        forget(fsr2_states_, texture);
+        forget(fog_states_, texture);
+        forget(sdfgi_states_, texture);
+        forget(restir_states_, texture);
+        forget(path_states_, texture);
+        forget(frame_generation_states_, texture);
+        forget(motion_blur_states_, texture);
+        forget(denoiser_states_, texture);
     }
 
     [[nodiscard]] bool ray_tracing() const override { return true; }
@@ -701,21 +698,17 @@ public:
         }
         // A target's SDFGI is kept while its frames have it; a probe's capture leaves it be.
         if (!frame.scene || (!frame.scene->sdfgi.enabled && !frame.scene->capture)) {
-            std::erase_if(sdfgi_states_,
-                          [&](const auto& entry) { return entry.first == frame.target; });
+            forget(sdfgi_states_, frame.target);
         }
         // A target's reservoirs are kept while its frames light with them.
         if (!frame.scene || (!frame.scene->ray_tracing.many_lights && !frame.scene->capture)) {
-            std::erase_if(restir_states_,
-                          [&](const auto& entry) { return entry.first == frame.target; });
+            forget(restir_states_, frame.target);
         }
         if (!frame.scene || !detail::uses_fsr2(*frame.scene)) {
-            std::erase_if(fsr2_states_,
-                          [&](const auto& entry) { return entry.first == frame.target; });
+            forget(fsr2_states_, frame.target);
         }
         if (!frame.scene || !detail::uses_volumetric_fog(*frame.scene)) {
-            std::erase_if(fog_states_,
-                          [&](const auto& entry) { return entry.first == frame.target; });
+            forget(fog_states_, frame.target);
         }
         frame_ = frame;
         in_frame_ = true;
@@ -839,13 +832,7 @@ public:
             const std::array<std::uint32_t, 2> size =
                 fsr2 ? detail::fsr2_render_size(scene, target.width, target.height)
                      : std::array{target.width, target.height};
-            detail::HdrImage world{.width = size[0], .height = size[1], .pixels = {}};
-            world.pixels.resize(std::size_t{size[0]} * size[1] * 4);
-            const Float4 clear_color = detail::forward_clear(frame_.clear);
-            for (std::size_t i = 0; i < world.pixels.size(); i += 4) {
-                std::copy(clear_color.begin(), clear_color.end(),
-                          world.pixels.begin() + static_cast<std::ptrdiff_t>(i));
-            }
+            detail::HdrImage world = cleared_world(size[0], size[1]);
             std::vector<float> depth;
             std::vector<float> velocity;
             blur_motion_.clear();
@@ -1086,8 +1073,7 @@ public:
         for (std::size_t i = 0; i < into.size(); ++i) {
             Texture& made = textures_.at(into[i]);
             for (std::size_t p = 0; p < made.image.pixels.size(); ++p) {
-                made.image.pixels[p] = static_cast<std::uint8_t>(
-                    std::lround(std::clamp(outputs[i][p], 0.0F, 1.0F) * 255.0F));
+                made.image.pixels[p] = to_byte(outputs[i][p]);
             }
             made.written = ++writes_;
         }
@@ -1139,6 +1125,87 @@ private:
             return sample_image(*image, filter, repeat, u, v);
         }
     };
+
+    // The state kept for a target, made empty when it has none.
+    template <class States>
+    static auto& state_for(States& states, TextureId target) {
+        for (auto& [id, state] : states) {
+            if (id == target) {
+                return state;
+            }
+        }
+        return states.emplace_back(target, typename States::value_type::second_type{}).second;
+    }
+
+    template <class States>
+    static void forget(States& states, TextureId target) {
+        std::erase_if(states, [&](const auto& entry) { return entry.first == target; });
+    }
+
+    // The textures of a shader's slots, the binding clamped to the last one used.
+    template <std::size_t N>
+    static ShaderVm::Textures textures_over(const std::array<Bound, N>* slots, std::size_t last) {
+        const auto slot = [slots, last](std::uint32_t binding) -> const Bound& {
+            return slots->at(std::min<std::size_t>(binding, last));
+        };
+        return ShaderVm::Textures{
+            .sample = [slot](std::uint32_t binding, float u,
+                             float v) { return slot(binding).sample(u, v); },
+            .fetch = [slot](std::uint32_t binding, std::int32_t x, std::int32_t y) -> Float4 {
+                const Image* image = slot(binding).image;
+                if (image == nullptr) {
+                    return {1.0F, 1.0F, 1.0F, 1.0F};
+                }
+                if (x < 0 || y < 0 || std::cmp_greater_equal(x, image->width) ||
+                    std::cmp_greater_equal(y, image->height)) {
+                    return {0.0F, 0.0F, 0.0F, 0.0F};
+                }
+                const std::size_t at =
+                    ((static_cast<std::size_t>(y) * image->width) + static_cast<std::size_t>(x)) *
+                    4;
+                const auto channel = [&](std::size_t i) {
+                    return static_cast<float>(image->pixels[at + i]) / 255.0F;
+                };
+                return {channel(0), channel(1), channel(2), channel(3)};
+            },
+            .size = [slot](std::uint32_t binding) -> std::array<std::uint32_t, 2> {
+                const Image* image = slot(binding).image;
+                if (image == nullptr) {
+                    return {1, 1};
+                }
+                return {image->width, image->height};
+            }};
+    }
+
+    // A half-float world of this size, cleared to the frame's color.
+    [[nodiscard]] detail::HdrImage cleared_world(std::uint32_t width, std::uint32_t height) const {
+        detail::HdrImage world{.width = width, .height = height, .pixels = {}};
+        world.pixels.resize(std::size_t{width} * height * 4);
+        const Float4 clear_color = detail::forward_clear(frame_.clear);
+        for (std::size_t i = 0; i < world.pixels.size(); i += 4) {
+            std::copy(clear_color.begin(), clear_color.end(),
+                      world.pixels.begin() + static_cast<std::ptrdiff_t>(i));
+        }
+        return world;
+    }
+
+    // Writes a corner's varyings up to its second texture coordinate; returns where the next goes.
+    static std::size_t put_corner_varyings(ClipVertex& out, const detail::MeshCorner& corner) {
+        std::size_t at = 0;
+        const auto put = [&](std::span<const float> values) {
+            for (const float value : values) {
+                out.varying.at(at++) = value;
+            }
+        };
+        put(corner.world);
+        put(corner.normal);
+        put(corner.tangent);
+        put(corner.binormal);
+        put(corner.uv);
+        put(corner.color);
+        put(corner.uv2);
+        return at;
+    }
 
     // A live texture, or one destroyed during this frame.
     Texture* find(TextureId texture) {
@@ -1273,37 +1340,7 @@ private:
         SoftwareShader* game = nullptr;
         std::array<std::byte, cpu_shader::kUniformBytes> uniforms{};
 
-        [[nodiscard]] ShaderVm::Textures textures() const {
-            return {
-                .sample =
-                    [this](std::uint32_t binding, float u, float v) {
-                        return slots.at(std::min<std::size_t>(binding, 3)).sample(u, v);
-                    },
-                .fetch = [this](std::uint32_t binding, std::int32_t x, std::int32_t y) -> Float4 {
-                    const Image* image = slots.at(std::min<std::size_t>(binding, 3)).image;
-                    if (image == nullptr) {
-                        return {1.0F, 1.0F, 1.0F, 1.0F};
-                    }
-                    if (x < 0 || y < 0 || std::cmp_greater_equal(x, image->width) ||
-                        std::cmp_greater_equal(y, image->height)) {
-                        return {0.0F, 0.0F, 0.0F, 0.0F};
-                    }
-                    const std::size_t at = ((static_cast<std::size_t>(y) * image->width) +
-                                            static_cast<std::size_t>(x)) *
-                                           4;
-                    const auto channel = [&](std::size_t i) {
-                        return static_cast<float>(image->pixels[at + i]) / 255.0F;
-                    };
-                    return {channel(0), channel(1), channel(2), channel(3)};
-                },
-                .size = [this](std::uint32_t binding) -> std::array<std::uint32_t, 2> {
-                    const Image* image = slots.at(std::min<std::size_t>(binding, 3)).image;
-                    if (image == nullptr) {
-                        return {1, 1};
-                    }
-                    return {image->width, image->height};
-                }};
-        }
+        [[nodiscard]] ShaderVm::Textures textures() const { return textures_over(&slots, 3); }
     };
 
     // Runs a game's vertex() on each corner, four at a time.
@@ -1931,13 +1968,7 @@ private:
     void draw_capture(const Scene3D& scene, const ProbeCapture& capture) {
         Texture& atlas = textures_.at(capture.atlas);
         const std::uint32_t size = atlas.desc.width;
-        detail::HdrImage world{.width = size, .height = size, .pixels = {}};
-        world.pixels.resize(std::size_t{size} * size * 4);
-        const Float4 clear_color = detail::forward_clear(frame_.clear);
-        for (std::size_t i = 0; i < world.pixels.size(); i += 4) {
-            std::copy(clear_color.begin(), clear_color.end(),
-                      world.pixels.begin() + static_cast<std::ptrdiff_t>(i));
-        }
+        detail::HdrImage world = cleared_world(size, size);
         draw_sky(scene, {.bytes = nullptr, .hdr = &world});
         if (!mesh_draws_.empty() || !scene.splats.clouds.empty()) {
             draw_meshes(scene, {.bytes = nullptr, .hdr = &world});
@@ -2696,31 +2727,14 @@ private:
         }
     }
 
-    DenoiserState& denoiser_state(TextureId target) {
-        for (auto& [id, state] : denoiser_states_) {
-            if (id == target) {
-                return state;
-            }
-        }
-        return denoiser_states_.emplace_back(target, DenoiserState{}).second;
-    }
+    DenoiserState& denoiser_state(TextureId target) { return state_for(denoiser_states_, target); }
 
     MotionBlurState& motion_blur_state(TextureId target) {
-        for (auto& [id, state] : motion_blur_states_) {
-            if (id == target) {
-                return state;
-            }
-        }
-        return motion_blur_states_.emplace_back(target, MotionBlurState{}).second;
+        return state_for(motion_blur_states_, target);
     }
 
     FrameGenerationState& frame_generation_state(TextureId target) {
-        for (auto& [id, state] : frame_generation_states_) {
-            if (id == target) {
-                return state;
-            }
-        }
-        return frame_generation_states_.emplace_back(target, FrameGenerationState{}).second;
+        return state_for(frame_generation_states_, target);
     }
 
     // Keeps a frame's prepass for the game's frame generator, at width x height: its depth and
@@ -3012,28 +3026,12 @@ private:
         return world;
     }
 
-    PathState& path_state(TextureId target) {
-        for (auto& [id, state] : path_states_) {
-            if (id == target) {
-                return state;
-            }
-        }
-        return path_states_.emplace_back(target, PathState{}).second;
-    }
+    PathState& path_state(TextureId target) { return state_for(path_states_, target); }
 
     // target's volumetric fog, made empty when it has none.
-    FogState& fog_state(TextureId target) {
-        for (auto& [id, state] : fog_states_) {
-            if (id == target) {
-                return state;
-            }
-        }
-        return fog_states_.emplace_back(target, FogState{}).second;
-    }
+    FogState& fog_state(TextureId target) { return state_for(fog_states_, target); }
 
-    void forget_taa_history(TextureId target) {
-        std::erase_if(taa_histories_, [&](const auto& entry) { return entry.first == target; });
-    }
+    void forget_taa_history(TextureId target) { forget(taa_histories_, target); }
 
     // TAA's pass: world, drawn with the frame's jitter, blended with the history by its depth and
     // motion vectors (a target's first frame is kept as it is), then kept as the history with the
@@ -3077,27 +3075,13 @@ private:
 
     // target's ReSTIR reservoirs, made empty when it has none.
     detail::RestirState& restir_state(TextureId target) {
-        for (auto& [id, state] : restir_states_) {
-            if (id == target) {
-                return state;
-            }
-        }
-        return restir_states_.emplace_back(target, detail::RestirState{}).second;
+        return state_for(restir_states_, target);
     }
 
     // target's SDFGI, made empty when it has none.
-    detail::SdfgiState& sdfgi_state(TextureId target) {
-        for (auto& [id, state] : sdfgi_states_) {
-            if (id == target) {
-                return state;
-            }
-        }
-        return sdfgi_states_.emplace_back(target, detail::SdfgiState{}).second;
-    }
+    detail::SdfgiState& sdfgi_state(TextureId target) { return state_for(sdfgi_states_, target); }
 
-    void forget_ssr_history(TextureId target) {
-        std::erase_if(ssr_histories_, [&](const auto& entry) { return entry.first == target; });
-    }
+    void forget_ssr_history(TextureId target) { forget(ssr_histories_, target); }
 
     // Keeps world's colors, seen from camera, as history for the next frame's reflections.
     static void keep_last_frame(const Scene3D& scene, const detail::HdrImage& world,
@@ -3159,19 +3143,12 @@ private:
                                           moved ? mesh.previous[i].position : vertex.position);
             ClipVertex& out = corners.emplace_back();
             out.clip = corner.clip;
-            std::size_t at = 0;
+            std::size_t at = put_corner_varyings(out, corner);
             const auto put = [&](std::span<const float> values) {
                 for (const float value : values) {
                     out.varying.at(at++) = value;
                 }
             };
-            put(corner.world);
-            put(corner.normal);
-            put(corner.tangent);
-            put(corner.binormal);
-            put(corner.uv);
-            put(corner.color);
-            put(corner.uv2);
             put(corner.motion_clip);
             put(corner.previous_clip);
             put(vertex.position);
@@ -3253,19 +3230,7 @@ private:
                                 : detail::mesh_vertex({}, instance, vertex);
                 out.clip = detail::shadow_clip(
                     pass.uniforms, {corner.world[0], corner.world[1], corner.world[2], 1.0F});
-                std::size_t at = 0;
-                const auto put = [&](std::span<const float> values) {
-                    for (const float value : values) {
-                        out.varying.at(at++) = value;
-                    }
-                };
-                put(corner.world);
-                put(corner.normal);
-                put(corner.tangent);
-                put(corner.binormal);
-                put(corner.uv);
-                put(corner.color);
-                put(corner.uv2);
+                put_corner_varyings(out, corner);
             }
             const MeshRaster raster{.depth = atlas,
                                     .stride = size,
@@ -3546,36 +3511,7 @@ private:
     // A game's spatial shader's texture params, its material's first slots.
     // The functions hold the shader by address, so it must outlive them.
     static ShaderVm::Textures game_textures(const MeshShader& shader) {
-        const auto slot = [slots = &shader.slots](std::uint32_t binding) -> const Bound& {
-            return slots->at(std::min<std::size_t>(binding, kSpatialShaderTextures - 1));
-        };
-        return ShaderVm::Textures{
-            .sample = [slot](std::uint32_t binding, float u,
-                             float v) { return slot(binding).sample(u, v); },
-            .fetch = [slot](std::uint32_t binding, std::int32_t x, std::int32_t y) -> Float4 {
-                const Image* image = slot(binding).image;
-                if (image == nullptr) {
-                    return {1.0F, 1.0F, 1.0F, 1.0F};
-                }
-                if (x < 0 || y < 0 || std::cmp_greater_equal(x, image->width) ||
-                    std::cmp_greater_equal(y, image->height)) {
-                    return {0.0F, 0.0F, 0.0F, 0.0F};
-                }
-                const std::size_t at =
-                    ((static_cast<std::size_t>(y) * image->width) + static_cast<std::size_t>(x)) *
-                    4;
-                const auto channel = [&](std::size_t i) {
-                    return static_cast<float>(image->pixels[at + i]) / 255.0F;
-                };
-                return {channel(0), channel(1), channel(2), channel(3)};
-            },
-            .size = [slot](std::uint32_t binding) -> std::array<std::uint32_t, 2> {
-                const Image* image = slot(binding).image;
-                if (image == nullptr) {
-                    return {1, 1};
-                }
-                return {image->width, image->height};
-            }};
+        return textures_over(&shader.slots, kSpatialShaderTextures - 1);
     }
 
     // Runs a game's spatial shader's vertex() on each of a mesh's corners, four at a time, as

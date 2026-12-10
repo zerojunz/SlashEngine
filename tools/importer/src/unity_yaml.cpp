@@ -1,5 +1,7 @@
 #include "slash/importer/unity_yaml.hpp"
 
+#include "common.hpp"
+
 #include <algorithm>
 #include <charconv>
 #include <cstddef>
@@ -156,16 +158,6 @@ bool is_space(char c) {
     return c == ' ' || c == '\t' || c == '\r';
 }
 
-std::string_view trim(std::string_view text) {
-    while (!text.empty() && is_space(text.front())) {
-        text.remove_prefix(1);
-    }
-    while (!text.empty() && is_space(text.back())) {
-        text.remove_suffix(1);
-    }
-    return text;
-}
-
 Line make_line(std::string_view raw, int number) {
     Line line;
     line.number = number;
@@ -258,7 +250,7 @@ private:
                (!in_map_key || text_[at_] != ':')) {
             ++at_;
         }
-        node.text = std::string(trim(text_.substr(start, at_ - start)));
+        node.text = std::string(trim_blanks(text_.substr(start, at_ - start)));
         return node;
     }
 
@@ -463,12 +455,12 @@ private:
             if (end == std::string_view::npos) {
                 return parse_error(line.number, "expected \"key: value\"");
             }
-            std::string key(trim(line.content.substr(0, end)));
+            std::string key(trim_blanks(line.content.substr(0, end)));
             if (key.size() >= 2 && (key.front() == '\'' || key.front() == '"') &&
                 key.back() == key.front()) {
                 key = key.substr(1, key.size() - 2);
             }
-            const std::string_view rest = trim(line.content.substr(end + 1));
+            const std::string_view rest = trim_blanks(line.content.substr(end + 1));
             ++at_;
             Result<Node> value = Node{};
             if (rest.empty()) {
@@ -600,7 +592,7 @@ private:
                         ++i;
                         continue;
                     }
-                    if (!trim(line.substr(i + 1)).empty()) {
+                    if (!trim_blanks(line.substr(i + 1)).empty()) {
                         return parse_error(number, "unexpected text after a quoted string");
                     }
                     return out;
@@ -735,7 +727,7 @@ std::vector<Line> split_lines(std::string_view text, int first_number) {
 std::optional<Object> document_header(std::string_view line, int number) {
     Object object;
     object.line = number;
-    std::string_view rest = trim(line.substr(3));
+    std::string_view rest = trim_blanks(line.substr(3));
     if (!rest.starts_with("!u!")) {
         return std::nullopt;
     }
@@ -745,7 +737,7 @@ std::optional<Object> document_header(std::string_view line, int number) {
     if (class_error != std::errc()) {
         return std::nullopt;
     }
-    rest = trim(rest.substr(static_cast<std::size_t>(class_end - rest.data())));
+    rest = trim_blanks(rest.substr(static_cast<std::size_t>(class_end - rest.data())));
     if (!rest.starts_with("&")) {
         return std::nullopt;
     }
@@ -755,7 +747,7 @@ std::optional<Object> document_header(std::string_view line, int number) {
     if (id_error != std::errc()) {
         return std::nullopt;
     }
-    rest = trim(rest.substr(static_cast<std::size_t>(id_end - rest.data())));
+    rest = trim_blanks(rest.substr(static_cast<std::size_t>(id_end - rest.data())));
     object.stripped = rest == "stripped";
     return object;
 }
@@ -806,7 +798,7 @@ Result<std::vector<Object>> parse_file(std::string_view text) {
             }
             body_start = end + 1;
             body_line = number + 1;
-        } else if (!current && !line.starts_with("%") && !trim(line).empty()) {
+        } else if (!current && !line.starts_with("%") && !trim_blanks(line).empty()) {
             return parse_error(number, "text before the first \"---\"");
         }
         start = end + 1;

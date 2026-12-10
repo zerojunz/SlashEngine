@@ -129,10 +129,4 @@ static_assert(sizeof(MeshBlendUniforms) == 480);
                                                 std::span<const float> depth,
                                                 std::span<const float> slots);
 
-// The 32-bit integer hash mesh_blend.hlsl shares, which keeps its dither and noise the same on
-// every device.
-[[nodiscard]] std::uint32_t mesh_blend_hash(std::uint32_t value);
-// World-space value noise at point, 0 to 1, as mesh_blend.hlsl has it.
-[[nodiscard]] float mesh_blend_noise(std::array<float, 3> point);
-
 } // namespace slash::render::detail

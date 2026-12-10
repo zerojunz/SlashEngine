@@ -73,8 +73,6 @@ struct DecalAtlas {
 // black around them, and each level after it the average of each 2x2 texels of the level before,
 // rounded.
 [[nodiscard]] DecalAtlas pack_decal_atlas(const Decals3D& decals);
-// With the frame's light projectors after the decals' textures.
-[[nodiscard]] DecalAtlas pack_decal_atlas(const Scene3D& scene);
 
 // A device's atlas, packed again only when a frame's decal textures change.
 class DecalAtlasCache {

@@ -8,6 +8,7 @@
 // blended, and tell the server which tick they show, which rewind puts NetRewinds back to.
 
 #include "properties.hpp"
+#include "sys_command.hpp"
 
 #include "slash/core/log.hpp"
 #include "slash/net/multiplayer.hpp"
@@ -29,10 +30,6 @@ namespace slash::net {
 
 namespace {
 
-// The SysCommands of prediction packets (multiplayer.cpp).
-constexpr std::uint8_t kSysPredictInput = 4;
-constexpr std::uint8_t kSysPredictState = 5;
-constexpr std::uint8_t kSysPredictSeen = 6;
 // Inputs sent again with each new one, so one lost packet loses none.
 constexpr std::size_t kResent = 4;
 // The most server states a client keeps of an entity it shows.

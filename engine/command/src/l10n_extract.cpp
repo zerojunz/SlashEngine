@@ -7,7 +7,6 @@
 #include "slash/command/l10n.hpp"
 #include "slash/command/schema.hpp"
 #include "slash/core/text.hpp"
-#include "slash/l10n/locale.hpp"
 #include "slash/l10n/translation.hpp"
 #include "slash/npc/story.hpp"
 #include "slash/platform/file.hpp"

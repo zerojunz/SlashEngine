@@ -936,16 +936,13 @@ Result<void> OpenXR::initialize(world::World& world) {
     }
     prepared_ = false;
     if (graphics_ != nullptr && device_ == nullptr) {
-        finish();
         return fail("OpenXR: the render device made for the headset wasn't given");
     }
     if (auto made = create_session(); !made) {
-        finish();
         return made;
     }
     if (drawing()) {
         if (auto made = create_swapchains(); !made) {
-            finish();
             return made;
         }
     }
@@ -1402,13 +1399,11 @@ Result<OpenXRDevice> OpenXR::prepare_device(world::World& world, std::string_vie
                           "OpenXR draws with " + drivers + ", not \"" + std::string(driver) + "\"");
     }
     if (auto made = create_instance(settings(world), {}); !made) {
-        finish();
         return made.error();
     }
     hooks_ = {};
     if (auto ready = graphics_->prepare(instance_, system_, hooks_); !ready) {
         const std::string message = ready.error().message;
-        finish();
         return fail(message).error();
     }
     prepared_ = true;

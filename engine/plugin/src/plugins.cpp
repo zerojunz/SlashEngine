@@ -185,7 +185,6 @@ Result<void> Plugins::enter(SlashPluginEntry entry, std::string name) {
         return make_error(ErrorCode::Conflict, "the plugin " + name + " is loaded already");
     }
     detail::Registration registration;
-    registration.plugin = name;
     registration.components = components_;
     SlashPlugin handle{&registration};
     SlashPluginInit init{

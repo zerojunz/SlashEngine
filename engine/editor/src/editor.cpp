@@ -1,16 +1,15 @@
 #include "slash/editor/editor.hpp"
 
+#include "colors.hpp"
 #include "prompting.hpp"
 
 #include "slash/core/assert.hpp"
-#include "slash/core/log.hpp"
 #include "slash/ui/ui.hpp"
 #include "slash/world/components.hpp"
 #include "slash/world/scene.hpp"
 
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <set>
 #include <string>
 #include <string_view>
@@ -366,8 +365,6 @@ constexpr std::string_view kLayout =
   }
 })json";
 
-constexpr Vec4 kErrorColor{1.0F, 0.45F, 0.4F, 1.0F};
-constexpr Vec4 kNoteColor{0.75F, 0.78F, 0.84F, 1.0F};
 constexpr Vec4 kComponentColor{0.55F, 0.75F, 1.0F, 1.0F};
 
 json::Value parse_or_die(std::string_view text) {
@@ -443,6 +440,16 @@ entt::entity Editor::make(std::string_view id, const json::Value& components) {
 
 void Editor::set_children(entt::entity parent, const std::vector<entt::entity>& children) {
     world_.ecs().get<world::Widget>(parent).children = children;
+}
+
+void Editor::drop_from(std::string_view prefix, std::size_t from) {
+    for (std::size_t i = from;; ++i) {
+        const entt::entity gone = world_.find(std::string(prefix) + std::to_string(i));
+        if (gone == entt::null) {
+            break;
+        }
+        world_.destroy(gone);
+    }
 }
 
 // ---- Input ----

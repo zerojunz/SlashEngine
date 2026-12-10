@@ -2,6 +2,7 @@
 #include "slash/scene3d/ik.hpp"
 
 #include "bone_constraints.hpp"
+#include "small_helpers.hpp"
 
 #include "slash/core/json.hpp"
 #include "slash/core/math.hpp"
@@ -99,11 +100,7 @@ Vec3 any_perpendicular(Vec3 v) {
     return normalized(cross(v, x_least ? Vec3{1.0F, 0.0F, 0.0F} : Vec3{0.0F, 1.0F, 0.0F}));
 }
 
-// acos, which clamps.
-float acos_of(float x) {
-    const float c = std::clamp(x, -1.0F, 1.0F);
-    return slash::atan2(std::sqrt((1.0F - c) * (1.0F + c)), c);
-}
+using detail::acos_of;
 
 // ---- Quaternion ----
 
@@ -1632,6 +1629,13 @@ std::vector<ModifierProblem> check_modifiers(const world::World& world, entt::en
                         "to a model file with a skeleton");
             continue;
         }
+        const auto missing_bone_message = [&](const std::string& name) {
+            std::string message = "the model has no bone or node named \"" + name + "\"";
+            if (const std::string_view hint = closest_match(name, names); !hint.empty()) {
+                message += "; did you mean \"" + std::string(hint) + "\"?";
+            }
+            return message;
+        };
         // A bone name, checked against the model; its index, or -1.
         const auto bone = [&](const std::string& path, const std::string& name) {
             if (name.empty()) {
@@ -1640,11 +1644,7 @@ std::vector<ModifierProblem> check_modifiers(const world::World& world, entt::en
             }
             const int found = find_node(*model, name);
             if (found < 0) {
-                std::string message = "the model has no bone or node named \"" + name + "\"";
-                if (const std::string_view hint = closest_match(name, names); !hint.empty()) {
-                    message += "; did you mean \"" + std::string(hint) + "\"?";
-                }
-                problem(path, std::move(message));
+                problem(path, missing_bone_message(name));
             }
             return found;
         };
@@ -1758,11 +1758,7 @@ std::vector<ModifierProblem> check_modifiers(const world::World& world, entt::en
                 if (name.empty()) {
                     bone_problem("names no bone: name the model's bone it moves");
                 } else if (found < 0) {
-                    std::string message = "the model has no bone or node named \"" + name + "\"";
-                    if (const std::string_view hint = closest_match(name, names); !hint.empty()) {
-                        message += "; did you mean \"" + std::string(hint) + "\"?";
-                    }
-                    bone_problem(std::move(message));
+                    bone_problem(missing_bone_message(name));
                 } else if (b.bone < 0) {
                     bone_problem("\"" + name + "\" already has a physical bone: \"" +
                                  std::string(world.id_of(owners[static_cast<std::size_t>(found)])) +
@@ -1829,27 +1825,18 @@ std::vector<ModifierProblem> check_stray_modifiers(const world::World& world) {
             strays.push_back(entity);
         }
     };
-    for (const entt::entity entity : ecs.view<const world::TwoBoneIK3D>()) {
-        add(entity);
-    }
-    for (const entt::entity entity : ecs.view<const world::FabrikIK3D>()) {
-        add(entity);
-    }
-    for (const entt::entity entity : ecs.view<const world::CcdIK3D>()) {
-        add(entity);
-    }
-    for (const entt::entity entity : ecs.view<const world::JacobianIK3D>()) {
-        add(entity);
-    }
-    for (const entt::entity entity : ecs.view<const world::BoneCopy3D>()) {
-        add(entity);
-    }
-    for (const entt::entity entity : ecs.view<const world::BoneLookAt3D>()) {
-        add(entity);
-    }
-    for (const entt::entity entity : ecs.view<const world::BoneSimulation3D>()) {
-        add(entity);
-    }
+    const auto add_all = [&]<typename T>() {
+        for (const entt::entity entity : ecs.view<const T>()) {
+            add(entity);
+        }
+    };
+    add_all.template operator()<world::TwoBoneIK3D>();
+    add_all.template operator()<world::FabrikIK3D>();
+    add_all.template operator()<world::CcdIK3D>();
+    add_all.template operator()<world::JacobianIK3D>();
+    add_all.template operator()<world::BoneCopy3D>();
+    add_all.template operator()<world::BoneLookAt3D>();
+    add_all.template operator()<world::BoneSimulation3D>();
     // In the order entities were made, so reports read the same each time.
     std::ranges::sort(strays, {}, [](entt::entity entity) { return entt::to_entity(entity); });
     std::vector<ModifierProblem> out;

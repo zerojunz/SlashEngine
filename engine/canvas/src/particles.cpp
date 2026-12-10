@@ -118,16 +118,12 @@ Vec2 rotate(Vec2 v, Vec2 turn) {
 // A point or vector from the entity's space into the world's: scaled, skewed, turned, then
 // moved.
 Vec2 to_world(const world::Transform2D& transform, Vec2 local, bool is_point) {
-    Vec2 out = rotate({local.x * transform.scale.x, local.y * transform.scale.y},
-                      cos_sin(transform.rotation));
-    if (transform.skew != 0.0F) {
-        // The y axis leans by the skew: x along the rotation, y along rotation + skew.
-        const Vec2 turn = cos_sin(transform.rotation);
-        const Vec2 lean = cos_sin(transform.rotation + transform.skew);
-        const float x = local.x * transform.scale.x;
-        const float y = local.y * transform.scale.y;
-        out = {(x * turn.x) - (y * lean.y), (x * turn.y) + (y * lean.x)};
-    }
+    // The y axis leans by the skew: x along the rotation, y along rotation + skew.
+    const Vec2 turn = cos_sin(transform.rotation);
+    const Vec2 lean = transform.skew != 0.0F ? cos_sin(transform.rotation + transform.skew) : turn;
+    const float x = local.x * transform.scale.x;
+    const float y = local.y * transform.scale.y;
+    const Vec2 out{(x * turn.x) - (y * lean.y), (x * turn.y) + (y * lean.x)};
     return is_point ? out + transform.position : out;
 }
 

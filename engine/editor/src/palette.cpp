@@ -1,16 +1,15 @@
 // The command palette, which runs any command the session has from a form made from its params'
 // schema, and the asset library panel, which places the library's assets in the viewport.
+#include "colors.hpp"
+
 #include "slash/core/json.hpp"
 #include "slash/editor/editor.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/ui/ui.hpp"
 #include "slash/world/components.hpp"
-#include "slash/world/tree3d.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cctype>
-#include <cmath>
 #include <string>
 #include <utility>
 
@@ -316,19 +315,13 @@ void Editor::sync_palette() {
         row["Widget"]["sizing_horizontal"] = "expand_fill";
         rows.push_back(make("palette_match_" + std::to_string(i), row));
     }
-    for (std::size_t i = palette_matches_.size();; ++i) {
-        const entt::entity gone = world_.find("palette_match_" + std::to_string(i));
-        if (gone == entt::null) {
-            break;
-        }
-        world_.destroy(gone);
-    }
+    drop_from("palette_match_", palette_matches_.size());
     set_children(world_.find("palette_list"), rows);
 
     auto& result = ecs.get<world::Label>(world_.find("palette_result"));
     result.text = palette_result_;
     ecs.get<world::Widget>(world_.find("palette_result")).theme_colors["font_color"] =
-        palette_failed_ ? Vec4{1.0F, 0.45F, 0.4F, 1.0F} : Vec4{0.75F, 0.78F, 0.84F, 1.0F};
+        palette_failed_ ? kErrorColor : kNoteColor;
     if (palette_built_ == palette_command_) {
         return;
     }
@@ -453,8 +446,6 @@ void Editor::show_assets(bool shown) {
     assets_shown_ = shown;
     if (shown) {
         scenes_shown_ = false;
-    }
-    if (shown) {
         asset_query_ = "\x01";
     }
     assets_dirty_ = true;
@@ -636,13 +627,7 @@ void Editor::sync_assets() {
         button.flat = !button.pressed;
         rows.push_back(made);
     }
-    for (std::size_t i = asset_rows_.size();; ++i) {
-        const entt::entity gone = world_.find("asset_row_" + std::to_string(i));
-        if (gone == entt::null) {
-            break;
-        }
-        world_.destroy(gone);
-    }
+    drop_from("asset_row_", asset_rows_.size());
     set_children(world_.find("asset_list"), rows);
     ecs.get<world::Button>(world_.find("asset_place")).disabled = armed_asset_.empty();
     std::string note = assets_note_;

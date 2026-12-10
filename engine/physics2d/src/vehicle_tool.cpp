@@ -203,6 +203,10 @@ std::vector<Vec2> circle(float radius, int sides) {
     return out;
 }
 
+float angle_of(const Affine2D& affine) {
+    return std::atan2(static_cast<float>(affine.x.y), static_cast<float>(affine.x.x));
+}
+
 // Each side-view wheel's body and joints; the wheels in side-view order.
 std::vector<entt::entity> keep_wheels(world::World& world, entt::entity entity,
                                       const VehicleRecipe& recipe, const Scale& s,
@@ -265,8 +269,7 @@ std::vector<entt::entity> keep_wheels(world::World& world, entt::entity entity,
         const Vec2 top = s.at(middle) - Vec2{0.0F, rest + travel};
         world::Transform2D mount;
         mount.position = chassis.apply(top);
-        mount.rotation =
-            std::atan2(static_cast<float>(chassis.x.y), static_cast<float>(chassis.x.x));
+        mount.rotation = angle_of(chassis);
         const entt::entity groove_entity = create_named(world, name + "_groove");
         ecs.emplace<world::Transform2D>(groove_entity, mount);
         ecs.emplace<world::TrackJoint2D>(groove_entity,
@@ -346,10 +349,6 @@ void place_at(world::World& world, const world::Tree2D& tree, entt::entity entit
     if (placed.position != transform->position || placed.rotation != transform->rotation) {
         ecs.replace<world::Transform2D>(entity, placed);
     }
-}
-
-float angle_of(const Affine2D& affine) {
-    return std::atan2(static_cast<float>(affine.x.y), static_cast<float>(affine.x.x));
 }
 
 struct Push {

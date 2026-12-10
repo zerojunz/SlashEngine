@@ -307,12 +307,8 @@ void sample_texels(const PathScene& scene, const PathTextures& textures, std::si
 // its alpha says stop there whichever order the hierarchy is walked in.
 bool alpha_keeps(const PathScene& scene, const PathTextures& textures, std::uint32_t index,
                  const Crossing& crossing, std::uint32_t seed) {
-    const PathTriangle& triangle = scene.triangles[index];
-    MeshPixel pixel = pixel_at(scene, triangle, crossing.u, crossing.v, crossing.front);
-    sample_texels(scene, textures, triangle.draw, uv_at(scene, triangle, crossing.u, crossing.v),
-                  pixel);
     const std::optional<PathSurface> surface =
-        path_surface(scene.draws[triangle.draw].surface, pixel);
+        path_surface_at(scene, textures, index, crossing.u, crossing.v, crossing.front);
     if (!surface) {
         return false;
     }

@@ -5,6 +5,7 @@
 
 #include "slash/core/json.hpp"
 #include "slash/core/json_schema.hpp"
+#include "slash/core/math.hpp"
 #include "slash/core/result.hpp"
 
 #include <array>
@@ -84,6 +85,32 @@ template <typename E, std::size_t N>
     json::Value field;
     field["type"] = "boolean";
     field["default"] = fallback;
+    field["description"] = description;
+    return field;
+}
+
+// A string property.
+[[nodiscard]] inline json::Value text_field(std::string_view description) {
+    return json::property("string", description);
+}
+
+// An array of strings.
+[[nodiscard]] inline json::Value names_field(std::string_view description) {
+    json::Value field;
+    field["type"] = "array";
+    field["items"]["type"] = "string";
+    field["description"] = description;
+    return field;
+}
+
+// A [min, max] pair of numbers with a default.
+[[nodiscard]] inline json::Value range_field(Vec2 fallback, std::string_view description) {
+    json::Value field;
+    field["type"] = "array";
+    field["items"]["type"] = "number";
+    field["minItems"] = 2;
+    field["maxItems"] = 2;
+    field["default"] = json::Array{fallback.x, fallback.y};
     field["description"] = description;
     return field;
 }

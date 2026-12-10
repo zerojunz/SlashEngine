@@ -1,8 +1,8 @@
 #include "slash/soundtrack/arrange.hpp"
 
 #include "slash/core/json.hpp"
+#include "slash/soundtrack/score.hpp"
 
-#include <algorithm>
 #include <cstddef>
 #include <initializer_list>
 #include <map>
@@ -15,7 +15,6 @@
 namespace slash::soundtrack {
 namespace {
 
-constexpr std::string_view kScoreSuffix = ".score.json";
 constexpr std::string_view kAudioSuffix = ".audio.json";
 
 std::vector<std::string> strings(const json::Value& entry, std::string_view field) {

@@ -1,6 +1,8 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/canvas/debug_draw.hpp"
 
+#include "entity_order.hpp"
+
 #include "slash/physics2d/physics2d.hpp"
 #include "slash/world/components.hpp"
 #include "slash/world/tree2d.hpp"
@@ -278,7 +280,7 @@ CollisionShapes collision_shapes(const world::World& world, const TransformOf& t
     for (const auto entity : ecs.view<const PolygonCollider2D>(entt::exclude<Collider2D>)) {
         entities.push_back(entity);
     }
-    std::ranges::sort(entities, {}, [](entt::entity entity) { return entt::to_entity(entity); });
+    entities = in_creation_order(std::move(entities));
     const world::Tree2D tree(world);
     const auto transform_for = [&](entt::entity entity) {
         world::Transform2D transform;
@@ -295,7 +297,7 @@ CollisionShapes collision_shapes(const world::World& world, const TransformOf& t
             layers.push_back(entity);
         }
     }
-    std::ranges::sort(layers, {}, [](entt::entity entity) { return entt::to_entity(entity); });
+    layers = in_creation_order(std::move(layers));
     for (const entt::entity entity : layers) {
         const physics2d::TileShapes tiles = physics2d::tile_shapes(world, entity);
         if (tiles == nullptr) {

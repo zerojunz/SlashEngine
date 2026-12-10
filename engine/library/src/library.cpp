@@ -350,17 +350,17 @@ json::Value to_json(const Record& record) {
         out["channels"] = record.channels;
         out["sample_rate"] = record.sample_rate;
     }
+    const auto names = [](const std::vector<std::string>& list) {
+        json::Array items;
+        for (const std::string& name : list) {
+            items.emplace_back(name);
+        }
+        return items;
+    };
     if (record.triangles > 0) {
         out["size"] = json::Array{record.size[0], record.size[1], record.size[2]};
         out["triangles"] = record.triangles;
         out["pivot"] = json::Array{record.pivot[0], record.pivot[1], record.pivot[2]};
-        const auto names = [](const std::vector<std::string>& list) {
-            json::Array items;
-            for (const std::string& name : list) {
-                items.emplace_back(name);
-            }
-            return items;
-        };
         out["parts"] = names(record.parts);
         if (!record.points.empty()) {
             out["points"] = names(record.points);
@@ -370,11 +370,7 @@ json::Value to_json(const Record& record) {
         out["description"] = record.description;
     }
     if (!record.tags.empty()) {
-        json::Array tags;
-        for (const std::string& tag : record.tags) {
-            tags.emplace_back(tag);
-        }
-        out["tags"] = std::move(tags);
+        out["tags"] = names(record.tags);
     }
     if (!record.request.is_null()) {
         out["request"] = record.request;
@@ -436,11 +432,7 @@ json::Value to_json(const Record& record) {
         out["track"] = record.track;
     }
     if (!record.uses.empty()) {
-        json::Array uses;
-        for (const std::string& id : record.uses) {
-            uses.emplace_back(id);
-        }
-        out["uses"] = std::move(uses);
+        out["uses"] = names(record.uses);
     }
     if (record.type == "material") {
         out["seam"] = record.seam;
@@ -511,13 +503,7 @@ Result<Record> record_from_json(const json::Value& value) {
     names("parts", record.parts);
     names("points", record.points);
     record.description = string_at(value, "description");
-    if (const json::Value* tags = value.find("tags"); tags != nullptr && tags->is_array()) {
-        for (const json::Value& tag : tags->as_array()) {
-            if (tag.is_string()) {
-                record.tags.push_back(tag.as_string());
-            }
-        }
-    }
+    names("tags", record.tags);
     if (const json::Value* request = value.find("request"); request != nullptr) {
         record.request = *request;
     }

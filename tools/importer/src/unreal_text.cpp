@@ -1,5 +1,7 @@
 #include "unreal_text.hpp"
 
+#include "common.hpp"
+
 #include "slash/core/bits.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/text.hpp"
@@ -250,6 +252,19 @@ std::string number_text(float value) {
     return json::write(json::Value(value), json::Style::Compact);
 }
 
+// (X=a,Y=b,...) or, for a color, (R=a,G=b,...), from the components' text.
+std::string struct_text(const std::vector<std::string>& parts, bool color) {
+    static constexpr std::array<std::string_view, 4> kVector{"X", "Y", "Z", "W"};
+    static constexpr std::array<std::string_view, 4> kColor{"R", "G", "B", "A"};
+    std::string out = "(";
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        out += i > 0 ? "," : "";
+        out += color ? kColor.at(i) : kVector.at(i);
+        out += "=" + parts[i];
+    }
+    return out + ")";
+}
+
 // The values of a parameter store (rapid iteration parameters, a system's user parameters) by
 // name, as Unreal writes such values as text: a number, (X=..,Y=..,Z=..) or (R=..,G=..,B=..,A=..).
 // Its bytes don't say their types, so sizes do: four bytes are a float unless they read as a
@@ -317,26 +332,16 @@ std::map<std::string, std::string> parameter_values(const json::Value& store) {
             }
             continue;
         }
-        std::string lower;
-        for (const char c : name) {
-            lower += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        }
-        const bool color = count == 4 && lower.find("color") != std::string::npos;
-        static constexpr std::array<std::string_view, 4> kVector{"X", "Y", "Z", "W"};
-        static constexpr std::array<std::string_view, 4> kColor{"R", "G", "B", "A"};
         if (count > 4) {
             continue;
         }
-        std::string text = "(";
+        std::vector<std::string> parts;
+        parts.reserve(count);
         for (std::size_t c = 0; c < count; ++c) {
-            if (c > 0) {
-                text += ',';
-            }
-            text += color ? kColor.at(c) : kVector.at(c);
-            text += '=';
-            text += number_text(slash::bit_cast<float>(float_at(at + (4 * c))));
+            parts.push_back(number_text(slash::bit_cast<float>(float_at(at + (4 * c)))));
         }
-        out[name] = text + ")";
+        out[name] =
+            struct_text(parts, count == 4 && lowercase(name).find("color") != std::string::npos);
     }
     return out;
 }
@@ -614,20 +619,7 @@ private:
         if (parts.size() < 2 || parts.size() > 4) {
             return value;
         }
-        std::string lower(input);
-        for (char& c : lower) {
-            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        }
-        const bool color = lower.find("color") != std::string::npos;
-        static constexpr std::array<std::string_view, 4> kVector{"X", "Y", "Z", "W"};
-        static constexpr std::array<std::string_view, 4> kColor{"R", "G", "B", "A"};
-        std::string out = "(";
-        for (std::size_t i = 0; i < parts.size(); ++i) {
-            out += i > 0 ? "," : "";
-            out += color ? kColor.at(i) : kVector.at(i);
-            out += "=" + parts[i];
-        }
-        return out + ")";
+        return struct_text(parts, lowercase(input).find("color") != std::string::npos);
     }
 
     const Document& doc_;

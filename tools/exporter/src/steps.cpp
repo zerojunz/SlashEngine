@@ -23,6 +23,18 @@ std::string environment(std::string_view name) {
     return platform::environment_variable(std::string(name));
 }
 
+std::filesystem::path slash_home_dir(std::string_view override_variable, std::string_view folder) {
+    if (const std::string dir = environment(override_variable); !dir.empty()) {
+        return dir;
+    }
+#ifdef _WIN32
+    const std::string home = environment("USERPROFILE");
+#else
+    const std::string home = environment("HOME");
+#endif
+    return std::filesystem::path(home) / ".slash" / std::string(folder);
+}
+
 bool program_runs(const std::string& program) {
     auto result = platform::run_process({program, "--version"});
     return result && result.value().exit_code == 0;

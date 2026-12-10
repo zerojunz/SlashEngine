@@ -738,6 +738,21 @@ void draw_label_pass(Drawer& drawer, DrawList& list, text::Fonts& fonts, const L
     }
 }
 
+// A label's passes, as a Label draws them.
+void draw_label_passes(Drawer& drawer, DrawList& list, text::Fonts& fonts, const LabelText& label,
+                       const Placed& placed, Vec4 tint, const std::optional<Rect>& clip) {
+    if (label.shadow_color.w != 0.0F && label.shadow_outline_size > 0) {
+        draw_label_pass(drawer, list, fonts, label, placed, tint, Pass::ShadowOutline, clip);
+    }
+    if (label.shadow_color.w > 0.0F) {
+        draw_label_pass(drawer, list, fonts, label, placed, tint, Pass::Shadow, clip);
+    }
+    if (label.outline_size > 0 && label.outline_color.w != 0.0F) {
+        draw_label_pass(drawer, list, fonts, label, placed, tint, Pass::Outline, clip);
+    }
+    draw_label_pass(drawer, list, fonts, label, placed, tint, Pass::Text, clip);
+}
+
 // ---- Clipping, as a scissor cuts what an item with clip_contents and its children draw ----
 
 // A vertex with its color as numbers, for cutting triangles between vertices.
@@ -961,17 +976,7 @@ DrawList draw_calls(const Layout& layout, const world::World& world, text::Fonts
             }
             if (const LabelText* label = layout.label(placed.entity); label != nullptr) {
                 const std::optional<Rect> clip = label->clip ? std::optional(bounds) : std::nullopt;
-                if (label->shadow_color.w != 0.0F && label->shadow_outline_size > 0) {
-                    draw_label_pass(drawer, list, fonts, *label, placed, tint, Pass::ShadowOutline,
-                                    clip);
-                }
-                if (label->shadow_color.w > 0.0F) {
-                    draw_label_pass(drawer, list, fonts, *label, placed, tint, Pass::Shadow, clip);
-                }
-                if (label->outline_size > 0 && label->outline_color.w != 0.0F) {
-                    draw_label_pass(drawer, list, fonts, *label, placed, tint, Pass::Outline, clip);
-                }
-                draw_label_pass(drawer, list, fonts, *label, placed, tint, Pass::Text, clip);
+                draw_label_passes(drawer, list, fonts, *label, placed, tint, clip);
                 drawn = true;
             }
             if (const auto found = layout.overlays.find(placed.entity);
@@ -1014,19 +1019,8 @@ DrawList draw_calls(const Layout& layout, const world::World& world, text::Fonts
         }
     }
     const Vec4 white{1.0F, 1.0F, 1.0F, 1.0F};
-    // A label's passes, as a Label draws them.
     const auto draw_label = [&](const LabelText& label, const Placed& at) {
-        if (label.shadow_color.w != 0.0F && label.shadow_outline_size > 0) {
-            draw_label_pass(drawer, list, fonts, label, at, white, Pass::ShadowOutline,
-                            std::nullopt);
-        }
-        if (label.shadow_color.w > 0.0F) {
-            draw_label_pass(drawer, list, fonts, label, at, white, Pass::Shadow, std::nullopt);
-        }
-        if (label.outline_size > 0 && label.outline_color.w != 0.0F) {
-            draw_label_pass(drawer, list, fonts, label, at, white, Pass::Outline, std::nullopt);
-        }
-        draw_label_pass(drawer, list, fonts, label, at, white, Pass::Text, std::nullopt);
+        draw_label_passes(drawer, list, fonts, label, at, white, std::nullopt);
     };
     // The rest draws over every canvas.
     drawer.set_canvas(layout.canvases.size());

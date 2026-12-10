@@ -72,17 +72,6 @@ json::Value size_field(std::int64_t fallback, std::string_view description) {
     return detail::integer_field(fallback, description, 1, kMaxSize);
 }
 
-json::Value point_field(Vec2 fallback, std::string_view description) {
-    json::Value field;
-    field["type"] = "array";
-    field["items"]["type"] = "number";
-    field["minItems"] = 2;
-    field["maxItems"] = 2;
-    field["default"] = json::Array{fallback.x, fallback.y};
-    field["description"] = description;
-    return field;
-}
-
 json::Value noise_texture_schema() {
     const NoiseTexture2D d;
     json::Value schema = base_schema(kNoiseType, "Noise drawn into a texture.");
@@ -124,8 +113,8 @@ json::Value gradient_2d_schema() {
     p["height"] = size_field(d.height, "Height in pixels.");
     p["fill"] = detail::enum_field(
         kFills, d.fill, "Along a line, out from a point, or out from a point as squares.");
-    p["fill_from"] = point_field(d.fill_from, "Where offset 0 is, in UV (0 to 1 across).");
-    p["fill_to"] = point_field(d.fill_to, "Where offset 1 is, in UV.");
+    p["fill_from"] = detail::range_field(d.fill_from, "Where offset 0 is, in UV (0 to 1 across).");
+    p["fill_to"] = detail::range_field(d.fill_to, "Where offset 1 is, in UV.");
     p["repeat"] = detail::enum_field(kRepeats, d.repeat,
                                      "Past fill_to: hold the last color, repeat or mirror.");
     p["gradient"] = gradient_schema();
@@ -200,11 +189,7 @@ std::vector<std::uint8_t> gray_image(const Noise& noise, int width, int height, 
 // Noise::_generate_seamless_image for one slice: the quadrants of a larger image swapped so the
 // edges match, then its skirt blended over the seams through the middle.
 std::vector<std::uint8_t> seamless_image(std::vector<std::uint8_t> source, int width, int height,
-                                         float blend_skirt) {
-    const int skirt_width =
-        static_cast<int>(std::max(1.0F, static_cast<float>(width) * blend_skirt));
-    const int skirt_height =
-        static_cast<int>(std::max(1.0F, static_cast<float>(height) * blend_skirt));
+                                         int skirt_width, int skirt_height) {
     const int src_width = width + skirt_width;
     const int src_height = height + skirt_height;
     const auto half_width = static_cast<int>(width * 0.5);
@@ -587,7 +572,7 @@ std::vector<std::uint8_t> noise_image(const Noise& noise, int width, int height,
         static_cast<int>(std::max(1.0F, static_cast<float>(height) * blend_skirt));
     return seamless_image(gray_image(noise, width + skirt_width, height + skirt_height, invert,
                                      in_3d_space, normalize),
-                          width, height, blend_skirt);
+                          width, height, skirt_width, skirt_height);
 }
 
 void bump_to_normal_map(render::Image& image, float bump_scale) {

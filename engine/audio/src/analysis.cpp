@@ -98,8 +98,6 @@ public:
         }
     }
 
-    [[nodiscard]] std::size_t size() const { return size_; }
-
     // The power of two sounds together at each frequency from 0 to half the rate (size / 2 + 1
     // bins), from one transform: left as the real part, right as the imaginary.
     void power(std::span<const float> left, std::span<const float> right,
@@ -272,9 +270,17 @@ void measure_loudness(std::span<const Frame> frames, int mix_rate, Analysis& out
     ebur128_destroy(&state);
 }
 
+double rms(std::span<const Frame> frames) {
+    double squares = 0.0;
+    for (const Frame& frame : frames) {
+        squares += (static_cast<double>(frame.left) * frame.left) +
+                   (static_cast<double>(frame.right) * frame.right);
+    }
+    return frames.empty() ? 0.0 : std::sqrt(squares / (2.0 * static_cast<double>(frames.size())));
+}
+
 void measure_levels(std::span<const Frame> frames, int mix_rate, Analysis& out) {
     double peak = 0.0;
-    double squares = 0.0;
     // A clip is a run of frames at full scale three long or more, or with a sample past it,
     // which the output clips.
     std::size_t run = 0;
@@ -295,8 +301,6 @@ void measure_levels(std::span<const Frame> frames, int mix_rate, Analysis& out) 
         const float right = std::abs(frames[i].right);
         const float loudest = std::max(left, right);
         peak = std::max(peak, static_cast<double>(loudest));
-        squares += (static_cast<double>(frames[i].left) * frames[i].left) +
-                   (static_cast<double>(frames[i].right) * frames[i].right);
         if (loudest >= kFullScale) {
             ++run;
             past = past || loudest > 1.0F;
@@ -312,7 +316,7 @@ void measure_levels(std::span<const Frame> frames, int mix_rate, Analysis& out) 
     }
     if (peak > 0.0) {
         out.peak_db = to_db(peak);
-        out.rms_db = to_db(std::sqrt(squares / (2.0 * static_cast<double>(frames.size()))));
+        out.rms_db = to_db(rms(frames));
     }
 
     // Silence, in windows of a hundredth of a second.
@@ -392,6 +396,14 @@ double comb_at(const std::vector<double>& values, double period, double phase) {
 
 // Onsets less their local average, so only rises stand out, then smoothed with a triangle 20 ms
 // either side, so beats that drift off a tempo's grid lose score gradually.
+double sum_of(const std::vector<double>& values) {
+    double sum = 0.0;
+    for (const double value : values) {
+        sum += value;
+    }
+    return sum;
+}
+
 std::vector<double> onset_envelope(const std::vector<double>& onsets, double fps) {
     const std::size_t frames = onsets.size();
     const auto reach = static_cast<std::size_t>(std::max(1.0, std::round(fps * 0.1)));
@@ -480,10 +492,7 @@ void measure_tempo(const Mono& mono, const TempoRange& tempo, Analysis& out) {
             previous[k] = compressed;
         }
     }
-    for (const double each : band_level) {
-        level += each;
-    }
-    level /= static_cast<double>(frames);
+    level = sum_of(band_level) / static_cast<double>(frames);
     const double loudest_band = *std::max_element(band_level.begin(), band_level.end());
     std::vector<double> onsets(frames, 0.0);
     std::vector<double> low_onsets(frames, 0.0);
@@ -505,11 +514,7 @@ void measure_tempo(const Mono& mono, const TempoRange& tempo, Analysis& out) {
         }
     }
     const std::vector<double> envelope = onset_envelope(onsets, fps);
-    double mean = 0.0;
-    for (const double value : envelope) {
-        mean += value;
-    }
-    mean /= static_cast<double>(frames);
+    const double mean = sum_of(envelope) / static_cast<double>(frames);
     if (mean <= 1e-9 || level <= 0.0) {
         return;
     }
@@ -584,11 +589,7 @@ void measure_tempo(const Mono& mono, const TempoRange& tempo, Analysis& out) {
     // Kicks and bass notes mark the beat, more than hi-hats between beats: where the lows keep
     // to the tempo, their phase is the beat's.
     const std::vector<double> low = onset_envelope(low_onsets, fps);
-    double low_mean = 0.0;
-    for (const double value : low) {
-        low_mean += value;
-    }
-    low_mean /= static_cast<double>(frames);
+    const double low_mean = sum_of(low) / static_cast<double>(frames);
     const Comb low_best = comb(low, fps * 60.0 / bpm);
     if (low_best.score > 0.0 && 1.0 - (low_mean / low_best.score) >= kLowBeatConfidence) {
         best.phase = low_best.phase;
@@ -726,15 +727,6 @@ void measure_bands(std::span<const Frame> frames, int mix_rate, Analysis& out) {
             out.bands_db[b] = 10.0 * std::log10(share);
         }
     }
-}
-
-double rms(std::span<const Frame> frames) {
-    double squares = 0.0;
-    for (const Frame& frame : frames) {
-        squares += (static_cast<double>(frame.left) * frame.left) +
-                   (static_cast<double>(frame.right) * frame.right);
-    }
-    return frames.empty() ? 0.0 : std::sqrt(squares / (2.0 * static_cast<double>(frames.size())));
 }
 
 std::optional<Analysis::Loop> measure_loop(std::span<const Frame> frames, int mix_rate,

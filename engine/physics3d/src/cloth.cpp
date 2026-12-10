@@ -40,17 +40,6 @@ const JPH::SoftBodyMotionProperties& motion_of(const JPH::Body& body) {
         *body.GetMotionProperties());
 }
 
-JPH::Mat44 to_jolt_matrix(const world::Affine3D& m) {
-    return {JPH::Vec4(static_cast<float>(m.x.x), static_cast<float>(m.x.y),
-                      static_cast<float>(m.x.z), 0.0F),
-            JPH::Vec4(static_cast<float>(m.y.x), static_cast<float>(m.y.y),
-                      static_cast<float>(m.y.z), 0.0F),
-            JPH::Vec4(static_cast<float>(m.z.x), static_cast<float>(m.z.y),
-                      static_cast<float>(m.z.z), 0.0F),
-            JPH::Vec4(static_cast<float>(m.origin.x), static_cast<float>(m.origin.y),
-                      static_cast<float>(m.origin.z), 1.0F)};
-}
-
 Vec3 scale_of(const world::Affine3D& m) {
     return {length(m.x), length(m.y), length(m.z)};
 }
@@ -129,7 +118,7 @@ std::vector<JPH::Mat44> joint_matrices(const std::vector<world::Affine3D>& skin,
     std::vector<JPH::Mat44> out;
     out.reserve(skin.size());
     for (const world::Affine3D& joint : skin) {
-        out.push_back(offset * to_jolt_matrix(joint));
+        out.push_back(offset * matrix_of(joint));
     }
     return out;
 }
@@ -277,7 +266,7 @@ void Space::create_cloth(SoftBody& soft, const world::Cloth3D& cloth, const worl
     // the world when it was made back to the model at rest, then by the joint's rest transform.
     for (std::size_t j = 0; j < section.rest.size(); ++j) {
         shared->mInvBindMatrices.emplace_back(static_cast<JPH::uint32>(j),
-                                              to_jolt_matrix((place * section.rest[j]).inverse()));
+                                              matrix_of((place * section.rest[j]).inverse()));
     }
     const bool backstop = cloth.backstop_radius > 0.0F;
     for (std::size_t p = 0; p < first_vertex.size(); ++p) {

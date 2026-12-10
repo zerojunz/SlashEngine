@@ -25,6 +25,7 @@ namespace slash::exporter {
 namespace {
 
 namespace fs = std::filesystem;
+using detail::trimmed;
 
 constexpr std::string_view kRuntimePrefix = "SimRuntime.iOS-";
 constexpr int kMinimumIosMajor = 14;
@@ -36,13 +37,6 @@ constexpr std::string_view kHostArchitecture = "x86_64";
 #else
 constexpr std::string_view kHostArchitecture = "arm64";
 #endif
-
-std::string trimmed(std::string text) {
-    while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) {
-        text.pop_back();
-    }
-    return text;
-}
 
 // Runs a tool and returns its trimmed output, or nullopt if it failed.
 std::optional<std::string> run_tool(const std::vector<std::string>& args, int lines = 1) {

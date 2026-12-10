@@ -190,8 +190,6 @@ Result<Verdict> ask(Session& session, const std::string& role, const std::string
         verdict.problems.push_back(problem);
     }
     verdict.model = response.value().model.empty() ? opened.value().model : response.value().model;
-    verdict.input_tokens = response.value().usage.input_tokens;
-    verdict.output_tokens = response.value().usage.output_tokens;
     verdict.replayed = response.value().replayed;
     return verdict;
 }

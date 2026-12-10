@@ -1,5 +1,7 @@
 #include "slash/scene3d/ragdoll.hpp"
 
+#include "small_helpers.hpp"
+
 #include "slash/asset/assets.hpp"
 #include "slash/core/log.hpp"
 #include "slash/core/math.hpp"
@@ -18,7 +20,6 @@
 #include <map>
 #include <memory>
 #include <numbers>
-#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -185,17 +186,6 @@ std::shared_ptr<const Model> model_of(const world::World& world, entt::entity en
     }
     auto loaded = load(instance->mesh);
     return loaded ? loaded.value() : nullptr;
-}
-
-// Whether above is an ancestor of below in the model.
-bool is_under(const Model& model, int below, int above) {
-    for (int up = model.nodes[static_cast<std::size_t>(below)].parent; up >= 0;
-         up = model.nodes[static_cast<std::size_t>(up)].parent) {
-        if (up == above) {
-            return true;
-        }
-    }
-    return false;
 }
 
 // Turns a limp ragdoll toward getting up: moves its entity under where it lies, facing as its
@@ -622,7 +612,8 @@ Result<RagdollHitReport> hit_ragdoll(world::World& world, entt::entity entity,
             const int hit = find_node(model, bone);
             for (const auto& [name, each] : bones) {
                 const int node = find_node(model, name);
-                if (hit < 0 || node < 0 || node == hit || !is_under(model, node, hit)) {
+                if (hit < 0 || node < 0 || node == hit ||
+                    !detail::is_bone_parent_of(model, node, hit)) {
                     continue;
                 }
                 // A share less for each body between them.
@@ -747,7 +738,7 @@ Result<json::Value> generate_ragdoll(const Model& model, const RagdollOptions& o
         // Where the body reaches: the bodies below it, else the bone's own children.
         std::vector<Vec3> below;
         for (const int other : chosen) {
-            if (other == node || !is_under(model, other, node)) {
+            if (other == node || !detail::is_bone_parent_of(model, other, node)) {
                 continue;
             }
             bool nearest = true;

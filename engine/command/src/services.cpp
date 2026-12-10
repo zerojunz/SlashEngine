@@ -1,5 +1,7 @@
 #include "slash/command/services.hpp"
 
+#include "schemas.hpp"
+
 #include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
@@ -23,13 +25,6 @@ constexpr std::int64_t kMaxTicks = 3600;
 constexpr std::int64_t kMaxScores = 25;
 constexpr std::int64_t kMaxSteps = 10'000;
 constexpr std::int64_t kMaxRivals = 100;
-
-json::Value enum_property(json::Array values, std::string_view description) {
-    json::Value schema;
-    schema["enum"] = std::move(values);
-    schema["description"] = description;
-    return schema;
-}
 
 json::Value name_property(std::string_view description) {
     json::Value schema = property("string", description);

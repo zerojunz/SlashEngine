@@ -95,7 +95,6 @@ inline constexpr std::string_view kAssetRipper = "assetripper";
 // Linux exports run it to write SDL's Wayland protocol code for the glibc 2.31 sysroot's Wayland
 // headers. "slash-cli wayland-scanner client-header in.xml out.h" runs it as wayland-scanner.
 inline constexpr std::string_view kWaylandScanner = "wayland-scanner";
-inline constexpr std::string_view kWaylandScannerVersion = "1.18.0";
 // Whether this build has it (Windows builds, which don't export Linux games, don't).
 [[nodiscard]] bool has_wayland_scanner();
 // Runs it with argv as wayland-scanner's own argv, argv[0] its name. Returns its exit status.

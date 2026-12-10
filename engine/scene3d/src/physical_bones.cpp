@@ -1,6 +1,8 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/scene3d/physical_bones.hpp"
 
+#include "small_helpers.hpp"
+
 #include <algorithm>
 #include <cstddef>
 #include <memory>
@@ -11,16 +13,7 @@
 namespace slash::scene3d {
 namespace {
 
-// Whether ancestor is above bone in the model, as Skeleton3D::is_bone_parent_of.
-bool is_bone_parent_of(const Model& model, int bone, int ancestor) {
-    for (int up = model.nodes[static_cast<std::size_t>(bone)].parent; up >= 0;
-         up = model.nodes[static_cast<std::size_t>(up)].parent) {
-        if (up == ancestor) {
-            return true;
-        }
-    }
-    return false;
-}
+using detail::is_bone_parent_of;
 
 } // namespace
 

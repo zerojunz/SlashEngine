@@ -151,22 +151,6 @@ Reward reward_of(std::string type, double amount) {
     return {.type = std::move(type), .amount = amount};
 }
 
-PurchaseState parse_state(std::string_view name) {
-    if (name == "pending") {
-        return PurchaseState::Pending;
-    }
-    if (name == "cancelled") {
-        return PurchaseState::Cancelled;
-    }
-    if (name == "failed") {
-        return PurchaseState::Failed;
-    }
-    if (name == "restored") {
-        return PurchaseState::Restored;
-    }
-    return PurchaseState::Purchased;
-}
-
 void report_products(Reports& reports, const std::string& text) {
     auto parsed = json::parse(text);
     if (!parsed || !parsed.value().is_array()) {
@@ -259,7 +243,7 @@ void report_purchase(Reports& reports, const std::string& text) {
     const json::Value& item = parsed.value();
     reports.purchase({.product = string_at(item, "product"),
                       .transaction = string_at(item, "transaction"),
-                      .state = parse_state(string_at(item, "state")),
+                      .state = parse_purchase_state(string_at(item, "state")),
                       .receipt = string_at(item, "receipt"),
                       .error = string_at(item, "error")});
 }

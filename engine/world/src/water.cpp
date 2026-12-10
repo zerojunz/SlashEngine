@@ -1,5 +1,8 @@
 #include "slash/world/water.hpp"
 
+#include "hash_math.hpp"
+#include "json_fields.hpp"
+
 #include "slash/asset/assets.hpp"
 #include "slash/core/assert.hpp"
 #include "slash/core/hash.hpp"
@@ -29,6 +32,9 @@
 namespace slash::world {
 
 namespace {
+
+using detail::number;
+using detail::unit;
 
 constexpr std::string_view kSchema = R"({
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -151,11 +157,6 @@ struct WaterHost2DHolder {
     WaterHost host;
 };
 
-float number(const json::Value* value, float fallback) {
-    return value != nullptr && value->is_number() ? static_cast<float>(value->as_double())
-                                                  : fallback;
-}
-
 Vec4 color_of(const json::Value* value, Vec4 fallback) {
     if (value == nullptr || !value->is_array()) {
         return fallback;
@@ -177,11 +178,6 @@ Vec2f direction_of(const json::Value* value, Vec2f fallback, bool flat) {
     const float z = !flat && a.size() > 1 ? static_cast<float>(a[1].as_double()) : 0.0F;
     const float n = std::sqrt((x * x) + (z * z));
     return n > 1e-6F ? Vec2f{x / n, z / n} : fallback;
-}
-
-// A number from 0 to 1 from a hash.
-float unit(std::uint32_t h) {
-    return static_cast<float>(lowbias32(h) >> 8U) * (1.0F / 16777216.0F);
 }
 
 // The waves a wind raises: a Pierson-Moskowitz sea's peak (omega_p = 0.877 g / U) and
@@ -807,24 +803,20 @@ void run_body(World& world, WaterBody& body, const std::vector<Mover>& movers, d
         });
     };
     auto& ecs = world.ecs();
+    const auto take_liquids = [&]<typename F>() {
+        for (const auto [entity, fluid] : ecs.view<const F>().each()) {
+            if (fluid.enabled) {
+                auto recipe_of = load_fluid(world, fluid.recipe, fluid.overrides);
+                if (recipe_of && !recipe_of.value()->gas) {
+                    take(entity);
+                }
+            }
+        }
+    };
     if (body.flat) {
-        for (const auto [entity, fluid] : ecs.view<const Fluid2D>().each()) {
-            if (fluid.enabled) {
-                auto recipe_of = load_fluid(world, fluid.recipe, fluid.overrides);
-                if (recipe_of && !recipe_of.value()->gas) {
-                    take(entity);
-                }
-            }
-        }
+        take_liquids.template operator()<Fluid2D>();
     } else {
-        for (const auto [entity, fluid] : ecs.view<const Fluid3D>().each()) {
-            if (fluid.enabled) {
-                auto recipe_of = load_fluid(world, fluid.recipe, fluid.overrides);
-                if (recipe_of && !recipe_of.value()->gas) {
-                    take(entity);
-                }
-            }
-        }
+        take_liquids.template operator()<Fluid3D>();
     }
 }
 

@@ -1,6 +1,8 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "bone_constraints.hpp"
 
+#include "small_helpers.hpp"
+
 #include "slash/core/easing.hpp"
 
 #include <algorithm>
@@ -63,12 +65,6 @@ bool is_equal_approx(Vec3 a, Vec3 b) {
 
 bool is_zero_approx(float v) {
     return std::abs(v) < kCmpEpsilon;
-}
-
-// Math::acos, which clamps.
-float acos_of(float x) {
-    const float c = std::clamp(x, -1.0F, 1.0F);
-    return slash::atan2(std::sqrt((1.0F - c) * (1.0F + c)), c);
 }
 
 // Math::fposmod.

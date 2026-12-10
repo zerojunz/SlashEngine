@@ -1,18 +1,11 @@
 #include "slash/debug/watch_view.hpp"
 
 #include "slash/core/assert.hpp"
-#include "slash/navigation/navigation.hpp"
-#include "slash/scene3d/scene3d.hpp"
 #include "slash/ui/ui.hpp"
 #include "slash/world/components.hpp"
 #include "slash/world/scene.hpp"
-#include "slash/world/tree2d.hpp"
-#include "slash/world/tree3d.hpp"
 
 #include <algorithm>
-#include <array>
-#include <cmath>
-#include <limits>
 #include <optional>
 #include <utility>
 

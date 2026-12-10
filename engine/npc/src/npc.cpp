@@ -22,7 +22,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -379,6 +378,16 @@ std::optional<int> health_percent(world::World& world, entt::entity entity) {
     return std::nullopt;
 }
 
+// Sets a fact unless it is a trait or already has the value; true when it changed.
+bool put_fact(const Brain& brain, std::vector<int>& facts, std::size_t index, int value) {
+    if (index < facts.size() && facts[index] != value &&
+        std::ranges::find(brain.traits, index) == brain.traits.end()) {
+        facts[index] = value;
+        return true;
+    }
+    return false;
+}
+
 // Puts what its Perceiver senses into the brain's "sees" (1 while it sees something) and "hears"
 // facts, where the brain has them; true when one changed. "hears" turns 1 when it hears a noise
 // and 0 when it forgets the last one, so an action that sets it to 0 (it searched) keeps it so.
@@ -393,11 +402,7 @@ bool feel_senses(world::World& world, entt::entity entity, const Brain& brain,
     const world::Perceived* seen = latest(*perceiver, "sight");
     bool changed = false;
     const auto set = [&](std::size_t index, int value) {
-        if (index < facts.size() && facts[index] != value &&
-            std::ranges::find(brain.traits, index) == brain.traits.end()) {
-            facts[index] = value;
-            changed = true;
-        }
+        changed |= put_fact(brain, facts, index, value);
     };
     set(sees, seen != nullptr && seen->age == 0.0F ? 1 : 0);
     const world::Perceived* heard = latest(*perceiver, "hearing");
@@ -422,11 +427,7 @@ bool feel_health(world::World& world, entt::entity entity, const Brain& brain,
     }
     bool changed = false;
     const auto set = [&](std::size_t index, int value) {
-        if (index < facts.size() && facts[index] != value &&
-            std::ranges::find(brain.traits, index) == brain.traits.end()) {
-            facts[index] = value;
-            changed = true;
-        }
+        changed |= put_fact(brain, facts, index, value);
     };
     set(health, *percent);
     set(dead, *percent <= 0 ? 1 : 0);

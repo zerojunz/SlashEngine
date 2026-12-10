@@ -263,11 +263,6 @@ double tidy(double value) {
     return rounded == 0.0 ? 0.0 : rounded;
 }
 
-double tidy_angle(double radians) {
-    const double rounded = std::round(radians * 1e6) / 1e6;
-    return rounded == 0.0 ? 0.0 : rounded;
-}
-
 json::Value pair(double x, double y) {
     return json::Array{tidy(x), tidy(y)};
 }
@@ -462,6 +457,15 @@ std::optional<std::uint32_t> hex_word(std::string_view text) {
     return value;
 }
 
+// Fills the masks from a layer collision matrix: eight hex digits a layer.
+void read_layer_matrix(std::string_view matrix, std::array<std::uint32_t, 32>& masks) {
+    for (std::size_t layer = 0; layer < 32 && (layer + 1) * 8 <= matrix.size(); ++layer) {
+        if (const auto bits = hex_word(matrix.substr(layer * 8, 8))) {
+            masks.at(layer) = *bits;
+        }
+    }
+}
+
 // xxHash64 with a seed of 0, from its specification (XXH64 in Cyan4973's xxHash).
 std::uint64_t xxh64(std::string_view data) {
     constexpr std::uint64_t kP1 = 11400714785074694791ULL;
@@ -536,28 +540,6 @@ json::Value key_binding(std::string_view key, bool physical) {
     json::Value binding;
     binding["type"] = "key";
     binding[physical ? "physical_key" : "key"] = key;
-    return binding;
-}
-
-json::Value mouse_binding(std::string_view button) {
-    json::Value binding;
-    binding["type"] = "mouse_button";
-    binding["button"] = button;
-    return binding;
-}
-
-json::Value pad_button(std::string_view button) {
-    json::Value binding;
-    binding["type"] = "joypad_button";
-    binding["button"] = button;
-    return binding;
-}
-
-json::Value pad_motion(std::string_view axis, int value) {
-    json::Value binding;
-    binding["type"] = "joypad_motion";
-    binding["axis"] = axis;
-    binding["axis_value"] = value;
     return binding;
 }
 
@@ -847,10 +829,6 @@ std::string trim_text(std::string_view text) {
     return std::string(text.substr(first, last - first + 1));
 }
 
-bool is_word_char(char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
-}
-
 // What a C# file declares, from its lines: its classes, serialized fields and methods.
 struct ScriptOutline {
     std::vector<std::string> classes;
@@ -952,7 +930,7 @@ ScriptOutline outline_csharp(std::string_view text) {
                 --name_end;
             }
             std::size_t name_start = name_end;
-            while (name_start > 0 && is_word_char(line[name_start - 1])) {
+            while (name_start > 0 && is_identifier_char(line[name_start - 1])) {
                 --name_start;
             }
             // A method has a return type or modifier before its name.
@@ -1173,12 +1151,7 @@ private:
         }
         if (const auto physics = settings("Physics2DSettings.asset", "Physics2DSettings")) {
             physics_ = *physics;
-            const std::string matrix = physics->string_at("m_LayerCollisionMatrix");
-            for (std::size_t layer = 0; layer < 32 && (layer + 1) * 8 <= matrix.size(); ++layer) {
-                if (const auto bits = hex_word(std::string_view(matrix).substr(layer * 8, 8))) {
-                    layer_masks_.at(layer) = *bits;
-                }
-            }
+            read_layer_matrix(physics->string_at("m_LayerCollisionMatrix"), layer_masks_);
             if (const auto material = unity::object_ref_at(*physics, "m_DefaultMaterial");
                 material && !material->guid.empty()) {
                 default_material_ = physics_material(material->guid);
@@ -1186,12 +1159,7 @@ private:
         }
         if (const auto physics = settings("DynamicsManager.asset", "PhysicsManager")) {
             physics3d_ = *physics;
-            const std::string matrix = physics->string_at("m_LayerCollisionMatrix");
-            for (std::size_t layer = 0; layer < 32 && (layer + 1) * 8 <= matrix.size(); ++layer) {
-                if (const auto bits = hex_word(std::string_view(matrix).substr(layer * 8, 8))) {
-                    layer_masks_3d_.at(layer) = *bits;
-                }
-            }
+            read_layer_matrix(physics->string_at("m_LayerCollisionMatrix"), layer_masks_3d_);
             if (const auto material = unity::object_ref_at(*physics, "m_DefaultMaterial");
                 material && !material->guid.empty()) {
                 default_material_3d_ = physics_material_3d(material->guid);
@@ -3457,7 +3425,7 @@ private:
             problems_.add("rotation about x or y", where,
                           "2D objects turn about z only; the rest is dropped");
         }
-        out["rotation"] = tidy_angle(z_angle(transform));
+        out["rotation"] = tidy_number(z_angle(transform));
         out["scale"] = json::Array{transform.number_at("m_LocalScale.x", 1.0),
                                    transform.number_at("m_LocalScale.y", 1.0)};
         return out;
@@ -3947,12 +3915,9 @@ private:
         if (const auto integer = parse_int(node.text)) {
             return *integer;
         }
-        if (const auto number = node.number();
-            number && std::isfinite(*number) && node.text.find_first_of("0123456789") == 0) {
-            return *number;
-        }
-        if (const auto number = node.number();
-            number && std::isfinite(*number) && node.text.size() > 1 && node.text[0] == '-') {
+        if (const auto number = node.number(); number && std::isfinite(*number) &&
+                                               (node.text.find_first_of("0123456789") == 0 ||
+                                                (node.text.size() > 1 && node.text[0] == '-'))) {
             return *number;
         }
         return node.text;
@@ -4028,7 +3993,7 @@ private:
             fields["radius"] = tidy((horizontal ? height : width) / 2.0);
             fields["height"] = tidy(std::max(width, height));
             if (horizontal) {
-                fields["rotation"] = tidy_angle(std::numbers::pi / 2.0);
+                fields["rotation"] = tidy_number(std::numbers::pi / 2.0);
             }
             shape(std::move(fields));
             break;
@@ -5172,7 +5137,7 @@ private:
         const double scale_x = rect.number_at("m_LocalScale.x", 1.0);
         const double scale_y = rect.number_at("m_LocalScale.y", 1.0);
         if (angle != 0.0 || scale_x != 1.0 || scale_y != 1.0) {
-            control["rotation"] = tidy_angle(angle);
+            control["rotation"] = tidy_number(angle);
             control["scale"] = pair(scale_x, scale_y);
             control["pivot_offset"] = pair(vx * size[0], (1.0 - vy) * size[1]);
         }
@@ -6801,7 +6766,7 @@ private:
         const Vec2 unit = length > 0.0 ? span * static_cast<float>(1.0 / length) : Vec2{0.0F, 1.0F};
         const Vec2 along = inverse.apply(origin + unit) - start;
         transform["position"] = pair(start.x, start.y);
-        transform["rotation"] = tidy_angle(std::atan2(-along.x, along.y));
+        transform["rotation"] = tidy_number(std::atan2(-along.x, along.y));
         return std::hypot(along.x, along.y);
     }
 
@@ -6889,12 +6854,12 @@ private:
                                       "limits keep the angle it starts at between them");
                     }
                     fields["angular_limit_enabled"] = true;
-                    fields["angular_limit_lower"] = tidy_angle(std::clamp(lower, -3.1, 0.0));
-                    fields["angular_limit_upper"] = tidy_angle(std::clamp(upper, 0.0, 3.1));
+                    fields["angular_limit_lower"] = tidy_number(std::clamp(lower, -3.1, 0.0));
+                    fields["angular_limit_upper"] = tidy_number(std::clamp(upper, 0.0, 3.1));
                 }
                 if (body.flag_at("m_UseMotor")) {
                     fields["motor_enabled"] = true;
-                    fields["motor_target_velocity"] = tidy_angle(
+                    fields["motor_target_velocity"] = tidy_number(
                         body.number_at("m_Motor.m_MotorSpeed") * std::numbers::pi / 180.0);
                 }
             } else if (joint->class_id == kSpringJoint2D) {
@@ -8421,7 +8386,7 @@ private:
             return [scale](double value) -> json::Value { return tidy(value * scale); };
         };
         const auto angle = [](double degrees) -> json::Value {
-            return tidy_angle(-degrees * std::numbers::pi / 180.0);
+            return tidy_number(-degrees * std::numbers::pi / 180.0);
         };
         const auto plain = [](double value) -> json::Value { return tidy(value); };
         const auto flag = [](double value) -> json::Value { return value > 0.5; };
@@ -8496,7 +8461,7 @@ private:
                         const double w = evaluate(qw, t);
                         const double turn = std::atan2(2.0 * ((w * z) + (x * y)),
                                                        1.0 - (2.0 * ((y * y) + (z * z))));
-                        return json::Value(tidy_angle(-turn));
+                        return json::Value(tidy_number(-turn));
                     });
                 track["interpolation"] = "linear_angle";
                 add(target, "Transform2D/rotation", std::move(track));
@@ -8716,8 +8681,8 @@ private:
         };
         const auto euler = [](const std::array<double, 3>& v) -> json::Value {
             constexpr double kRadians = std::numbers::pi / 180.0;
-            return json::Array{tidy_angle(v[0] * kRadians), tidy_angle(-v[1] * kRadians),
-                               tidy_angle(-v[2] * kRadians)};
+            return json::Array{tidy_number(v[0] * kRadians), tidy_number(-v[1] * kRadians),
+                               tidy_number(-v[2] * kRadians)};
         };
         for (const Node& item : solid("m_PositionCurves")) {
             vector_track(item.string_at("path"), "position", item.get("curve"), mirrored, false);
@@ -8771,7 +8736,7 @@ private:
         }
         const auto radians = [](double sign) {
             return [sign](double degrees) -> json::Value {
-                return tidy_angle(sign * degrees * std::numbers::pi / 180.0);
+                return tidy_number(sign * degrees * std::numbers::pi / 180.0);
             };
         };
         bool animator_values = false;
@@ -10556,12 +10521,10 @@ private:
         static constexpr std::array<std::string_view, 10> kTypes{"", "float", "", "int", "bool",
                                                                  "", "",      "", "",    "trigger"};
         std::vector<std::string> parameters;
-        std::map<std::string, std::int64_t> parameter_types;
         if (const Node* list = controller.get("m_AnimatorParameters")) {
             for (const Node& parameter : list->items) {
                 const std::string name = parameter.string_at("m_Name");
                 const std::int64_t type = parameter.integer_at("m_Type", 1);
-                parameter_types[name] = type;
                 std::string text = name;
                 if (type >= 0 && type < static_cast<std::int64_t>(kTypes.size()) &&
                     !kTypes.at(static_cast<std::size_t>(type)).empty()) {
@@ -14919,8 +14882,7 @@ private:
             if (bindings == nullptr || !bindings->is_array()) {
                 continue;
             }
-            std::string composite;     // the composite whose parts follow
-            std::string modifier_part; // a ButtonWithOneModifier's modifier key
+            std::string composite; // the composite whose parts follow
             for (const json::Value& binding : bindings->as_array()) {
                 if (!binding.is_object()) {
                     continue;
@@ -14966,7 +14928,6 @@ private:
                     }
                 } else {
                     composite.clear();
-                    modifier_part.clear();
                     if (kind == "vector") {
                         bind_vector(project, base, path, where);
                         continue;

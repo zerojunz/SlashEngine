@@ -436,6 +436,30 @@ bool parse_u64(std::string_view text, std::uint64_t& out) {
     return ec == std::errc() && ptr == end;
 }
 
+// Reads a port number from 0 to 65535.
+bool parse_port(std::string_view text, int& out) {
+    std::uint64_t port = 0;
+    constexpr std::uint64_t kMaxPort = 65535;
+    if (!parse_u64(text, port) || port > kMaxPort) {
+        return false;
+    }
+    out = static_cast<int>(port);
+    return true;
+}
+
+// The path of a file relative to the project folder, worked out by its text since the file may not
+// exist yet; empty when it is not inside the folder.
+std::string inside_project(const std::string& file, const std::string& root) {
+    std::error_code error;
+    const std::filesystem::path full = std::filesystem::absolute(file, error).lexically_normal();
+    const std::filesystem::path base = std::filesystem::absolute(root, error).lexically_normal();
+    std::string relative = full.lexically_relative(base).generic_string();
+    if (error || relative.starts_with("..")) {
+        return {};
+    }
+    return relative;
+}
+
 bool parse_double(const std::string& text, double& out) {
     char* end = nullptr;
     out = std::strtod(text.c_str(), &end);
@@ -626,13 +650,9 @@ bool parse_server_arg(const std::vector<std::string>& args, std::size_t& i,
         out.token = value;
         return true;
     }
-    std::uint64_t port = 0;
-    constexpr std::uint64_t kMaxPort = 65535;
-    if (!parse_u64(value, port) || port > kMaxPort) {
+    if (!parse_port(value, out.port)) {
         error = "--port needs a number from 0 to 65535";
-        return true;
     }
-    out.port = static_cast<int>(port);
     return true;
 }
 
@@ -853,13 +873,8 @@ int cmd_run(const std::vector<std::string>& args) {
     if (!record_path.empty()) {
         // Replays are project files, like the scenes they start from. The file and its folder
         // may not exist yet, so the path is worked out by its text.
-        std::error_code error;
-        const std::filesystem::path full =
-            std::filesystem::absolute(record_path, error).lexically_normal();
-        const std::filesystem::path root =
-            std::filesystem::absolute(session_options.project_root, error).lexically_normal();
-        record_path = full.lexically_relative(root).generic_string();
-        if (error || record_path.empty() || record_path.starts_with("..")) {
+        record_path = inside_project(record_path, session_options.project_root);
+        if (record_path.empty()) {
             return usage_error("--record needs a .replay.json file inside the project folder");
         }
     }
@@ -868,14 +883,8 @@ int cmd_run(const std::vector<std::string>& args) {
         if (config.headless) {
             return usage_error("--record-warmup needs a GPU, so it doesn't run with --headless");
         }
-        std::error_code error;
-        const std::filesystem::path full =
-            std::filesystem::absolute(warmup_path, error).lexically_normal();
-        const std::filesystem::path root =
-            std::filesystem::absolute(session_options.project_root, error).lexically_normal();
-        warmup_path = full.lexically_relative(root).generic_string();
-        if (error || warmup_path.empty() || warmup_path.starts_with("..") ||
-            !warmup_path.ends_with(".warmup.json")) {
+        warmup_path = inside_project(warmup_path, session_options.project_root);
+        if (warmup_path.empty() || !warmup_path.ends_with(".warmup.json")) {
             return usage_error(
                 "--record-warmup needs a .warmup.json file inside the project folder");
         }
@@ -1844,31 +1853,27 @@ int cmd_scene_format(const std::string& path, bool check) {
                 return {};
             };
         };
+        const auto format_validated = [&](auto validate) {
+            return format_checked(text.value(), checked_by(validate));
+        };
         if (world::is_character_path(path)) {
-            return format_checked(text.value(), checked_by([](const json::Value& doc) {
-                                      return world::validate_character(doc);
-                                  }));
+            return format_validated(world::validate_character);
         }
         if (world::is_creature_path(path)) {
-            return format_checked(text.value(), checked_by([](const json::Value& doc) {
-                                      return world::validate_creature(doc);
-                                  }));
+            return format_validated(world::validate_creature);
         }
         if (world::is_vehicle_path(path)) {
-            return format_checked(text.value(), checked_by([](const json::Value& doc) {
-                                      return world::validate_vehicle(doc);
-                                  }));
+            return format_validated(world::validate_vehicle);
         }
         if (path.ends_with(slash::scene3d::kModelRecipeSuffix)) {
-            return format_checked(text.value(), checked_by([](const json::Value& doc) {
-                                      return slash::scene3d::validate_model_recipe(doc);
-                                  }));
+            return format_validated(
+                [](const json::Value& doc) { return slash::scene3d::validate_model_recipe(doc); });
         }
         if (path.ends_with(command::kReplaySuffix)) {
-            return format_checked(text.value(), checked_by(command::validate_replay));
+            return format_validated(command::validate_replay);
         }
         if (path.ends_with(command::kTestSuffix)) {
-            return format_checked(text.value(), checked_by(command::validate_test));
+            return format_validated(command::validate_test);
         }
         if (path.ends_with(slash::soundtrack::kScoreSuffix)) {
             return format_checked(text.value(), slash::soundtrack::parse_score);
@@ -1891,44 +1896,28 @@ int cmd_scene_format(const std::string& path, bool check) {
                                   [](const json::Value& file) { return world::parse_groom(file); });
         }
         if (world::is_damage_path(path)) {
-            return format_checked(text.value(), checked_by([](const json::Value& doc) {
-                                      return world::validate_damage(doc);
-                                  }));
+            return format_validated(world::validate_damage);
         }
         if (world::is_face_path(path)) {
-            return format_checked(text.value(), checked_by([](const json::Value& doc) {
-                                      return world::validate_face(doc);
-                                  }));
+            return format_validated(world::validate_face);
         }
         if (world::is_vfx_path(path)) {
-            return format_checked(text.value(), checked_by([](const json::Value& doc) {
-                                      return world::validate_vfx(doc);
-                                  }));
+            return format_validated(world::validate_vfx);
         }
         if (slash::scene3d::is_pipeline_path(path)) {
-            return format_checked(text.value(), checked_by([](const json::Value& doc) {
-                                      return slash::scene3d::validate_pipeline(doc);
-                                  }));
+            return format_validated(slash::scene3d::validate_pipeline);
         }
         if (world::is_fluid_path(path)) {
-            return format_checked(text.value(), checked_by([](const json::Value& doc) {
-                                      return world::validate_fluid(doc);
-                                  }));
+            return format_validated(world::validate_fluid);
         }
         if (world::is_grains_path(path)) {
-            return format_checked(text.value(), checked_by([](const json::Value& doc) {
-                                      return world::validate_grains(doc);
-                                  }));
+            return format_validated(world::validate_grains);
         }
         if (world::is_water_path(path)) {
-            return format_checked(text.value(), checked_by([](const json::Value& doc) {
-                                      return world::validate_water(doc);
-                                  }));
+            return format_validated(world::validate_water);
         }
         if (path.ends_with(slash::npc::kAbilitiesSuffix)) {
-            return format_checked(text.value(), checked_by([](const json::Value& doc) {
-                                      return slash::npc::validate_abilities(doc);
-                                  }));
+            return format_validated(slash::npc::validate_abilities);
         }
         if (world::is_ragdoll_path(path)) {
             return format_checked(
@@ -1999,21 +1988,67 @@ int cmd_schema(std::vector<std::string> args) {
     if (args.size() == 1) {
         args[0] = std::string(world::current_param_value("schema.get", "kind", args[0]));
     }
-    constexpr std::array<std::string_view, 50> kKinds = {
-        "scene",      "prefab",    "frames",   "material",
-        "particles",  "animation", "animtree", "tileset",
-        "font",       "theme",     "audio",    "bus_layout",
-        "navmesh",    "navmesh2d", "npc",      "quest",
-        "dialogue",   "blocks",    "lightmap", "voxel_light",
-        "model",      "replay",    "test",     "score",
-        "storyboard", "project",   "presets",  "sdk",
-        "plugin",     "providers", "bench",    "standard_material",
-        "texture",    "scatter",   "pcg",      "physics_material",
-        "ragdoll",    "foliage",   "groom",    "damage",
-        "character",  "face",      "creature", "vehicle",
-        "vfx",        "fluid",     "grains",   "water",
-        "pipeline",   "abilities"};
-    if (args.size() != 1 || std::ranges::find(kKinds, args[0]) == kKinds.end()) {
+    using SchemaFunction = std::function<json::Value()>;
+    const std::pair<std::string_view, SchemaFunction> kSchemas[] = {
+        {"scene", [] { return world::scene_schema(make_registry()); }},
+        {"prefab", [] { return world::prefab_schema(make_registry()); }},
+        {"frames", slash::canvas::sprite_frames_schema},
+        {"material", slash::canvas::material_schema},
+        {"particles", slash::canvas::process_material_schema},
+        {"animation", slash::animation::animation_schema},
+        {"animtree", slash::animation::tree_schema},
+        {"tileset", slash::canvas::tileset_schema},
+        {"font", slash::text::font_schema},
+        {"theme", slash::ui::theme_schema},
+        {"audio", slash::audio::stream_file_schema},
+        {"bus_layout", slash::audio::bus_layout_schema},
+        {"navmesh", slash::navigation::mesh_schema},
+        {"navmesh2d", slash::navigation::polygon_schema},
+        {"npc", slash::npc::brain_schema},
+        {"quest", slash::npc::quest_schema},
+        {"dialogue", slash::npc::dialogue_schema},
+        {"blocks", slash::scene3d::mesh_library_schema},
+        {"lightmap", slash::scene3d::lightmap_schema},
+        {"voxel_light", slash::scene3d::voxel_gi_schema},
+        {"model", slash::scene3d::model_recipe_schema},
+        {"standard_material", slash::scene3d::standard_material_schema},
+        {"texture", slash::procedural::texture_schema},
+        {"scatter", slash::procedural::scatter_schema},
+        {"pcg", slash::procedural::pcg_schema},
+        {"physics_material", world::physics_material_schema},
+        {"ragdoll", world::ragdoll_schema},
+        {"foliage", world::foliage_schema},
+        {"groom", world::groom_schema},
+        {"damage", world::damage_schema},
+        {"character", world::character_schema},
+        {"face", world::face_schema},
+        {"creature", world::creature_schema},
+        {"vehicle", world::vehicle_schema},
+        {"vfx", world::vfx_schema},
+        {"pipeline", slash::scene3d::pipeline_schema},
+        {"fluid", world::fluid_schema},
+        {"grains", world::grains_schema},
+        {"water", world::water_schema},
+        {"abilities", slash::npc::abilities_schema},
+        {"replay", command::replay_schema},
+        {"test", command::test_schema},
+        {"score", slash::soundtrack::score_schema},
+        {"storyboard", slash::storyboard::file_schema},
+        {"project", slash::runtime::project_schema},
+        {"sdk", slash::exporter::sdk_schema},
+        {"plugin", slash::plugin::plugin_file_schema},
+        {"providers", slash::ai::config_schema},
+        {"bench", slash::bench::task_schema},
+        {"presets", slash::exporter::presets_schema}};
+    const std::pair<std::string_view, SchemaFunction>* schema_entry = nullptr;
+    if (args.size() == 1) {
+        for (const auto& entry : kSchemas) {
+            if (entry.first == args[0]) {
+                schema_entry = &entry;
+            }
+        }
+    }
+    if (args.size() != 1 || schema_entry == nullptr) {
         return usage_error(
             "schema takes one argument: scene, prefab, frames, material, "
             "particles, animation, animtree, tileset, font, theme, audio, "
@@ -2027,111 +2062,19 @@ int cmd_schema(std::vector<std::string> args) {
             "storyboard, "
             "project, presets, sdk, plugin, providers or bench");
     }
-    json::Value schema;
-    if (args[0] == "scene") {
-        schema = world::scene_schema(make_registry());
-    } else if (args[0] == "prefab") {
-        schema = world::prefab_schema(make_registry());
-    } else if (args[0] == "frames") {
-        schema = slash::canvas::sprite_frames_schema();
-    } else if (args[0] == "material") {
-        schema = slash::canvas::material_schema();
-    } else if (args[0] == "particles") {
-        schema = slash::canvas::process_material_schema();
-    } else if (args[0] == "animation") {
-        schema = slash::animation::animation_schema();
-    } else if (args[0] == "animtree") {
-        schema = slash::animation::tree_schema();
-    } else if (args[0] == "tileset") {
-        schema = slash::canvas::tileset_schema();
-    } else if (args[0] == "font") {
-        schema = slash::text::font_schema();
-    } else if (args[0] == "theme") {
-        schema = slash::ui::theme_schema();
-    } else if (args[0] == "audio") {
-        schema = slash::audio::stream_file_schema();
-    } else if (args[0] == "bus_layout") {
-        schema = slash::audio::bus_layout_schema();
-    } else if (args[0] == "navmesh") {
-        schema = slash::navigation::mesh_schema();
-    } else if (args[0] == "navmesh2d") {
-        schema = slash::navigation::polygon_schema();
-    } else if (args[0] == "npc") {
-        schema = slash::npc::brain_schema();
-    } else if (args[0] == "quest") {
-        schema = slash::npc::quest_schema();
-    } else if (args[0] == "dialogue") {
-        schema = slash::npc::dialogue_schema();
-    } else if (args[0] == "blocks") {
-        schema = slash::scene3d::mesh_library_schema();
-    } else if (args[0] == "lightmap") {
-        schema = slash::scene3d::lightmap_schema();
-    } else if (args[0] == "voxel_light") {
-        schema = slash::scene3d::voxel_gi_schema();
-    } else if (args[0] == "model") {
-        schema = slash::scene3d::model_recipe_schema();
-    } else if (args[0] == "standard_material") {
-        schema = slash::scene3d::standard_material_schema();
-    } else if (args[0] == "texture") {
-        schema = slash::procedural::texture_schema();
-    } else if (args[0] == "scatter") {
-        schema = slash::procedural::scatter_schema();
-    } else if (args[0] == "pcg") {
-        schema = slash::procedural::pcg_schema();
-    } else if (args[0] == "physics_material") {
-        schema = world::physics_material_schema();
-    } else if (args[0] == "ragdoll") {
-        schema = world::ragdoll_schema();
-    } else if (args[0] == "foliage") {
-        schema = world::foliage_schema();
-    } else if (args[0] == "groom") {
-        schema = world::groom_schema();
-    } else if (args[0] == "damage") {
-        schema = world::damage_schema();
-    } else if (args[0] == "character") {
-        schema = world::character_schema();
-    } else if (args[0] == "face") {
-        schema = world::face_schema();
-    } else if (args[0] == "creature") {
-        schema = world::creature_schema();
-    } else if (args[0] == "vehicle") {
-        schema = world::vehicle_schema();
-    } else if (args[0] == "vfx") {
-        schema = world::vfx_schema();
-    } else if (args[0] == "pipeline") {
-        schema = slash::scene3d::pipeline_schema();
-    } else if (args[0] == "fluid") {
-        schema = world::fluid_schema();
-    } else if (args[0] == "grains") {
-        schema = world::grains_schema();
-    } else if (args[0] == "water") {
-        schema = world::water_schema();
-    } else if (args[0] == "abilities") {
-        schema = slash::npc::abilities_schema();
-    } else if (args[0] == "replay") {
-        schema = command::replay_schema();
-    } else if (args[0] == "test") {
-        schema = command::test_schema();
-    } else if (args[0] == "score") {
-        schema = slash::soundtrack::score_schema();
-    } else if (args[0] == "storyboard") {
-        schema = slash::storyboard::file_schema();
-    } else if (args[0] == "project") {
-        schema = slash::runtime::project_schema();
-    } else if (args[0] == "sdk") {
-        schema = slash::exporter::sdk_schema();
-    } else if (args[0] == "plugin") {
-        schema = slash::plugin::plugin_file_schema();
-    } else if (args[0] == "providers") {
-        schema = slash::ai::config_schema();
-    } else if (args[0] == "bench") {
-        schema = slash::bench::task_schema();
-    } else {
-        schema = slash::exporter::presets_schema();
-    }
+    const json::Value schema = schema_entry->second();
     const std::string text = json::write(schema) + "\n";
     std::fwrite(text.data(), 1, text.size(), stdout);
     return kExitOk;
+}
+
+// One problem found in a project's files.
+json::Value problem_item(std::string file, std::string path, json::Value message) {
+    json::Value item;
+    item["file"] = std::move(file);
+    item["path"] = std::move(path);
+    item["message"] = std::move(message);
+    return item;
 }
 
 // Appends every error in one of a project's files, each with the file's name.
@@ -2151,11 +2094,7 @@ void validate_file(const std::string& folder, std::string_view file, Validate va
         problems = validate(parsed.value());
     }
     for (const json::ValidationError& problem : problems) {
-        json::Value item;
-        item["file"] = std::string(file);
-        item["path"] = problem.path;
-        item["message"] = problem.message;
-        errors.push_back(std::move(item));
+        errors.push_back(problem_item(std::string(file), problem.path, problem.message));
     }
 }
 
@@ -2183,11 +2122,8 @@ int cmd_project(const std::vector<std::string>& args) {
             if (slash::platform::exists(slash::runtime::join_path(folder, file))) {
                 validate_file(folder, file, validate, errors);
             } else {
-                json::Value item;
-                item["file"] = std::string(slash::runtime::kProjectFile);
-                item["path"] = at;
-                item["message"] = "no file \"" + file + "\"";
-                errors.push_back(std::move(item));
+                errors.push_back(problem_item(std::string(slash::runtime::kProjectFile),
+                                              std::string(at), "no file \"" + file + "\""));
             }
         };
         check(project.value().gui_theme, "/ui/theme", slash::ui::validate_theme);
@@ -2205,11 +2141,8 @@ int cmd_project(const std::vector<std::string>& args) {
             const std::string at = "/localization/translations/" + std::to_string(i);
             auto text = slash::platform::read_file(slash::runtime::join_path(folder, file));
             if (!text) {
-                json::Value item;
-                item["file"] = std::string(slash::runtime::kProjectFile);
-                item["path"] = at;
-                item["message"] = "no file \"" + file + "\"";
-                errors.push_back(std::move(item));
+                errors.push_back(problem_item(std::string(slash::runtime::kProjectFile),
+                                              std::string(at), "no file \"" + file + "\""));
                 continue;
             }
             auto read = slash::l10n::read_translation_file(file, text.value());
@@ -2224,11 +2157,7 @@ int cmd_project(const std::vector<std::string>& args) {
                 }
             }
             for (std::string& message : messages) {
-                json::Value item;
-                item["file"] = file;
-                item["path"] = "";
-                item["message"] = std::move(message);
-                errors.push_back(std::move(item));
+                errors.push_back(problem_item(file, "", std::move(message)));
             }
         }
         // The icons project.json and the presets name.
@@ -2241,26 +2170,19 @@ int cmd_project(const std::vector<std::string>& args) {
         }
         for (const slash::exporter::IconProblem& problem :
              slash::exporter::check_icons(folder, project.value(), preset_list)) {
-            json::Value item;
-            item["file"] = problem.file;
-            item["path"] = problem.path;
-            item["message"] = problem.message;
-            errors.push_back(std::move(item));
+            errors.push_back(problem_item(problem.file, problem.path, problem.message));
         }
         // SDK packages: their sdk.json files, the presets' "sdks" and the files in the packages.
         // Keys and downloads belong to the machine that exports, which sdk check looks at.
         const json::Value sdks = slash::exporter::check_sdks(folder, "", false, false);
         for (const json::Value& problem : sdks.find("problems")->as_array()) {
             const std::string& sdk = problem.find("sdk")->as_string();
-            json::Value item;
-            item["file"] =
+            const json::Value* at = problem.find("path");
+            errors.push_back(problem_item(
                 sdk == slash::exporter::kPresetsFile || sdk == slash::runtime::kProjectFile
                     ? sdk
-                    : sdk + "/" + std::string(slash::exporter::kSdkFile);
-            const json::Value* at = problem.find("path");
-            item["path"] = at != nullptr ? at->as_string() : std::string();
-            item["message"] = *problem.find("message");
-            errors.push_back(std::move(item));
+                    : sdk + "/" + std::string(slash::exporter::kSdkFile),
+                at != nullptr ? at->as_string() : std::string(), *problem.find("message")));
         }
     }
     // The storyboard, and the StoryRef IDs in every scene and prefab.
@@ -2270,11 +2192,7 @@ int cmd_project(const std::vector<std::string>& args) {
     command::Reply checked = engine.session->call("storyboard.check", json::Object{});
     json::Value result;
     if (!checked.ok) {
-        json::Value item;
-        item["file"] = "storyboard";
-        item["path"] = "";
-        item["message"] = checked.message;
-        errors.push_back(std::move(item));
+        errors.push_back(problem_item("storyboard", "", checked.message));
     } else {
         if (json::Value* found = checked.value.find("errors"); found != nullptr) {
             for (json::Value& error : found->as_array()) {
@@ -2288,11 +2206,7 @@ int cmd_project(const std::vector<std::string>& args) {
     // The texture graphs: each bakes, and keeps its expected ranges and the style's palettes.
     command::Reply textures = engine.session->call("texture.check", json::Object{});
     if (!textures.ok) {
-        json::Value item;
-        item["file"] = "textures";
-        item["path"] = "";
-        item["message"] = textures.message;
-        errors.push_back(std::move(item));
+        errors.push_back(problem_item("textures", "", textures.message));
     } else if (json::Value* found = textures.value.find("errors"); found != nullptr) {
         for (json::Value& error : found->as_array()) {
             errors.push_back(std::move(error));
@@ -3728,15 +3642,13 @@ int cmd_toolchain_install(const std::vector<std::string>& names, bool accept_and
     const std::filesystem::path dir = exporter::toolchains_dir();
     json::Array installed;
     json::Array already;
-    for (const exporter::Toolchain& toolchain : available) {
-        if (std::find(wanted.begin(), wanted.end(), toolchain.name) == wanted.end()) {
-            continue;
-        }
+    // Installs one toolchain unless it is there; returns the exit code when that fails.
+    const auto install_one = [&](const exporter::Toolchain& toolchain) -> std::optional<int> {
         json::Value item = toolchain_json(toolchain);
         if (const auto folder = exporter::installed_toolchain(toolchain, dir)) {
             item["path"] = folder->generic_string();
             already.push_back(std::move(item));
-            continue;
+            return std::nullopt;
         }
         slash::log::info("installing toolchain",
                          {{"name", toolchain.name}, {"version", toolchain.version}});
@@ -3746,6 +3658,15 @@ int cmd_toolchain_install(const std::vector<std::string>& names, bool accept_and
         }
         item["path"] = folder.value().generic_string();
         installed.push_back(std::move(item));
+        return std::nullopt;
+    };
+    for (const exporter::Toolchain& toolchain : available) {
+        if (std::find(wanted.begin(), wanted.end(), toolchain.name) == wanted.end()) {
+            continue;
+        }
+        if (const auto code = install_one(toolchain)) {
+            return *code;
+        }
     }
     if (want_android_sdk) {
         // The JDK and command-line tools first, then the packages sdkmanager installs.
@@ -3753,20 +3674,9 @@ int cmd_toolchain_install(const std::vector<std::string>& names, bool accept_and
             if (std::find(wanted.begin(), wanted.end(), toolchain->name) != wanted.end()) {
                 continue; // reported above
             }
-            json::Value item = toolchain_json(*toolchain);
-            if (const auto folder = exporter::installed_toolchain(*toolchain, dir)) {
-                item["path"] = folder->generic_string();
-                already.push_back(std::move(item));
-                continue;
+            if (const auto code = install_one(*toolchain)) {
+                return *code;
             }
-            slash::log::info("installing toolchain",
-                             {{"name", toolchain->name}, {"version", toolchain->version}});
-            auto folder = exporter::install_toolchain(*toolchain, dir);
-            if (!folder) {
-                return failure("could not install toolchain", folder.error());
-            }
-            item["path"] = folder.value().generic_string();
-            installed.push_back(std::move(item));
         }
         json::Value item = android_sdk_json(*android);
         item["license"] = std::string(exporter::kAndroidSdkLicense);
@@ -3839,12 +3749,9 @@ int cmd_library(const std::vector<std::string>& args) {
         } else if (arg == "--token") {
             options.token = value;
         } else {
-            std::uint64_t port = 0;
-            constexpr std::uint64_t kMaxPort = 65535;
-            if (!parse_u64(value, port) || port > kMaxPort) {
+            if (!parse_port(value, options.port)) {
                 return usage_error("--port needs a number from 0 to 65535");
             }
-            options.port = static_cast<int>(port);
         }
     }
     if (dir.empty()) {

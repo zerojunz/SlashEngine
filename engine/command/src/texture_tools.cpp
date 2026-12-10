@@ -3,6 +3,7 @@
 // texture.from_blender: a Blender material's shader nodes as a graph.
 
 #include "procedural.hpp"
+#include "values.hpp"
 
 #include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
@@ -333,15 +334,6 @@ Reply texture_edit(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// One problem texture.check found.
-json::Value problem(const std::string& file, std::string path, std::string message) {
-    json::Value item;
-    item["file"] = file;
-    item["path"] = std::move(path);
-    item["message"] = std::move(message);
-    return item;
-}
-
 // Holds one graph's outputs to its "expect"; adds what breaks it to errors.
 void check_expect(const std::string& file, const json::Value& expect,
                   const std::vector<std::pair<std::string, render::Image>>& baked,
@@ -365,7 +357,7 @@ void check_expect(const std::string& file, const json::Value& expect,
             if (const std::string_view near = closest_match(output, outputs); !near.empty()) {
                 message += " (did you mean " + quoted(near) + "?)";
             }
-            errors.push_back(problem(file, at, std::move(message)));
+            errors.push_back(failure(file, at, std::move(message)));
             continue;
         }
         const bool tiles = what == kTiles;
@@ -376,11 +368,11 @@ void check_expect(const std::string& file, const json::Value& expect,
             if (const std::string_view near = closest_match(what, names); !near.empty()) {
                 message += " (did you mean " + quoted(near) + "?)";
             }
-            errors.push_back(problem(file, at, std::move(message)));
+            errors.push_back(failure(file, at, std::move(message)));
             continue;
         }
         if (tiles != wanted.is_bool()) {
-            errors.push_back(problem(file, at,
+            errors.push_back(failure(file, at,
                                      tiles ? "expected true or false"
                                            : "expected [min, max], each from 0 to 1"));
             continue;
@@ -396,7 +388,7 @@ void check_expect(const std::string& file, const json::Value& expect,
         if (tiles) {
             if (value.as_bool() != wanted.as_bool()) {
                 errors.push_back(
-                    problem(file, at,
+                    failure(file, at,
                             quoted(output) + (value.as_bool() ? " tiles, which it shouldn't"
                                                               : " doesn't tile: its edges don't "
                                                                 "meet")));
@@ -407,7 +399,7 @@ void check_expect(const std::string& file, const json::Value& expect,
         const double high = wanted.as_array()[1].as_double();
         const double got = value.as_double();
         if (got < low || got > high) {
-            errors.push_back(problem(
+            errors.push_back(failure(
                 file, at,
                 quoted(output) + "'s " + what + " is " + json::write(value, json::Style::Compact) +
                     ", outside [" + json::write(wanted.as_array()[0], json::Style::Compact) + ", " +
@@ -582,7 +574,7 @@ Reply texture_check(Session& session, const json::Value& params) {
         std::vector<json::ValidationError> invalid = procedural::validate_texture_graph(read.doc);
         if (!invalid.empty()) {
             for (json::ValidationError& error : invalid) {
-                errors.push_back(problem(file, std::move(error.path), std::move(error.message)));
+                errors.push_back(failure(file, std::move(error.path), std::move(error.message)));
             }
             continue;
         }
@@ -591,7 +583,7 @@ Reply texture_check(Session& session, const json::Value& params) {
             const std::string& message = baked.error().message;
             const std::size_t colon = message.find(": ");
             const bool pointed = message.starts_with('/') && colon != std::string::npos;
-            errors.push_back(problem(file, pointed ? message.substr(0, colon) : std::string(),
+            errors.push_back(failure(file, pointed ? message.substr(0, colon) : std::string(),
                                      pointed ? message.substr(colon + 2) : message));
             continue;
         }
@@ -640,7 +632,7 @@ Reply texture_check(Session& session, const json::Value& params) {
                 broken);
             for (storyboard::FileError& error : broken) {
                 errors.push_back(
-                    problem(error.file, std::move(error.path), std::move(error.message)));
+                    failure(error.file, std::move(error.path), std::move(error.message)));
             }
         }
     }

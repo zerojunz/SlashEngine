@@ -200,6 +200,20 @@ std::string_view sound_format(std::string_view bytes) {
     return "";
 }
 
+// "png", "jpeg" or "webp" by the file's first bytes, or "" for anything else.
+std::string_view image_format(std::string_view data) {
+    if (data.starts_with("\x89PNG")) {
+        return "png";
+    }
+    if (data.starts_with("\xFF\xD8")) {
+        return "jpeg";
+    }
+    if (data.size() >= 12 && data.starts_with("RIFF") && data.substr(8, 4) == "WEBP") {
+        return "webp";
+    }
+    return "";
+}
+
 Result<json::Value> reply_json(const ai::HttpResponse& reply, std::string_view who) {
     auto body = json::parse(reply.body);
     if (!body || !body.value().is_object()) {
@@ -225,6 +239,14 @@ public:
         body_ += "\r\n\r\n";
         body_ += value;
         body_ += "\r\n";
+    }
+
+    // One field per member of a JSON object; strings go as they are, other values as JSON.
+    void fields(const json::Value& object) {
+        for (const auto& [name, value] : object.as_object()) {
+            field(name,
+                  value.is_string() ? value.as_string() : json::write(value, json::Style::Compact));
+        }
     }
 
     void file(std::string_view name, std::string_view filename, std::string_view type,
@@ -310,6 +332,19 @@ protected:
         return http;
     }
 
+    // An ElevenLabs request: the options merged into the body, and the output format in the URL.
+    [[nodiscard]] ai::HttpRequest elevenlabs_request(std::string_view path, json::Value body,
+                                                     std::string_view format) const {
+        body = with_options(std::move(body));
+        body.as_object().erase("output_format");
+        ai::HttpRequest http =
+            json_request(std::string(path) + "?output_format=" + std::string(format), body);
+        if (!service_.api_key.empty()) {
+            http.headers.emplace_back("xi-api-key", service_.api_key);
+        }
+        return http;
+    }
+
     void bearer(ai::HttpRequest& http) const {
         if (!service_.api_key.empty()) {
             http.headers.emplace_back("Authorization", "Bearer " + service_.api_key);
@@ -339,29 +374,6 @@ protected:
         const std::string& model = service().model;
         const bool gpt_image = !model.starts_with("dall-e");
         const std::string size = size_for(model, wanted(request));
-        if (request.parent == nullptr) {
-            json::Value body = json::Object{};
-            body["model"] = model;
-            body["prompt"] = request.prompt;
-            body["n"] = 1;
-            if (!size.empty()) {
-                body["size"] = size;
-            }
-            body = with_options(std::move(body));
-            // The library keeps PNG files, whatever the options say.
-            if (gpt_image) {
-                body["output_format"] = "png";
-            } else {
-                body["response_format"] = "b64_json";
-            }
-            ai::HttpRequest http = json_request("/images/generations", body);
-            bearer(http);
-            return http;
-        }
-        auto image = parent_png(request);
-        if (!image) {
-            return image.error();
-        }
         json::Value fields = json::Object{};
         fields["model"] = model;
         fields["prompt"] = request.prompt;
@@ -370,16 +382,23 @@ protected:
             fields["size"] = size;
         }
         fields = with_options(std::move(fields));
+        // The library keeps PNG files, whatever the options say.
         if (gpt_image) {
             fields["output_format"] = "png";
         } else {
             fields["response_format"] = "b64_json";
         }
-        Multipart form(image.value());
-        for (const auto& [name, value] : fields.as_object()) {
-            form.field(name, value.is_string() ? value.as_string()
-                                               : json::write(value, json::Style::Compact));
+        if (request.parent == nullptr) {
+            ai::HttpRequest http = json_request("/images/generations", fields);
+            bearer(http);
+            return http;
         }
+        auto image = parent_png(request);
+        if (!image) {
+            return image.error();
+        }
+        Multipart form(image.value());
+        form.fields(fields);
         form.file("image", "image.png", "image/png", image.value());
         ai::HttpRequest http;
         http.url = url("/images/edits");
@@ -812,16 +831,8 @@ protected:
             body["duration_seconds"] =
                 std::clamp(request.seconds, kMinSoundSeconds, kMaxSoundSeconds);
         }
-        body = with_options(std::move(body));
-        body.as_object().erase("output_format");
-        ai::HttpRequest http;
-        http.url =
-            url("/v1/sound-generation?output_format=" + elevenlabs_format(service().options));
-        http.body = json::write(body, json::Style::Compact);
-        if (!service().api_key.empty()) {
-            http.headers.emplace_back("xi-api-key", service().api_key);
-        }
-        return http;
+        return elevenlabs_request("/v1/sound-generation", std::move(body),
+                                  elevenlabs_format(service().options));
     }
 
     [[nodiscard]] Result<Generated> read(const GenerateRequest& /*request*/,
@@ -852,15 +863,8 @@ protected:
         const double seconds = request.seconds > 0.0 ? request.seconds : kDefaultMusicSeconds;
         body["music_length_ms"] = static_cast<std::int64_t>(std::lround(
             std::clamp(seconds, kMinMusicSeconds, kMaxElevenLabsMusicSeconds) * 1000.0));
-        body = with_options(std::move(body));
-        body.as_object().erase("output_format");
-        ai::HttpRequest http;
-        http.url = url("/v1/music?output_format=" + elevenlabs_format(service().options));
-        http.body = json::write(body, json::Style::Compact);
-        if (!service().api_key.empty()) {
-            http.headers.emplace_back("xi-api-key", service().api_key);
-        }
-        return http;
+        return elevenlabs_request("/v1/music", std::move(body),
+                                  elevenlabs_format(service().options));
     }
 
     [[nodiscard]] Result<Generated> read(const GenerateRequest& /*request*/,
@@ -895,15 +899,10 @@ protected:
         if (request.seed) {
             form.field("seed", std::to_string(*request.seed));
         }
-        bool format_given = false;
         if (service().options.is_object()) {
-            for (const auto& [name, value] : service().options.as_object()) {
-                format_given = format_given || name == "output_format";
-                form.field(name, value.is_string() ? value.as_string()
-                                                   : json::write(value, json::Style::Compact));
-            }
+            form.fields(service().options);
         }
-        if (!format_given) {
+        if (!service().options.is_object() || service().options.find("output_format") == nullptr) {
             form.field("output_format", "mp3");
         }
         ai::HttpRequest http;
@@ -951,14 +950,8 @@ protected:
                               who() + " makes a model from a concept image, and none was given");
         }
         const std::string_view data = request.image_data;
-        std::string_view format;
-        if (data.starts_with("\x89PNG")) {
-            format = "png";
-        } else if (data.starts_with("\xFF\xD8")) {
-            format = "jpeg";
-        } else if (data.size() >= 12 && data.starts_with("RIFF") && data.substr(8, 4) == "WEBP") {
-            format = "webp";
-        } else {
+        const std::string_view format = image_format(data);
+        if (format.empty()) {
             return make_error(ErrorCode::InvalidArgument,
                               who() + " takes a PNG, JPEG or WebP concept image");
         }
@@ -969,10 +962,7 @@ protected:
             form.field("seed", std::to_string(*request.seed));
         }
         if (service().options.is_object()) {
-            for (const auto& [name, value] : service().options.as_object()) {
-                form.field(name, value.is_string() ? value.as_string()
-                                                   : json::write(value, json::Style::Compact));
-            }
+            form.fields(service().options);
         }
         ai::HttpRequest http;
         http.url = url("/v2beta/3d/" + service().model);
@@ -1181,19 +1171,13 @@ public:
                               who_ + " makes a model from a concept image, and none was given");
         }
         const std::string_view data = request.image_data;
-        std::string_view type;
-        if (data.starts_with("\x89PNG")) {
-            type = "image/png";
-        } else if (data.starts_with("\xFF\xD8")) {
-            type = "image/jpeg";
-        } else if (data.size() >= 12 && data.starts_with("RIFF") && data.substr(8, 4) == "WEBP") {
-            type = "image/webp";
-        } else {
+        const std::string_view format = image_format(data);
+        if (format.empty()) {
             return make_error(ErrorCode::InvalidArgument,
                               who_ + " takes a PNG, JPEG or WebP concept image");
         }
         json::Value body;
-        body["image_url"] = "data:" + std::string(type) + ";base64," + base64_encode(data);
+        body["image_url"] = "data:image/" + std::string(format) + ";base64," + base64_encode(data);
         if (request.seed) {
             body["seed"] = static_cast<std::int64_t>(*request.seed);
         }

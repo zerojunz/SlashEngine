@@ -783,6 +783,29 @@ std::optional<std::string> with_quality(std::string_view text, const std::string
     return json::write(applied.value(), json::Style::Pretty) + "\n";
 }
 
+// Validation errors for one file, as {"file", "path", "message"} items.
+json::Array file_errors(std::string_view file, const std::vector<json::ValidationError>& errors) {
+    json::Array items;
+    for (const json::ValidationError& problem : errors) {
+        json::Value item;
+        item["file"] = std::string(file);
+        item["path"] = problem.path;
+        item["message"] = problem.message;
+        items.push_back(std::move(item));
+    }
+    return items;
+}
+
+// The failure of a project that has problems: each is a {"file", "path", "message"} item.
+Failure validation_failure(json::Array problems) {
+    Failure failure{"validate",
+                    std::to_string(problems.size()) + " problem" +
+                        (problems.size() == 1 ? "" : "s") + " in the project",
+                    {}};
+    failure.details["errors"] = std::move(problems);
+    return failure;
+}
+
 // Copies project.json, providers.json and every scene, prefab, texture, .frames.json,
 // .material.json, .anim.json, .animtree.json, .tileset.json, font, .theme.json, sound, .audio.json,
 // .bus_layout.json, .navmesh.json, .navmesh2d.json, .npc.json, .blocks.json, .lightmap.json and
@@ -883,11 +906,7 @@ bool stage_data(const fs::path& project_dir, const runtime::Project& project, co
                 with_quality(text.value(), preset.model_quality, reader, quality_tiers, errors);
             quality_used = quality_used || tiered.has_value();
         }
-        for (const json::ValidationError& problem : errors) {
-            json::Value item;
-            item["file"] = file;
-            item["path"] = problem.path;
-            item["message"] = problem.message;
+        for (json::Value& item : file_errors(file, errors)) {
             problems.push_back(std::move(item));
         }
         // Checked, but left out of a server, which draws nothing.
@@ -946,11 +965,7 @@ bool stage_data(const fs::path& project_dir, const runtime::Project& project, co
         const std::vector<json::ValidationError> errors =
             document ? ai::check_config(document.value())
                      : std::vector<json::ValidationError>{{"", document.error().message}};
-        for (const json::ValidationError& problem : errors) {
-            json::Value item;
-            item["file"] = std::string(ai::kConfigFile);
-            item["path"] = problem.path;
-            item["message"] = problem.message;
+        for (json::Value& item : file_errors(ai::kConfigFile, errors)) {
             problems.push_back(std::move(item));
         }
         if (errors.empty()) {
@@ -1012,10 +1027,7 @@ bool stage_data(const fs::path& project_dir, const runtime::Project& project, co
         problems.push_back(std::move(item));
     }
     if (!problems.empty()) {
-        failure.step = "validate";
-        failure.message = std::to_string(problems.size()) + " problem" +
-                          (problems.size() == 1 ? "" : "s") + " in the project";
-        failure.details["errors"] = std::move(problems);
+        failure = validation_failure(std::move(problems));
         return false;
     }
     return true;
@@ -1124,19 +1136,6 @@ ExportResult fail(const Failure& failure, const fs::path& log_path) {
     ExportResult result;
     result.json["error"] = std::move(error);
     return result;
-}
-
-// Validation errors for one file, as {"file", "path", "message"} items.
-json::Array file_errors(std::string_view file, const std::vector<json::ValidationError>& errors) {
-    json::Array items;
-    for (const json::ValidationError& problem : errors) {
-        json::Value item;
-        item["file"] = std::string(file);
-        item["path"] = problem.path;
-        item["message"] = problem.message;
-        items.push_back(std::move(item));
-    }
-    return items;
 }
 
 // Re-reads a file that failed to load, to report every error instead of the first.
@@ -1661,12 +1660,7 @@ ExportResult export_game(const ExportOptions& options) {
             item["message"] = problem.message;
             errors.push_back(std::move(item));
         }
-        Failure icon_failure{"validate",
-                             std::to_string(errors.size()) + " problem" +
-                                 (errors.size() == 1 ? "" : "s") + " in the project",
-                             {}};
-        icon_failure.details["errors"] = std::move(errors);
-        return fail(icon_failure, log_path);
+        return fail(validation_failure(std::move(errors)), log_path);
     }
     auto icon_images = preset_icons(project_dir, project.value(), preset);
     auto icon_files = icon_images ? platform_icons(platform, icon_images.value().settings)

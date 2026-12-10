@@ -10,7 +10,6 @@
 #include "slash/world/tree3d.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <meshoptimizer.h>

@@ -17,17 +17,9 @@
 namespace slash::accessibility {
 namespace {
 
-bool takes(const Node& node, std::string_view action) {
-    return std::ranges::find(node.actions, action) != node.actions.end();
-}
-
-bool has_flag(const Node& node, std::string_view flag) {
-    return std::ranges::find(node.flags, flag) != node.flags.end();
-}
-
-bool is_field(const Node& node) {
-    return node.role == "text_field" || node.role == "multiline_text_field";
-}
+using detail::has_flag;
+using detail::is_field;
+using detail::takes;
 
 // The roles as the widgets TalkBack knows, as AccessKit's Android adapter names them.
 std::string_view android_class(const Node& node) {

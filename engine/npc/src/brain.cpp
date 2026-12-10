@@ -5,6 +5,7 @@
 
 #include "facts.hpp"
 
+#include "slash/core/text.hpp"
 #include "slash/npc/npc.hpp"
 
 #include <algorithm>
@@ -123,33 +124,12 @@ int added(int value, int change) {
 } // namespace detail
 
 using detail::added;
+using detail::conditions_schema;
+using detail::facts_map_schema;
 using detail::read_condition;
 using detail::read_effect;
 
 namespace {
-
-json::Value facts_map_schema(std::string_view description) {
-    json::Value out;
-    out["type"] = "object";
-    out["description"] = description;
-    out["additionalProperties"]["type"] = json::Array{"boolean", "integer", "string"};
-    return out;
-}
-
-// Conditions by fact: one value or comparison, or a list that must all hold ([">=8", "<20"]).
-json::Value conditions_schema(std::string_view description) {
-    json::Value one;
-    one["type"] = json::Array{"boolean", "integer", "string"};
-    json::Value list;
-    list["type"] = "array";
-    list["minItems"] = 1;
-    list["items"] = one;
-    json::Value out;
-    out["type"] = "object";
-    out["description"] = description;
-    out["additionalProperties"]["anyOf"] = json::Array{std::move(one), std::move(list)};
-    return out;
-}
 
 json::Value number_property(std::string_view description, double fallback, double minimum,
                             bool exclusive) {
@@ -210,34 +190,6 @@ std::map<std::string, std::size_t, std::less<>> fact_names(const json::Value& do
     return out;
 }
 
-std::string closest_name(const std::map<std::string, std::size_t, std::less<>>& names,
-                         std::string_view name) {
-    // Fewest edits; a short list, so a plain table.
-    std::string best;
-    std::size_t best_cost = std::numeric_limits<std::size_t>::max();
-    for (const auto& [candidate, index] : names) {
-        std::vector<std::size_t> row(candidate.size() + 1);
-        for (std::size_t j = 0; j < row.size(); ++j) {
-            row[j] = j;
-        }
-        for (std::size_t i = 1; i <= name.size(); ++i) {
-            std::size_t diagonal = row[0];
-            row[0] = i;
-            for (std::size_t j = 1; j <= candidate.size(); ++j) {
-                const std::size_t above = row[j];
-                row[j] = std::min({row[j] + 1, row[j - 1] + 1,
-                                   diagonal + (name[i - 1] == candidate[j - 1] ? 0 : 1)});
-                diagonal = above;
-            }
-        }
-        if (row.back() < best_cost) {
-            best_cost = row.back();
-            best = candidate;
-        }
-    }
-    return best_cost <= std::max<std::size_t>(2, name.size() / 3) ? best : std::string();
-}
-
 // The errors of a map of conditions or effects naming facts.
 void check_facts_map(const json::Value* map, const std::string& at,
                      const std::map<std::string, std::size_t, std::less<>>& names, bool effects,
@@ -249,8 +201,13 @@ void check_facts_map(const json::Value* map, const std::string& at,
         const std::string where = at + "/" + json::pointer_escape(name);
         if (!names.contains(name)) {
             std::string message = "no fact named \"" + name + "\" in facts";
-            if (const std::string close = closest_name(names, name); !close.empty()) {
-                message += "; did you mean \"" + close + "\"?";
+            std::vector<std::string_view> keys;
+            keys.reserve(names.size());
+            for (const auto& entry : names) {
+                keys.emplace_back(entry.first);
+            }
+            if (const std::string_view close = closest_match(name, keys); !close.empty()) {
+                message += "; did you mean \"" + std::string(close) + "\"?";
             }
             errors.push_back({where, std::move(message)});
             continue;

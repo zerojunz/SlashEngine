@@ -53,9 +53,7 @@ std::string id_list(const std::vector<std::uint64_t>& ids) {
     return out;
 }
 
-bool has_flag(const Node& node, std::string_view flag) {
-    return std::ranges::find(node.flags, flag) != node.flags.end();
-}
+using detail::has_flag;
 
 } // namespace
 
@@ -70,7 +68,7 @@ DomElement dom_element(const Node& node) {
         out.attributes.emplace_back(std::move(name), std::move(value));
     };
     const bool text = node.role == "static_text";
-    const bool field = node.role == "text_field" || node.role == "multiline_text_field";
+    const bool field = detail::is_field(node);
     // A label reads its text; a field its contents, named by its label; the rest by their names.
     if (text) {
         out.text = !node.value.empty() ? node.value : node.name;
@@ -140,7 +138,7 @@ DomElement dom_element(const Node& node) {
     // What the page passes back: a click, and focus for controls that take it.
     std::string actions;
     for (const std::string_view action : {std::string_view("click"), std::string_view("focus")}) {
-        if (std::ranges::find(node.actions, action) != node.actions.end()) {
+        if (detail::takes(node, action)) {
             actions += actions.empty() ? "" : " ";
             actions += action;
         }

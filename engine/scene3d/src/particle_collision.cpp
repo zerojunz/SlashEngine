@@ -2,6 +2,7 @@
 #include "slash/scene3d/particle_collision.hpp"
 
 #include "geometry.hpp"
+#include "world_access.hpp"
 
 #include "slash/asset/assets.hpp"
 #include "slash/scene3d/csg.hpp"
@@ -31,36 +32,12 @@ using detail::Box;
 using detail::Plane;
 using world::Affine3D;
 using Triangle = std::array<Vec3, 3>;
-
-template <typename T>
-std::vector<entt::entity> made(const world::World& world) {
-    std::vector<entt::entity> out;
-    for (const entt::entity entity : world.ecs().view<const T>()) {
-        out.push_back(entity);
-    }
-    std::ranges::sort(out, {}, [](entt::entity entity) { return entt::to_entity(entity); });
-    return out;
-}
-
-// Whether entity is in the subtree under scope, or is scope (every entity for a null scope).
-bool at_or_under(const world::Tree3D& tree, entt::entity entity, entt::entity scope) {
-    if (scope == entt::null) {
-        return true;
-    }
-    for (entt::entity at = entity; at != entt::null; at = tree.parent(at)) {
-        if (at == scope) {
-            return true;
-        }
-    }
-    return false;
-}
+using detail::at_or_under;
+using detail::made;
+using detail::opaque;
 
 Vec3 position_of(const render::Vertex3D& vertex) {
     return {vertex.position[0], vertex.position[1], vertex.position[2]};
-}
-
-bool opaque(const world::Surface3D* material) {
-    return material == nullptr || material->transparency == "disabled";
 }
 
 // Which of what draws gives its triangles: those on a layer of mask under scope, and whether
@@ -444,6 +421,47 @@ float longest(Vec3 v) {
     return std::max(v.x, std::max(v.y, v.z));
 }
 
+// Calls shade(x, y, w0, w1, w2, sum) for each texel whose center lies inside the triangle p (in
+// texel space), with its edge weights and their sum.
+template <class Shade>
+void raster_triangle(const std::array<Vec3, 3>& p, std::uint32_t width, std::uint32_t height,
+                     Shade&& shade) {
+    const float area =
+        ((p[1].x - p[0].x) * (p[2].y - p[0].y)) - ((p[2].x - p[0].x) * (p[1].y - p[0].y));
+    if (area == 0.0F || !std::isfinite(area)) {
+        return;
+    }
+    const int x0 =
+        std::max(static_cast<int>(std::ceil(std::min({p[0].x, p[1].x, p[2].x}) - 0.5F)), 0);
+    const int x1 = std::min(static_cast<int>(std::floor(std::max({p[0].x, p[1].x, p[2].x}) - 0.5F)),
+                            static_cast<int>(width) - 1);
+    const int y0 =
+        std::max(static_cast<int>(std::ceil(std::min({p[0].y, p[1].y, p[2].y}) - 0.5F)), 0);
+    const int y1 = std::min(static_cast<int>(std::floor(std::max({p[0].y, p[1].y, p[2].y}) - 0.5F)),
+                            static_cast<int>(height) - 1);
+    for (int y = y0; y <= y1; ++y) {
+        for (int x = x0; x <= x1; ++x) {
+            const float cx = static_cast<float>(x) + 0.5F;
+            const float cy = static_cast<float>(y) + 0.5F;
+            const auto edge = [&](const Vec3& a, const Vec3& b) {
+                return ((b.x - a.x) * (cy - a.y)) - ((cx - a.x) * (b.y - a.y));
+            };
+            float w0 = edge(p[1], p[2]);
+            float w1 = edge(p[2], p[0]);
+            float w2 = edge(p[0], p[1]);
+            if (area < 0.0F) {
+                w0 = -w0;
+                w1 = -w1;
+                w2 = -w2;
+            }
+            if (w0 < 0.0F || w1 < 0.0F || w2 < 0.0F) {
+                continue;
+            }
+            shade(x, y, w0, w1, w2, std::abs(area));
+        }
+    }
+}
+
 } // namespace
 
 std::array<std::uint32_t, 3> particle_sdf_cells(Vec3 size, std::string_view resolution) {
@@ -659,50 +677,17 @@ render::ParticleHeightField3D particle_height_field(const world::World& world,
                        ((1.0F - (t.at(i).y / extents.z)) * 0.5F) * height,
                        1.0F + (t.at(i).z / depth_range)};
         }
-        const float area =
-            ((p[1].x - p[0].x) * (p[2].y - p[0].y)) - ((p[2].x - p[0].x) * (p[1].y - p[0].y));
-        if (area == 0.0F || !std::isfinite(area)) {
-            continue;
-        }
-        const float low_x = std::min({p[0].x, p[1].x, p[2].x});
-        const float high_x = std::max({p[0].x, p[1].x, p[2].x});
-        const float low_y = std::min({p[0].y, p[1].y, p[2].y});
-        const float high_y = std::max({p[0].y, p[1].y, p[2].y});
-        const int x0 = std::max(static_cast<int>(std::ceil(low_x - 0.5F)), 0);
-        const int x1 =
-            std::min(static_cast<int>(std::floor(high_x - 0.5F)), static_cast<int>(out.width) - 1);
-        const int y0 = std::max(static_cast<int>(std::ceil(low_y - 0.5F)), 0);
-        const int y1 =
-            std::min(static_cast<int>(std::floor(high_y - 0.5F)), static_cast<int>(out.height) - 1);
-        for (int y = y0; y <= y1; ++y) {
-            for (int x = x0; x <= x1; ++x) {
-                const float cx = static_cast<float>(x) + 0.5F;
-                const float cy = static_cast<float>(y) + 0.5F;
-                const auto edge = [&](const Vec3& a, const Vec3& b) {
-                    return ((b.x - a.x) * (cy - a.y)) - ((cx - a.x) * (b.y - a.y));
-                };
-                float w0 = edge(p[1], p[2]);
-                float w1 = edge(p[2], p[0]);
-                float w2 = edge(p[0], p[1]);
-                if (area < 0.0F) {
-                    w0 = -w0;
-                    w1 = -w1;
-                    w2 = -w2;
-                }
-                if (w0 < 0.0F || w1 < 0.0F || w2 < 0.0F) {
-                    continue;
-                }
-                const float sum = std::abs(area);
-                const float d = ((w0 * p[0].z) + (w1 * p[1].z) + (w2 * p[2].z)) / sum;
-                // Clipped to the box's top and bottom.
-                if (!std::isfinite(d) || d < 0.0F || d > 1.0F) {
-                    continue;
-                }
-                float& texel = out.heights[(static_cast<std::size_t>(y) * out.width) +
-                                           static_cast<std::size_t>(x)];
-                texel = std::max(texel, d);
-            }
-        }
+        raster_triangle(p, out.width, out.height,
+                        [&](int x, int y, float w0, float w1, float w2, float sum) {
+                            const float d = ((w0 * p[0].z) + (w1 * p[1].z) + (w2 * p[2].z)) / sum;
+                            // Clipped to the box's top and bottom.
+                            if (!std::isfinite(d) || d < 0.0F || d > 1.0F) {
+                                return;
+                            }
+                            float& texel = out.heights[(static_cast<std::size_t>(y) * out.width) +
+                                                       static_cast<std::size_t>(x)];
+                            texel = std::max(texel, d);
+                        });
     }
     return out;
 }
@@ -760,55 +745,23 @@ ParticleDepthView particle_depth_view(const world::World& world, const world::Tr
         if (behind) {
             continue;
         }
-        const float area =
-            ((p[1].x - p[0].x) * (p[2].y - p[0].y)) - ((p[2].x - p[0].x) * (p[1].y - p[0].y));
-        if (area == 0.0F || !std::isfinite(area)) {
-            continue;
-        }
-        const int x0 =
-            std::max(static_cast<int>(std::ceil(std::min({p[0].x, p[1].x, p[2].x}) - 0.5F)), 0);
-        const int x1 =
-            std::min(static_cast<int>(std::floor(std::max({p[0].x, p[1].x, p[2].x}) - 0.5F)),
-                     static_cast<int>(out.width) - 1);
-        const int y0 =
-            std::max(static_cast<int>(std::ceil(std::min({p[0].y, p[1].y, p[2].y}) - 0.5F)), 0);
-        const int y1 =
-            std::min(static_cast<int>(std::floor(std::max({p[0].y, p[1].y, p[2].y}) - 0.5F)),
-                     static_cast<int>(out.height) - 1);
-        for (int y = y0; y <= y1; ++y) {
-            for (int x = x0; x <= x1; ++x) {
-                const float cx = static_cast<float>(x) + 0.5F;
-                const float cy = static_cast<float>(y) + 0.5F;
-                const auto edge = [&](const Vec3& a, const Vec3& b) {
-                    return ((b.x - a.x) * (cy - a.y)) - ((cx - a.x) * (b.y - a.y));
-                };
-                float w0 = edge(p[1], p[2]);
-                float w1 = edge(p[2], p[0]);
-                float w2 = edge(p[0], p[1]);
-                if (area < 0.0F) {
-                    w0 = -w0;
-                    w1 = -w1;
-                    w2 = -w2;
-                }
-                if (w0 < 0.0F || w1 < 0.0F || w2 < 0.0F) {
-                    continue;
-                }
-                const float sum = std::abs(area);
-                // Perspective-correct: the reciprocal of the distance blends across the screen.
-                float d = 0.0F;
-                if (out.orthogonal) {
-                    d = ((w0 * p[0].z) + (w1 * p[1].z) + (w2 * p[2].z)) / sum;
-                } else {
-                    d = sum / ((w0 / p[0].z) + (w1 / p[1].z) + (w2 / p[2].z));
-                }
-                if (!std::isfinite(d)) {
-                    continue;
-                }
-                float& texel = out.depths[(static_cast<std::size_t>(y) * out.width) +
-                                          static_cast<std::size_t>(x)];
-                texel = std::min(texel, d);
-            }
-        }
+        raster_triangle(p, out.width, out.height,
+                        [&](int x, int y, float w0, float w1, float w2, float sum) {
+                            // Perspective-correct: the reciprocal of the distance blends across the
+                            // screen.
+                            float d = 0.0F;
+                            if (out.orthogonal) {
+                                d = ((w0 * p[0].z) + (w1 * p[1].z) + (w2 * p[2].z)) / sum;
+                            } else {
+                                d = sum / ((w0 / p[0].z) + (w1 / p[1].z) + (w2 / p[2].z));
+                            }
+                            if (!std::isfinite(d)) {
+                                return;
+                            }
+                            float& texel = out.depths[(static_cast<std::size_t>(y) * out.width) +
+                                                      static_cast<std::size_t>(x)];
+                            texel = std::min(texel, d);
+                        });
     }
     return out;
 }

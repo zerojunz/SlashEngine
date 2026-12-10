@@ -109,9 +109,6 @@ std::optional<double> parse_time(std::string_view text) {
         if (digits == 0) {
             return std::nullopt;
         }
-        if (millis.has_value() || ((c == ',' || c == '.') && i == text.size())) {
-            return std::nullopt;
-        }
         if (c == ',' || c == '.') {
             parts.push_back(value);
             // The fraction: up to three digits, read as thousandths.

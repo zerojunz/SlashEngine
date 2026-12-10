@@ -5,6 +5,9 @@
 // numbers, and by a vision model's words through storyboard.review where one is configured.
 #include "slash/command/style.hpp"
 
+#include "params.hpp"
+#include "stage.hpp"
+
 #include "slash/canvas/canvas.hpp"
 #include "slash/canvas/material.hpp"
 #include "slash/command/schema.hpp"
@@ -62,11 +65,6 @@ constexpr std::array<std::string_view, 15> kLookComponents = {
     "Environment3D",   "CameraLens",      "SunLight3D",      "PointLight3D", "SpotLight3D",
     "PointLight2D",    "SunLight2D",      "AmbientTint2D",   "Camera3D",     "Camera2D",
     "ReflectionProbe", "BakedLighting3D", "VoxelLighting3D", "FogVolume",    "Surface3D"};
-
-bool flag(const json::Value& params, std::string_view name) {
-    const json::Value* value = params.find(name);
-    return value != nullptr && value->is_bool() && value->as_bool();
-}
 
 bool is_material_path(std::string_view path) {
     return path.ends_with(canvas::kMaterialSuffix) ||
@@ -160,13 +158,10 @@ json::Value look_of(Session& session, const world::World& world) {
                 if (std::ranges::find(kLookComponents, name) != kLookComponents.end()) {
                     look[name] = fields;
                 }
-                for (const std::string_view field : {"material", "material"}) {
-                    const json::Value* material = fields.find(field);
-                    if (material == nullptr || !material->is_string() ||
-                        material->as_string().empty() ||
-                        materials.find(material->as_string()) != nullptr) {
-                        continue;
-                    }
+                const json::Value* material = fields.find("material");
+                if (material != nullptr && material->is_string() &&
+                    !material->as_string().empty() &&
+                    materials.find(material->as_string()) == nullptr) {
                     const json::Value* params = fields.find("material_params");
                     materials[material->as_string()] =
                         params != nullptr ? *params : json::Value(json::Object{});
@@ -207,21 +202,6 @@ json::Value look_of(Session& session, const world::World& world) {
         }
     }
     return out;
-}
-
-SessionOptions stage_options(const Session& host) {
-    SessionOptions options = host.options();
-    options.capture_logs = false;
-    options.write_files = false;
-    std::erase(options.capabilities, Capability::Build);
-    return options;
-}
-
-Result<void> called(const Reply& reply, std::string_view what) {
-    if (reply.ok) {
-        return {};
-    }
-    return make_error(ErrorCode::InvalidArgument, std::string(what) + ": " + reply.message);
 }
 
 // Captures a world through its current camera: at size, or at most kMaxWidth wide.
@@ -336,8 +316,8 @@ Result<Shot> shoot(Session& host, const Plan& plan) {
         shot.image = std::move(image.value());
         return shot;
     }
-    Session stage(host.components(), host.commands(), stage_options(host));
-    if (plan.what == "scene" || plan.what == "world") {
+    Session stage(host.components(), host.commands(), stage_options_with_network(host));
+    if (plan.what == "scene") {
         json::Value params;
         params["path"] = plan.path;
         if (auto opened = called(stage.call("scene.open", params), "opening " + quoted(plan.path));

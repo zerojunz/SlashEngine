@@ -22,6 +22,7 @@
 
 #include "forward_post.hpp"
 #include "fsr2.hpp"
+#include "vector_math.hpp"
 
 #include "slash/core/bits.hpp"
 #include "slash/core/math.hpp"
@@ -68,12 +69,6 @@ float saturate(float x) {
 // HLSL's max(0, x): NaN is 0.
 float max0(float x) {
     return x > 0.0F ? x : 0.0F;
-}
-float lerp(float a, float b, float t) {
-    return a + ((b - a) * t);
-}
-Float3 lerp3(const Float3& a, const Float3& b, float t) {
-    return {lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)};
 }
 float dot2(const Float2& a, const Float2& b) {
     return (a[0] * b[0]) + (a[1] * b[1]);
@@ -653,8 +648,6 @@ struct Entry {
     float low = 0.0F;
     bool valid = false;
     bool primary = false;
-    bool in_painted = false;
-    float velocity = 0.0F;
     bool neg_outside = false;
     bool pos_outside = false;
 };
@@ -1016,13 +1009,9 @@ private:
                 }
             }
             e.motion = {filled[0], filled[1]};
-            e.high = filled[2];
-            e.low = filled[3];
-            e.in_painted = true;
         }
         e.neg_outside = !uv_inside(sub2(uv, e.motion));
         e.pos_outside = !uv_inside(add2(uv, e.motion));
-        e.velocity = length2(e.motion);
         return e;
     }
 
@@ -1113,19 +1102,14 @@ private:
                 const float weight = b.weights.at(i);
                 const Entry s = unpack_entry(flow_field_.load(at));
                 e.motion = add2(e.motion, mul2(s.motion, weight));
-                e.high += s.high * weight;
-                e.low += s.low * weight;
                 weights += weight;
             }
         }
         if (weights > 0.0F) {
             e.motion = {e.motion[0] / weights, e.motion[1] / weights};
-            e.high /= weights;
-            e.low /= weights;
         }
         e.neg_outside = !uv_inside(sub2(uv, e.motion));
         e.pos_outside = !uv_inside(add2(uv, e.motion));
-        e.velocity = length2(e.motion);
         return e;
     }
 

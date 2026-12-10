@@ -32,11 +32,6 @@ std::uint32_t FrameGraph::add_pass(GraphPassDesc desc, GraphCallback run) {
     return static_cast<std::uint32_t>(passes_.size() - 1);
 }
 
-void FrameGraph::clear() {
-    resources_.clear();
-    passes_.clear();
-}
-
 Result<CompiledGraph> FrameGraph::compile() const {
     const std::size_t resource_count = resources_.size();
     for (const Pass& pass : passes_) {
@@ -228,20 +223,6 @@ void FrameGraphReport::add(const FrameGraphReport& other) {
     groups += other.groups;
     transient_bytes += other.transient_bytes;
     allocated_bytes += other.allocated_bytes;
-}
-
-std::string_view graph_pass_kind_name(GraphPassKind kind) {
-    switch (kind) {
-    case GraphPassKind::Render:
-        return "render";
-    case GraphPassKind::Compute:
-        return "compute";
-    case GraphPassKind::Copy:
-        return "copy";
-    case GraphPassKind::Cpu:
-        return "cpu";
-    }
-    return "render";
 }
 
 } // namespace slash::render::detail

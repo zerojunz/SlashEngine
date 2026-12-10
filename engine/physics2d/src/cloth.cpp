@@ -136,6 +136,7 @@ void Space::step_cloths(world::World& world, const world::Tree2D& tree, float se
             body = cloths_.emplace(entity, std::move(made)).get();
         }
         // A new sheet, or one cut into other points, starts where its transform puts it.
+        const world::ClothGrid2D grid = world::cloth_grid_2d(cloth);
         if (body->columns != columns || body->rows != rows ||
             body->points.current.size() != count) {
             body->columns = columns;
@@ -146,16 +147,15 @@ void Space::step_cloths(world::World& world, const world::Tree2D& tree, float se
             body->velocity.assign(count, Vec2{});
             // Each point's neighbors across and down, and diagonally and two along for bending,
             // with the edges each bend spans, so a tear between its points lets it go.
-            const world::ClothGrid2D made = world::cloth_grid_2d(cloth);
-            body->edges = made.edges;
+            body->edges = grid.edges;
             body->bends.clear();
             body->bend_sides.clear();
             const auto at = [columns](int r, int c) { return (r * columns) + c; };
             const auto across = [&](int r, int c) {
-                return made.across[static_cast<std::size_t>(at(r, c))];
+                return grid.across[static_cast<std::size_t>(at(r, c))];
             };
             const auto down = [&](int r, int c) {
-                return made.down[static_cast<std::size_t>(at(r, c))];
+                return grid.down[static_cast<std::size_t>(at(r, c))];
             };
             for (int r = 0; r < rows; ++r) {
                 for (int c = 0; c < columns; ++c) {
@@ -182,7 +182,6 @@ void Space::step_cloths(world::World& world, const world::Tree2D& tree, float se
         }
         // Torn edges hold nothing, nor do the bends across them; a part torn off every held
         // point falls free of its max distance and tethers.
-        const world::ClothGrid2D grid = world::cloth_grid_2d(cloth);
         const std::vector<bool>& torn = grid.torn;
         const auto is_torn = [&](int edge) {
             return edge >= 0 && torn[static_cast<std::size_t>(edge)];

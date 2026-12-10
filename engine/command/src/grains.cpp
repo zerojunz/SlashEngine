@@ -4,6 +4,9 @@
 #include "slash/world/grains.hpp"
 
 #include "procedural.hpp"
+#include "stage.hpp"
+#include "stage_capture.hpp"
+#include "values.hpp"
 
 #include "slash/canvas/canvas.hpp"
 #include "slash/command/schema.hpp"
@@ -31,26 +34,6 @@ namespace {
 
 constexpr double kTick = 1.0 / 60.0;
 
-Reply unknown_id(const world::World& world, std::string_view id, const std::string& path) {
-    std::string message = "no entity has the id " + quoted(id);
-    if (const std::string_view hint = closest_match(id, world.ids()); !hint.empty()) {
-        message += "; did you mean " + quoted(hint) + "?";
-    }
-    return param_error(code::kInvalidParams, path, message);
-}
-
-double rounded(double v) {
-    return std::round(v * 1000.0) / 1000.0;
-}
-
-json::Value vector_value(Vec3f v, bool flat) {
-    json::Array out{rounded(v.x), rounded(v.y)};
-    if (!flat) {
-        out.emplace_back(rounded(v.z));
-    }
-    return out;
-}
-
 // The file's name without its folder and suffix: "debris/sand.grains.json" is "sand".
 std::string stem_of(std::string_view path) {
     if (const std::size_t slash = path.rfind('/'); slash != std::string_view::npos) {
@@ -66,18 +49,6 @@ std::string stem_of(std::string_view path) {
         out.push_back(word ? c : '_');
     }
     return out.empty() ? "grains" : out;
-}
-
-std::string free_id(const world::World& world, const std::string& name) {
-    if (world.find(name) == entt::null) {
-        return name;
-    }
-    for (int n = 2;; ++n) {
-        std::string id = name + "_" + std::to_string(n);
-        if (world.find(id) == entt::null) {
-            return id;
-        }
-    }
 }
 
 Result<std::shared_ptr<const world::GrainsRecipe>>
@@ -370,15 +341,6 @@ Reply grains_state(Session& session, const json::Value& params) {
 }
 
 // ---- grains.check and grains.preview ----
-
-SessionOptions stage_options(const Session& host) {
-    SessionOptions options = host.options();
-    options.capture_logs = false;
-    options.write_files = false;
-    std::erase(options.capabilities, Capability::Build);
-    std::erase(options.capabilities, Capability::Network);
-    return options;
-}
 
 // Drops a block of a recipe's grains, sixteen radii a side and loose (whatever it starts as),
 // into a box 48 radii wide and 64 high on a stage of its own. Returns the body's entity.
@@ -708,8 +670,7 @@ Reply grains_preview(Session& session, const json::Value& params) {
     }
     Session stage(session.components(), session.commands(), stage_options(session));
     world::World& world = stage.world();
-    const entt::entity body =
-        build_stage(world, path, recipe, overrides.is_null() ? json::Value{} : overrides);
+    const entt::entity body = build_stage(world, path, recipe, overrides);
     grains_camera(world, recipe, size);
     json::Array samples;
     std::size_t next = 0;
@@ -727,39 +688,11 @@ Reply grains_preview(Session& session, const json::Value& params) {
             ++next;
         }
         if (!captured && capture_at <= t + 1e-9) {
-            canvas::CaptureOptions options;
-            options.viewport = size;
-            auto image = canvas::capture(world, stage.assets(), options);
-            if (!image) {
-                return Reply::failure(image.error());
+            auto shot = capture_stage(session, world, stage.assets(), size, out, full);
+            if (!shot) {
+                return Reply::failure(shot.error());
             }
-            const render::Image& picture = image.value().image;
-            // How much of the frame the grains cover: pixels that differ from the clear color.
-            std::size_t changed = 0;
-            const std::size_t pixels = picture.pixels.size() / 4;
-            for (std::size_t i = 0; i < pixels; ++i) {
-                const std::size_t at = i * 4;
-                if (picture.pixels[at] != picture.pixels[0] ||
-                    picture.pixels[at + 1] != picture.pixels[1] ||
-                    picture.pixels[at + 2] != picture.pixels[2]) {
-                    ++changed;
-                }
-            }
-            auto png = render::encode_png(picture);
-            if (!png) {
-                return Reply::failure(png.error());
-            }
-            if (auto written = session.write_file(full, png.value()); !written) {
-                return Reply::failure(written.error());
-            }
-            json::Value shot;
-            shot["path"] = out;
-            shot["size"] = json::Array{static_cast<std::int64_t>(picture.width),
-                                       static_cast<std::int64_t>(picture.height)};
-            shot["covered"] =
-                pixels == 0 ? 0.0
-                            : rounded(static_cast<double>(changed) / static_cast<double>(pixels));
-            result["capture"] = std::move(shot);
+            result["capture"] = std::move(shot.value());
             captured = true;
         }
         if (next >= times.size() && captured) {

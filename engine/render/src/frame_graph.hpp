@@ -112,16 +112,9 @@ public:
 
     std::uint32_t add_pass(GraphPassDesc desc, GraphCallback run = {});
 
-    [[nodiscard]] std::size_t pass_count() const { return passes_.size(); }
     [[nodiscard]] std::size_t resource_count() const { return resources_.size(); }
-    [[nodiscard]] std::string_view resource_name(GraphResource resource) const {
-        return resources_.at(resource).name;
-    }
     [[nodiscard]] bool is_transient(GraphResource resource) const {
         return resources_.at(resource).transient;
-    }
-    [[nodiscard]] const GraphPassDesc& pass(std::uint32_t index) const {
-        return passes_.at(index).desc;
     }
 
     // Fails for a pass naming a resource the graph doesn't have, or reading a transient resource
@@ -133,8 +126,6 @@ public:
                  const std::function<void(std::uint32_t group)>& begin_group = {},
                  const std::function<void(std::uint32_t group)>& end_group = {}) const;
     [[nodiscard]] FrameGraphReport report(const CompiledGraph& compiled) const;
-
-    void clear();
 
 private:
     struct Resource {
@@ -240,7 +231,5 @@ private:
     std::vector<Entry> entries_;
     std::uint64_t frame_ = 0;
 };
-
-[[nodiscard]] std::string_view graph_pass_kind_name(GraphPassKind kind);
 
 } // namespace slash::render::detail

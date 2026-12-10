@@ -1,6 +1,9 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/scene3d/scene3d.hpp"
 
+#include "small_helpers.hpp"
+#include "world_access.hpp"
+
 #include "slash/asset/assets.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/log.hpp"
@@ -91,16 +94,7 @@ std::array<float, 3> rgb(const Vec4& color) {
     return {color.x, color.y, color.z};
 }
 
-// The entities with a component in the order they were made.
-template <typename T>
-std::vector<entt::entity> made(const world::World& world) {
-    std::vector<entt::entity> out;
-    for (const entt::entity entity : world.ecs().view<const T>()) {
-        out.push_back(entity);
-    }
-    std::ranges::sort(out, {}, [](entt::entity entity) { return entt::to_entity(entity); });
-    return out;
-}
+using detail::made;
 
 // Whether an entity is under a VirtualTexture3D, as decals drawn only into its tiles are.
 bool under_virtual_texture(const world::World& world, const world::Tree3D& tree,
@@ -263,6 +257,71 @@ render::ShadowCasting casting_of(const std::string& name) {
         return render::ShadowCasting::ShadowsOnly;
     }
     return render::ShadowCasting::On;
+}
+
+// How a mesh casts shadows: nothing when it casts none and the camera's layers miss it, shadows
+// only when just the camera's layers miss it.
+std::optional<render::ShadowCasting> casting_for(const std::string& name, std::uint32_t layers,
+                                                 std::uint32_t cull_mask) {
+    const render::ShadowCasting casting = casting_of(name);
+    if ((layers & cull_mask) == 0) {
+        if (casting == render::ShadowCasting::Off) {
+            return std::nullopt;
+        }
+        return render::ShadowCasting::ShadowsOnly;
+    }
+    return casting;
+}
+
+// Gives a material the textures of a model's material, each found by `texture` from an image index.
+template <class Texture>
+void fill_model_textures(render::Material3D& out, const ModelMaterial& from,
+                         const Texture& texture) {
+    out.albedo_texture = texture(from.albedo_image);
+    out.metallic_texture = texture(from.metallic_image);
+    out.roughness_texture = from.roughness_image == from.metallic_image
+                                ? out.metallic_texture
+                                : texture(from.roughness_image);
+    if (from.standard.normal_enabled) {
+        out.normal_texture = texture(from.normal_image);
+    }
+    if (from.standard.emission_enabled) {
+        out.emission_texture = texture(from.emission_image);
+    }
+}
+
+// The triangles of an index list that a tear has not taken out; `torn` is sorted.
+std::vector<std::uint32_t> without_torn(const std::vector<std::uint32_t>& all,
+                                        const std::vector<int>& torn_triangles) {
+    std::vector<std::uint32_t> indices;
+    indices.reserve(all.size());
+    auto torn = torn_triangles.begin();
+    for (std::size_t i = 0; i + 2 < all.size(); i += 3) {
+        const auto triangle = static_cast<int>(i / 3);
+        while (torn != torn_triangles.end() && *torn < triangle) {
+            ++torn;
+        }
+        if (torn == torn_triangles.end() || *torn != triangle) {
+            indices.insert(indices.end(), {all[i], all[i + 1], all[i + 2]});
+        }
+    }
+    return indices;
+}
+
+// `amount` copies of a piece's triangles, each over its own `corners` vertices.
+std::vector<std::uint32_t> repeated_indices(std::size_t corners,
+                                            const std::vector<std::uint32_t>& indices,
+                                            std::size_t amount) {
+    std::vector<std::uint32_t> all;
+    const std::size_t count = indices.empty() ? corners : indices.size();
+    all.reserve(count * amount);
+    for (std::size_t n = 0; n < amount; ++n) {
+        const auto base = static_cast<std::uint32_t>(n * corners);
+        for (std::size_t k = 0; k < count; ++k) {
+            all.push_back(base + (indices.empty() ? static_cast<std::uint32_t>(k) : indices[k]));
+        }
+    }
+    return all;
 }
 
 // A light that shines, the entity it is on and its place in tree order.
@@ -517,6 +576,16 @@ std::optional<Primitive> drawable(const world::World& world, entt::entity entity
         return std::nullopt;
     }
     return mesh;
+}
+
+// Moves the model problems found since `from` to the field of the component that owns the model.
+template <class Problems, class Field>
+void retarget_problems(Problems& problems, std::size_t from, const Field& field) {
+    for (std::size_t p = from; p < problems.size(); ++p) {
+        if (problems[p].path == kMeshField) {
+            problems[p].path = field;
+        }
+    }
 }
 
 } // namespace
@@ -1005,6 +1074,25 @@ std::vector<Problem> check_meshes(const world::World& world) {
             followed.insert(attachment_skeleton(world, tree, entity));
         }
     }
+    // A problem a model's file has, said at the field that names it.
+    const auto report_model_error = [&](entt::entity entity, std::string_view field,
+                                        const std::string& path,
+                                        const json::ValidationError& error) {
+        problems.push_back({entity, std::string(field),
+                            "\"" + path + "\"" + (error.path.empty() ? "" : " at " + error.path) +
+                                ": " + error.message});
+    };
+    // A primitive mesh that is missing or can't be made, said where it is.
+    const auto check_primitive_mesh = [&](entt::entity entity, const auto& primitive,
+                                          const std::string& field, std::string_view missing) {
+        if (!primitive) {
+            problems.push_back({entity, field, std::string(missing)});
+        } else if (auto checked = check_primitive(*primitive); !checked) {
+            problems.push_back({entity,
+                                "/components/" + std::string(kPrimitiveNames[primitive->index()]),
+                                checked.error().message});
+        }
+    };
     std::map<entt::entity, Model> loaded;
     for (const entt::entity entity : made<world::Model3D>(world)) {
         if (std::string problem =
@@ -1035,10 +1123,7 @@ std::vector<Problem> check_meshes(const world::World& world) {
         }
         const std::vector<json::ValidationError> errors = check_model(bytes.value(), path, reader);
         for (const json::ValidationError& error : errors) {
-            problems.push_back({entity, std::string(kMeshField),
-                                "\"" + path + "\"" +
-                                    (error.path.empty() ? "" : " at " + error.path) + ": " +
-                                    error.message});
+            report_model_error(entity, kMeshField, path, error);
         }
         if (errors.empty() && (world.ecs().any_of<world::Skeleton3D, world::Ragdoll3D>(entity) ||
                                has_modifiers(world, entity) || followed.contains(entity))) {
@@ -1072,10 +1157,7 @@ std::vector<Problem> check_meshes(const world::World& world) {
             continue;
         }
         for (const json::ValidationError& error : check_model(bytes.value(), path, reader)) {
-            problems.push_back({entity, std::string(kMultiMeshField),
-                                "\"" + path + "\"" +
-                                    (error.path.empty() ? "" : " at " + error.path) + ": " +
-                                    error.message});
+            report_model_error(entity, kMultiMeshField, path, error);
         }
     }
     // A Emitter3D draws its model or its primitive mesh at each particle.
@@ -1091,14 +1173,8 @@ std::vector<Problem> check_meshes(const world::World& world) {
         if (!primitive) {
             continue; // reported with the other entities' primitive meshes below
         }
-        if (!primitive.value()) {
-            problems.push_back(
-                {entity, "/components/Emitter3D/mesh", std::string(kNoParticleMesh)});
-        } else if (auto checked = check_primitive(*primitive.value()); !checked) {
-            problems.push_back(
-                {entity, "/components/" + std::string(kPrimitiveNames[primitive.value()->index()]),
-                 checked.error().message});
-        }
+        check_primitive_mesh(entity, primitive.value(), "/components/Emitter3D/mesh",
+                             kNoParticleMesh);
     }
     // A GpuEmitter3D draws its draw passes' models, or for the first "" its primitive mesh.
     for (const entt::entity entity : made<world::GpuEmitter3D>(world)) {
@@ -1124,14 +1200,7 @@ std::vector<Problem> check_meshes(const world::World& world) {
             if (!primitive) {
                 continue; // reported with the other entities' primitive meshes below
             }
-            if (!primitive.value()) {
-                problems.push_back({entity, field, std::string(kNoDrawPassMesh)});
-            } else if (auto checked = check_primitive(*primitive.value()); !checked) {
-                problems.push_back(
-                    {entity,
-                     "/components/" + std::string(kPrimitiveNames[primitive.value()->index()]),
-                     checked.error().message});
-            }
+            check_primitive_mesh(entity, primitive.value(), field, kNoDrawPassMesh);
         }
     }
     // A vector field's texture must read and cut into its slices.
@@ -1942,19 +2011,7 @@ Result<render::MeshId> Renderer::soft_mesh(const std::string& key, const Primiti
         soft.id = render::MeshId::None;
     }
     if (soft.id == render::MeshId::None) {
-        std::vector<std::uint32_t> indices;
-        const std::vector<std::uint32_t>& all = data.value().indices;
-        indices.reserve(all.size());
-        auto torn = pose->torn.begin();
-        for (std::size_t i = 0; i + 2 < all.size(); i += 3) {
-            const auto triangle = static_cast<int>(i / 3);
-            while (torn != pose->torn.end() && *torn < triangle) {
-                ++torn;
-            }
-            if (torn == pose->torn.end() || *torn != triangle) {
-                indices.insert(indices.end(), {all[i], all[i + 1], all[i + 2]});
-            }
-        }
+        const std::vector<std::uint32_t> indices = without_torn(data.value().indices, pose->torn);
         if (indices.empty()) {
             skinned_.erase(key);
             return render::MeshId::None; // torn to nothing: nothing draws
@@ -2007,19 +2064,7 @@ Result<render::MeshId> Renderer::cloth_mesh(const std::string& key, const ModelS
         cloth.id = render::MeshId::None;
     }
     if (cloth.id == render::MeshId::None) {
-        std::vector<std::uint32_t> indices;
-        indices.reserve(surface.indices.size());
-        auto torn = where.torn.begin();
-        for (std::size_t i = 0; i + 2 < surface.indices.size(); i += 3) {
-            const auto triangle = static_cast<int>(i / 3);
-            while (torn != where.torn.end() && *torn < triangle) {
-                ++torn;
-            }
-            if (torn == where.torn.end() || *torn != triangle) {
-                indices.insert(indices.end(), {surface.indices[i], surface.indices[i + 1],
-                                               surface.indices[i + 2]});
-            }
-        }
+        const std::vector<std::uint32_t> indices = without_torn(surface.indices, where.torn);
         if (indices.empty()) {
             skinned_.erase(key);
             return render::MeshId::None; // torn to nothing: nothing draws
@@ -2066,11 +2111,6 @@ Bounds empty_box() {
     return {.min = {kFar, kFar, kFar}, .max = {-kFar, -kFar, -kFar}};
 }
 
-void add_point(Bounds& box, Vec3 p) {
-    box.min = {std::min(box.min.x, p.x), std::min(box.min.y, p.y), std::min(box.min.z, p.z)};
-    box.max = {std::max(box.max.x, p.x), std::max(box.max.y, p.y), std::max(box.max.z, p.z)};
-}
-
 // Adds a box, grown by grow on each side and placed by joint (or as it is), to out.
 void add_box(Bounds& out, const Bounds& box, Vec3 grow, const world::Affine3D* joint) {
     if (box.min.x > box.max.x) {
@@ -2081,7 +2121,7 @@ void add_box(Bounds& out, const Bounds& box, Vec3 grow, const world::Affine3D* j
         const Vec3 p{(corner & 1) != 0 ? grown.max.x : grown.min.x,
                      (corner & 2) != 0 ? grown.max.y : grown.min.y,
                      (corner & 4) != 0 ? grown.max.z : grown.min.z};
-        add_point(out, joint != nullptr ? joint->apply(p) : p);
+        detail::grow(out, joint != nullptr ? joint->apply(p) : p);
     }
 }
 
@@ -2182,12 +2222,12 @@ void Renderer::measure_skin(Skinned& skinned, const ModelSurface& surface) {
                 if (joint >= skinned.joint_boxes.size()) {
                     skinned.joint_boxes.resize(joint + 1, empty_box());
                 }
-                add_point(skinned.joint_boxes[joint], p);
+                detail::grow(skinned.joint_boxes[joint], p);
                 weighed = true;
             }
         }
         if (!weighed) {
-            add_point(skinned.unweighed, p);
+            detail::grow(skinned.unweighed, p);
             skinned.has_unweighed = true;
         }
     }
@@ -2522,21 +2562,10 @@ void Renderer::add_model(const world::World& world, entt::entity entity,
                 if (!made_material) {
                     const ModelMaterial& from = model.materials[index];
                     render::Material3D out = material(from.standard, textures_, problems_, entity);
-                    const auto texture = [&](int image) {
+                    fill_model_textures(out, from, [&](int image) {
                         return model_texture(instance.mesh, source.value(), image, from.standard,
                                              entity, std::string(kMeshField));
-                    };
-                    out.albedo_texture = texture(from.albedo_image);
-                    out.metallic_texture = texture(from.metallic_image);
-                    out.roughness_texture = from.roughness_image == from.metallic_image
-                                                ? out.metallic_texture
-                                                : texture(from.roughness_image);
-                    if (from.standard.normal_enabled) {
-                        out.normal_texture = texture(from.normal_image);
-                    }
-                    if (from.standard.emission_enabled) {
-                        out.emission_texture = texture(from.emission_image);
-                    }
+                    });
                     made_material = out;
                 }
                 draw.material = *made_material;
@@ -2608,21 +2637,10 @@ render::Material3D Renderer::surface_material(const SurfaceMaterial& from, entt:
             source.version = loaded.value().version;
         }
     }
-    const auto texture = [&](int image) {
+    fill_model_textures(out, model_material, [&](int image) {
         return model_texture(from.model_path, source, image, model_material.standard, from.entity,
                              model_field);
-    };
-    out.albedo_texture = texture(model_material.albedo_image);
-    out.metallic_texture = texture(model_material.metallic_image);
-    out.roughness_texture = model_material.roughness_image == model_material.metallic_image
-                                ? out.metallic_texture
-                                : texture(model_material.roughness_image);
-    if (model_material.standard.normal_enabled) {
-        out.normal_texture = texture(model_material.normal_image);
-    }
-    if (model_material.standard.emission_enabled) {
-        out.emission_texture = texture(model_material.emission_image);
-    }
+    });
     return out;
 }
 
@@ -2687,13 +2705,12 @@ void Renderer::add_csg(const world::World& world, const world::Tree3D& tree, ent
         return;
     }
     const CsgSettings settings = csg_settings(*shape);
-    render::ShadowCasting casting = casting_of(settings.cast_shadow);
-    if ((settings.layers & cull_mask) == 0) {
-        if (casting == render::ShadowCasting::Off) {
-            return;
-        }
-        casting = render::ShadowCasting::ShadowsOnly;
+    const std::optional<render::ShadowCasting> cast =
+        casting_for(settings.cast_shadow, settings.layers, cull_mask);
+    if (!cast) {
+        return;
     }
+    const render::ShadowCasting casting = *cast;
     const std::shared_ptr<const CsgMesh> mesh = csg_mesh(world, tree, root);
     problems_.insert(problems_.end(), mesh->problems.begin(), mesh->problems.end());
     const std::array<float, 16> transform = place.matrix();
@@ -2726,13 +2743,12 @@ void Renderer::add_multimesh(const world::World& world, entt::entity entity,
             {entity, std::string(kMultiMeshField), "has no mesh: set mesh to a model file"});
         return;
     }
-    render::ShadowCasting casting = casting_of(multimesh.cast_shadow);
-    if ((multimesh.layers & cull_mask) == 0) {
-        if (casting == render::ShadowCasting::Off) {
-            return;
-        }
-        casting = render::ShadowCasting::ShadowsOnly;
+    const std::optional<render::ShadowCasting> cast =
+        casting_for(multimesh.cast_shadow, multimesh.layers, cull_mask);
+    if (!cast) {
+        return;
     }
+    const render::ShadowCasting casting = *cast;
     // Each instance draws as a Model3D of the model would, where it puts it.
     world::Model3D instance;
     instance.mesh = multimesh.mesh;
@@ -2756,11 +2772,7 @@ void Renderer::add_multimesh(const world::World& world, entt::entity entity,
                   interpolation);
         if (problems_.size() > before) {
             // The model can't draw: say so once, at the ModelInstances3D's field.
-            for (std::size_t p = before; p < problems_.size(); ++p) {
-                if (problems_[p].path == kMeshField) {
-                    problems_[p].path = kMultiMeshField;
-                }
-            }
+            retarget_problems(problems_, before, kMultiMeshField);
             return;
         }
     }
@@ -2770,13 +2782,12 @@ void Renderer::add_spline_mesh(const world::World& world, entt::entity entity,
                                const std::function<world::Affine3D(entt::entity)>& global,
                                std::uint32_t cull_mask) {
     const auto& spline = world.ecs().get<const world::SplineMesh3D>(entity);
-    render::ShadowCasting casting = casting_of(spline.cast_shadow);
-    if ((spline.layers & cull_mask) == 0) {
-        if (casting == render::ShadowCasting::Off) {
-            return;
-        }
-        casting = render::ShadowCasting::ShadowsOnly;
+    const std::optional<render::ShadowCasting> cast =
+        casting_for(spline.cast_shadow, spline.layers, cull_mask);
+    if (!cast) {
+        return;
     }
+    const render::ShadowCasting casting = *cast;
     const std::string field = "/components/SplineMesh3D/mesh";
     if (spline.mesh.empty()) {
         problems_.push_back({entity, field, "has no mesh: set mesh to a model file"});
@@ -2861,13 +2872,12 @@ void Renderer::add_gridmap(const world::World& world, entt::entity entity,
         const std::string prefix = "grid:" + std::to_string(octant->version) + "/";
         for (std::size_t i = 0; i < octant->surfaces.size(); ++i) {
             const GridSurface& surface = octant->surfaces[i];
-            render::ShadowCasting casting = casting_of(surface.cast_shadow);
-            if ((kLayers & cull_mask) == 0) {
-                if (casting == render::ShadowCasting::Off) {
-                    continue;
-                }
-                casting = render::ShadowCasting::ShadowsOnly;
+            const std::optional<render::ShadowCasting> cast =
+                casting_for(surface.cast_shadow, kLayers, cull_mask);
+            if (!cast) {
+                continue;
             }
+            const render::ShadowCasting casting = *cast;
             auto made =
                 kept_mesh(prefix + std::to_string(i), surface.mesh.vertices, surface.mesh.indices);
             if (!made) {
@@ -2908,13 +2918,12 @@ void Renderer::add_foliage(const world::World& world, entt::entity entity,
             problems_.push_back({entity, field, "is a 2D type: a Foliage3D draws 3D ones"});
             continue;
         }
-        render::ShadowCasting casting = casting_of(type->cast_shadow);
-        if ((foliage.layers & cull_mask) == 0) {
-            if (casting == render::ShadowCasting::Off) {
-                continue;
-            }
-            casting = render::ShadowCasting::ShadowsOnly;
+        const std::optional<render::ShadowCasting> cast =
+            casting_for(type->cast_shadow, foliage.layers, cull_mask);
+        if (!cast) {
+            continue;
         }
+        const render::ShadowCasting casting = *cast;
         world::Model3D instance;
         instance.mesh = type->mesh;
         instance.layers = foliage.layers;
@@ -2974,11 +2983,7 @@ void Renderer::add_foliage(const world::World& world, entt::entity entity,
             }
             if (problems_.size() > problems_before) {
                 // The model can't draw: say so once, at the group's type.
-                for (std::size_t p = problems_before; p < problems_.size(); ++p) {
-                    if (problems_[p].path == kMeshField) {
-                        problems_[p].path = field;
-                    }
-                }
+                retarget_problems(problems_, problems_before, field);
                 break;
             }
             if (fade < 1.0F) {
@@ -3133,13 +3138,12 @@ void Renderer::add_particles(const world::World& world, entt::entity entity,
                              const world::Affine3D& place, const world::Affine3D& camera,
                              std::uint32_t cull_mask, float interpolation) {
     const auto& emitter = world.ecs().get<const world::Emitter3D>(entity);
-    render::ShadowCasting casting = casting_of(emitter.cast_shadow);
-    if ((emitter.layers & cull_mask) == 0) {
-        if (casting == render::ShadowCasting::Off) {
-            return;
-        }
-        casting = render::ShadowCasting::ShadowsOnly;
+    const std::optional<render::ShadowCasting> cast =
+        casting_for(emitter.cast_shadow, emitter.layers, cull_mask);
+    if (!cast) {
+        return;
     }
+    const render::ShadowCasting casting = *cast;
     constexpr std::string_view kField = "/components/Emitter3D/mesh";
     std::vector<ParticlePiece> pieces;
     std::shared_ptr<const Model> model;
@@ -3256,16 +3260,8 @@ void Renderer::add_particles(const world::World& world, entt::entity entity,
         if (kept.id == render::MeshId::None) {
             // Each particle's triangles over its own corners; those past the live ones are
             // folded to a point, so they draw nothing.
-            std::vector<std::uint32_t> all;
-            const std::size_t count = indices.empty() ? vertices.size() : indices.size();
-            all.reserve(count * amount);
-            for (std::size_t n = 0; n < amount; ++n) {
-                const auto base = static_cast<std::uint32_t>(n * vertices.size());
-                for (std::size_t k = 0; k < count; ++k) {
-                    all.push_back(base +
-                                  (indices.empty() ? static_cast<std::uint32_t>(k) : indices[k]));
-                }
-            }
+            const std::vector<std::uint32_t> all =
+                repeated_indices(vertices.size(), indices, amount);
             auto created = device_->create_mesh(particle_vertices_, all);
             if (!created) {
                 problems_.push_back({entity, std::string(kField), created.error().message});
@@ -3305,6 +3301,21 @@ world::Affine3D mixed(const world::Affine3D& a, const world::Affine3D& b, float 
 }
 
 constexpr std::string_view kHairShells = "made:hair/shells";
+
+// Puts the soft disc that fluid and grain quads draw with in the world's assets.
+void ensure_disc_texture(const world::World& world) {
+    if (asset::Assets* assets = asset::assets_of(world.ecs());
+        assets != nullptr && !assets->load<render::Image>(kFluidDisc)) {
+        render::Image image = fluid_disc_image();
+        const std::size_t bytes = image.pixels.size();
+        (void)assets->put(kFluidDisc, std::move(image), bytes);
+    }
+}
+
+Vec3f unit_vector(Vec3f v) {
+    const float n = std::sqrt((v.x * v.x) + (v.y * v.y) + (v.z * v.z));
+    return n > 1e-9F ? v * (1.0F / n) : v;
+}
 
 } // namespace
 
@@ -3362,13 +3373,12 @@ void Renderer::add_hair(const world::World& world, const world::Tree3D& tree, en
     }
     const auto* instance = world.ecs().try_get<const world::Model3D>(entity);
     const std::uint32_t layers = instance != nullptr ? instance->layers : 1U;
-    render::ShadowCasting casting = casting_of(hair.cast_shadow);
-    if ((layers & cull_mask) == 0) {
-        if (casting == render::ShadowCasting::Off) {
-            return;
-        }
-        casting = render::ShadowCasting::ShadowsOnly;
+    const std::optional<render::ShadowCasting> cast =
+        casting_for(hair.cast_shadow, layers, cull_mask);
+    if (!cast) {
+        return;
     }
+    const render::ShadowCasting casting = *cast;
     auto grown = hair_growth(world, entity);
     if (!grown) {
         return; // check_hair says why
@@ -3469,18 +3479,9 @@ void Renderer::add_fluid(const world::World& world, entt::entity entity, std::ui
         return; // the fluids system warns
     }
     const world::FluidRecipe& recipe = *loaded.value();
-    if (asset::Assets* assets = asset::assets_of(world.ecs());
-        assets != nullptr && !assets->load<render::Image>(kFluidDisc)) {
-        render::Image image = fluid_disc_image();
-        const std::size_t bytes = image.pixels.size();
-        (void)assets->put(kFluidDisc, std::move(image), bytes);
-    }
+    ensure_disc_texture(world);
     const Vec3f right = to_float(camera_place_.x);
     const Vec3f up = to_float(camera_place_.y);
-    const auto unit = [](Vec3f v) {
-        const float n = std::sqrt((v.x * v.x) + (v.y * v.y) + (v.z * v.z));
-        return n > 1e-9F ? v * (1.0F / n) : v;
-    };
     const Vec3f shift = to_float(Vec3{} - render_origin_);
     const std::string key = "fluid:" + std::to_string(entt::to_integral(entity));
     std::vector<render::Vertex3D> vertices;
@@ -3499,7 +3500,8 @@ void Renderer::add_fluid(const world::World& world, entt::entity entity, std::ui
         const render::Material3D made = material(look, textures_, problems_, entity);
         hair_mesh(key + ":surface", entity, vertices, indices, made, fluid.layers,
                   render::ShadowCasting::Off, "/components/Fluid3D");
-        fluid_quads(recipe, *particles, unit(right), unit(up), shift, vertices, indices,
+        fluid_quads(recipe, *particles, unit_vector(right), unit_vector(up), shift, vertices,
+                    indices,
                     [&](std::size_t i) { return world::fluid_is_spray(recipe, *particles, i); });
     } else if (recipe.gas) {
         // Smoke lit by the first directional light through the smoke between, over the
@@ -3518,9 +3520,11 @@ void Renderer::add_fluid(const world::World& world, entt::entity entity, std::ui
         for (float& seen : light) {
             seen = energy > 0.0F ? std::min(ambient + (energy * 0.75F * seen), 1.0F) : 1.0F;
         }
-        fluid_quads(recipe, *particles, unit(right), unit(up), shift, vertices, indices, {}, light);
+        fluid_quads(recipe, *particles, unit_vector(right), unit_vector(up), shift, vertices,
+                    indices, {}, light);
     } else {
-        fluid_quads(recipe, *particles, unit(right), unit(up), shift, vertices, indices);
+        fluid_quads(recipe, *particles, unit_vector(right), unit_vector(up), shift, vertices,
+                    indices);
     }
     world::Surface3D look;
     look.vertex_color_use_as_albedo = true;
@@ -3554,16 +3558,7 @@ void Renderer::add_grains(const world::World& world, entt::entity entity, std::u
     if (!loaded) {
         return; // the grains system warns
     }
-    if (asset::Assets* assets = asset::assets_of(world.ecs());
-        assets != nullptr && !assets->load<render::Image>(kFluidDisc)) {
-        render::Image image = fluid_disc_image();
-        const std::size_t bytes = image.pixels.size();
-        (void)assets->put(kFluidDisc, std::move(image), bytes);
-    }
-    const auto unit = [](Vec3f v) {
-        const float n = std::sqrt((v.x * v.x) + (v.y * v.y) + (v.z * v.z));
-        return n > 1e-9F ? v * (1.0F / n) : v;
-    };
+    ensure_disc_texture(world);
     std::vector<render::Vertex3D> vertices;
     std::vector<std::uint32_t> indices;
     const std::string key = "grains:" + std::to_string(entt::to_integral(entity));
@@ -3597,8 +3592,9 @@ void Renderer::add_grains(const world::World& world, entt::entity entity, std::u
                   "/components/Grains3D");
         return;
     }
-    grain_quads(recipe, *grains, unit(to_float(camera_place_.x)), unit(to_float(camera_place_.y)),
-                to_float(Vec3{} - render_origin_), vertices, indices);
+    grain_quads(recipe, *grains, unit_vector(to_float(camera_place_.x)),
+                unit_vector(to_float(camera_place_.y)), to_float(Vec3{} - render_origin_), vertices,
+                indices);
     world::Surface3D look;
     look.vertex_color_use_as_albedo = true;
     look.albedo_texture = std::string(kFluidDisc);
@@ -3754,13 +3750,12 @@ void Renderer::add_gpu_particles(const world::World& world, entt::entity entity,
                                  const world::Affine3D& place, const CameraView& view,
                                  std::uint32_t cull_mask, float interpolation) {
     const auto& emitter = world.ecs().get<const world::GpuEmitter3D>(entity);
-    render::ShadowCasting casting = casting_of(emitter.cast_shadow);
-    if ((emitter.layers & cull_mask) == 0) {
-        if (casting == render::ShadowCasting::Off) {
-            return;
-        }
-        casting = render::ShadowCasting::ShadowsOnly;
+    const std::optional<render::ShadowCasting> cast =
+        casting_for(emitter.cast_shadow, emitter.layers, cull_mask);
+    if (!cast) {
+        return;
     }
+    const render::ShadowCasting casting = *cast;
     // The particles are drawn in the visibility box, in the entity's space.
     const Vec3 corner = emitter.visibility_aabb_position;
     const Vec3 size = emitter.visibility_aabb_size;
@@ -3975,16 +3970,8 @@ void Renderer::add_gpu_particles(const world::World& world, entt::entity entity,
             }
             if (mesh.id == render::MeshId::None) {
                 // Each particle's triangles over its own corners.
-                std::vector<std::uint32_t> all;
-                const std::size_t corners = indices.empty() ? source.size() : indices.size();
-                all.reserve(corners * amount);
-                for (std::size_t n = 0; n < amount; ++n) {
-                    const auto base = static_cast<std::uint32_t>(n * source.size());
-                    for (std::size_t k = 0; k < corners; ++k) {
-                        all.push_back(
-                            base + (indices.empty() ? static_cast<std::uint32_t>(k) : indices[k]));
-                    }
-                }
+                const std::vector<std::uint32_t> all =
+                    repeated_indices(source.size(), indices, amount);
                 particle_vertices_.assign(count, render::Vertex3D{});
                 auto created = device_->create_mesh(particle_vertices_, all);
                 if (!created) {
@@ -4078,13 +4065,12 @@ void Renderer::add_terrain(const world::World& world, entt::entity entity,
                              "is 16, 32 or 64, not " + std::to_string(chunk_size)});
         return;
     }
-    render::ShadowCasting casting = casting_of(terrain.cast_shadow);
-    if ((terrain.render_layers & lens.layer_filter) == 0) {
-        if (casting == render::ShadowCasting::Off) {
-            return;
-        }
-        casting = render::ShadowCasting::ShadowsOnly;
+    const std::optional<render::ShadowCasting> cast =
+        casting_for(terrain.cast_shadow, terrain.render_layers, lens.layer_filter);
+    if (!cast) {
+        return;
     }
+    const render::ShadowCasting casting = *cast;
     const world::Affine3D cells = terrain_transform(terrain, data->resolution, place);
     const world::Affine3D to_cells = cells.inverse();
     // The viewer in cell space, 1 unit a cell; orthogonal cameras stand where they look at the
@@ -5089,8 +5075,6 @@ std::optional<Frame3D> Renderer::prepare(
     frame.scene.decals.filter = decal_filter;
     if (method == render::RenderMethod::ForwardPlus) {
         add_decals(world, tree, global, lens.layer_filter, env.exposure, frame.scene.decals);
-    }
-    if (method == render::RenderMethod::ForwardPlus) {
         add_splats(world, tree, global, lens.layer_filter, frame.scene.splats);
     }
     add_effects(world, camera, method, frame);
@@ -5104,13 +5088,12 @@ std::optional<Frame3D> Renderer::prepare(
             continue;
         }
         // A mesh the camera doesn't see still casts: it draws only into shadow maps.
-        render::ShadowCasting casting = casting_of(instance.cast_shadow);
-        if ((instance.layers & lens.layer_filter) == 0) {
-            if (casting == render::ShadowCasting::Off) {
-                continue;
-            }
-            casting = render::ShadowCasting::ShadowsOnly;
+        const std::optional<render::ShadowCasting> cast =
+            casting_for(instance.cast_shadow, instance.layers, lens.layer_filter);
+        if (!cast) {
+            continue;
         }
+        render::ShadowCasting casting = *cast;
         if (draws_damaged(world, entity)) {
             add_piece(world, entity, instance, global(entity), casting);
             continue;

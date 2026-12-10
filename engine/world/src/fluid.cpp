@@ -1,5 +1,7 @@
 #include "slash/world/fluid.hpp"
 
+#include "json_fields.hpp"
+
 #include "slash/asset/assets.hpp"
 #include "slash/core/assert.hpp"
 #include "slash/core/hash.hpp"
@@ -12,7 +14,6 @@
 #include "slash/world/wind.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -31,6 +32,9 @@
 namespace slash::world {
 
 namespace {
+
+using detail::color_of;
+using detail::number;
 
 constexpr std::string_view kSchema = R"({
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -139,24 +143,6 @@ struct FluidHost3DHolder {
 struct FluidHost2DHolder {
     FluidHost host;
 };
-
-float number(const json::Value* value, float fallback) {
-    return value != nullptr && value->is_number() ? static_cast<float>(value->as_double())
-                                                  : fallback;
-}
-
-Vec4 color_of(const json::Value* value, Vec4 fallback) {
-    if (value == nullptr || !value->is_array()) {
-        return fallback;
-    }
-    const json::Array& items = value->as_array();
-    Vec4 out = fallback;
-    out.x = static_cast<float>(items[0].as_double());
-    out.y = static_cast<float>(items[1].as_double());
-    out.z = static_cast<float>(items[2].as_double());
-    out.w = items.size() > 3 ? static_cast<float>(items[3].as_double()) : 1.0F;
-    return out;
-}
 
 float dot(Vec3f a, Vec3f b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
@@ -561,8 +547,33 @@ void substep(const FluidRecipe& recipe, FluidParticles& particles, const FluidSt
     particles.work += visits * static_cast<std::size_t>(1 + recipe.iterations);
 }
 
-Vec3f vec3f(Vec3 v) {
-    return to_float(v);
+// An entity's place in the world: 2D as a turn about z.
+Affine3D place_of(World& world, entt::entity entity, bool flat, std::optional<Tree3D>& tree3,
+                  std::optional<Tree2D>& tree2) {
+    if (flat) {
+        if (!tree2) {
+            tree2.emplace(world);
+        }
+        const Transform2D global = tree2->global(entity);
+        const Vec2f cs = cos_sin(global.rotation);
+        Affine3D place;
+        place.x = Vec3{cs.x, cs.y, 0.0F};
+        place.y = Vec3{-cs.y, cs.x, 0.0F};
+        place.origin = Vec3{global.position.x, global.position.y, 0.0F};
+        return place;
+    }
+    if (!tree3) {
+        tree3.emplace(world);
+    }
+    return orthonormalized(tree3->global(entity));
+}
+
+// Two directions perpendicular to dir and to each other.
+void frame_about(Vec3f dir, Vec3f& side, Vec3f& lift) {
+    const Vec3f other = std::abs(dir.y) < 0.9F ? Vec3f{0.0F, 1.0F, 0.0F} : Vec3f{1.0F, 0.0F, 0.0F};
+    side = cross(dir, other);
+    side = side * (1.0F / length(side));
+    lift = cross(dir, side);
 }
 
 FluidStore& store_of(World& world) {
@@ -594,20 +605,14 @@ Vec3f spread_direction(Vec3f dir, float spread, std::uint32_t seed, bool flat) {
         const Vec2f cs = cos_sin(angle);
         return {(axis.x * cs.x) - (axis.y * cs.y), (axis.x * cs.y) + (axis.y * cs.x), 0.0F};
     }
-    const Vec3f other = std::abs(axis.y) < 0.9F ? Vec3f{0.0F, 1.0F, 0.0F} : Vec3f{1.0F, 0.0F, 0.0F};
-    Vec3f side = cross(axis, other);
-    side = side * (1.0F / length(side));
-    const Vec3f lift = cross(axis, side);
+    Vec3f side;
+    Vec3f lift;
+    frame_about(axis, side, lift);
     const float tilt = unit(seed) * spread;
     const Vec2f around = cos_sin(unit(seed ^ 0x51ED270BU) * 6.28318530718F);
     const Vec2f bend = cos_sin(tilt);
     return (axis * bend.x) + (side * (bend.y * around.x)) + (lift * (bend.y * around.y));
 }
-
-struct Placed {
-    Affine3D place;
-    bool ok = false;
-};
 
 void run_fluid(World& world, FluidStore& store, entt::entity entity, bool flat, double tick_seconds,
                std::optional<Tree3D>& tree3, std::optional<Tree2D>& tree2) {
@@ -635,9 +640,9 @@ void run_fluid(World& world, FluidStore& store, entt::entity entity, bool flat, 
         recipe_path = fluid.recipe;
         overrides = fluid.overrides;
         enabled = fluid.enabled;
-        fill_size = vec3f(fluid.fill_size);
-        fill_velocity = vec3f(fluid.fill_velocity);
-        bounds_size = vec3f(fluid.bounds_size);
+        fill_size = to_float(fluid.fill_size);
+        fill_velocity = to_float(fluid.fill_velocity);
+        bounds_size = to_float(fluid.bounds_size);
     }
     if (!enabled) {
         return;
@@ -654,23 +659,7 @@ void run_fluid(World& world, FluidStore& store, entt::entity entity, bool flat, 
                       " fluid, which a " + (flat ? "Fluid2D" : "Fluid3D") + " can't step");
         return;
     }
-    // The entity's place in the world: 2D as a turn about z.
-    Affine3D place;
-    if (flat) {
-        if (!tree2) {
-            tree2.emplace(world);
-        }
-        const Transform2D global = tree2->global(entity);
-        const Vec2f cs = cos_sin(global.rotation);
-        place.x = Vec3{cs.x, cs.y, 0.0F};
-        place.y = Vec3{-cs.y, cs.x, 0.0F};
-        place.origin = Vec3{global.position.x, global.position.y, 0.0F};
-    } else {
-        if (!tree3) {
-            tree3.emplace(world);
-        }
-        place = orthonormalized(tree3->global(entity));
-    }
+    const Affine3D place = place_of(world, entity, flat, tree3, tree2);
     FluidParticles& particles = store.fluids[id];
     particles.work = 0;
     const std::size_t limit = std::min(recipe.max_particles, kMaxFluidParticles);
@@ -727,16 +716,7 @@ void run_fluid(World& world, FluidStore& store, entt::entity entity, bool flat, 
         if (!pours_here(emitter_entity, emitter)) {
             return;
         }
-        Affine3D at;
-        if (flat) {
-            const Transform2D global = tree2->global(emitter_entity);
-            const Vec2f cs = cos_sin(global.rotation);
-            at.x = Vec3{cs.x, cs.y, 0.0F};
-            at.y = Vec3{-cs.y, cs.x, 0.0F};
-            at.origin = Vec3{global.position.x, global.position.y, 0.0F};
-        } else {
-            at = orthonormalized(tree3->global(emitter_entity));
-        }
+        const Affine3D at = place_of(world, emitter_entity, flat, tree3, tree2);
         const Vec3f origin = to_float(at.apply(Vec3{}));
         const Vec3f world_dir = to_float(at.apply(Vec3{dir.x, dir.y, dir.z})) - origin;
         const std::string emitter_id(world.id_of(emitter_entity));
@@ -766,11 +746,9 @@ void run_fluid(World& world, FluidStore& store, entt::entity entity, bool flat, 
                     const Vec3f across{-way.y, way.x, 0.0F};
                     offset = across * (r * ((unit(h ^ 0x7654321U) * 2.0F) - 1.0F));
                 } else {
-                    const Vec3f other =
-                        std::abs(way.y) < 0.9F ? Vec3f{0.0F, 1.0F, 0.0F} : Vec3f{1.0F, 0.0F, 0.0F};
-                    Vec3f side = cross(way, other);
-                    side = side * (1.0F / length(side));
-                    const Vec3f lift = cross(way, side);
+                    Vec3f side;
+                    Vec3f lift;
+                    frame_about(way, side, lift);
                     const Vec2f round = cos_sin(unit(h ^ 0x7654321U) * 6.28318530718F);
                     offset = (side * (r * round.x)) + (lift * (r * round.y));
                 }
@@ -795,7 +773,7 @@ void run_fluid(World& world, FluidStore& store, entt::entity entity, bool flat, 
     } else {
         for (const auto [e, emitter] : ecs.view<const FluidEmitter3D>().each()) {
             if (ecs.all_of<Transform3D>(e)) {
-                emit(e, emitter, vec3f(emitter.direction));
+                emit(e, emitter, to_float(emitter.direction));
             }
         }
     }
@@ -822,7 +800,7 @@ void run_fluid(World& world, FluidStore& store, entt::entity entity, bool flat, 
         for (std::size_t i = 0; i < particles.size(); ++i) {
             const FieldEffect effect = field_at(particles.position[i]);
             if (effect.velocity) {
-                particles.velocity[i] = vec3f(*effect.velocity);
+                particles.velocity[i] = to_float(*effect.velocity);
             }
             if (effect.anchored) {
                 anchored.emplace_back(i, particles.position[i]);
@@ -866,13 +844,13 @@ void run_fluid(World& world, FluidStore& store, entt::entity entity, bool flat, 
                 const Vec2 w = wind2->at(Vec2{p.x, p.y}, time);
                 a = Vec3f{to_float(w.x), to_float(w.y), 0.0F} * recipe.drag;
             } else if (wind3) {
-                a = vec3f(wind3->at(Vec3{p.x, p.y, p.z}, time)) * recipe.drag;
+                a = to_float(wind3->at(Vec3{p.x, p.y, p.z}, time)) * recipe.drag;
             }
             if (fields2) {
                 const Vec2 push = fields2->particle_force(Vec2{p.x, p.y}, seed, field_time);
                 a = a + Vec3f{to_float(push.x), to_float(push.y), 0.0F};
             } else if (fields3) {
-                a = a + vec3f(fields3->particle_force(Vec3{p.x, p.y, p.z}, seed, field_time));
+                a = a + to_float(fields3->particle_force(Vec3{p.x, p.y, p.z}, seed, field_time));
             }
             return a;
         };
@@ -899,7 +877,7 @@ void run_fluid(World& world, FluidStore& store, entt::entity entity, bool flat, 
         for (const auto [e, sink] : ecs.view<const FluidSink3D>().each()) {
             if (sink.enabled && (sink.fluid.empty() || sink.fluid == id) &&
                 ecs.all_of<Transform3D>(e)) {
-                sinks.emplace_back(orthonormalized(tree3->global(e)), vec3f(sink.size) * 0.5F);
+                sinks.emplace_back(orthonormalized(tree3->global(e)), to_float(sink.size) * 0.5F);
             }
         }
     }

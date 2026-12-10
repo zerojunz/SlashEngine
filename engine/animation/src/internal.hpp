@@ -189,4 +189,15 @@ Result<bool> seek_started(world::World& world, LibraryCache& cache, entt::entity
 // the same three points only once, in the order it made them.
 [[nodiscard]] std::vector<std::array<int, 3>> delaunay(const std::vector<Vec2>& input);
 
+// The names of a map's keys, for "did you mean".
+template <typename Map>
+std::vector<std::string_view> names_of(const Map& map) {
+    std::vector<std::string_view> names;
+    names.reserve(map.size());
+    for (const auto& [name, value] : map) {
+        names.emplace_back(name);
+    }
+    return names;
+}
+
 } // namespace slash::animation::detail

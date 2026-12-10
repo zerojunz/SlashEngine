@@ -310,33 +310,24 @@ std::shared_ptr<const Region> build_region(const RegionSource& source, Vec3 merg
     // _build_step_find_edge_connection_pairs.
     PairMap pairs;
     region->internal_connections.resize(region->polygons.size());
-    int free_edges = 0;
     for (const Polygon& polygon : region->polygons) {
         const std::size_t count = polygon.vertices.size();
         for (std::size_t p = 0; p < count; ++p) {
             const std::size_t next = (p + 1) % count;
             const EdgeKey key =
                 edge_key(polygon.vertices[p], polygon.vertices[next], merge_cell_size);
-            auto [pair, inserted] = pairs.find_or_insert(key);
-            if (inserted) {
-                ++region->edge_count;
-                ++free_edges;
-            }
+            auto* const pair = pairs.find_or_insert(key).first;
             if (pair->size < 2) {
                 pair->connections[pair->size] = {.polygon = &polygon,
                                                  .edge = static_cast<int>(p),
                                                  .pathway_start = polygon.vertices[p],
                                                  .pathway_end = polygon.vertices[next]};
                 ++pair->size;
-                if (pair->size == 2) {
-                    --free_edges;
-                }
             } else {
                 ++region->edge_merge_errors;
             }
         }
     }
-    region->edge_free_count = free_edges;
 
     // _build_step_merge_edge_connection_pairs.
     for (const auto& [key, pair] : pairs.entries()) {
@@ -345,7 +336,6 @@ std::shared_ptr<const Region> build_region(const RegionSource& source, Vec3 merg
             const Connection& c2 = pair.connections[1];
             region->internal_connections[c1.polygon->id].push_back(c2);
             region->internal_connections[c2.polygon->id].push_back(c1);
-            ++region->edge_merge_count;
         } else {
             const Connection& connection = pair.connections[0];
             region->external_edges.push_back({.key = key,
@@ -634,7 +624,6 @@ void build_map(Map& map, const MapBuild& build) {
                  .edge = -1,
                  .pathway_start = link_polygon.vertices[2],
                  .pathway_end = link_polygon.vertices[3]});
-            exits.emplace_back();
             exits[0].push_back({.polygon = closest_start_polygon,
                                 .edge = -1,
                                 .pathway_start = link_polygon.vertices[0],
@@ -714,9 +703,6 @@ void find_start_end_positions(const Map& map, PathTask& task) {
             continue;
         }
         for (const Polygon& p : region->polygons) {
-            if ((task.navigation_layers & p.owner->navigation_layers) == 0) {
-                continue;
-            }
             for (std::size_t point = 2; point < p.vertices.size(); ++point) {
                 const Vec3 v0 = p.vertices[0];
                 const Vec3 v1 = p.vertices[point - 1];

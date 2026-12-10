@@ -2,6 +2,7 @@
 // delight_textures): each texel's place on the model and its ambient occlusion, a light of an
 // ambient and a directional part fitted to the texels' luminance, and the texels divided by it.
 
+#include "geometry.hpp"
 #include "model_internal.hpp"
 
 #include "slash/core/math.hpp"
@@ -42,13 +43,8 @@ constexpr float kTwoPi = 6.28318530718F;
 // told apart from the ambient part.
 constexpr double kLeastTurn = 1e-3;
 
-float dot(Vec3 a, Vec3 b) {
-    return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
-}
-
-Vec3 cross(Vec3 a, Vec3 b) {
-    return {(a.y * b.z) - (a.z * b.y), (a.z * b.x) - (a.x * b.z), (a.x * b.y) - (a.y * b.x)};
-}
+using detail::cross;
+using detail::dot;
 
 Vec3 normalize(Vec3 v) {
     const float length = std::sqrt(dot(v, v));

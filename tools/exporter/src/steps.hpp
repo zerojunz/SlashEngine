@@ -3,6 +3,7 @@
 // Helpers shared by the exporter's sources. Not installed or used outside tools/exporter.
 
 #include "slash/core/json.hpp"
+#include "slash/core/result.hpp"
 #include "slash/platform/process.hpp"
 
 #include <cstdint>
@@ -10,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace slash::exporter::detail {
@@ -32,6 +34,10 @@ struct Failure {
 
 // The value of an environment variable, or "" if it is not set.
 [[nodiscard]] std::string environment(std::string_view name);
+
+// The folder named by an environment variable, else ~/.slash/<folder>.
+[[nodiscard]] std::filesystem::path slash_home_dir(std::string_view override_variable,
+                                                   std::string_view folder);
 
 // Whether `program --version` runs and succeeds.
 [[nodiscard]] bool program_runs(const std::string& program);
@@ -62,5 +68,36 @@ void add_summary(json::Value& test, const json::Value& summary);
 
 // Folders an export must never ship: hidden ones (.git, .slash), build output and game sources.
 [[nodiscard]] bool skipped_folder(const std::filesystem::path& name);
+
+// The last lines of a failed tool's output, or its error message if it did not run.
+[[nodiscard]] inline std::string tail_of(const Result<platform::ProcessResult>& result) {
+    if (!result) {
+        return result.error().message;
+    }
+    std::string tail = result.value().tail;
+    while (!tail.empty() && (tail.back() == '\n' || tail.back() == '\r')) {
+        tail.pop_back();
+    }
+    return tail;
+}
+
+// A string without the newlines, carriage returns and spaces at its end.
+[[nodiscard]] inline std::string trimmed(std::string text) {
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) {
+        text.pop_back();
+    }
+    return text;
+}
+
+// A JSON Schema object with no extra properties allowed.
+[[nodiscard]] inline json::Value object_schema(json::Object properties,
+                                               std::string_view description) {
+    json::Value schema;
+    schema["type"] = "object";
+    schema["additionalProperties"] = false;
+    schema["description"] = description;
+    schema["properties"] = std::move(properties);
+    return schema;
+}
 
 } // namespace slash::exporter::detail

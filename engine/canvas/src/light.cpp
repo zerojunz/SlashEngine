@@ -1,6 +1,8 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/canvas/light.hpp"
 
+#include "entity_order.hpp"
+
 #include "slash/world/tree2d.hpp"
 
 #include <algorithm>
@@ -321,9 +323,7 @@ SceneLighting collect_lighting(const world::World& world, const LightImage& imag
     };
     // In the order their entities were made, as sprites draw.
     const auto in_order = [](auto view) {
-        std::vector<entt::entity> entities(view.begin(), view.end());
-        std::ranges::sort(entities, {}, [](entt::entity e) { return entt::to_entity(e); });
-        return entities;
+        return in_creation_order(std::vector<entt::entity>(view.begin(), view.end()));
     };
 
     // The canvases, and how each one's coordinates go into the world canvas's.
@@ -468,8 +468,7 @@ SceneLighting collect_lighting(const world::World& world, const LightImage& imag
     for (const entt::entity entity : ecs.view<const world::SunLight2D>()) {
         lights.push_back(entity);
     }
-    std::ranges::sort(lights, {}, [](entt::entity e) { return entt::to_entity(e); });
-    for (const entt::entity entity : lights) {
+    for (const entt::entity entity : in_creation_order(std::move(lights))) {
         SceneLight scene_light{.entity = entity, .texture = {}, .light = {}};
         render::Light& light = scene_light.light;
         const std::size_t canvas = canvas_of(entity);

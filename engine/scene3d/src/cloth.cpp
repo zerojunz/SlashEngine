@@ -2,6 +2,8 @@
 // section: the surfaces it names, their skin weights and where the skin puts them.
 #include "slash/scene3d/cloth.hpp"
 
+#include "world_access.hpp"
+
 #include "slash/asset/assets.hpp"
 #include "slash/core/text.hpp"
 #include "slash/scene3d/ik.hpp"
@@ -18,11 +20,10 @@ namespace {
 
 constexpr std::string_view kSectionField = "/components/Cloth3D/section";
 
-// The model an entity's Model3D draws and its version, through the world's assets, else
-// read with its file reader.
+// The model an entity's Model3D draws, through the world's assets, else read with its file
+// reader.
 struct Loaded {
     std::shared_ptr<const Model> model;
-    std::uint64_t version = 0;
 };
 
 Result<Loaded> model_of(const world::World& world, const std::string& path) {
@@ -31,7 +32,7 @@ Result<Loaded> model_of(const world::World& world, const std::string& path) {
         if (!found) {
             return found.error();
         }
-        return Loaded{.model = found.value().share(), .version = found.value().version()};
+        return Loaded{.model = found.value().share()};
     }
     const world::FileReader& reader = world.file_reader();
     if (!reader) {
@@ -58,13 +59,7 @@ ModelLoader loader_of(const world::World& world) {
     };
 }
 
-const std::string* model_path(const world::World& world, entt::entity entity) {
-    const auto* instance = world.ecs().try_get<const world::Model3D>(entity);
-    if (instance == nullptr || instance->mesh.empty() || !is_model_path(instance->mesh)) {
-        return nullptr;
-    }
-    return &instance->mesh;
-}
+using detail::model_path;
 
 Vec3 to_vec(const std::array<float, 3>& value) {
     return {value[0], value[1], value[2]};
@@ -137,7 +132,6 @@ model_section(const world::World& world, entt::entity entity, const std::string&
 
     auto section = std::make_shared<ClothSection>();
     section->model = loaded.value().model;
-    section->key = *path + "@" + std::to_string(loaded.value().version) + "#" + name;
     const std::vector<world::Affine3D> rest_globals = node_globals(model, rest_pose(model));
     std::map<std::pair<int, std::size_t>, std::uint32_t> joint_ids;
     const auto joint_id = [&](int skin, std::size_t index,

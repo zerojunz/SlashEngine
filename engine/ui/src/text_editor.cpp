@@ -400,14 +400,17 @@ private:
             s_.deferred.emplace_back(kind);
         }
     }
-    void emit(std::string_view kind, int from_line, int to_line) const {
+    void push_signal(TextEditSignal signal) const {
         if (!quiet_ && context_.signals != nullptr) {
-            context_.signals->push_back({.kind = std::string(kind),
-                                         .from_line = from_line,
-                                         .to_line = to_line,
-                                         .line = 0,
-                                         .gutter = {}});
+            context_.signals->push_back(std::move(signal));
         }
+    }
+    void emit(std::string_view kind, int from_line, int to_line) const {
+        push_signal({.kind = std::string(kind),
+                     .from_line = from_line,
+                     .to_line = to_line,
+                     .line = 0,
+                     .gutter = {}});
     }
     // _text_changed: text_changed at the end of the tick, but not for set_text.
     void text_changed() {
@@ -441,12 +444,24 @@ private:
         emit("lines_edited_from", to_line, from_line);
     }
 
-    // _insert_text: an insertion, gathered for the history.
-    std::pair<int, int> insert_text_op(int line, int column, std::u32string_view text) {
+    void begin_edit() {
         if (!setting_text_) {
             s_.idle_left = idle_seconds_;
         }
         clear_redo(s_);
+    }
+    void record_op(Operation op) {
+        op.version = ++s_.version;
+        op.start_caret = s_.next_operation_is_complex ? s_.current_op.start_caret : s_.caret;
+        op.end_caret = s_.caret;
+        op.prev_version = s_.current_op.version;
+        push_current_op(s_);
+        s_.current_op = std::move(op);
+    }
+
+    // _insert_text: an insertion, gathered for the history.
+    std::pair<int, int> insert_text_op(int line, int column, std::u32string_view text) {
+        begin_edit();
         const auto [end_line, end_column] = base_insert_text(line, column, text);
         Operation op;
         op.type = Operation::Type::Insert;
@@ -455,21 +470,13 @@ private:
         op.to_line = end_line;
         op.to_column = end_column;
         op.text = text;
-        op.version = ++s_.version;
-        op.start_caret = s_.next_operation_is_complex ? s_.current_op.start_caret : s_.caret;
-        op.end_caret = s_.caret;
-        op.prev_version = s_.current_op.version;
-        push_current_op(s_);
-        s_.current_op = std::move(op);
+        record_op(std::move(op));
         return {end_line, end_column};
     }
 
     // _remove_text.
     void remove_text_op(int from_line, int from_column, int to_line, int to_column) {
-        if (!setting_text_) {
-            s_.idle_left = idle_seconds_;
-        }
-        clear_redo(s_);
+        begin_edit();
         std::u32string removed = area_.get(from_line, from_column, to_line, to_column);
         base_remove_text(from_line, from_column, to_line, to_column);
         Operation op;
@@ -479,12 +486,7 @@ private:
         op.to_line = to_line;
         op.to_column = to_column;
         op.text = std::move(removed);
-        op.version = ++s_.version;
-        op.start_caret = s_.next_operation_is_complex ? s_.current_op.start_caret : s_.caret;
-        op.end_caret = s_.caret;
-        op.prev_version = s_.current_op.version;
-        push_current_op(s_);
-        s_.current_op = std::move(op);
+        record_op(std::move(op));
     }
 
     // _do_text_op.
@@ -548,7 +550,7 @@ private:
     }
 
     // remove_line_at.
-    void remove_line_at(int line, bool move_carets_down) {
+    void remove_line_at(int line) {
         if (line < 0 || line >= area_.line_count()) {
             return;
         }
@@ -567,7 +569,7 @@ private:
         const int from_column = is_last_line ? area_.length(from_line) : 0;
         const int next_column = is_last_line ? area_.length(next_line) : 0;
         const TextEditState::Selection& selection = s_.caret.selection;
-        if ((!is_last_line && move_carets_down) || (line != 0 && !move_carets_down)) {
+        if (!is_last_line) {
             // Each caret's last x, to line up with.
             if (s_.caret.line == line) {
                 set_caret_column(s_.caret.column, false);
@@ -577,10 +579,10 @@ private:
             }
         }
         remove_text_op(from_line, from_column, next_line, next_column);
-        if ((is_last_line && move_carets_down) || (line == 0 && !move_carets_down)) {
+        if (is_last_line) {
             collapse_carets(from_line, from_column, next_line, next_column, true);
         } else {
-            const int target_line = move_carets_down ? line : line - 1;
+            const int target_line = line;
             const bool selected = has_selection();
             if (s_.caret.line == line) {
                 set_caret_line(target_line, true, 0);
@@ -852,10 +854,7 @@ private:
     void update_ime_text() {
         const int line = s_.caret.line;
         if (!s_.ime_text.empty()) {
-            const std::u32string& text = area_.line(line);
-            const auto column = static_cast<std::size_t>(
-                std::clamp(s_.caret.column, 0, static_cast<int>(text.size())));
-            area_.set_ime(line, text.substr(0, column) + s_.ime_text + text.substr(column));
+            area_.set_ime_at(line, s_.caret.column, s_.ime_text);
         } else {
             area_.clear_ime();
         }
@@ -995,13 +994,11 @@ private:
     void gutter_clicked(int line, int gutter, bool shift) {
         const TextEditGutterView& clicked =
             area_.view().gutters.at(static_cast<std::size_t>(gutter));
-        if (!quiet_ && context_.signals != nullptr) {
-            context_.signals->push_back({.kind = "gutter_clicked",
-                                         .from_line = 0,
-                                         .to_line = 0,
-                                         .line = line,
-                                         .gutter = clicked.name});
-        }
+        push_signal({.kind = "gutter_clicked",
+                     .from_line = 0,
+                     .to_line = 0,
+                     .line = line,
+                     .gutter = clicked.name});
         world::CodeEditor* code = context_.code;
         if (code == nullptr || !area_.view().code) {
             return;
@@ -1033,13 +1030,8 @@ private:
     }
 
     void emit_line(std::string_view kind, int line) const {
-        if (!quiet_ && context_.signals != nullptr) {
-            context_.signals->push_back({.kind = std::string(kind),
-                                         .from_line = 0,
-                                         .to_line = 0,
-                                         .line = line,
-                                         .gutter = {}});
-        }
+        push_signal(
+            {.kind = std::string(kind), .from_line = 0, .to_line = 0, .line = line, .gutter = {}});
     }
 
     // What the gutters show moves with the lines the edits since mark_lines moved, and goes with a
@@ -1590,6 +1582,15 @@ private:
         end_complex(s_);
     }
 
+    void begin_caret_move(bool select) {
+        push_current_op(s_);
+        if (select) {
+            pre_shift_selection();
+        } else {
+            deselect();
+        }
+    }
+
     // _move_caret_left.
     void move_caret_left(bool select, bool by_word) {
         push_current_op(s_);
@@ -1679,12 +1680,7 @@ private:
 
     // _move_caret_up: up a row, keeping the caret's x.
     void move_caret_up(bool select) {
-        push_current_op(s_);
-        if (select) {
-            pre_shift_selection();
-        } else {
-            deselect();
-        }
+        begin_caret_move(select);
         const int wrap = caret_wrap_index();
         if (wrap > 0) {
             set_caret_line(s_.caret.line, true, wrap - 1);
@@ -1698,12 +1694,7 @@ private:
 
     // _move_caret_down.
     void move_caret_down(bool select) {
-        push_current_op(s_);
-        if (select) {
-            pre_shift_selection();
-        } else {
-            deselect();
-        }
+        begin_caret_move(select);
         const int wrap = caret_wrap_index();
         if (wrap < area_.wrap_count(s_.caret.line)) {
             set_caret_line(s_.caret.line, true, wrap + 1);
@@ -1728,12 +1719,7 @@ private:
     // _move_caret_to_line_start: to the row's start, then the line's first non-space, then its
     // start ("smart home").
     void move_caret_to_line_start(bool select) {
-        push_current_op(s_);
-        if (select) {
-            pre_shift_selection();
-        } else {
-            deselect();
-        }
+        begin_caret_move(select);
         const std::vector<std::pair<int, int>>& rows = area_.wrap_ranges(s_.caret.line);
         const int wi = caret_wrap_index();
         int row_start_col = 0;
@@ -1751,12 +1737,7 @@ private:
 
     // _move_caret_to_line_end: to the row's end, then the line's.
     void move_caret_to_line_end(bool select) {
-        push_current_op(s_);
-        if (select) {
-            pre_shift_selection();
-        } else {
-            deselect();
-        }
+        begin_caret_move(select);
         const std::vector<std::pair<int, int>>& rows = area_.wrap_ranges(s_.caret.line);
         const int wi = caret_wrap_index();
         int row_end_col = -1;
@@ -1773,24 +1754,14 @@ private:
 
     // _move_caret_page_up and _move_caret_page_down: a screenful of rows.
     void move_caret_page_up(bool select) {
-        push_current_op(s_);
-        if (select) {
-            pre_shift_selection();
-        } else {
-            deselect();
-        }
+        begin_caret_move(select);
         const auto [lines, wrap] = area_.next_visible_line_index_offset_from(
             s_.caret.line, caret_wrap_index(), -area_.visible_line_count());
         set_caret_line(s_.caret.line - lines + 1, true, wrap);
     }
 
     void move_caret_page_down(bool select) {
-        push_current_op(s_);
-        if (select) {
-            pre_shift_selection();
-        } else {
-            deselect();
-        }
+        begin_caret_move(select);
         const auto [lines, wrap] = area_.next_visible_line_index_offset_from(
             s_.caret.line, caret_wrap_index(), area_.visible_line_count());
         set_caret_line(s_.caret.line + lines - 1, true, wrap);
@@ -2037,7 +2008,7 @@ private:
             return;
         }
         begin_complex(s_);
-        remove_line_at(s_.caret.line, true);
+        remove_line_at(s_.caret.line);
         end_complex(s_);
     }
 

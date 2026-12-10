@@ -4,6 +4,7 @@
 #include "slash/scene3d/mesh_maps.hpp"
 
 #include "procedural.hpp"
+#include "stage.hpp"
 
 #include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
@@ -13,11 +14,9 @@
 #include "slash/render/image.hpp"
 #include "slash/scene3d/model.hpp"
 
-#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <functional>
 #include <map>
 #include <memory>
@@ -67,17 +66,6 @@ std::string default_folder(std::string_view path) {
         out += "." + std::string(variant);
     }
     return out + std::string(kMapsSuffix);
-}
-
-// A device that traces rays, or none.
-std::unique_ptr<render::RenderDevice> bake_device() {
-    for (const char* driver : {"auto", "vulkan"}) {
-        auto made = render::create_device({.window = nullptr, .driver = driver, .debug = false});
-        if (made && made.value()->ray_tracing()) {
-            return std::move(made).value();
-        }
-    }
-    return nullptr;
 }
 
 void hash_mesh(Sha256& hash, const scene3d::MeshMapMesh& mesh) {

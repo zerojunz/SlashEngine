@@ -5,6 +5,8 @@
 // information.
 #include "slash/command/crash.hpp"
 
+#include "params.hpp"
+
 #include "slash/command/cpp_outline.hpp"
 #include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
@@ -168,17 +170,6 @@ bool same_function(std::string_view qualified, std::string_view defined) {
            ends_with_part(defined, qualified);
 }
 
-bool inside(std::string_view path, std::string_view folder) {
-    while (folder.ends_with('/')) {
-        folder.remove_suffix(1);
-    }
-    if (folder.empty() || folder == ".") {
-        return true;
-    }
-    return path == folder ||
-           (path.starts_with(folder) && path.size() > folder.size() && path[folder.size()] == '/');
-}
-
 bool source_file(std::string_view path) {
     constexpr std::array<std::string_view, 5> kSuffixes = {".cpp", ".cc", ".cxx", ".hpp", ".h"};
     return std::ranges::any_of(kSuffixes,
@@ -251,7 +242,6 @@ std::vector<Definition> game_functions(Session& session, std::vector<std::string
 struct Frame {
     std::string module; // the file's name, without folders
     std::uint64_t offset = 0;
-    std::string symbol;   // as the report gives it, mangled
     std::string function; // demangled, or what the symbolizer named
     std::string source;   // "src/enemy.cpp:42" from debug information, or ""
 };
@@ -290,13 +280,13 @@ std::optional<Report> read_report(const std::string& name, const std::string& te
         }
         Frame frame;
         frame.module = base_name(string_at(item, "module"));
-        frame.symbol = string_at(item, "symbol");
+        const std::string symbol = string_at(item, "symbol");
         if (const json::Value* offset = item.find("offset");
             offset != nullptr && offset->is_int()) {
             frame.offset = static_cast<std::uint64_t>(offset->as_int());
         }
-        if (!frame.symbol.empty()) {
-            frame.function = demangle(frame.symbol);
+        if (!symbol.empty()) {
+            frame.function = demangle(symbol);
         }
         report.frames.push_back(std::move(frame));
     }

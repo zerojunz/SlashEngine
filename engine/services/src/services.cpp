@@ -1115,6 +1115,15 @@ std::string_view state_name(PurchaseState state) {
     return kStates.at(static_cast<std::size_t>(state));
 }
 
+PurchaseState parse_purchase_state(std::string_view name) {
+    for (std::size_t i = 0; i < kStates.size(); ++i) {
+        if (kStates[i] == name) {
+            return static_cast<PurchaseState>(i);
+        }
+    }
+    return PurchaseState::Purchased;
+}
+
 std::string_view status_name(AdStatus status) {
     return kStatuses.at(static_cast<std::size_t>(status));
 }

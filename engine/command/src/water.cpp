@@ -3,6 +3,8 @@
 #include "slash/world/water.hpp"
 
 #include "procedural.hpp"
+#include "stage.hpp"
+#include "values.hpp"
 
 #include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
@@ -13,7 +15,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
-#include <memory>
 #include <numbers>
 #include <optional>
 #include <string>
@@ -25,41 +26,12 @@ namespace slash::command {
 
 namespace {
 
-constexpr std::size_t kMaxPoints = 64;
-
 json::Value numbers_property(std::string_view description, int least, int most) {
     json::Value schema = property("array", description);
     schema["items"]["type"] = "number";
     schema["minItems"] = least;
     schema["maxItems"] = most;
     return schema;
-}
-
-Reply param_error(std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(code::kInvalidParams, std::string(path) + ": " + message,
-                          std::move(data));
-}
-
-Reply unknown_id(const world::World& world, std::string_view id, const std::string& path) {
-    std::string message = "no entity has the id " + quoted(id);
-    if (const std::string_view hint = closest_match(id, world.ids()); !hint.empty()) {
-        message += "; did you mean " + quoted(hint) + "?";
-    }
-    return param_error(path, message);
-}
-
-double rounded(double v) {
-    return std::round(v * 1000.0) / 1000.0;
-}
-
-json::Value vector_value(Vec3f v, bool flat) {
-    json::Array out{rounded(v.x), rounded(v.y)};
-    if (!flat) {
-        out.emplace_back(rounded(v.z));
-    }
-    return out;
 }
 
 std::string stem_of(std::string_view path) {
@@ -76,18 +48,6 @@ std::string stem_of(std::string_view path) {
         out.push_back(word ? c : '_');
     }
     return out.empty() ? "water" : out;
-}
-
-std::string free_id(const world::World& world, const std::string& name) {
-    if (world.find(name) == entt::null) {
-        return name;
-    }
-    for (int n = 2;; ++n) {
-        std::string id = name + "_" + std::to_string(n);
-        if (world.find(id) == entt::null) {
-            return id;
-        }
-    }
 }
 
 std::string_view kind_name(world::WaterRecipe::Kind kind) {
@@ -113,18 +73,19 @@ Reply water_place(Session& session, const json::Value& params) {
         overrides = *given;
     }
     if (!world::is_water_path(path)) {
-        return param_error("/recipe", quoted(path) + " is not a .water.json file");
+        return param_error(code::kInvalidParams, "/recipe",
+                           quoted(path) + " is not a .water.json file");
     }
     auto text = session.read_project_file(path);
     if (!text) {
-        return param_error("/recipe", text.error().message);
+        return param_error(code::kInvalidParams, "/recipe", text.error().message);
     }
     if (!text.value()) {
-        return param_error("/recipe", quoted(path) + " doesn't exist");
+        return param_error(code::kInvalidParams, "/recipe", quoted(path) + " doesn't exist");
     }
     auto loaded = world::load_water(world, path, overrides);
     if (!loaded) {
-        return param_error("/recipe", loaded.error().message);
+        return param_error(code::kInvalidParams, "/recipe", loaded.error().message);
     }
     const world::WaterRecipe& recipe = *loaded.value();
     const bool flat = recipe.flat;
@@ -132,8 +93,9 @@ Reply water_place(Session& session, const json::Value& params) {
     if (const json::Value* given = params.find("at"); given != nullptr) {
         const json::Array& a = given->as_array();
         if (a.size() != (flat ? 2U : 3U)) {
-            return param_error("/at", flat ? "2d water takes [x, y] pixels"
-                                           : "3d water takes [x, y, z] meters");
+            return param_error(code::kInvalidParams, "/at",
+                               flat ? "2d water takes [x, y] pixels"
+                                    : "3d water takes [x, y, z] meters");
         }
         at = {static_cast<real_t>(a[0].as_double()), static_cast<real_t>(a[1].as_double()),
               flat ? 0.0F : static_cast<real_t>(a[2].as_double())};
@@ -141,7 +103,7 @@ Reply water_place(Session& session, const json::Value& params) {
     std::string river_path;
     if (const json::Value* given = params.find("path"); given != nullptr) {
         if (flat || recipe.kind != world::WaterRecipe::Kind::River) {
-            return param_error("/path", "only a 3d river runs along a path");
+            return param_error(code::kInvalidParams, "/path", "only a 3d river runs along a path");
         }
         river_path = given->as_string();
         const entt::entity found = world.find(river_path);
@@ -149,10 +111,12 @@ Reply water_place(Session& session, const json::Value& params) {
             return unknown_id(world, river_path, "/path");
         }
         if (!ecs.all_of<world::Spline3D>(found)) {
-            return param_error("/path", quoted(river_path) + " has no Spline3D");
+            return param_error(code::kInvalidParams, "/path",
+                               quoted(river_path) + " has no Spline3D");
         }
     } else if (!flat && recipe.kind == world::WaterRecipe::Kind::River) {
-        return param_error("/path", "a river needs the Spline3D it runs along");
+        return param_error(code::kInvalidParams, "/path",
+                           "a river needs the Spline3D it runs along");
     }
     entt::entity parent = entt::null;
     if (const json::Value* given = params.find("parent"); given != nullptr) {
@@ -162,22 +126,23 @@ Reply water_place(Session& session, const json::Value& params) {
         }
         if (flat ? !ecs.all_of<world::Transform2D>(parent)
                  : !ecs.all_of<world::Transform3D>(parent)) {
-            return param_error("/parent", quoted(given->as_string()) + " has no " +
-                                              (flat ? "Transform2D" : "Transform3D"));
+            return param_error(code::kInvalidParams, "/parent",
+                               quoted(given->as_string()) + " has no " +
+                                   (flat ? "Transform2D" : "Transform3D"));
         }
     }
     std::string id;
     if (const json::Value* given = params.find("id"); given != nullptr) {
         id = given->as_string();
         if (world.find(id) != entt::null) {
-            return param_error("/id", quoted(id) + " is taken");
+            return param_error(code::kInvalidParams, "/id", quoted(id) + " is taken");
         }
     } else {
         id = free_id(world, stem_of(path));
     }
     auto made = world.create(id);
     if (!made) {
-        return param_error("/id", made.error().message);
+        return param_error(code::kInvalidParams, "/id", made.error().message);
     }
     const entt::entity entity = made.value();
     if (flat) {
@@ -253,11 +218,12 @@ Reply water_sample(Session& session, const json::Value& params) {
         auto body = world::water_body(world, found, true);
         if (!body) {
             if (!world.ecs().any_of<world::Water3D, world::Water2D>(found)) {
-                return param_error("/water",
+                return param_error(code::kInvalidParams, "/water",
                                    quoted(given->as_string()) + " has no Water3D or Water2D");
             }
-            return param_error("/water", quoted(given->as_string()) +
-                                             " can't be made; its recipe or path is wrong");
+            return param_error(code::kInvalidParams, "/water",
+                               quoted(given->as_string()) +
+                                   " can't be made; its recipe or path is wrong");
         }
         flat = body->flat;
         bodies.push_back(std::move(*body));
@@ -265,7 +231,7 @@ Reply water_sample(Session& session, const json::Value& params) {
         bodies = world::water_bodies(world, false, true);
         std::vector<world::WaterBody> flats = world::water_bodies(world, true, true);
         if (bodies.empty() && flats.empty()) {
-            return param_error("", "the scene has no Water3D or Water2D");
+            return param_error(code::kInvalidParams, "", "the scene has no Water3D or Water2D");
         }
         flat = bodies.empty();
         if (*flat) {
@@ -277,9 +243,6 @@ Reply water_sample(Session& session, const json::Value& params) {
         time += ahead->as_double();
     }
     const json::Array& points = params.find("points")->as_array();
-    if (points.size() > kMaxPoints) {
-        return param_error("/points", "at most 64 points a call");
-    }
     json::Array out;
     for (const json::Value& point : points) {
         const json::Array& p = point.as_array();

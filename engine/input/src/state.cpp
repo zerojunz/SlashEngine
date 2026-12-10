@@ -1,5 +1,4 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
-#include "slash/core/text.hpp"
 #include "slash/input/input.hpp"
 #include "slash/world/world.hpp"
 
@@ -42,10 +41,7 @@ struct ActionState {
     std::uint64_t released_tick = kNever;
 };
 
-struct Pending {
-    Event event;
-    bool release_all = false;
-};
+using Pending = Recorded;
 
 struct InputState {
     Map map;
@@ -138,18 +134,11 @@ std::uint16_t mouse_bit(MouseButton button) {
                : static_cast<std::uint16_t>(1U << (static_cast<unsigned>(button) - 1U));
 }
 
-Event key_binding(Key key, bool shift = false) {
+Event key_binding(Key key, Modifiers modifiers = {}) {
     Event event;
     event.type = EventType::Key;
     event.device = kAllDevices;
     event.key = key;
-    event.modifiers.shift = shift;
-    return event;
-}
-
-// A key with modifiers::create_reference(key | mask).
-Event key_binding(Key key, Modifiers modifiers) {
-    Event event = key_binding(key);
     event.modifiers = modifiers;
     return event;
 }
@@ -471,7 +460,7 @@ Map Map::with_defaults(Keyboard keyboard) {
     add("ui_select", {joy_button_binding(JoyButton::Y), key_binding(Key::Space)});
     add("ui_cancel", {key_binding(Key::Escape)});
     add("ui_focus_next", {key_binding(Key::Tab)});
-    add("ui_focus_prev", {key_binding(Key::Tab, true)});
+    add("ui_focus_prev", {key_binding(Key::Tab, Modifiers{.shift = true})});
     add("ui_left", {key_binding(Key::Left), joy_button_binding(JoyButton::DpadLeft),
                     joy_axis_binding(JoyAxis::LeftX, -1.0F)});
     add("ui_right", {key_binding(Key::Right), joy_button_binding(JoyButton::DpadRight),

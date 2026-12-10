@@ -1,29 +1,12 @@
 #include "slash/render/latency.hpp"
 
+#include "registry.hpp"
+
 #include <algorithm>
 #include <mutex>
 #include <utility>
 
 namespace slash::render {
-namespace {
-
-struct Registry {
-    std::mutex mutex;
-    std::vector<LatencyReducerInfo> added;
-};
-
-Registry& registry() {
-    static Registry instance;
-    return instance;
-}
-
-bool valid_name(std::string_view name) {
-    return !name.empty() && std::ranges::all_of(name, [](char c) {
-        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
-    });
-}
-
-} // namespace
 
 std::string_view latency_marker_name(LatencyMarker marker) {
     switch (marker) {
@@ -46,7 +29,7 @@ std::string_view latency_marker_name(LatencyMarker marker) {
 }
 
 Result<void> add_latency_reducer(LatencyReducerInfo info) {
-    if (!valid_name(info.name)) {
+    if (!detail::valid_name(info.name)) {
         return make_error(ErrorCode::InvalidArgument,
                           "a latency reducer's name is lowercase letters, digits and "
                           "underscores, not \"" +
@@ -59,14 +42,14 @@ Result<void> add_latency_reducer(LatencyReducerInfo info) {
     if (find_latency_reducer(info.name)) {
         return make_error(ErrorCode::Conflict, "latency reducer " + info.name + " already exists");
     }
-    Registry& added = registry();
+    detail::Registry<LatencyReducerInfo>& added = detail::registry<LatencyReducerInfo>();
     const std::scoped_lock lock(added.mutex);
     added.added.push_back(std::move(info));
     return {};
 }
 
 std::optional<LatencyReducerInfo> find_latency_reducer(std::string_view name) {
-    Registry& added = registry();
+    detail::Registry<LatencyReducerInfo>& added = detail::registry<LatencyReducerInfo>();
     const std::scoped_lock lock(added.mutex);
     for (const LatencyReducerInfo& info : added.added) {
         if (info.name == name) {
@@ -78,7 +61,7 @@ std::optional<LatencyReducerInfo> find_latency_reducer(std::string_view name) {
 
 std::vector<std::string> latency_reducer_names() {
     std::vector<std::string> names;
-    Registry& added = registry();
+    detail::Registry<LatencyReducerInfo>& added = detail::registry<LatencyReducerInfo>();
     const std::scoped_lock lock(added.mutex);
     names.reserve(added.added.size());
     for (const LatencyReducerInfo& info : added.added) {
@@ -88,9 +71,7 @@ std::vector<std::string> latency_reducer_names() {
 }
 
 void clear_added_latency_reducers() {
-    Registry& added = registry();
-    const std::scoped_lock lock(added.mutex);
-    added.added.clear();
+    detail::clear_added<LatencyReducerInfo>();
 }
 
 Result<std::unique_ptr<LatencyReducer>> make_latency_reducer(std::string_view name,

@@ -23,7 +23,6 @@ public:
         HighPass,
         LowPass,
         Notch,
-        Peak,
         BandLimit,
         LowShelf,
         HighShelf
@@ -74,8 +73,6 @@ public:
     void set_stages(int stages) { stages_ = stages; }
 
     void prepare_coefficients(Coeffs* coeffs) const;
-    // The filter's power at a frequency.
-    [[nodiscard]] float response(float freq, const Coeffs& coeffs) const;
 
 private:
     float cutoff_ = 5000.0F;

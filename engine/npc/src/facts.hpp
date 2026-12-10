@@ -8,6 +8,7 @@
 
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace slash::npc::detail {
 
@@ -23,5 +24,29 @@ bool meets(Compare compare, int value, int against);
 int added(int value, int change);
 // The assets the world's npc system loads brains, quests and dialogue from, or null.
 asset::Assets* assets_of(const world::World& world);
+
+// The schema of an object that maps fact names to a boolean, whole number or string.
+inline json::Value facts_map_schema(std::string_view description) {
+    json::Value out;
+    out["type"] = "object";
+    out["description"] = description;
+    out["additionalProperties"]["type"] = json::Array{"boolean", "integer", "string"};
+    return out;
+}
+
+// Conditions by fact: one value or comparison, or a list that must all hold ([">=8", "<20"]).
+inline json::Value conditions_schema(std::string_view description) {
+    json::Value one;
+    one["type"] = json::Array{"boolean", "integer", "string"};
+    json::Value list;
+    list["type"] = "array";
+    list["minItems"] = 1;
+    list["items"] = one;
+    json::Value out;
+    out["type"] = "object";
+    out["description"] = description;
+    out["additionalProperties"]["anyOf"] = json::Array{std::move(one), std::move(list)};
+    return out;
+}
 
 } // namespace slash::npc::detail

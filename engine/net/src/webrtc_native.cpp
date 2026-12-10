@@ -19,7 +19,6 @@
 #include <cstring>
 #include <deque>
 #include <enet/enet.h>
-#include <map>
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/entropy.h>
 #include <mbedtls/pk.h>

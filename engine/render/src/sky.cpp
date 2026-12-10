@@ -4,6 +4,7 @@
 #include "post_shading.hpp"
 #include "sky_shading.hpp"
 #include "taa.hpp"
+#include "vector_math.hpp"
 
 #include "slash/core/math.hpp"
 #include "slash/render/image.hpp"
@@ -37,14 +38,6 @@ float saturate(float x) {
     return std::clamp(x, 0.0F, 1.0F);
 }
 
-float lerp(float a, float b, float t) {
-    return a + ((b - a) * t);
-}
-
-Float3 lerp3(const Float3& a, const Float3& b, float t) {
-    return {lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)};
-}
-
 Float3 scale(const Float3& v, float s) {
     return {v[0] * s, v[1] * s, v[2] * s};
 }
@@ -57,17 +50,8 @@ Float3 rgb(const Float4& v) {
     return {v[0], v[1], v[2]};
 }
 
-Float3 xyz(const Float4& v) {
-    return {v[0], v[1], v[2]};
-}
-
 float dot3(const Float3& a, const Float3& b) {
     return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]);
-}
-
-Float3 cross3(const Float3& a, const Float3& b) {
-    return {(a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]),
-            (a[0] * b[1]) - (a[1] * b[0])};
 }
 
 Float3 normalize3(const Float3& v) {
@@ -171,7 +155,7 @@ Float3 procedural_sky(const SkyUniforms& u, const Float3& eye, const Float4& cov
     for (std::uint32_t i = 0; i < u.options[1]; ++i) {
         const SkyLightUniforms& light = u.lights.at(i);
         const Float3 sun = scale(rgb(light.color_size), light.direction_energy[3]);
-        const float sun_angle = dot3(xyz(light.direction_energy), eye);
+        const float sun_angle = dot3(rgb(light.direction_energy), eye);
         const float sun_size = light.color_size[3];
         if (sun_angle > sun_size) {
             sky = sun;
@@ -202,7 +186,7 @@ Float3 physical_sky(const SkyUniforms& u, const Float3& eye, const Float4& night
         return use_night ? scale(rgb(night), exposure) : Float3{};
     }
     const SkyLightUniforms& light = u.lights[0];
-    const Float3 toward = xyz(light.direction_energy);
+    const Float3 toward = rgb(light.direction_energy);
     const float zenith_angle = std::clamp(toward[1], -1.0F, 1.0F);
     const float sun_energy = std::max(0.0F, 0.757F * zenith_angle) * light.direction_energy[3];
     const float sun_fade = 1.0F - saturate(1.0F - slash::exp(toward[1]));
@@ -344,7 +328,7 @@ Float3 atmosphere_sky(const SkyUniforms& u, const Float3& eye) {
         const Float3 extinction = air_extinction(u, densities);
         Float3 scattered{};
         for (std::uint32_t l = 0; l < count; ++l) {
-            const Float3 toward = xyz(u.lights.at(l).direction_energy);
+            const Float3 toward = rgb(u.lights.at(l).direction_energy);
             const float c = dot3(eye, toward);
             const float rayleigh = densities[0] * (rayleigh_phase(c) + isotropic);
             const float mie = p[1][0] * densities[1] * (henyey_greenstein(c, g) + isotropic);
@@ -363,7 +347,7 @@ Float3 atmosphere_sky(const SkyUniforms& u, const Float3& eye) {
     }
     for (std::uint32_t l = 0; l < count; ++l) {
         const SkyLightUniforms& light = u.lights.at(l);
-        const Float3 toward = xyz(light.direction_energy);
+        const Float3 toward = rgb(light.direction_energy);
         if (hits_ground) {
             const Float3 at = {eye[0] * end, (r + h) + (eye[1] * end), eye[2] * end};
             const float mu = dot3(normalize3(at), toward);
@@ -446,7 +430,7 @@ float cloud_shadow(const SkyUniforms& u, const Float3& position, const Float3& t
 
 Float3 cloudy_sky(const SkyUniforms& u, const Float3& eye, const Float3& background) {
     const auto& c = u.clouds;
-    const Float3 origin = xyz(u.camera);
+    const Float3 origin = rgb(u.camera);
     const float bottom = c[0][0];
     const float top = c[0][1];
     float near = 0.0F;
@@ -465,7 +449,7 @@ Float3 cloudy_sky(const SkyUniforms& u, const Float3& eye, const Float3& backgro
     }
     const auto steps = static_cast<std::uint32_t>(c[3][0]);
     const float step_length = (far - near) / static_cast<float>(steps);
-    const Float3 toward = xyz(u.lights[0].direction_energy);
+    const Float3 toward = rgb(u.lights[0].direction_energy);
     Float3 sun = sky_light_color(u, 0);
     if (static_cast<SkyKind>(u.options[0]) == SkyKind::Atmosphere) {
         const float height = u.params[4][2] + ((bottom + top) * 0.0005F);
@@ -829,11 +813,9 @@ Float4 shade_sky(const SkyUniforms& uniforms, const SkyRay& ray, const Float4& t
         if (fog[1] > 0.001F) {
             for (std::uint32_t i = 0; i < uniforms.options[1]; ++i) {
                 const SkyLightUniforms& light = uniforms.lights.at(i);
-                const Float3 light_color =
-                    scale(linear ? rgb(light.color_size) : srgb_to_linear(rgb(light.color_size)),
-                          light.direction_energy[3]);
+                const Float3 light_color = sky_light_color(uniforms, i);
                 const float amount =
-                    power(std::max(dot3(eye, xyz(light.direction_energy)), 0.0F), 8.0F) * kPi;
+                    power(std::max(dot3(eye, rgb(light.direction_energy)), 0.0F), 8.0F) * kPi;
                 fogged = add(fogged, scale(light_color, amount * fog[1]));
             }
         }

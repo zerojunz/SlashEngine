@@ -1,5 +1,7 @@
 #include "slash/world/tree2d.hpp"
 
+#include "tree_parents.hpp"
+
 #include "slash/world/world.hpp"
 
 #include <algorithm>
@@ -17,16 +19,6 @@ float dot(Vec2 a, Vec2 b) {
 
 float length(Vec2 v) {
     return std::sqrt(dot(v, v));
-}
-
-// The entities with a Transform2D in the order they were made.
-std::vector<entt::entity> made_order(const World& world) {
-    std::vector<entt::entity> entities;
-    for (const entt::entity entity : world.ecs().view<const Transform2D>()) {
-        entities.push_back(entity);
-    }
-    std::ranges::sort(entities, {}, [](entt::entity entity) { return entt::to_entity(entity); });
-    return entities;
 }
 
 // Whether any Transform2D lists children.
@@ -117,30 +109,8 @@ Tree2D::Tree2D(const World& world) : world_(&world) {
     if (!has_children(world)) {
         return;
     }
-    const std::vector<entt::entity> entities = made_order(world);
-    for (const entt::entity entity : entities) {
-        for (const entt::entity child : ecs.get<Transform2D>(entity).children) {
-            if (child == entity || !world.valid(child) || !ecs.all_of<Transform2D>(child)) {
-                continue;
-            }
-            parents_.try_emplace(child, entity);
-        }
-    }
-    // A cycle is broken at its first entity in the order they were made, which becomes a root.
-    for (const entt::entity entity : entities) {
-        const auto link = parents_.find(entity);
-        if (link == parents_.end()) {
-            continue;
-        }
-        entt::entity up = link->second;
-        for (std::size_t steps = 0; steps <= parents_.size() && up != entt::null; ++steps) {
-            if (up == entity) {
-                parents_.erase(link);
-                break;
-            }
-            up = parent(up);
-        }
-    }
+    const std::vector<entt::entity> entities = made_order<Transform2D>(world);
+    parents_ = link_parents<Transform2D>(world, entities);
     // Draw keys: the root's place in the order entities were made, then the place in its tree. A
     // top_level entity is an item of the canvas of its own, with the entities under it: it draws
     // after the rest of the tree it is in, top-level items in tree order, and before the roots made

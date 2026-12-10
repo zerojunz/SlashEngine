@@ -102,21 +102,39 @@ Float3 cosine_ray(const Float3& normal, std::uint32_t x, std::uint32_t y, std::u
     return normalize(add(across, scale(normal, up)));
 }
 
-// A pixel's point on the near plane (depth is reversed: 1 there), on the line to the eye.
-Float3 near_point(const RayShadowFrame& frame, std::uint32_t x, std::uint32_t y) {
+// A pixel's point at a depth, in the world, or nothing where the projection has no point.
+std::optional<Float3> unproject(const RayShadowFrame& frame, std::uint32_t x, std::uint32_t y,
+                                double z) {
     const double ndc_x = ((static_cast<double>(x) + 0.5) / frame.width * 2.0) - 1.0;
     const double ndc_y = 1.0 - ((static_cast<double>(y) + 0.5) / frame.height * 2.0);
     const std::array<double, 16>& m = frame.to_world;
     std::array<double, 4> clip{};
     for (std::size_t row = 0; row < 4; ++row) {
         clip.at(row) =
-            (m.at(row) * ndc_x) + (m.at(4 + row) * ndc_y) + m.at(8 + row) + m.at(12 + row);
+            (m.at(row) * ndc_x) + (m.at(4 + row) * ndc_y) + (m.at(8 + row) * z) + m.at(12 + row);
     }
     if (clip[3] == 0.0) {
-        return {};
+        return std::nullopt;
     }
-    return {static_cast<float>(clip[0] / clip[3]), static_cast<float>(clip[1] / clip[3]),
-            static_cast<float>(clip[2] / clip[3])};
+    return Float3{static_cast<float>(clip[0] / clip[3]), static_cast<float>(clip[1] / clip[3]),
+                  static_cast<float>(clip[2] / clip[3])};
+}
+
+// A pixel's point on the near plane (depth is reversed: 1 there), on the line to the eye.
+Float3 near_point(const RayShadowFrame& frame, std::uint32_t x, std::uint32_t y) {
+    return unproject(frame, x, y, 1.0).value_or(Float3{});
+}
+
+// Runs a function on each row of a frame, on the pool when there is one.
+template <typename Row>
+void for_each_row(jobs::Pool* pool, std::uint32_t height, const Row& row) {
+    if (pool != nullptr) {
+        pool->parallel_for(height, row);
+    } else {
+        for (std::size_t y = 0; y < height; ++y) {
+            row(y);
+        }
+    }
 }
 
 } // namespace
@@ -166,19 +184,11 @@ std::optional<RaySurface> ray_surface(const RayShadowFrame& frame, std::uint32_t
     if (!(depth > 0.0F)) {
         return std::nullopt;
     }
-    const double ndc_x = ((static_cast<double>(x) + 0.5) / frame.width * 2.0) - 1.0;
-    const double ndc_y = 1.0 - ((static_cast<double>(y) + 0.5) / frame.height * 2.0);
-    const std::array<double, 16>& m = frame.to_world;
-    std::array<double, 4> clip{};
-    for (std::size_t row = 0; row < 4; ++row) {
-        clip.at(row) = (m.at(row) * ndc_x) + (m.at(4 + row) * ndc_y) +
-                       (m.at(8 + row) * static_cast<double>(depth)) + m.at(12 + row);
-    }
-    if (clip[3] == 0.0) {
+    const std::optional<Float3> unprojected = unproject(frame, x, y, static_cast<double>(depth));
+    if (!unprojected) {
         return std::nullopt;
     }
-    const Float3 world{static_cast<float>(clip[0] / clip[3]), static_cast<float>(clip[1] / clip[3]),
-                       static_cast<float>(clip[2] / clip[3])};
+    const Float3 world = *unprojected;
     // Its place and normal in the camera's space: the normal turned to face the camera.
     Float3 seen{};
     for (std::size_t row = 0; row < 3; ++row) {
@@ -279,13 +289,7 @@ std::vector<float> run_ray_shadows(const PathScene& scene, const PathTextures* t
             }
         }
     };
-    if (pool != nullptr) {
-        pool->parallel_for(frame.height, row);
-    } else {
-        for (std::size_t y = 0; y < frame.height; ++y) {
-            row(y);
-        }
-    }
+    for_each_row(pool, frame.height, row);
     return out;
 }
 
@@ -341,13 +345,7 @@ std::vector<float> run_ray_occlusion(const PathScene& scene, const PathTextures*
             out[at] = round_half(slash::exp(occlusion.power * slash::ln(open)));
         }
     };
-    if (pool != nullptr) {
-        pool->parallel_for(frame.height, row);
-    } else {
-        for (std::size_t y = 0; y < frame.height; ++y) {
-            row(y);
-        }
-    }
+    for_each_row(pool, frame.height, row);
     return out;
 }
 
@@ -417,13 +415,7 @@ std::vector<float> run_ray_reflections(const PathScene& scene, const PathTexture
             out[(at * 4) + 3] = round_half(static_cast<float>(met) * share);
         }
     };
-    if (pool != nullptr) {
-        pool->parallel_for(frame.height, row);
-    } else {
-        for (std::size_t y = 0; y < frame.height; ++y) {
-            row(y);
-        }
-    }
+    for_each_row(pool, frame.height, row);
     return out;
 }
 
@@ -447,15 +439,7 @@ std::vector<float> run_ray_gi(const PathScene& scene, const PathTextures& textur
     std::vector<std::optional<RaySurface>> surfaces(pixels);
     std::vector<float> distances(pixels, 0.0F);
     std::vector<Float3> traced(pixels);
-    const auto each_row = [&](const auto& row) {
-        if (pool != nullptr) {
-            pool->parallel_for(frame.height, row);
-        } else {
-            for (std::size_t y = 0; y < frame.height; ++y) {
-                row(y);
-            }
-        }
-    };
+    const auto each_row = [&](const auto& row) { for_each_row(pool, frame.height, row); };
     // Each pixel's rays: the light what they meet sends back, or the environment's.
     each_row([&](std::size_t y) {
         for (std::uint32_t x = 0; x < frame.width; ++x) {

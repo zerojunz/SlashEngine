@@ -1,6 +1,7 @@
 #include "mesh_blend.hpp"
 
 #include "mesh_shading.hpp"
+#include "vector_math.hpp"
 
 #include "slash/core/bits.hpp"
 #include "slash/core/json.hpp"
@@ -99,10 +100,9 @@ MeshBlendSettings mesh_blend_settings_from_json(const json::Value& value) {
     }
     if (const json::Value* found = value.find("profiles"); found != nullptr && found->is_object()) {
         for (const auto& [name, fields] : found->as_object()) {
-            MeshBlendProfile read{.name = name};
-            if (const MeshBlendProfile* was = out.profile(name); was != nullptr) {
-                read = *was;
-            }
+            const auto at = std::find_if(out.profiles.begin(), out.profiles.end(),
+                                         [&](const MeshBlendProfile& p) { return p.name == name; });
+            MeshBlendProfile read = at != out.profiles.end() ? *at : MeshBlendProfile{.name = name};
             if (fields.is_object()) {
                 read_number(fields, "size", 0.0F, 1000.0F, read.size);
                 read_number(fields, "sharpness", 0.01F, 100.0F, read.sharpness);
@@ -110,8 +110,6 @@ MeshBlendSettings mesh_blend_settings_from_json(const json::Value& value) {
                 read_number(fields, "bias", -1.0F, 1.0F, read.bias);
                 read_number(fields, "strength", 0.0F, 1.0F, read.strength);
             }
-            const auto at = std::find_if(out.profiles.begin(), out.profiles.end(),
-                                         [&](const MeshBlendProfile& p) { return p.name == name; });
             if (at != out.profiles.end()) {
                 *at = read;
             } else {
@@ -307,6 +305,10 @@ MeshBlendUniforms mesh_blend_uniforms(const Scene3D& scene, std::uint32_t width,
     return out;
 }
 
+namespace {
+
+// The 32-bit integer hash mesh_blend.hlsl shares, which keeps its dither and noise the same on
+// every device.
 std::uint32_t mesh_blend_hash(std::uint32_t value) {
     std::uint32_t x = value;
     x ^= x >> 16U;
@@ -317,8 +319,6 @@ std::uint32_t mesh_blend_hash(std::uint32_t value) {
     return x;
 }
 
-namespace {
-
 // The hash of a lattice point, 0 to 1 in steps of 2^-24.
 float lattice(std::int32_t x, std::int32_t y, std::int32_t z) {
     const std::uint32_t h =
@@ -328,16 +328,11 @@ float lattice(std::int32_t x, std::int32_t y, std::int32_t z) {
     return static_cast<float>(h >> 8U) * (1.0F / 16777216.0F);
 }
 
-float lerp(float a, float b, float t) {
-    return a + ((b - a) * t);
-}
-
 float saturate(float v) {
     return std::clamp(v, 0.0F, 1.0F);
 }
 
-} // namespace
-
+// World-space value noise at point, 0 to 1, as mesh_blend.hlsl has it.
 float mesh_blend_noise(std::array<float, 3> point) {
     const float fx = std::floor(point[0]);
     const float fy = std::floor(point[1]);
@@ -356,13 +351,8 @@ float mesh_blend_noise(std::array<float, 3> point) {
     return lerp(lerp(a, b, v), lerp(c, d, v), w);
 }
 
-namespace {
-
 using Float3 = std::array<float, 3>;
 
-float dot4(const Float4& a, const Float4& b) {
-    return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]) + (a[3] * b[3]);
-}
 Float3 sub(const Float3& a, const Float3& b) {
     return {a[0] - b[0], a[1] - b[1], a[2] - b[2]};
 }
@@ -371,10 +361,6 @@ float dot3(const Float3& a, const Float3& b) {
 }
 float length3(const Float3& a) {
     return std::sqrt(dot3(a, a));
-}
-Float3 cross3(const Float3& a, const Float3& b) {
-    return {(a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]),
-            (a[0] * b[1]) - (a[1] * b[0])};
 }
 
 // The pass's view of its textures and uniforms, mesh_blend.hlsl's functions as methods.

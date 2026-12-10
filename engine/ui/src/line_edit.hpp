@@ -77,14 +77,9 @@ public:
     // input method's at the caret, or as many secret characters.
     void shape(const world::TextField& edit, const EditState& state);
 
-    [[nodiscard]] const text::TextLayout& layout() const { return layout_; }
     [[nodiscard]] const text::ShapedLine& line() const { return line_; }
-    [[nodiscard]] const std::string& shown() const { return shown_; }
-    [[nodiscard]] bool placeholder() const { return placeholder_; }
     [[nodiscard]] float text_height() const { return layout_.metrics.height(); }
     [[nodiscard]] float full_width() const { return line_.width(); }
-    [[nodiscard]] const LineEditView& view() const { return *view_; }
-    [[nodiscard]] Vec2 size() const { return size_; }
     [[nodiscard]] const std::string& error() const { return error_; }
     // Its rect changed size.
     void resize(Vec2 size) { size_ = size; }
@@ -99,8 +94,6 @@ public:
     [[nodiscard]] float x_ofs(const world::TextField& edit, const EditState& state,
                               bool draw = false) const;
     [[nodiscard]] float ofs_max(const world::TextField& edit) const;
-    // The y of the text's top.
-    [[nodiscard]] float y_ofs() const;
     // get_caret_pixel_pos: the caret's x, and the end of the input method's text (or the caret's
     // x again).
     [[nodiscard]] Vec2 caret_pixel_pos(const world::TextField& edit, const EditState& state) const;

@@ -19,13 +19,33 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
-#include <limits>
 #include <ranges>
 #include <regex>
 #include <set>
 #include <utility>
 
 namespace slash::autopilot::detail {
+
+double number_arg(const json::Value& args, std::string_view key, double fallback) {
+    const json::Value* found = args.find(key);
+    return found != nullptr && found->is_number() ? found->as_double() : fallback;
+}
+
+std::string string_arg(const json::Value& args, std::string_view key, std::string_view fallback) {
+    const json::Value* found = args.find(key);
+    if (found == nullptr || found->is_null()) {
+        return std::string(fallback);
+    }
+    if (found->is_string()) {
+        return found->as_string();
+    }
+    return json::write(*found, json::Style::Compact);
+}
+
+bool bool_arg(const json::Value& args, std::string_view key, bool fallback) {
+    const json::Value* found = args.find(key);
+    return found != nullptr && found->is_bool() ? found->as_bool() : fallback;
+}
 
 // ---- The kit frame ----
 
@@ -41,14 +61,6 @@ json::Value kit(Vec3 v) {
     out["X"] = r2(-static_cast<double>(v.z) * kScale);
     out["Y"] = r2(static_cast<double>(v.x) * kScale);
     out["Z"] = r2(static_cast<double>(v.y) * kScale);
-    return out;
-}
-
-json::Value kit_dir(Vec3 v) {
-    json::Value out;
-    out["X"] = r2(-static_cast<double>(v.z));
-    out["Y"] = r2(static_cast<double>(v.x));
-    out["Z"] = r2(static_cast<double>(v.y));
     return out;
 }
 
@@ -77,16 +89,6 @@ float number(const json::Value* value, std::string_view key, float fallback = 0.
     const json::Value* found = value->find(key);
     return found != nullptr && found->is_number() ? static_cast<float>(found->as_double())
                                                   : fallback;
-}
-
-double arg_number(const json::Value& args, std::string_view key, double fallback) {
-    const json::Value* found = args.find(key);
-    return found != nullptr && found->is_number() ? found->as_double() : fallback;
-}
-
-bool arg_flag(const json::Value& args, std::string_view key) {
-    const json::Value* found = args.find(key);
-    return found != nullptr && found->is_bool() && found->as_bool();
 }
 
 world::Affine3D rotation_only(const world::Affine3D& transform) {
@@ -627,8 +629,8 @@ json::Value find(const Look& look, const json::Value& args) {
     const json::Value* name_value = args.find("name");
     const std::string name =
         lower(name_value != nullptr && name_value->is_string() ? name_value->as_string() : "");
-    const auto limit = static_cast<std::size_t>(std::max(0.0, arg_number(args, "limit", 1000)));
-    const bool things = arg_flag(args, "things");
+    const auto limit = static_cast<std::size_t>(std::max(0.0, number_arg(args, "limit", 1000)));
+    const bool things = bool_arg(args, "things", false);
     // SlashEngine has no groups; "group:<name>" finds entities with a component of that name.
     if (cls.starts_with("group:")) {
         cls = cls.substr(6);
@@ -927,15 +929,25 @@ struct Frustum {
     }
 };
 
+// Orders the items by their distance and keeps the nearest max_count.
+void nearest_first(json::Array& out, std::size_t max_count) {
+    std::ranges::stable_sort(out, [](const json::Value& a, const json::Value& b) {
+        return a.find("distance")->as_double() < b.find("distance")->as_double();
+    });
+    if (out.size() > max_count) {
+        out.resize(max_count);
+    }
+}
+
 Answer view3d(Look& look, const json::Value& args) {
     const entt::entity cam = look.camera3d();
     if (cam == entt::null) {
         return Answer::failure("No camera");
     }
     const entt::entity p = look.player();
-    const float max_m = static_cast<float>(arg_number(args, "max_distance", 5000.0)) / kScale;
+    const float max_m = static_cast<float>(number_arg(args, "max_distance", 5000.0)) / kScale;
     const auto max_count =
-        static_cast<std::size_t>(std::max(0.0, arg_number(args, "max_count", 24.0)));
+        static_cast<std::size_t>(std::max(0.0, number_arg(args, "max_count", 24.0)));
     const std::set<std::string> only = only_set(args);
     const auto& camera = look.world.ecs().get<world::Camera3D>(cam);
     // The window's aspect: ui::settings' viewport, as frame.capture draws.
@@ -1120,12 +1132,7 @@ Answer view3d(Look& look, const json::Value& args) {
         }
         out.push_back(std::move(item));
     }
-    std::ranges::stable_sort(out, [](const json::Value& a, const json::Value& b) {
-        return a.find("distance")->as_double() < b.find("distance")->as_double();
-    });
-    if (out.size() > max_count) {
-        out.resize(max_count);
-    }
+    nearest_first(out, max_count);
     json::Value result;
     result["visible"] = std::move(out);
     json::Value cam_json;
@@ -1149,8 +1156,8 @@ Answer view3d(Look& look, const json::Value& args) {
 Answer view2d(Look& look, const json::Value& args) {
     const entt::entity p = look.player();
     const auto max_count =
-        static_cast<std::size_t>(std::max(0.0, arg_number(args, "max_count", 24.0)));
-    const auto max_d = static_cast<float>(arg_number(args, "max_distance", 5000.0));
+        static_cast<std::size_t>(std::max(0.0, number_arg(args, "max_count", 24.0)));
+    const auto max_d = static_cast<float>(number_arg(args, "max_distance", 5000.0));
     const std::set<std::string> only = only_set(args);
     // What the screen shows of the world.
     Vec2 screen = ui::settings(look.world).viewport;
@@ -1231,12 +1238,7 @@ Answer view2d(Look& look, const json::Value& args) {
         }
         out.push_back(std::move(item));
     }
-    std::ranges::stable_sort(out, [](const json::Value& a, const json::Value& b) {
-        return a.find("distance")->as_double() < b.find("distance")->as_double();
-    });
-    if (out.size() > max_count) {
-        out.resize(max_count);
-    }
+    nearest_first(out, max_count);
     json::Value body = json::Object{};
     if (p != entt::null && look.is2d(p)) {
         body["velocity"] = kit2d(look.velocity2(p));
@@ -1340,12 +1342,12 @@ bool found_already(const Watch::Entry& entry, std::string_view what) {
 
 Watch watch_start(const Look& look, const json::Value& args) {
     Watch watch;
-    watch.drawn = arg_flag(args, "drawn");
-    watch.turned = arg_number(args, "turned", 1.0);
-    watch.moved = arg_number(args, "moved", 2.0);
-    watch.resized = arg_number(args, "resized", 0.02);
+    watch.drawn = bool_arg(args, "drawn", false);
+    watch.turned = number_arg(args, "turned", 1.0);
+    watch.moved = number_arg(args, "moved", 2.0);
+    watch.resized = number_arg(args, "resized", 0.02);
     const auto parts =
-        static_cast<std::size_t>(std::clamp(arg_number(args, "parts", 3.0), 0.0, 16.0));
+        static_cast<std::size_t>(std::clamp(number_arg(args, "parts", 3.0), 0.0, 16.0));
     const json::Value* objects = args.find("objects");
     if (objects == nullptr || !objects->is_array()) {
         return watch;

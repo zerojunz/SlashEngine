@@ -53,16 +53,6 @@ struct Item {
 using command::string_array;
 using json::property;
 
-Reply failure_at(const Error& error, std::string path) {
-    Reply reply = Reply::failure(error);
-    reply.data["path"] = std::move(path);
-    return reply;
-}
-
-bool ends_with(std::string_view text, std::string_view end) {
-    return text.size() >= end.size() && text.substr(text.size() - end.size()) == end;
-}
-
 // Lowercase, with each run of spaces and line breaks one space, for finding a quote.
 std::string normalized(std::string_view text) {
     std::string out;
@@ -164,7 +154,7 @@ std::optional<Reply> read_path(Session& session, const std::string& path, const 
                                          path + "\""),
                           at);
     }
-    const bool scene = ends_with(path, ".scene.json") || ends_with(path, ".prefab.json");
+    const bool scene = path.ends_with(".scene.json") || path.ends_with(".prefab.json");
     json::Value document;
     std::string text;
     if (scene && path == session.scene_path()) {
@@ -188,7 +178,7 @@ std::optional<Reply> read_path(Session& session, const std::string& path, const 
         return failure_at(
             make_error(ErrorCode::InvalidArgument, "\"" + path + "\" is not text or an image"), at);
     }
-    if (scene || ends_with(path, ".json")) {
+    if (scene || path.ends_with(".json")) {
         if (document.is_null()) {
             auto parsed = json::parse(text);
             if (!parsed) {
@@ -394,17 +384,10 @@ Reply storyboard_review(Session& session, const json::Value& params) {
         request.params.max_tokens = tokens->as_int();
     }
 
-    const std::string& root = session.options().project_root;
-    auto config = load_config(root);
-    if (!config) {
-        return Reply::failure(config.error());
-    }
-    const json::Value* role = params.find("role");
-    auto opened = open(config.value(), role != nullptr ? role->as_string() : std::string(),
-                       {.project_root = root, .write_replays = session.options().write_files});
-    if (!opened) {
-        return role != nullptr ? failure_at(opened.error(), "/role")
-                               : Reply::failure(opened.error());
+    std::optional<Reply> failure;
+    auto opened = open_role(session, params, failure);
+    if (failure) {
+        return *failure;
     }
     auto response = opened.value().provider->complete(request);
     if (!response) {

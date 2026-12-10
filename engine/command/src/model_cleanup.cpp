@@ -51,6 +51,24 @@ scene3d::ModelReader project_files(Session& session) {
     };
 }
 
+Reply write_glb_result(Session& session, const std::string& out, std::string glb,
+                       json::Value result) {
+    auto before = session.read_project_file(out);
+    if (!before) {
+        return Reply::failure(before.error());
+    }
+    if (before.value() == glb) {
+        session.mark_unchanged();
+        result["unchanged"] = true;
+        return Reply::success(std::move(result));
+    }
+    if (auto staged = session.stage_file(out, glb); !staged) {
+        return Reply::failure(staged.error());
+    }
+    session.add_undo_file(out, std::move(before).value(), std::move(glb));
+    return Reply::success(std::move(result));
+}
+
 Reply model_cleanup(Session& session, const json::Value& params) {
     const std::string& path = params.find("path")->as_string();
     if (!scene3d::is_model_path(path) || path.find("::") != std::string::npos) {
@@ -94,20 +112,7 @@ Reply model_cleanup(Session& session, const json::Value& params) {
 
     json::Value result = cleanup_result(request, report, model);
     result["out"] = out;
-    auto before = session.read_project_file(out);
-    if (!before) {
-        return Reply::failure(before.error());
-    }
-    if (before.value() == glb.value()) {
-        session.mark_unchanged();
-        result["unchanged"] = true;
-        return Reply::success(std::move(result));
-    }
-    if (auto staged = session.stage_file(out, glb.value()); !staged) {
-        return Reply::failure(staged.error());
-    }
-    session.add_undo_file(out, std::move(before).value(), std::move(glb).value());
-    return Reply::success(std::move(result));
+    return write_glb_result(session, out, std::move(glb).value(), std::move(result));
 }
 
 Reply model_retarget(Session& session, const json::Value& params) {
@@ -218,20 +223,7 @@ Reply model_retarget(Session& session, const json::Value& params) {
     }
     result["motion_scale"] =
         std::round(static_cast<double>(report.value().motion_scale) * 1e4) / 1e4;
-    auto before = session.read_project_file(out);
-    if (!before) {
-        return Reply::failure(before.error());
-    }
-    if (before.value() == glb.value()) {
-        session.mark_unchanged();
-        result["unchanged"] = true;
-        return Reply::success(std::move(result));
-    }
-    if (auto staged = session.stage_file(out, glb.value()); !staged) {
-        return Reply::failure(staged.error());
-    }
-    session.add_undo_file(out, std::move(before).value(), std::move(glb).value());
-    return Reply::success(std::move(result));
+    return write_glb_result(session, out, std::move(glb).value(), std::move(result));
 }
 
 } // namespace

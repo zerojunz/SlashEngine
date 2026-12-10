@@ -203,13 +203,11 @@ void Simulation2D::add_obstacle(const std::vector<V2>& vertices, float height, f
             obstacles_[first].previous = index;
         }
     }
-    original_obstacles_ = obstacles_.size();
 }
 
 void Simulation2D::step(float time_step) {
     time_step_ = time_step;
     // KdTree2D::buildObstacleTree, from the obstacles as added.
-    obstacles_.resize(original_obstacles_);
     obstacle_tree_.clear();
     std::vector<std::size_t> all(obstacles_.size());
     for (std::size_t i = 0; i < all.size(); ++i) {
@@ -613,20 +611,12 @@ void Simulation2D::compute_new_velocity(std::size_t agent) {
                 u = ((combined_radius * inv_time_horizon) - w_length) * unit_w;
             } else {
                 // On the legs.
-                const float leg = std::sqrt(dist_sq - combined_radius_sq);
                 if (det(relative_position, w) > 0.0F) {
                     // On the left leg.
-                    line.direction =
-                        V2{(relative_position.x * leg) - (relative_position.y * combined_radius),
-                           (relative_position.x * combined_radius) + (relative_position.y * leg)} /
-                        dist_sq;
+                    line.direction = left_leg(relative_position, dist_sq, combined_radius);
                 } else {
                     // On the right leg.
-                    line.direction =
-                        -V2{(relative_position.x * leg) + (relative_position.y * combined_radius),
-                            (-relative_position.x * combined_radius) +
-                                (relative_position.y * leg)} /
-                        dist_sq;
+                    line.direction = -right_leg(relative_position, dist_sq, combined_radius);
                 }
                 const float dot_product2 = dot(relative_velocity, line.direction);
                 u = (dot_product2 * line.direction) - relative_velocity;

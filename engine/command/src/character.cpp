@@ -1,5 +1,8 @@
 #include "slash/command/character.hpp"
 
+#include "params.hpp"
+#include "values.hpp"
+
 #include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/text.hpp"
@@ -16,7 +19,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -35,24 +37,12 @@ constexpr float kDefaultSilhouette = 0.05F;
 constexpr float kDefaultColor = 5.0F;
 constexpr std::string_view kRulesKind = "character_rules/";
 
-double rounded(double value, double places = 1000.0) {
-    return std::round(value * places) / places;
-}
-
 json::Value color_value(Vec4 color) {
     json::Array out{rounded(color.x), rounded(color.y), rounded(color.z)};
     if (color.w < 1.0F) {
         out.emplace_back(rounded(color.w));
     }
     return out;
-}
-
-json::Value failure(const std::string& file, std::string path, std::string message) {
-    json::Value item;
-    item["file"] = file;
-    item["path"] = std::move(path);
-    item["message"] = std::move(message);
-    return item;
 }
 
 // Project files as a model reads them: a missing one is an error.
@@ -181,47 +171,6 @@ struct Rules {
     int tolerance = 0;
 };
 
-bool covers(const json::Value& entry, std::string_view path) {
-    const json::Value* links = entry.find("links");
-    if (links == nullptr || !links->is_array()) {
-        return entry.find("refs") == nullptr;
-    }
-    return std::ranges::any_of(links->as_array(), [&](const json::Value& link) {
-        if (!link.is_string()) {
-            return false;
-        }
-        const std::string_view folder = link.as_string();
-        return path.starts_with(folder) && (path.size() == folder.size() ||
-                                            path[folder.size()] == '/' || folder.ends_with('/'));
-    });
-}
-
-std::optional<std::array<int, 3>> hex_color(const json::Value& value) {
-    if (!value.is_string() || value.as_string().size() != 7 || value.as_string()[0] != '#') {
-        return std::nullopt;
-    }
-    std::array<int, 3> out{};
-    for (std::size_t c = 0; c < 3; ++c) {
-        int channel = 0;
-        for (std::size_t k = 0; k < 2; ++k) {
-            const char digit = value.as_string()[1 + (2 * c) + k];
-            int v = 0;
-            if (digit >= '0' && digit <= '9') {
-                v = digit - '0';
-            } else if (digit >= 'a' && digit <= 'f') {
-                v = digit - 'a' + 10;
-            } else if (digit >= 'A' && digit <= 'F') {
-                v = digit - 'A' + 10;
-            } else {
-                return std::nullopt;
-            }
-            channel = (channel * 16) + v;
-        }
-        out[c] = channel;
-    }
-    return out;
-}
-
 Result<std::vector<Rules>> load_rules(Session& session) {
     auto loaded = storyboard::load(
         [&session](std::string_view path) { return session.read_project_file(path); });
@@ -343,17 +292,6 @@ Result<world::CharacterRecipe> read_recipe(const std::string& path,
         return doc.error();
     }
     return world::parse_character(doc.value(), read);
-}
-
-std::string number_text(double value) {
-    std::string text = std::to_string(rounded(value, 100.0));
-    while (text.ends_with('0')) {
-        text.pop_back();
-    }
-    if (text.ends_with('.')) {
-        text.pop_back();
-    }
-    return text;
 }
 
 // ---- character.check ----
@@ -494,11 +432,7 @@ Reply character_check(Session& session, const json::Value& params) {
     }
     json::Value result;
     result["characters"] = static_cast<std::int64_t>(looks.size());
-    json::Array list;
-    for (json::Value& error : errors) {
-        list.push_back(std::move(error));
-    }
-    result["errors"] = std::move(list);
+    result["errors"] = std::move(errors);
     if (measures) {
         result["pairs"] = std::move(pairs);
     }
@@ -526,14 +460,6 @@ struct Random {
     }
     bool chance(float p) { return unit() < p; }
 };
-
-std::uint64_t hash_text(std::string_view text) {
-    std::uint64_t h = 1469598103934665603ULL;
-    for (const char c : text) {
-        h = (h ^ static_cast<unsigned char>(c)) * 1099511628211ULL;
-    }
-    return h;
-}
 
 constexpr std::array<Vec4, 7> kSkins{{{0.98F, 0.84F, 0.73F, 1.0F},
                                       {0.93F, 0.76F, 0.62F, 1.0F},

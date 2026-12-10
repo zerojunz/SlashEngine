@@ -67,6 +67,38 @@ Error failed(const std::string& what, XrResult result) {
                       "OpenXR: " + what + " [XrResult " + std::to_string(result) + "]");
 }
 
+// The images of a swapchain, each turned into the pointer the device takes.
+template <typename Image, typename ToPointer>
+Result<std::vector<void*>> enumerate_images(XrSwapchain swapchain, XrStructureType type,
+                                            ToPointer to_pointer) {
+    std::uint32_t count = 0;
+    if (const XrResult result = xrEnumerateSwapchainImages(swapchain, 0, &count, nullptr);
+        XR_FAILED(result)) {
+        return failed("failed to get swapchain image count", result);
+    }
+    std::vector<Image> images(count, made<Image>(type));
+    if (const XrResult result = xrEnumerateSwapchainImages(
+            swapchain, count, &count, reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data()));
+        XR_FAILED(result)) {
+        return failed("failed to get swapchain images", result);
+    }
+    std::vector<void*> out;
+    out.reserve(images.size());
+    for (const Image& image : images) {
+        out.push_back(to_pointer(image));
+    }
+    return out;
+}
+
+#if defined(_WIN32) || defined(__linux__) || defined(__ANDROID__)
+// The formats of the two OpenGL drivers.
+std::vector<std::int64_t> gl_formats() {
+    constexpr std::int64_t kSrgb8Alpha8 = 0x8C43; // GL_SRGB8_ALPHA8
+    constexpr std::int64_t kRgba8 = 0x8058;       // GL_RGBA8
+    return {kSrgb8Alpha8, kRgba8};
+}
+#endif
+
 class Vulkan final : public OpenXRGraphics {
 public:
     [[nodiscard]] std::string_view extension() const override {
@@ -154,26 +186,12 @@ public:
 
     // OpenXRVulkanExtension::get_swapchain_image_data.
     Result<std::vector<void*>> images(XrSwapchain swapchain) override {
-        std::uint32_t count = 0;
-        if (const XrResult result = xrEnumerateSwapchainImages(swapchain, 0, &count, nullptr);
-            XR_FAILED(result)) {
-            return failed("failed to get swapchain image count", result);
-        }
-        std::vector<XrSwapchainImageVulkan2KHR> images(
-            count, made<XrSwapchainImageVulkan2KHR>(XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR));
-        if (const XrResult result = xrEnumerateSwapchainImages(
-                swapchain, count, &count,
-                reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data()));
-            XR_FAILED(result)) {
-            return failed("failed to get swapchain images", result);
-        }
-        std::vector<void*> out;
-        out.reserve(images.size());
-        for (const XrSwapchainImageVulkan2KHR& image : images) {
-            // A pointer on 64-bit machines, a 64-bit number on others.
-            out.push_back(reinterpret_cast<void*>(image.image)); // NOLINT(*-reinterpret-cast)
-        }
-        return out;
+        return enumerate_images<XrSwapchainImageVulkan2KHR>(
+            swapchain, XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR,
+            [](const XrSwapchainImageVulkan2KHR& image) {
+                // A pointer on 64-bit machines, a 64-bit number on others.
+                return reinterpret_cast<void*>(image.image); // NOLINT(*-reinterpret-cast)
+            });
     }
 
 private:
@@ -232,25 +250,9 @@ public:
 
     // OpenXRD3D12Extension::get_swapchain_image_data.
     Result<std::vector<void*>> images(XrSwapchain swapchain) override {
-        std::uint32_t count = 0;
-        if (const XrResult result = xrEnumerateSwapchainImages(swapchain, 0, &count, nullptr);
-            XR_FAILED(result)) {
-            return failed("failed to get swapchain image count", result);
-        }
-        std::vector<XrSwapchainImageD3D12KHR> images(
-            count, made<XrSwapchainImageD3D12KHR>(XR_TYPE_SWAPCHAIN_IMAGE_D3D12_KHR));
-        if (const XrResult result = xrEnumerateSwapchainImages(
-                swapchain, count, &count,
-                reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data()));
-            XR_FAILED(result)) {
-            return failed("failed to get swapchain images", result);
-        }
-        std::vector<void*> out;
-        out.reserve(images.size());
-        for (const XrSwapchainImageD3D12KHR& image : images) {
-            out.push_back(image.texture);
-        }
-        return out;
+        return enumerate_images<XrSwapchainImageD3D12KHR>(
+            swapchain, XR_TYPE_SWAPCHAIN_IMAGE_D3D12_KHR,
+            [](const XrSwapchainImageD3D12KHR& image) { return image.texture; });
     }
 
 private:
@@ -339,35 +341,17 @@ public:
                           "OpenXR: the OpenGL context is on a window system OpenXR can't bind");
     }
 
-    [[nodiscard]] std::vector<std::int64_t> formats() const override {
-        constexpr std::int64_t kSrgb8Alpha8 = 0x8C43; // GL_SRGB8_ALPHA8
-        constexpr std::int64_t kRgba8 = 0x8058;       // GL_RGBA8
-        return {kSrgb8Alpha8, kRgba8};
-    }
+    [[nodiscard]] std::vector<std::int64_t> formats() const override { return gl_formats(); }
 
     // OpenXROpenGLExtension::get_swapchain_image_data.
     Result<std::vector<void*>> images(XrSwapchain swapchain) override {
-        std::uint32_t count = 0;
-        if (const XrResult result = xrEnumerateSwapchainImages(swapchain, 0, &count, nullptr);
-            XR_FAILED(result)) {
-            return failed("failed to get swapchain image count", result);
-        }
-        std::vector<XrSwapchainImageOpenGLKHR> images(
-            count, made<XrSwapchainImageOpenGLKHR>(XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_KHR));
-        if (const XrResult result = xrEnumerateSwapchainImages(
-                swapchain, count, &count,
-                reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data()));
-            XR_FAILED(result)) {
-            return failed("failed to get swapchain images", result);
-        }
-        std::vector<void*> out;
-        out.reserve(images.size());
-        for (const XrSwapchainImageOpenGLKHR& image : images) {
-            // A texture's name, carried as native images are.
-            out.push_back(reinterpret_cast<void*>( // NOLINT(performance-no-int-to-ptr)
-                std::uintptr_t{image.image}));
-        }
-        return out;
+        return enumerate_images<XrSwapchainImageOpenGLKHR>(
+            swapchain, XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_KHR,
+            [](const XrSwapchainImageOpenGLKHR& image) {
+                // A texture's name, carried as native images are.
+                return reinterpret_cast<void*>( // NOLINT(performance-no-int-to-ptr)
+                    std::uintptr_t{image.image});
+            });
     }
 
 private:
@@ -429,35 +413,17 @@ public:
         return static_cast<const void*>(&binding_);
     }
 
-    [[nodiscard]] std::vector<std::int64_t> formats() const override {
-        constexpr std::int64_t kSrgb8Alpha8 = 0x8C43; // GL_SRGB8_ALPHA8
-        constexpr std::int64_t kRgba8 = 0x8058;       // GL_RGBA8
-        return {kSrgb8Alpha8, kRgba8};
-    }
+    [[nodiscard]] std::vector<std::int64_t> formats() const override { return gl_formats(); }
 
     // OpenXROpenGLExtension::get_swapchain_image_data under ANDROID_ENABLED.
     Result<std::vector<void*>> images(XrSwapchain swapchain) override {
-        std::uint32_t count = 0;
-        if (const XrResult result = xrEnumerateSwapchainImages(swapchain, 0, &count, nullptr);
-            XR_FAILED(result)) {
-            return failed("failed to get swapchain image count", result);
-        }
-        std::vector<XrSwapchainImageOpenGLESKHR> images(
-            count, made<XrSwapchainImageOpenGLESKHR>(XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR));
-        if (const XrResult result = xrEnumerateSwapchainImages(
-                swapchain, count, &count,
-                reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data()));
-            XR_FAILED(result)) {
-            return failed("failed to get swapchain images", result);
-        }
-        std::vector<void*> out;
-        out.reserve(images.size());
-        for (const XrSwapchainImageOpenGLESKHR& image : images) {
-            // A texture's name, carried as native images are.
-            out.push_back(reinterpret_cast<void*>( // NOLINT(performance-no-int-to-ptr)
-                std::uintptr_t{image.image}));
-        }
-        return out;
+        return enumerate_images<XrSwapchainImageOpenGLESKHR>(
+            swapchain, XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR,
+            [](const XrSwapchainImageOpenGLESKHR& image) {
+                // A texture's name, carried as native images are.
+                return reinterpret_cast<void*>( // NOLINT(performance-no-int-to-ptr)
+                    std::uintptr_t{image.image});
+            });
     }
 
 private:
@@ -510,25 +476,9 @@ public:
     }
 
     Result<std::vector<void*>> images(XrSwapchain swapchain) override {
-        std::uint32_t count = 0;
-        if (const XrResult result = xrEnumerateSwapchainImages(swapchain, 0, &count, nullptr);
-            XR_FAILED(result)) {
-            return failed("failed to get swapchain image count", result);
-        }
-        std::vector<XrSwapchainImageMetalKHR> images(
-            count, made<XrSwapchainImageMetalKHR>(XR_TYPE_SWAPCHAIN_IMAGE_METAL_KHR));
-        if (const XrResult result = xrEnumerateSwapchainImages(
-                swapchain, count, &count,
-                reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data()));
-            XR_FAILED(result)) {
-            return failed("failed to get swapchain images", result);
-        }
-        std::vector<void*> out;
-        out.reserve(images.size());
-        for (const XrSwapchainImageMetalKHR& image : images) {
-            out.push_back(image.texture);
-        }
-        return out;
+        return enumerate_images<XrSwapchainImageMetalKHR>(
+            swapchain, XR_TYPE_SWAPCHAIN_IMAGE_METAL_KHR,
+            [](const XrSwapchainImageMetalKHR& image) { return image.texture; });
     }
 
 private:

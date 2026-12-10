@@ -1,5 +1,6 @@
 #include "slash/command/replay.hpp"
 
+#include "schemas.hpp"
 #include "selection.hpp"
 
 #include "slash/command/schema.hpp"
@@ -347,12 +348,6 @@ json::Value hash_schema(std::string_view description) {
     json::Value schema = property("string", description);
     schema["minLength"] = static_cast<std::int64_t>(kHashDigits);
     schema["maxLength"] = static_cast<std::int64_t>(kHashDigits);
-    return schema;
-}
-
-json::Value prefabs_schema(std::string_view description) {
-    json::Value schema = property("object", description);
-    schema["additionalProperties"]["type"] = "object";
     return schema;
 }
 
@@ -1089,7 +1084,7 @@ json::Value replay_schema() {
             {"world", property("object", "The entities, as a scene file holds them.")},
         },
         {"tick", "world"});
-    properties["prefabs"] = prefabs_schema(
+    properties["prefabs"] = components_property(
         "The components of each prefab the entities extend, by file path, as they were when "
         "the recording kept them.");
     json::Value run = params_schema(
@@ -1134,7 +1129,7 @@ json::Value replay_schema() {
              }()},
             {"end_tick", tick_schema("The tick it ended at, if it stepped.")},
             {"path", property("string", "The scene file it opened.")},
-            {"prefabs", prefabs_schema("Prefabs whose files changed since the start.")},
+            {"prefabs", components_property("Prefabs whose files changed since the start.")},
             {"viewport", viewport_schema("The UI viewport the host set.")},
         },
         {"tick"});
@@ -1150,7 +1145,7 @@ json::Value replay_schema() {
         {
             {"tick", tick_schema("The world's tick when the recording stopped.")},
             {"world", property("object", "The entities then.")},
-            {"prefabs", prefabs_schema("Prefabs whose files changed since the start.")},
+            {"prefabs", components_property("Prefabs whose files changed since the start.")},
         },
         {"tick", "world"});
     return schema;

@@ -185,10 +185,7 @@ struct Region : Base {
     float surface_area = 0.0F;
     Aabb bounds;
     std::vector<ConnectableEdge> external_edges; // edges no polygon of its own shares
-    int edge_count = 0;
-    int edge_merge_count = 0;
-    int edge_free_count = 0;
-    int edge_merge_errors = 0; // edges a third polygon tried to share
+    int edge_merge_errors = 0;                   // edges a third polygon tried to share
 };
 
 // NavRegionBuilder3D::build_iteration. Polygons with fewer than 3 vertices or indices out of

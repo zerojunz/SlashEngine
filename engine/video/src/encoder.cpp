@@ -15,7 +15,6 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cstring>
 #include <string>
 #include <utility>
 
@@ -139,8 +138,7 @@ constexpr std::uint16_t kColorMapCdf[2][7][5][7] = {
 
 // The partition context each block writes above and to the left, by level (64x64 to 8x8),
 // for PARTITION_NONE: dav1d's dav1d_al_part_ctx.
-constexpr std::uint8_t kPartitionContextAbove[4] = {0x10, 0x18, 0x1c, 0x1e};
-constexpr std::uint8_t kPartitionContextLeft[4] = {0x10, 0x18, 0x1c, 0x1e};
+constexpr std::uint8_t kPartitionContext[4] = {0x10, 0x18, 0x1c, 0x1e};
 
 // std::bit_width as an int. libstdc++ 10, which Linux exports build against, returns the
 // argument's type, so the cast is needed there.
@@ -309,17 +307,8 @@ int distance(Pair a, Pair b) {
 int mean(long long sum, long long count) {
     return static_cast<int>((sum + (count / 2)) / count);
 }
-int nearest(std::span<const int> palette, int value) {
-    int best = 0;
-    for (std::size_t i = 1; i < palette.size(); ++i) {
-        if (distance(palette[i], value) <
-            distance(palette[static_cast<std::size_t>(best)], value)) {
-            best = static_cast<int>(i);
-        }
-    }
-    return best;
-}
-int nearest(std::span<const Pair> palette, Pair value) {
+template <typename T>
+int nearest(const std::vector<T>& palette, const T& value) {
     int best = 0;
     for (std::size_t i = 1; i < palette.size(); ++i) {
         if (distance(palette[i], value) <
@@ -467,9 +456,9 @@ private:
     void set_partition(int x8, int y8, int size8, int level) {
         for (int i = 0; i < size8; ++i) {
             above_partition_[static_cast<std::size_t>(x8) + static_cast<std::size_t>(i)] =
-                kPartitionContextAbove[level - 1];
+                kPartitionContext[level - 1];
             left_partition_[static_cast<std::size_t>(y8) + static_cast<std::size_t>(i)] =
-                kPartitionContextLeft[level - 1];
+                kPartitionContext[level - 1];
         }
     }
 

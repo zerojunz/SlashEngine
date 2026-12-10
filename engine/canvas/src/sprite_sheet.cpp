@@ -201,11 +201,13 @@ Result<PackedSheet> pack_frames(const std::vector<render::Image>& frames, int co
     return out;
 }
 
-std::vector<Rgba> palette_of(const render::Image& image, int count) {
+template <typename Keep>
+std::map<std::uint32_t, std::pair<int, Rgba>> count_colors(const render::Image& image,
+                                                           Keep&& keep) {
     std::map<std::uint32_t, std::pair<int, Rgba>> seen;
     for (int y = 0; y < height_of(image); ++y) {
         for (int x = 0; x < width_of(image); ++x) {
-            if (solid(image, x, y)) {
+            if (keep(image, x, y)) {
                 Rgba color = color_at(image, x, y);
                 color[3] = 255;
                 auto& entry = seen[key_of(color)];
@@ -214,6 +216,11 @@ std::vector<Rgba> palette_of(const render::Image& image, int count) {
             }
         }
     }
+    return seen;
+}
+
+std::vector<Rgba> palette_of(const render::Image& image, int count) {
+    const auto seen = count_colors(image, solid);
     std::vector<std::pair<int, Rgba>> sorted;
     sorted.reserve(seen.size());
     for (const auto& [key, entry] : seen) {
@@ -261,19 +268,10 @@ void quantize(render::Image& image, const std::vector<Rgba>& palette) {
 }
 
 std::optional<Rgba> outline_of(const render::Image& image) {
-    std::map<std::uint32_t, std::pair<int, Rgba>> seen;
+    const auto seen = count_colors(image, edge);
     int edges = 0;
-    for (int y = 0; y < height_of(image); ++y) {
-        for (int x = 0; x < width_of(image); ++x) {
-            if (edge(image, x, y)) {
-                Rgba color = color_at(image, x, y);
-                color[3] = 255;
-                auto& entry = seen[key_of(color)];
-                ++entry.first;
-                entry.second = color;
-                ++edges;
-            }
-        }
+    for (const auto& [key, entry] : seen) {
+        edges += entry.first;
     }
     const auto most = std::ranges::max_element(
         seen, [](const auto& a, const auto& b) { return a.second.first < b.second.first; });

@@ -1,5 +1,7 @@
 #include "slash/command/npc.hpp"
 
+#include "values.hpp"
+
 #include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/text.hpp"
@@ -33,16 +35,6 @@ std::string did_you_mean(std::string_view name, const Range& names) {
         return "; did you mean " + quoted(hint) + "?";
     }
     return {};
-}
-
-// A cost with no ".0" on whole ones, so replies stay short.
-json::Value short_number(float value) {
-    constexpr double kScale = 10000.0;
-    const double out = std::round(static_cast<double>(value) * kScale) / kScale;
-    if (out == std::floor(out) && std::abs(out) < 1.0e15) {
-        return static_cast<std::int64_t>(out);
-    }
-    return out;
 }
 
 std::vector<std::string> goal_names(const npc::Brain& brain) {
@@ -759,11 +751,16 @@ Reply dialogue_state(Session& session, const json::Value& params) {
     return line_reply(session, std::get<entt::entity>(listener));
 }
 
-void register_story_commands(Registry& registry) {
-    using enum Capability;
-    json::Value facts = property("object", "Story facts to set, by name.");
+json::Value facts_property(std::string_view description) {
+    json::Value facts = property("object", description);
     facts["additionalProperties"]["anyOf"] =
         json::Array{json::Object{{"type", "integer"}}, json::Object{{"type", "boolean"}}};
+    return facts;
+}
+
+void register_story_commands(Registry& registry) {
+    using enum Capability;
+    json::Value facts = facts_property("Story facts to set, by name.");
     const json::Value log =
         text_property("The entity whose QuestLog it is, usually the player; one is added if it "
                       "has none.");
@@ -917,20 +914,17 @@ void register_npc_commands(Registry& registry) {
     id["minLength"] = 1;
     json::Value brain = property("string", "A .npc.json file: plans from its facts' defaults.");
     brain["minLength"] = 1;
-    json::Value facts = property("object", "Facts to change first, by name.");
-    facts["additionalProperties"]["anyOf"] =
-        json::Array{json::Object{{"type", "integer"}}, json::Object{{"type", "boolean"}}};
-    json::Value schema;
-    schema["type"] = "object";
-    schema["additionalProperties"] = false;
-    schema["properties"] = json::Object{
-        {"id", std::move(id)},
-        {"brain", std::move(brain)},
-        {"facts", std::move(facts)},
-        {"goal", property("string", "Plan for this goal, whatever its when and priority.")},
-        {"check", property("boolean", "Also return the brain's warnings: goals no plan reaches "
-                                      "and actions no plan uses. Default false.")},
-    };
+    json::Value facts = facts_property("Facts to change first, by name.");
+    json::Value schema = params_schema(
+        {
+            {"id", std::move(id)},
+            {"brain", std::move(brain)},
+            {"facts", std::move(facts)},
+            {"goal", property("string", "Plan for this goal, whatever its when and priority.")},
+            {"check", property("boolean", "Also return the brain's warnings: goals no plan "
+                                          "reaches and actions no plan uses. Default false.")},
+        },
+        {});
     registry.add({
         .name = "perception.check",
         .description = "Whether a Perceiver sees an entity now, and if not why: no Perceiver, not "

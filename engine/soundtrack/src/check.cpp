@@ -31,7 +31,6 @@ using command::Reply;
 using command::Session;
 using storyboard::FileError;
 
-constexpr std::string_view kScoreSuffix = ".score.json";
 // How far a sound's length may be from its beats, in seconds.
 constexpr double kBeatTolerance = 0.02;
 // How sure a measure must be before it counts against what a file says.

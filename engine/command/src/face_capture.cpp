@@ -24,13 +24,6 @@
 namespace slash::command {
 namespace {
 
-Reply param_error(std::string_view path, const std::string& message) {
-    json::Value data;
-    data["path"] = path;
-    return Reply::failure(code::kInvalidParams, std::string(path) + ": " + message,
-                          std::move(data));
-}
-
 std::string_view trimmed(std::string_view text) {
     while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front())) != 0) {
         text.remove_prefix(1);
@@ -241,10 +234,10 @@ Reply import_face_capture(Session& session, const json::Value& params) {
     const std::string out =
         out_param != nullptr ? out_param->as_string() : with_suffix(path, ".anim.json");
     if (!out.ends_with(animation::kAnimationSuffix)) {
-        return param_error("/out", quoted(out) + " isn't a .anim.json file");
+        return param_error(code::kInvalidParams, "/out", quoted(out) + " isn't a .anim.json file");
     }
     if (auto full = session.resolve_path(out); !full) {
-        return param_error("/out", full.error().message);
+        return param_error(code::kInvalidParams, "/out", full.error().message);
     }
     const json::Value* name_param = params.find("name");
     const std::string name = name_param != nullptr ? name_param->as_string() : stem(path);
@@ -255,14 +248,14 @@ Reply import_face_capture(Session& session, const json::Value& params) {
 
     auto text = session.read_project_file(path);
     if (!text) {
-        return param_error("/path", text.error().message);
+        return param_error(code::kInvalidParams, "/path", text.error().message);
     }
     if (!text.value()) {
-        return param_error("/path", quoted(path) + " doesn't exist");
+        return param_error(code::kInvalidParams, "/path", quoted(path) + " doesn't exist");
     }
     auto recording = read_recording(*text.value(), fps);
     if (!recording) {
-        return param_error("/path", recording.error().message);
+        return param_error(code::kInvalidParams, "/path", recording.error().message);
     }
     Recording& taken = recording.value();
     // The shapes the recording implies, the same on every row.
@@ -278,7 +271,7 @@ Reply import_face_capture(Session& session, const json::Value& params) {
     if (const json::Value* model_param = params.find("model"); model_param != nullptr) {
         auto model = session.assets().load<scene3d::Model>(model_param->as_string());
         if (!model) {
-            return param_error("/model", model.error().message);
+            return param_error(code::kInvalidParams, "/model", model.error().message);
         }
         std::vector<std::string> names;
         for (const scene3d::ModelMesh& mesh : model.value()->meshes) {
@@ -298,8 +291,9 @@ Reply import_face_capture(Session& session, const json::Value& params) {
             }
         }
         if (tracks.empty()) {
-            return param_error("/model", quoted(model_param->as_string()) +
-                                             " has no blend shape the recording drives");
+            return param_error(code::kInvalidParams, "/model",
+                               quoted(model_param->as_string()) +
+                                   " has no blend shape the recording drives");
         }
     } else {
         for (std::size_t shape = 0; shape < xr::kFaceShapeCount; ++shape) {
@@ -343,7 +337,7 @@ Reply import_face_capture(Session& session, const json::Value& params) {
     if (before.value()) {
         auto parsed = json::parse(*before.value());
         if (!parsed || !parsed.value().is_object()) {
-            return param_error("/out", quoted(out) + " isn't a JSON object");
+            return param_error(code::kInvalidParams, "/out", quoted(out) + " isn't a JSON object");
         }
         library = std::move(parsed).value();
     } else {
@@ -351,7 +345,7 @@ Reply import_face_capture(Session& session, const json::Value& params) {
     }
     library["animations"][name] = std::move(animation_value);
     if (auto checked = animation::parse_animation_library(library); !checked) {
-        return param_error("/out", checked.error().message);
+        return param_error(code::kInvalidParams, "/out", checked.error().message);
     }
     std::string after = json::write(library);
 

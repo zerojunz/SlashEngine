@@ -64,12 +64,6 @@ real_t side_sign(std::string_view side) {
     return side == "Left" ? 1.0F : -1.0F;
 }
 
-// Smoothstep from from to to, which may be either way round.
-real_t ramp(real_t from, real_t to, real_t x) {
-    const real_t t = std::clamp<real_t>((x - from) / (to - from), 0.0F, 1.0F);
-    return t * t * (3.0F - (2.0F * t));
-}
-
 // The turn that takes direction a onto direction b, the shorter way round.
 Affine3D arc(Vec3 a, Vec3 b) {
     a = normalized(a);
@@ -296,15 +290,6 @@ std::vector<Bone> skeleton(const CharacterMeasures& m, const world::CharacterFac
         twist("LowerLeg", "Foot", 0.65F);
     }
     return bones;
-}
-
-std::size_t bone_index(const std::vector<Bone>& bones, std::string_view name) {
-    for (std::size_t i = 0; i < bones.size(); ++i) {
-        if (bones[i].name == name) {
-            return i;
-        }
-    }
-    return 0;
 }
 
 // The parts of a body: its shapes, which skin and clothing both use, the clothing a little out

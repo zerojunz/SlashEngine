@@ -1,6 +1,7 @@
 #include "slash/scene3d/material.hpp"
 
 #include "model_internal.hpp"
+#include "world_access.hpp"
 
 #include "slash/asset/assets.hpp"
 #include "slash/procedural/texture.hpp"
@@ -18,18 +19,11 @@ namespace slash::scene3d {
 
 namespace {
 
-const world::ComponentRegistry& components() {
-    static const std::unique_ptr<const world::ComponentRegistry> registry = [] {
-        auto made = std::make_unique<world::ComponentRegistry>();
-        world::register_builtin_components(*made);
-        return std::unique_ptr<const world::ComponentRegistry>(std::move(made));
-    }();
-    return *registry;
-}
+using detail::builtin_components;
 
 json::Value make_schema() {
     world::SchemaBuilder builder;
-    (void)components().find("Surface3D")->schema(builder);
+    (void)builtin_components().find("Surface3D")->schema(builder);
     json::Value schema = builder.definition("Surface3D");
     schema["$defs"] = builder.definitions();
     schema["$schema"] = "https://json-schema.org/draft/2020-12/schema";
@@ -70,7 +64,7 @@ std::vector<json::ValidationError> validate_standard_material(const json::Value&
     if (!errors.empty()) {
         return errors;
     }
-    world::World scratch{components()};
+    world::World scratch{builtin_components()};
     world::Surface3D standard;
     std::string path;
     if (auto read = world::from_json(scratch, standard_material_fields(doc), standard, path);
@@ -87,7 +81,7 @@ Result<world::Surface3D> parse_standard_material(const json::Value& doc) {
                           (errors.front().path.empty() ? "" : errors.front().path + ": ") +
                               errors.front().message);
     }
-    world::World scratch{components()};
+    world::World scratch{builtin_components()};
     world::Surface3D standard;
     std::string path;
     if (auto read = world::from_json(scratch, standard_material_fields(doc), standard, path);

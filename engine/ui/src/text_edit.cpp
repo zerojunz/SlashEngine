@@ -84,8 +84,8 @@ Box rect_box(Vec2 position, Vec2 size, Vec4 color) {
     return box;
 }
 
-// Draws a rect cut to the TextArea's rect, as its text canvas item clips what it draws.
-void push_clipped(std::vector<Box>& out, Vec2 size, Vec2 position, Vec2 extent, Vec4 color) {
+// Turns a rect with a negative extent into the same rect with a positive one.
+void normalize_rect(Vec2& position, Vec2& extent) {
     if (extent.x < 0.0F) {
         position.x += extent.x;
         extent.x = -extent.x;
@@ -94,6 +94,11 @@ void push_clipped(std::vector<Box>& out, Vec2 size, Vec2 position, Vec2 extent, 
         position.y += extent.y;
         extent.y = -extent.y;
     }
+}
+
+// Draws a rect cut to the TextArea's rect, as its text canvas item clips what it draws.
+void push_clipped(std::vector<Box>& out, Vec2 size, Vec2 position, Vec2 extent, Vec4 color) {
+    normalize_rect(position, extent);
     const float x0 = std::max<real_t>(position.x, 0.0F);
     const float y0 = std::max<real_t>(position.y, 0.0F);
     const float x1 = std::min(position.x + extent.x, size.x);
@@ -106,14 +111,7 @@ void push_clipped(std::vector<Box>& out, Vec2 size, Vec2 position, Vec2 extent, 
 
 // _draw_rect_unfilled: a rect's outline one pixel wide, centered on its edges.
 void push_unfilled(std::vector<Box>& out, Vec2 size, Vec2 position, Vec2 extent, Vec4 color) {
-    if (extent.x < 0.0F) {
-        position.x += extent.x;
-        extent.x = -extent.x;
-    }
-    if (extent.y < 0.0F) {
-        position.y += extent.y;
-        extent.y = -extent.y;
-    }
+    normalize_rect(position, extent);
     if (extent.x <= 1.0F || extent.y <= 1.0F) {
         push_clipped(out, size, position - Vec2{0.5F, 0.5F}, extent + Vec2{1.0F, 1.0F}, color);
         return;
@@ -700,6 +698,12 @@ std::u32string EditArea::get(int from_line, int from_column, int to_line, int to
     return out;
 }
 
+void EditArea::set_ime_at(int line, int column, const std::u32string& composed) {
+    const std::u32string& text = this->line(line);
+    const auto at = static_cast<std::size_t>(std::clamp(column, 0, static_cast<int>(text.size())));
+    set_ime(line, text.substr(0, at) + composed + text.substr(at));
+}
+
 void EditArea::set_ime(int line, std::u32string shown) {
     if (line < 0 || line >= line_count()) {
         return;
@@ -761,14 +765,6 @@ int EditArea::previous_character(int line, int column) const {
         previous = static_cast<int>(each);
     }
     return previous;
-}
-
-bool EditArea::at_character_break(int line, int column) const {
-    if (column <= 0) {
-        return true;
-    }
-    const std::vector<std::uint32_t>& breaks = data(line).breaks;
-    return std::ranges::binary_search(breaks, static_cast<std::uint32_t>(column));
 }
 
 text::Direction EditArea::dominant_direction(int line, int from, int to) const {
@@ -2199,10 +2195,7 @@ EditArea text_area_for(text::Fonts& fonts, const TextEditView& view, Vec2 size,
     EditArea area(fonts, view, size, edit, split_lines(edit.text));
     if (state.known && state.known_text == edit.text && !state.ime_text.empty()) {
         const int line = std::clamp(state.caret.line, 0, area.line_count() - 1);
-        const std::u32string& text = area.line(line);
-        const auto column = static_cast<std::size_t>(
-            std::clamp(state.caret.column, 0, static_cast<int>(text.size())));
-        area.set_ime(line, text.substr(0, column) + state.ime_text + text.substr(column));
+        area.set_ime_at(line, state.caret.column, state.ime_text);
         area.refresh();
         area.set_v_scroll(edit.scroll_vertical);
         area.set_h_scroll(edit.scroll_horizontal);

@@ -6,7 +6,6 @@
 #include "slash/platform/process.hpp"
 
 #include <algorithm>
-#include <cstddef>
 #include <memory>
 #include <string>
 #include <string_view>

@@ -785,7 +785,6 @@ private:
                 cur_fade_in_remaining = n.fadein_time; // a shot already playing doesn't fade in
             }
             cur_internal_active = true;
-            set(index, "request", "none");
             set(index, "internal_active", true);
             set(index, "active", true);
         }
@@ -1154,8 +1153,8 @@ private:
             }
             mind = run_discrete(index, info, pi, cur_closest, new_closest, test_only);
             cur_closest = new_closest == -1 ? cur_closest : new_closest;
+            set(index, "closest", cur_closest);
         }
-        set(index, "closest", cur_closest);
         return mind;
     }
 
@@ -1284,7 +1283,6 @@ private:
                     blend_point(index, i, pi, Filter::Ignore, true, test_only);
                 }
             }
-            set(index, "closest", cur_closest);
             return mind;
         }
         int new_closest = -1;

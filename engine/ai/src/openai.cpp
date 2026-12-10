@@ -4,7 +4,6 @@
 
 #include "slash/core/text.hpp"
 
-#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>

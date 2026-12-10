@@ -174,7 +174,6 @@ SlashComponent register_component(SlashPlugin* plugin, const SlashComponentInfo*
     }
     Layout layout;
     layout.name = info->name;
-    layout.plugin = registration.plugin;
     layout.size = info->size;
     layout.defaults.assign(info->size, std::byte{0});
     if (info->defaults != nullptr) {

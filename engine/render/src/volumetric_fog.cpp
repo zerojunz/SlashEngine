@@ -9,6 +9,7 @@
 #include "mesh_shading.hpp"
 #include "post_shading.hpp"
 #include "sky_shading.hpp"
+#include "vector_math.hpp"
 
 #include "slash/core/json.hpp"
 #include "slash/core/math.hpp"
@@ -108,18 +109,6 @@ float length(const Float3& a) {
 
 Float3 normalize(const Float3& a) {
     return scale(a, 1.0F / length(a));
-}
-
-float lerp(float a, float b, float t) {
-    return a + ((b - a) * t);
-}
-
-Float3 lerp3(const Float3& a, const Float3& b, float t) {
-    return {lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)};
-}
-
-Float4 lerp4(const Float4& a, const Float4& b, float t) {
-    return {lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t), lerp(a[3], b[3], t)};
 }
 
 // x to the power y for x of 0 or more, the same bits on every platform.
@@ -582,6 +571,9 @@ struct VolumeSums {
     std::array<std::uint32_t, 3> emission{};
 };
 
+constexpr Float3 kScatterUnits{2047.0F, 2047.0F, 1023.0F};
+constexpr Float3 kGlowUnits{511.0F, 511.0F, 255.0F};
+
 float volume_sdf(const FogVolumeUniforms& v, const Float3& local) {
     const Float3 half = scale(xyz(v.size), 0.5F);
     switch (static_cast<std::uint32_t>(v.position[3])) {
@@ -622,8 +614,6 @@ float volume_sdf(const FogVolumeUniforms& v, const Float3& local) {
 VolumeSums fog_volumes(const FogUniforms& u, std::span<const Float4> items, std::uint32_t x,
                        std::uint32_t y, std::uint32_t z, const Float3& world) {
     constexpr std::array<std::uint32_t, 3> kLimits{2047, 2047, 1023};
-    constexpr Float3 kScatterUnits{2047.0F, 2047.0F, 1023.0F};
-    constexpr Float3 kGlowUnits{511.0F, 511.0F, 255.0F};
     constexpr float kLn2 = std::numbers::ln2_v<float>;
     const std::array<std::int32_t, 3> at{static_cast<std::int32_t>(x), static_cast<std::int32_t>(y),
                                          static_cast<std::int32_t>(z)};
@@ -733,8 +723,6 @@ Float4 fog_density(const FogUniforms& u, const FogMaps& maps, std::span<const Fl
         std::max(0.0F, u.scattering[3] + (static_cast<float>(sums.density) / 1024.0F));
     Float3 scattering = xyz(u.scattering);
     Float3 emission = xyz(u.emission);
-    constexpr Float3 kScatterUnits{2047.0F, 2047.0F, 1023.0F};
-    constexpr Float3 kGlowUnits{511.0F, 511.0F, 255.0F};
     for (std::size_t c = 0; c < 3; ++c) {
         scattering.at(c) += static_cast<float>(sums.scattering.at(c)) / kScatterUnits.at(c);
         emission.at(c) += static_cast<float>(sums.emission.at(c)) / kGlowUnits.at(c);

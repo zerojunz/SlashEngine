@@ -51,11 +51,9 @@ struct TreeTrack {
 
 // How an animation's tracks map to the tree's.
 struct AnimationTracks {
-    std::string name; // in the tree
     const Animation* animation = nullptr;
     std::vector<int> tracks; // the tree track of each of the animation's tracks; -1 for none
     // The model animation it plays, and the tree track of each of that animation's tracks.
-    const scene3d::Model* model = nullptr;
     const scene3d::ModelAnimation* clip = nullptr;
     std::vector<int> node_tracks;
     std::vector<int> unique; // the tree tracks it has, each once
@@ -304,9 +302,9 @@ struct TreePlayer::State {
             }
             const std::string& library_path = tree.libraries.at(*library_name);
             for (const auto& [animation_name, animation] : entry->library.animations) {
-                AnimationTracks out;
-                out.name =
+                const std::string key =
                     library_name->empty() ? animation_name : *library_name + "/" + animation_name;
+                AnimationTracks out;
                 out.animation = &animation;
                 std::set<int> unique;
                 for (const Track& track : animation.tracks) {
@@ -356,23 +354,23 @@ struct TreePlayer::State {
                     out.tracks.push_back(index);
                     unique.insert(index);
                 }
-                out.model = clip_model(*entry, library_path, animation);
-                if (out.model != nullptr) {
+                const scene3d::Model* model = clip_model(*entry, library_path, animation);
+                if (model != nullptr) {
                     const std::string& clip_name =
                         animation.from.model.empty() ? animation_name : animation.from.animation;
-                    const auto found = std::ranges::find(out.model->animations, clip_name,
+                    const auto found = std::ranges::find(model->animations, clip_name,
                                                          &scene3d::ModelAnimation::name);
-                    if (found != out.model->animations.end()) {
+                    if (found != model->animations.end()) {
                         out.clip = &*found;
                     }
                 }
                 if (out.clip != nullptr) {
                     for (const scene3d::NodeTrack& track : out.clip->tracks) {
-                        if (track.node >= out.model->nodes.size()) {
+                        if (track.node >= model->nodes.size()) {
                             out.node_tracks.push_back(-1);
                             continue;
                         }
-                        const scene3d::ModelNode& node = out.model->nodes[track.node];
+                        const scene3d::ModelNode& node = model->nodes[track.node];
                         const auto [index, added] = track_of(TrackKind::Node, node.name);
                         if (added) {
                             const scene3d::ModelNode* rest = &node;
@@ -391,7 +389,7 @@ struct TreePlayer::State {
                     }
                 }
                 out.unique.assign(unique.begin(), unique.end());
-                table.animations.insert_or_assign(out.name, std::move(out));
+                table.animations.insert_or_assign(key, std::move(out));
             }
         }
         // Filters name tracks of any kind.

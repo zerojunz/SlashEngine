@@ -4,6 +4,7 @@
 #include "slash/world/damage.hpp"
 
 #include "procedural.hpp"
+#include "stage.hpp"
 
 #include "slash/asset/assets.hpp"
 #include "slash/command/schema.hpp"
@@ -51,15 +52,6 @@ std::optional<Reply> check_kind(std::string_view kind) {
         message += "; did you mean " + quoted(hint) + "?";
     }
     return param_error(code::kInvalidParams, "/kind", message);
-}
-
-// The reply for an ID no entity has, with the closest one.
-Reply unknown_id(const world::World& world, std::string_view id, const std::string& path) {
-    std::string message = "no entity has the id " + quoted(id);
-    if (const std::string_view hint = closest_match(id, world.ids()); !hint.empty()) {
-        message += "; did you mean " + quoted(hint) + "?";
-    }
-    return param_error(code::kInvalidParams, path, message);
 }
 
 template <typename Report>
@@ -158,6 +150,15 @@ Reply damage_apply(Session& session, const json::Value& params) {
     const auto flat = [](const std::optional<Vec3>& v) {
         return v ? std::optional<Vec2>(Vec2{v->x, v->y}) : std::nullopt;
     };
+    const auto tear = [&](entt::entity entity, bool cloth_2d, float radius) -> std::size_t {
+        if (cloth_2d) {
+            return physics2d::tear_cloth_2d(world, entity, *flat(at), radius).size();
+        }
+        if (world.ecs().all_of<world::Cloth3D>(entity)) {
+            return physics3d::tear_cloth(world, entity, *at, radius).size();
+        }
+        return physics3d::tear_soft_body(world, entity, *at, radius).size();
+    };
     const json::Value* radius_value = params.find("radius");
     json::Array hurt;
     json::Array torn;
@@ -183,14 +184,7 @@ Reply damage_apply(Session& session, const json::Value& params) {
                                             : "3D cloth is torn at [x, y, z] in meters");
             }
             const auto radius = static_cast<float>(radius_value->as_double());
-            std::size_t count = 0;
-            if (tears(kind) && cloth_2d) {
-                count = physics2d::tear_cloth_2d(world, entity, *flat(at), radius).size();
-            } else if (tears(kind) && ecs.all_of<world::Cloth3D>(entity)) {
-                count = physics3d::tear_cloth(world, entity, *at, radius).size();
-            } else if (tears(kind)) {
-                count = physics3d::tear_soft_body(world, entity, *at, radius).size();
-            }
+            const std::size_t count = tears(kind) ? tear(entity, cloth_2d, radius) : 0;
             torn.emplace_back(torn_value(id, count));
         } else if (ecs.all_of<world::Destructible2D>(entity)) {
             if (at && !flat_at) {
@@ -253,14 +247,7 @@ Reply damage_apply(Session& session, const json::Value& params) {
             }
             std::ranges::sort(cloths, {}, [](entt::entity e) { return entt::to_entity(e); });
             for (const entt::entity entity : cloths) {
-                std::size_t count = 0;
-                if (flat_at) {
-                    count = physics2d::tear_cloth_2d(world, entity, *flat(at), radius).size();
-                } else if (world.ecs().all_of<world::Cloth3D>(entity)) {
-                    count = physics3d::tear_cloth(world, entity, *at, radius).size();
-                } else {
-                    count = physics3d::tear_soft_body(world, entity, *at, radius).size();
-                }
+                const std::size_t count = tear(entity, flat_at, radius);
                 if (count > 0) {
                     torn.emplace_back(torn_value(world.id_of(entity), count));
                 }

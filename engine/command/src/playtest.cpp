@@ -1,6 +1,7 @@
 #include "playtest.hpp"
 
 #include "selection.hpp"
+#include "stage.hpp"
 
 #include "slash/animation/animation.hpp"
 #include "slash/audio/audio.hpp"
@@ -535,17 +536,6 @@ struct Run {
     std::vector<Clip> music;
 };
 
-// What a run's session may do: what the playtest's may, but write files, export or call
-// models, so runs leave the project as it was and answer models from the replay file.
-SessionOptions run_options(const Session& host) {
-    SessionOptions options = host.options();
-    options.capture_logs = false;
-    options.write_files = false;
-    std::erase(options.capabilities, Capability::Build);
-    std::erase(options.capabilities, Capability::Network);
-    return options;
-}
-
 // Sets an entity target's value on its entity, or on every entity with its component.
 std::optional<Reply> set_on_entities(world::World& world, const Varied& varied,
                                      const json::Value& value) {
@@ -590,7 +580,8 @@ std::optional<Reply> set_on_entities(world::World& world, const Varied& varied,
 std::optional<Reply> set_up(Session& host, const Plan& plan, const Session::SavedWorld& saved,
                             Run& run) {
     run.pool = std::make_unique<jobs::Pool>(0);
-    run.session = std::make_unique<Session>(host.components(), host.commands(), run_options(host));
+    run.session =
+        std::make_unique<Session>(host.components(), host.commands(), stage_options(host));
     Session& session = *run.session;
     world::World& world = session.world();
     world.set_pool(*run.pool);

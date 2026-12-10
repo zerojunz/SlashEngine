@@ -1,6 +1,8 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/world/path.hpp"
 
+#include "hash_math.hpp"
+
 #include "slash/world/world.hpp"
 
 #include <algorithm>
@@ -14,6 +16,8 @@
 
 namespace slash::world {
 namespace {
+
+using detail::rotated;
 
 constexpr float kCmpEpsilon = 0.00001F; // The epsilon for approximate comparisons.
 constexpr float kUnitEpsilon = 0.001F;  // The epsilon for unit lengths.
@@ -107,11 +111,6 @@ Vec2 bezier_derivative(Vec2 start, Vec2 control_1, Vec2 control_2, Vec2 end, flo
 
 Vec2 cubic(Vec2 from, Vec2 to, Vec2 pre, Vec2 post, float weight) {
     return {cubic(from.x, to.x, pre.x, post.x, weight), cubic(from.y, to.y, pre.y, post.y, weight)};
-}
-
-Vec2 rotated(Vec2 v, float angle) {
-    const Vec2 cs = cos_sin(angle);
-    return {(v.x * cs.x) - (v.y * cs.y), (v.x * cs.y) + (v.y * cs.x)};
 }
 
 // Vector2::slerp.
@@ -425,7 +424,6 @@ Curve2D::Curve2D(const std::vector<CurvePoint2D>& points, float bake_interval) {
     if (points.size() == 1) {
         points_ = {points[0].position};
         distances_ = {0.0F};
-        forward_ = {{0.0F, 0.1F}};
         return;
     }
     const auto segment_tangent = [&](std::size_t i, float t) {
@@ -503,7 +501,6 @@ Curve3D::Curve3D(const std::vector<CurvePoint3D>& points, bool closed, float bak
         points_ = {points[0].position};
         tilts_ = {points[0].tilt};
         distances_ = {0.0F};
-        forward_ = {{0.0F, 0.0F, 1.0F}};
         if (up_vector_enabled) {
             up_ = {{0.0F, 1.0F, 0.0F}};
         }

@@ -2,6 +2,9 @@
 // guide strands carried by its skin, and strands, cards and shells made into triangles.
 #include "slash/scene3d/hair.hpp"
 
+#include "small_helpers.hpp"
+#include "world_access.hpp"
+
 #include "slash/asset/assets.hpp"
 
 #include <algorithm>
@@ -11,6 +14,10 @@
 namespace slash::scene3d {
 
 namespace {
+
+using detail::mix4;
+using detail::model_path;
+using detail::to_floats;
 
 real_t dot(Vec3 a, Vec3 b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
@@ -29,10 +36,6 @@ Vec3 normalized(Vec3 v, Vec3 otherwise) {
     return size > 0.0F ? v * (1.0F / size) : otherwise;
 }
 
-std::array<float, 3> to_floats(Vec3 v) {
-    return {static_cast<float>(v.x), static_cast<float>(v.y), static_cast<float>(v.z)};
-}
-
 std::array<std::uint8_t, 4> to_bytes(Vec4 color) {
     const auto byte = [](real_t value) {
         return static_cast<std::uint8_t>(std::lround(std::clamp<real_t>(value, 0.0F, 1.0F) * 255));
@@ -40,21 +43,8 @@ std::array<std::uint8_t, 4> to_bytes(Vec4 color) {
     return {byte(color.x), byte(color.y), byte(color.z), byte(color.w)};
 }
 
-Vec4 mix(Vec4 a, Vec4 b, float t) {
-    return {a.x + ((b.x - a.x) * t), a.y + ((b.y - a.y) * t), a.z + ((b.z - a.z) * t),
-            a.w + ((b.w - a.w) * t)};
-}
-
 Vec4 times(Vec4 a, Vec4 b) {
     return {a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w};
-}
-
-const std::string* model_path(const world::World& world, entt::entity entity) {
-    const auto* instance = world.ecs().try_get<const world::Model3D>(entity);
-    if (instance == nullptr || instance->mesh.empty() || !is_model_path(instance->mesh)) {
-        return nullptr;
-    }
-    return &instance->mesh;
 }
 
 // A blend of transforms, weight by weight, as linear blend skinning blends joints.
@@ -435,7 +425,7 @@ void hair_ribbons(const HairGrowth3D& growth, std::span<const Vec3> guides,
                 normal = normal * -1.0F;
             }
             const std::array<std::uint8_t, 4> rgba =
-                to_bytes(times(mix(groom.root_color, groom.tip_color, t), tint));
+                to_bytes(times(mix4(groom.root_color, groom.tip_color, t), tint));
             for (const float side : {-0.5F, 0.5F}) {
                 render::Vertex3D vertex;
                 vertex.position = to_floats(along[k] + (across * (width * side)));
@@ -494,7 +484,7 @@ void hair_shell(const HairGrowth3D& growth, std::span<const Vec3> positions,
     const int count = std::clamp(groom.shell_count, 1, 64);
     const float h = static_cast<float>(layer + 1) / static_cast<float>(count);
     const auto n = static_cast<std::size_t>(growth.points);
-    const std::array<std::uint8_t, 4> rgba = to_bytes(mix(groom.root_color, groom.tip_color, h));
+    const std::array<std::uint8_t, 4> rgba = to_bytes(mix4(groom.root_color, groom.tip_color, h));
     for (std::size_t v = 0; v < positions.size() && v < normals.size(); ++v) {
         const std::size_t tip = (static_cast<std::size_t>(growth.vertex_guides[v]) * n) + n - 1;
         const Vec3 moved =

@@ -1,6 +1,7 @@
 #include "slash/command/creature.hpp"
 
 #include "animation_layers.hpp"
+#include "params.hpp"
 
 #include "slash/canvas/canvas.hpp"
 #include "slash/command/schema.hpp"
@@ -934,23 +935,6 @@ Result<json::Value> filmstrip(Session& session, const MotionTarget& target,
     result["size"] = json::Array{static_cast<std::int64_t>(strip.width),
                                  static_cast<std::int64_t>(strip.height)};
     return result;
-}
-
-std::vector<std::string> names_in(const json::Value* list) {
-    std::vector<std::string> out;
-    if (list != nullptr) {
-        for (const json::Value& each : list->as_array()) {
-            out.push_back(each.as_string());
-        }
-    }
-    return out;
-}
-
-std::optional<double> number_in(const json::Value& params, std::string_view key) {
-    if (const json::Value* given = params.find(key); given != nullptr) {
-        return given->as_double();
-    }
-    return std::nullopt;
 }
 
 Reply animation_preview(Session& session, const json::Value& params) {

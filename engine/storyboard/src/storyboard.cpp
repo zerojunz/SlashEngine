@@ -1,5 +1,7 @@
 #include "slash/storyboard/storyboard.hpp"
 
+#include "style_links.hpp"
+
 #include "slash/core/json.hpp"
 #include "slash/core/json_schema.hpp"
 #include "slash/core/text.hpp"
@@ -403,30 +405,6 @@ bool contains_text(const json::Value& value, std::string_view needle) {
     }
 }
 
-// Whether a link names the path, or a folder the path is in.
-bool covers(std::string_view link, std::string_view path) {
-    return path.starts_with(link) && (path.size() == link.size() || path[link.size()] == '/');
-}
-
-bool links_to(const Kind& kind, const json::Value& entry, std::string_view target) {
-    bool found = false;
-    for_each_field(kind, [&](const Field& field) {
-        const json::Value* value = entry.find(field.name);
-        if (found || value == nullptr || field.type != Paths || !value->is_array()) {
-            return;
-        }
-        found = std::ranges::any_of(value->as_array(), [&](const json::Value& path) {
-            return path.is_string() && covers(path.as_string(), target);
-        });
-    });
-    if (found) {
-        return true;
-    }
-    return std::ranges::any_of(references(kind, entry), [&](const Reference& reference) {
-        return reference.target == target;
-    });
-}
-
 // A query or brief result: the ID, the version and every field, or only name and summary.
 json::Value entry_item(const std::string& id, const json::Value& entry, bool full) {
     json::Value item;
@@ -480,6 +458,19 @@ void for_each_link(const Kind& kind, const json::Value& entry, Visit&& visit) {
                 visit(item.as_string(), "/" + std::string(field.name) + "/" + std::to_string(i));
             }
         }
+    });
+}
+
+bool links_to(const Kind& kind, const json::Value& entry, std::string_view target) {
+    bool found = false;
+    for_each_link(kind, entry, [&](const std::string& link, const std::string& /*path*/) {
+        found = found || covers(link, target);
+    });
+    if (found) {
+        return true;
+    }
+    return std::ranges::any_of(references(kind, entry), [&](const Reference& reference) {
+        return reference.target == target;
     });
 }
 
@@ -1185,19 +1176,11 @@ void check_textures(const json::Object& entries, const std::vector<std::string>&
         if (style.everywhere) {
             return true;
         }
-        const json::Value* links = style.entry->find("links");
-        return links != nullptr && links->is_array() &&
-               std::ranges::any_of(links->as_array(), [&](const json::Value& link) {
-                   return link.is_string() && covers(link.as_string(), path);
-               });
+        return links(*style.entry, path);
     };
     const auto hex = [](const std::string& text, std::size_t at) {
         const auto digit = [](char c) { return c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10; };
         return (digit(text[at]) * 16) + digit(text[at + 1]);
-    };
-    const auto integer = [](const json::Value& entry, std::string_view field) {
-        const json::Value* value = entry.find(field);
-        return value != nullptr && value->is_int() ? value->as_int() : std::int64_t{0};
     };
 
     for (const std::string& path : textures) {

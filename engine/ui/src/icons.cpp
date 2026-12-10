@@ -224,8 +224,7 @@ const std::map<std::string, render::Image, std::less<>>& icons() {
             draw(16, 16, {circle(8.0F, 8.0F, 7.0F, {1.0F, 93.0F / 255.0F, 93.0F / 255.0F, 0.5F})}));
         // bookmark.svg: a ribbon filled at 0.85 in #fefffe, drawn twice and outlined, as its
         // two paths are.
-        constexpr float kRibbon = 254.0F / 255.0F;
-        const Vec4 ribbon{kRibbon, 1.0F, kRibbon, 0.85F};
+        const Vec4 ribbon{kLight, 1.0F, kLight, 0.85F};
         const std::vector<Vec2> outline{
             {14.5F, 1.5F}, {1.5F, 1.5F}, {1.5F, 14.5F}, {8.0F, 9.25F}, {14.5F, 14.5F}};
         const Shape fill{.kind = Shape::Kind::Polygon, .v = {}, .points = outline, .color = ribbon};

@@ -60,6 +60,22 @@ inline constexpr std::size_t kMaxFrameVertices = std::size_t{1} << 22;
 [[nodiscard]] Error frame_in_progress(std::string_view call);
 [[nodiscard]] std::array<std::uint8_t, 4> to_rgba8(const Color& color);
 
+// That a texture, if any, exists (known says whether one does) and isn't the frame's target.
+template <typename Known>
+[[nodiscard]] Result<void> check_texture_use(TextureId texture, TextureId target,
+                                             const Known& known) {
+    if (texture == TextureId::None) {
+        return {};
+    }
+    if (!known(texture)) {
+        return unknown_texture(texture);
+    }
+    if (texture == target) {
+        return target_in_use(texture);
+    }
+    return {};
+}
+
 // The material's program or shader (known_shader says whether one exists), and that its textures
 // exist (known says whether one does) and aren't the frame's target.
 template <typename Known, typename KnownShader>
@@ -94,27 +110,15 @@ template <typename Known, typename KnownShader>
             return checked;
         }
     }
-    const auto check = [&](TextureId texture) -> Result<void> {
-        if (texture == TextureId::None) {
-            return {};
-        }
-        if (!known(texture)) {
-            return unknown_texture(texture);
-        }
-        if (texture == target) {
-            return target_in_use(texture);
-        }
-        return {};
-    };
     for (const MaterialTexture& slot : material.textures) {
-        if (auto checked = check(slot.texture); !checked) {
+        if (auto checked = check_texture_use(slot.texture, target, known); !checked) {
             return checked;
         }
     }
-    if (auto checked = check(material.shading.normal_map); !checked) {
+    if (auto checked = check_texture_use(material.shading.normal_map, target, known); !checked) {
         return checked;
     }
-    return check(material.shading.specular_map);
+    return check_texture_use(material.shading.specular_map, target, known);
 }
 
 // That the frame's lighting textures still exist when a draw needs them.
@@ -154,14 +158,8 @@ template <typename Known, typename Size>
         }
     }
     for (const TextureId texture : {lighting.atlas, lighting.shadow_map}) {
-        if (texture == TextureId::None) {
-            continue;
-        }
-        if (!known(texture)) {
-            return unknown_texture(texture);
-        }
-        if (texture == target) {
-            return target_in_use(texture);
+        if (auto checked = check_texture_use(texture, target, known); !checked) {
+            return checked;
         }
     }
     for (std::size_t i = 0; i < lighting.lights.size(); ++i) {

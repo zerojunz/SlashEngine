@@ -1,5 +1,7 @@
 #include "slash/command/mcp.hpp"
 
+#include "params.hpp"
+
 #include "slash/command/rpc.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/assert.hpp"
@@ -159,13 +161,6 @@ bool has(const Command& command, Capability capability) {
 // A command's group: its name up to the first dot ("ui" for ui.layout), or the whole name.
 std::string_view group_of(std::string_view command) {
     return command.substr(0, command.find('.'));
-}
-
-// A failure's data: the JSON Pointer of the bad value.
-json::Value error_data(std::string pointer) {
-    json::Value data;
-    data["path"] = std::move(pointer);
-    return data;
 }
 
 json::Value text_content(std::string text) {
@@ -367,7 +362,7 @@ Reply Server::load_tools(const json::Value& arguments) {
             if (std::ranges::find(keys, key) == keys.end()) {
                 return Reply::failure(code::kInvalidParams,
                                       "tools_load takes groups and commands, not \"" + key + "\"",
-                                      error_data("/" + key));
+                                      path_data("/" + key));
             }
         }
     }
@@ -379,14 +374,14 @@ Reply Server::load_tools(const json::Value& arguments) {
         const std::string pointer = "/" + std::string(keys[k]);
         if (!list->is_array()) {
             return Reply::failure(code::kInvalidParams, std::string(keys[k]) + " must be an array",
-                                  error_data(pointer));
+                                  path_data(pointer));
         }
         asked = true;
         for (std::size_t i = 0; i < list->size(); ++i) {
             const json::Value& item = list->as_array()[i];
             const std::string at = pointer + "/" + std::to_string(i);
             if (!item.is_string()) {
-                return Reply::failure(code::kInvalidParams, "must be a string", error_data(at));
+                return Reply::failure(code::kInvalidParams, "must be a string", path_data(at));
             }
             // A tool name ("ui_layout") names its command too.
             std::string wanted_name = item.as_string();
@@ -411,7 +406,7 @@ Reply Server::load_tools(const json::Value& arguments) {
                     !hint.empty()) {
                     message += "; did you mean \"" + std::string(hint) + "\"?";
                 }
-                return Reply::failure(code::kInvalidParams, std::move(message), error_data(at));
+                return Reply::failure(code::kInvalidParams, std::move(message), path_data(at));
             }
         }
     }
@@ -449,63 +444,11 @@ Reply Server::load_tools(const json::Value& arguments) {
     return Reply::success(std::move(result));
 }
 
-Reply Server::call_tool(const json::Value& params) {
-    const json::Value* name = params.find("name");
-    if (name == nullptr || !name->is_string()) {
-        return Reply::failure(code::kInvalidParams, "tools/call needs a tool name");
-    }
-    if (name->as_string() == kLoadTool && offered_ == Tools::Core) {
-        const json::Value* arguments = params.find("arguments");
-        Reply loaded = load_tools(arguments != nullptr ? *arguments : json::Value());
-        json::Value result;
-        if (loaded.ok) {
-            result["content"] =
-                json::Array{text_content(json::write(loaded.value, json::Style::Compact))};
-            result["structuredContent"] = std::move(loaded.value);
-            result["isError"] = false;
-        } else {
-            json::Value error;
-            error["code"] = loaded.code;
-            error["message"] = std::move(loaded.message);
-            if (!loaded.data.is_null()) {
-                error["data"] = std::move(loaded.data);
-            }
-            json::Value wrapped;
-            wrapped["error"] = std::move(error);
-            result["content"] =
-                json::Array{text_content(json::write(wrapped, json::Style::Compact))};
-            result["isError"] = true;
-        }
-        return Reply::success(std::move(result));
-    }
-    auto tool = tools_.find(name->as_string());
-    if (tool == tools_.end()) {
-        // A command's old name ("csg_get") finds its tool by its current one.
-        for (const world::NameAlias& alias : world::command_aliases()) {
-            if (tool_name(alias.old_name) == name->as_string()) {
-                tool = tools_.find(tool_name(alias.name));
-            }
-        }
-    }
-    if (tool == tools_.end()) {
-        std::vector<std::string_view> names;
-        names.reserve(tools_.size());
-        for (const auto& [candidate, command] : tools_) {
-            names.emplace_back(candidate);
-        }
-        std::string message = "unknown tool \"" + name->as_string() + "\"";
-        if (const std::string_view hint = closest_match(name->as_string(), names); !hint.empty()) {
-            message += "; did you mean \"" + std::string(hint) + "\"?";
-        }
-        return Reply::failure(code::kInvalidParams, std::move(message));
-    }
+namespace {
 
-    const json::Value* arguments = params.find("arguments");
-    Reply reply =
-        session_->call(tool->second->name, arguments != nullptr ? *arguments : json::Value());
-
-    // Failures are tool results rather than protocol errors, so the model sees them and can
-    // correct its call.
+// Failures are tool results rather than protocol errors, so the model sees them and can
+// correct its call.
+json::Value tool_result(Reply reply) {
     json::Value result;
     if (reply.ok) {
         // A frame.capture image goes to the model as an image rather than as base64 text.
@@ -540,7 +483,48 @@ Reply Server::call_tool(const json::Value& params) {
         result["content"] = json::Array{text_content(json::write(wrapped, json::Style::Compact))};
         result["isError"] = true;
     }
-    return Reply::success(std::move(result));
+    return result;
+}
+
+} // namespace
+
+Reply Server::call_tool(const json::Value& params) {
+    const json::Value* name = params.find("name");
+    if (name == nullptr || !name->is_string()) {
+        return Reply::failure(code::kInvalidParams, "tools/call needs a tool name");
+    }
+    if (name->as_string() == kLoadTool && offered_ == Tools::Core) {
+        const json::Value* arguments = params.find("arguments");
+        Reply loaded = load_tools(arguments != nullptr ? *arguments : json::Value());
+        return Reply::success(tool_result(std::move(loaded)));
+    }
+    auto tool = tools_.find(name->as_string());
+    if (tool == tools_.end()) {
+        // A command's old name ("csg_get") finds its tool by its current one.
+        for (const world::NameAlias& alias : world::command_aliases()) {
+            if (tool_name(alias.old_name) == name->as_string()) {
+                tool = tools_.find(tool_name(alias.name));
+            }
+        }
+    }
+    if (tool == tools_.end()) {
+        std::vector<std::string_view> names;
+        names.reserve(tools_.size());
+        for (const auto& [candidate, command] : tools_) {
+            names.emplace_back(candidate);
+        }
+        std::string message = "unknown tool \"" + name->as_string() + "\"";
+        if (const std::string_view hint = closest_match(name->as_string(), names); !hint.empty()) {
+            message += "; did you mean \"" + std::string(hint) + "\"?";
+        }
+        return Reply::failure(code::kInvalidParams, std::move(message));
+    }
+
+    const json::Value* arguments = params.find("arguments");
+    Reply reply =
+        session_->call(tool->second->name, arguments != nullptr ? *arguments : json::Value());
+
+    return Reply::success(tool_result(std::move(reply)));
 }
 
 Reply Server::list_resources() {

@@ -25,31 +25,6 @@
 namespace slash::importer::godot {
 namespace {
 
-Value make_kind(Value::Kind kind) {
-    Value value;
-    value.kind = kind;
-    return value;
-}
-
-Value make_int(std::int64_t number) {
-    Value value = make_kind(Value::Kind::Int);
-    value.integer = number;
-    return value;
-}
-
-Value make_string(std::string text) {
-    Value value = make_kind(Value::Kind::String);
-    value.text = std::move(text);
-    return value;
-}
-
-Value make_call(std::string name, std::vector<Value> items = {}) {
-    Value value = make_kind(Value::Kind::Call);
-    value.text = std::move(name);
-    value.items = std::move(items);
-    return value;
-}
-
 std::string res_path(std::string_view path) {
     return path.starts_with("res://") ? std::string(path) : "res://" + std::string(path);
 }
@@ -1043,14 +1018,6 @@ std::uint32_t le32(std::string_view bytes, std::size_t at) {
 std::uint32_t le16(std::string_view bytes, std::size_t at) {
     return static_cast<std::uint32_t>(static_cast<std::uint8_t>(bytes[at])) |
            (static_cast<std::uint32_t>(static_cast<std::uint8_t>(bytes[at + 1])) << 8U);
-}
-
-Value byte_array(std::string_view bytes) {
-    Value out = make_call("PackedByteArray");
-    if (!bytes.empty()) {
-        out.items.push_back(make_string(base64_encode(bytes)));
-    }
-    return out;
 }
 
 // A binary resource of one type with the given properties and no sub-resources.

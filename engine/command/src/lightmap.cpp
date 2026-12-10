@@ -1,5 +1,7 @@
 #include "slash/command/lightmap.hpp"
 
+#include "stage.hpp"
+
 #include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/text.hpp"
@@ -15,7 +17,6 @@
 #include "slash/world/components.hpp"
 
 #include <memory>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -67,18 +68,6 @@ scene3d::LightmapSources sources(asset::Assets& assets) {
     };
 }
 
-// A device that traces a bake's light on its GPU: the GPU backend SDL picks, else Vulkan, where
-// either has ray queries; null where neither does.
-std::unique_ptr<render::RenderDevice> bake_device() {
-    for (const char* driver : {"auto", "vulkan"}) {
-        auto made = render::create_device({.window = nullptr, .driver = driver, .debug = false});
-        if (made && made.value()->ray_tracing()) {
-            return std::move(made).value();
-        }
-    }
-    return nullptr;
-}
-
 // A bake's problems in its result, each with its entity's ID.
 void add_problems(const world::World& world, const std::vector<scene3d::Problem>& found,
                   json::Value& result) {
@@ -111,6 +100,31 @@ std::string default_path(const Session& session, std::string_view id) {
     return std::string(id) + std::string(scene3d::kLightmapSuffix);
 }
 
+// Where a bake with no file of its own goes: beside the scene, named after it and the entity, or
+// after the entity when the scene isn't saved.
+std::string default_bake_path(const Session& session, std::string_view id,
+                              std::string_view suffix) {
+    std::string_view scene = session.scene_path();
+    if (scene.ends_with(".scene.json")) {
+        scene.remove_suffix(std::string_view(".scene.json").size());
+        return std::string(scene) + "." + std::string(id) + std::string(suffix);
+    }
+    return std::string(id) + std::string(suffix);
+}
+
+// The file a bake writes: the call's file, else the component's own, else the default.
+std::string chosen_path(const json::Value& params, const std::string& own, std::string fallback,
+                        std::string_view& pointer) {
+    if (const json::Value* file = params.find("file")) {
+        pointer = "/file";
+        return file->as_string();
+    }
+    if (own.empty()) {
+        return fallback;
+    }
+    return own;
+}
+
 Reply lightmap_bake(Session& session, const json::Value& params) {
     world::World& world = session.world();
     const std::string& id = params.find("id")->as_string();
@@ -122,16 +136,9 @@ Reply lightmap_bake(Session& session, const json::Value& params) {
     if (gi == nullptr) {
         return param_error(code::kInvalidParams, "/id", quoted(id) + " has no BakedLighting3D");
     }
-    std::string path;
     std::string_view pointer = "/id";
-    if (const json::Value* file = params.find("file")) {
-        path = file->as_string();
-        pointer = "/file";
-    } else if (!gi->light_data.empty()) {
-        path = gi->light_data;
-    } else {
-        path = default_path(session, id);
-    }
+    const std::string path =
+        chosen_path(params, gi->light_data, default_path(session, id), pointer);
     if (!path.ends_with(scene3d::kLightmapSuffix)) {
         return param_error(code::kInvalidArgument, pointer,
                            quoted(path) + " is not a " + std::string(scene3d::kLightmapSuffix) +
@@ -204,17 +211,6 @@ Reply lightmap_bake(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// Where a VoxelLighting3D with no data bakes to: beside the scene, named after it and the entity,
-// or after the entity when the scene isn't saved.
-std::string default_voxel_gi_path(const Session& session, std::string_view id) {
-    std::string_view scene = session.scene_path();
-    if (scene.ends_with(".scene.json")) {
-        scene.remove_suffix(std::string_view(".scene.json").size());
-        return std::string(scene) + "." + std::string(id) + std::string(scene3d::kVoxelGISuffix);
-    }
-    return std::string(id) + std::string(scene3d::kVoxelGISuffix);
-}
-
 Reply voxel_lighting_bake(Session& session, const json::Value& params) {
     world::World& world = session.world();
     const std::string& id = params.find("id")->as_string();
@@ -226,16 +222,9 @@ Reply voxel_lighting_bake(Session& session, const json::Value& params) {
     if (gi == nullptr) {
         return param_error(code::kInvalidParams, "/id", quoted(id) + " has no VoxelLighting3D");
     }
-    std::string path;
     std::string_view pointer = "/id";
-    if (const json::Value* file = params.find("file")) {
-        path = file->as_string();
-        pointer = "/file";
-    } else if (!gi->data.empty()) {
-        path = gi->data;
-    } else {
-        path = default_voxel_gi_path(session, id);
-    }
+    const std::string path = chosen_path(
+        params, gi->data, default_bake_path(session, id, scene3d::kVoxelGISuffix), pointer);
     if (!world::has_suffix(path, scene3d::kVoxelGISuffix)) {
         return param_error(code::kInvalidArgument, pointer,
                            quoted(path) + " is not a " + std::string(scene3d::kVoxelGISuffix) +
@@ -312,18 +301,6 @@ Reply occluder_bake(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// Where a ParticleColliderSdf3D with no texture bakes to: beside the scene, named after it and the
-// entity, or after the entity when the scene isn't saved.
-std::string default_sdf_path(const Session& session, std::string_view id) {
-    std::string_view scene = session.scene_path();
-    if (scene.ends_with(".scene.json")) {
-        scene.remove_suffix(std::string_view(".scene.json").size());
-        return std::string(scene) + "." + std::string(id) +
-               std::string(scene3d::kParticleSdfSuffix);
-    }
-    return std::string(id) + std::string(scene3d::kParticleSdfSuffix);
-}
-
 Reply particles_bake_sdf(Session& session, const json::Value& params) {
     world::World& world = session.world();
     const std::string& id = params.find("id")->as_string();
@@ -336,16 +313,10 @@ Reply particles_bake_sdf(Session& session, const json::Value& params) {
         return param_error(code::kInvalidParams, "/id",
                            quoted(id) + " has no ParticleColliderSdf3D");
     }
-    std::string path;
     std::string_view pointer = "/id";
-    if (const json::Value* file = params.find("file")) {
-        path = file->as_string();
-        pointer = "/file";
-    } else if (!collider->texture.empty()) {
-        path = collider->texture;
-    } else {
-        path = default_sdf_path(session, id);
-    }
+    const std::string path =
+        chosen_path(params, collider->texture,
+                    default_bake_path(session, id, scene3d::kParticleSdfSuffix), pointer);
     if (!path.ends_with(scene3d::kParticleSdfSuffix)) {
         return param_error(code::kInvalidArgument, pointer,
                            quoted(path) + " is not a " + std::string(scene3d::kParticleSdfSuffix) +

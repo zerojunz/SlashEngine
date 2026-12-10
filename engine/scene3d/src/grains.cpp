@@ -1,6 +1,8 @@
 // Grains drawn as discs facing the camera (slash/scene3d/grains.hpp).
 #include "slash/scene3d/grains.hpp"
 
+#include "small_helpers.hpp"
+
 #include "slash/render/particles3d.hpp"
 #include "slash/scene3d/model.hpp"
 #include "slash/scene3d/particle_collision.hpp"
@@ -22,10 +24,6 @@ namespace slash::scene3d {
 
 namespace {
 
-std::uint8_t to_byte(float value) {
-    return static_cast<std::uint8_t>(std::floor((std::clamp(value, 0.0F, 1.0F) * 255.0F) + 0.5F));
-}
-
 Vec3f cross3(Vec3f a, Vec3f b) {
     return {(a.y * b.z) - (a.z * b.y), (a.z * b.x) - (a.x * b.z), (a.x * b.y) - (a.y * b.x)};
 }
@@ -35,9 +33,7 @@ Vec3f unit3(Vec3f v, Vec3f fallback) {
     return n > 1e-9F ? v * (1.0F / n) : fallback;
 }
 
-std::array<std::uint8_t, 4> bytes_of(Vec4 c) {
-    return {to_byte(c.x), to_byte(c.y), to_byte(c.z), to_byte(c.w)};
-}
+using detail::bytes_of;
 
 } // namespace
 

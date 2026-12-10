@@ -26,8 +26,6 @@ void Filter::prepare_coefficients(Coeffs* coeffs) const {
     }
     if (mode_ == Mode::BandPass) {
         q *= 2.0;
-    } else if (mode_ == Mode::Peak) {
-        q *= 3.0;
     }
     double tmpgain = gain_;
     if (tmpgain < 0.001) {
@@ -68,13 +66,6 @@ void Filter::prepare_coefficients(Coeffs* coeffs) const {
         coeffs->b2 = 1.0;
         coeffs->a1 = -2.0 * cos_v;
         coeffs->a2 = 1.0 - alpha;
-        break;
-    case Mode::Peak:
-        coeffs->b0 = (1.0 + alpha * tmpgain);
-        coeffs->b1 = (-2.0 * cos_v);
-        coeffs->b2 = (1.0 - alpha * tmpgain);
-        coeffs->a1 = -2 * cos_v;
-        coeffs->a2 = (1 - alpha / tmpgain);
         break;
     case Mode::BandLimit: {
         // This one is extra tricky.
@@ -127,26 +118,6 @@ void Filter::prepare_coefficients(Coeffs* coeffs) const {
     coeffs->b2 /= a0;
     coeffs->a1 /= 0.0 - a0;
     coeffs->a2 /= 0.0 - a0;
-}
-
-float Filter::response(float freq, const Coeffs& coeffs) const {
-    const auto tau = static_cast<float>(2.0 * std::numbers::pi);
-    freq = freq / sampling_rate_ * tau;
-    auto cx = static_cast<float>(coeffs.b0);
-    float cy = 0.0F;
-    cx += static_cast<float>(std::cos(freq) * coeffs.b1);
-    cy -= static_cast<float>(std::sin(freq) * coeffs.b1);
-    cx += static_cast<float>(std::cos(2 * freq) * coeffs.b2);
-    cy -= static_cast<float>(std::sin(2 * freq) * coeffs.b2);
-    float h = cx * cx + cy * cy;
-    cx = 1.0F;
-    cy = 0.0F;
-    cx -= static_cast<float>(std::cos(freq) * coeffs.a1);
-    cy += static_cast<float>(std::sin(freq) * coeffs.a1);
-    cx -= static_cast<float>(std::cos(2 * freq) * coeffs.a2);
-    cy += static_cast<float>(std::sin(2 * freq) * coeffs.a2);
-    h = h / (cx * cx + cy * cy);
-    return h;
 }
 
 void Filter::Processor::set_filter(const Filter* filter, bool clear_history) {

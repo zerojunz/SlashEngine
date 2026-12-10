@@ -5,7 +5,6 @@
 #include "slash/core/sha256.hpp"
 #include "slash/core/text.hpp"
 
-#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>

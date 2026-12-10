@@ -1,5 +1,7 @@
 #include "animation_layers.hpp"
 
+#include "params.hpp"
+
 #include "slash/animation/animation.hpp"
 #include "slash/command/schema.hpp"
 #include "slash/core/text.hpp"
@@ -362,23 +364,6 @@ float swing_of(const Measure& m, std::string_view bone) {
         }
     }
     return most;
-}
-
-std::vector<std::string> names_in(const json::Value* list) {
-    std::vector<std::string> out;
-    if (list != nullptr) {
-        for (const json::Value& each : list->as_array()) {
-            out.push_back(each.as_string());
-        }
-    }
-    return out;
-}
-
-std::optional<double> number_in(const json::Value& params, std::string_view key) {
-    if (const json::Value* given = params.find(key); given != nullptr) {
-        return given->as_double();
-    }
-    return std::nullopt;
 }
 
 int samples_of(const json::Value& params) {

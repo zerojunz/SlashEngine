@@ -29,7 +29,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -105,13 +104,8 @@ M3 quaternion_matrix(const V3& xyz, double w) {
              {s * ((x * z) - (w * y)), s * ((y * z) + (w * x)), 1.0 - (s * ((x * x) + (y * y)))}}};
 }
 
-double tidy(double value) {
-    const double rounded = std::round(value * 1e6) / 1e6;
-    return rounded == 0.0 ? 0.0 : rounded;
-}
-
 json::Array triple(const V3& v) {
-    return json::Array{tidy(v[0]), tidy(v[1]), tidy(v[2])};
+    return json::Array{tidy_number(v[0]), tidy_number(v[1]), tidy_number(v[2])};
 }
 
 // --- JSON reading ---
@@ -146,6 +140,16 @@ V3 vec(const json::Value& value, std::string_view key, V3 fallback = {}) {
         out[i] = item.is_number() ? item.as_double() : fallback[i];
     }
     return out;
+}
+
+// A transform's "rotation" quaternion as its x, y, z and its w; none turns nothing.
+std::pair<V3, double> rotation_of(const json::Value& transform) {
+    const json::Value* rotation = member(transform, "rotation");
+    if (rotation == nullptr || !rotation->is_array() || rotation->as_array().size() != 4) {
+        return {V3{}, 1.0};
+    }
+    const json::Array& r = rotation->as_array();
+    return {V3{r[0].as_double(), r[1].as_double(), r[2].as_double()}, r[3].as_double()};
 }
 
 const json::Array& items(const json::Value& value, std::string_view key) {
@@ -462,28 +466,6 @@ json::Value key_event(std::string_view key) {
     return binding;
 }
 
-json::Value mouse_event(std::string_view button) {
-    json::Value binding;
-    binding["type"] = "mouse_button";
-    binding["button"] = button;
-    return binding;
-}
-
-json::Value pad_event(std::string_view button) {
-    json::Value binding;
-    binding["type"] = "joypad_button";
-    binding["button"] = button;
-    return binding;
-}
-
-json::Value motion_event(std::string_view axis, int value) {
-    json::Value binding;
-    binding["type"] = "joypad_motion";
-    binding["axis"] = axis;
-    binding["axis_value"] = value;
-    return binding;
-}
-
 // What an Unreal key gives an input action: each way it can push, as Unreal's value (x for a key
 // or a one-axis stick, x and y for a two-axis one, y up), and the binding that pushes that way.
 struct Push {
@@ -512,23 +494,23 @@ std::vector<Push> pushes_of(std::string_view key) {
     }
     for (const auto& [unreal, godot] : kMouseButtons) {
         if (unreal == key) {
-            press(mouse_event(godot));
+            press(mouse_binding(godot));
             return out;
         }
     }
     for (const auto& [unreal, godot] : kPadButtons) {
         if (unreal == key) {
-            press(pad_event(godot));
+            press(pad_button(godot));
             return out;
         }
     }
     // Triggers press as far as they are pulled.
     if (key == "Gamepad_LeftTrigger" || key == "Gamepad_LeftTriggerAxis") {
-        press(motion_event("trigger_left", 1));
+        press(pad_motion("trigger_left", 1));
         return out;
     }
     if (key == "Gamepad_RightTrigger" || key == "Gamepad_RightTriggerAxis") {
-        press(motion_event("trigger_right", 1));
+        press(pad_motion("trigger_right", 1));
         return out;
     }
     // A stick pushed one way, as a button; the engine's sticks have y down.
@@ -541,23 +523,23 @@ std::vector<Push> pushes_of(std::string_view key) {
         const std::string y = side == "Left" ? "left_y" : "right_y";
         const std::string_view way = key.substr(prefix.size());
         if (way == "Up") {
-            press(motion_event(y, -1));
+            press(pad_motion(y, -1));
         } else if (way == "Down") {
-            press(motion_event(y, 1));
+            press(pad_motion(y, 1));
         } else if (way == "Left") {
-            press(motion_event(x, -1));
+            press(pad_motion(x, -1));
         } else if (way == "Right") {
-            press(motion_event(x, 1));
+            press(pad_motion(x, 1));
         }
         return out;
     }
     // Sticks as axes: x as Unreal's x, y flipped (the engine's y is down).
     const auto stick = [&](std::string_view x_axis, std::string_view y_axis, bool two) {
-        out.push_back({.value = {1, 0, 0}, .binding = motion_event(x_axis, 1)});
-        out.push_back({.value = {-1, 0, 0}, .binding = motion_event(x_axis, -1)});
+        out.push_back({.value = {1, 0, 0}, .binding = pad_motion(x_axis, 1)});
+        out.push_back({.value = {-1, 0, 0}, .binding = pad_motion(x_axis, -1)});
         if (two) {
-            out.push_back({.value = {0, 1, 0}, .binding = motion_event(y_axis, -1)});
-            out.push_back({.value = {0, -1, 0}, .binding = motion_event(y_axis, 1)});
+            out.push_back({.value = {0, 1, 0}, .binding = pad_motion(y_axis, -1)});
+            out.push_back({.value = {0, -1, 0}, .binding = pad_motion(y_axis, 1)});
         }
     };
     if (key == "Gamepad_LeftX") {
@@ -565,11 +547,11 @@ std::vector<Push> pushes_of(std::string_view key) {
     } else if (key == "Gamepad_RightX") {
         stick("right_x", "", false);
     } else if (key == "Gamepad_LeftY") {
-        out.push_back({.value = {1, 0, 0}, .binding = motion_event("left_y", -1)});
-        out.push_back({.value = {-1, 0, 0}, .binding = motion_event("left_y", 1)});
+        out.push_back({.value = {1, 0, 0}, .binding = pad_motion("left_y", -1)});
+        out.push_back({.value = {-1, 0, 0}, .binding = pad_motion("left_y", 1)});
     } else if (key == "Gamepad_RightY") {
-        out.push_back({.value = {1, 0, 0}, .binding = motion_event("right_y", -1)});
-        out.push_back({.value = {-1, 0, 0}, .binding = motion_event("right_y", 1)});
+        out.push_back({.value = {1, 0, 0}, .binding = pad_motion("right_y", -1)});
+        out.push_back({.value = {-1, 0, 0}, .binding = pad_motion("right_y", 1)});
     } else if (key == "Gamepad_Left2D") {
         stick("left_x", "left_y", true);
     } else if (key == "Gamepad_Right2D") {
@@ -590,10 +572,6 @@ struct NativeClass {
     std::string source; // the source file defining its functions, or ""
 };
 
-bool is_word(char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
-}
-
 // The identifier the declaration after a UPROPERTY or UFUNCTION macro names: the last word before
 // its ';', '=', '{' or '('.
 std::string declared_name(std::string_view source, std::size_t from, bool function) {
@@ -613,11 +591,11 @@ std::string declared_name(std::string_view source, std::size_t from, bool functi
         return {};
     }
     std::size_t last = end;
-    while (last > at && !is_word(source[last - 1])) {
+    while (last > at && !is_identifier_char(source[last - 1])) {
         --last;
     }
     std::size_t first = last;
-    while (first > at && is_word(source[first - 1])) {
+    while (first > at && is_identifier_char(source[first - 1])) {
         --first;
     }
     return std::string(source.substr(first, last - first));
@@ -638,7 +616,7 @@ std::vector<NativeClass> native_classes(std::string_view source, const std::stri
         std::vector<std::string> words;
         std::string word;
         for (std::size_t i = keyword + 6; i <= body; ++i) {
-            if (i < body && is_word(source[i])) {
+            if (i < body && is_identifier_char(source[i])) {
                 word += source[i];
             } else if (!word.empty()) {
                 words.push_back(std::move(word));
@@ -1277,14 +1255,7 @@ private:
         for (std::size_t i = 0; i < 3; ++i) {
             location[i] += offset[i];
         }
-        const json::Value* rotation = member(transform, "rotation");
-        V3 q{};
-        double w = 1.0;
-        if (rotation != nullptr && rotation->is_array() && rotation->as_array().size() == 4) {
-            const json::Array& r = rotation->as_array();
-            q = {r[0].as_double(), r[1].as_double(), r[2].as_double()};
-            w = r[3].as_double();
-        }
+        const auto [q, w] = rotation_of(transform);
         const V3 scale = vec(transform, "scale", {1, 1, 1});
         const M3 unturn = transpose(parent_turn);
         V3 position = transform_point(m, location);
@@ -1598,7 +1569,7 @@ private:
         }
         for (const json::Value* comp : others) {
             if (!add_class_component(*comp, false, level, id)) {
-                convert_other(*comp, actor, level, id, where);
+                convert_other(*comp, level, id, where);
             }
         }
         add_class_component(actor, true, level, id);
@@ -1664,10 +1635,6 @@ private:
                 static_cast<std::uint16_t>(static_cast<unsigned char>(raw[at + 1]) << 8U));
         };
         // The world's x and z run along Unreal's axis[0] and axis[2], one of its x and y each.
-        if (axis[0] > 1 || axis[2] > 1) {
-            fail("its x and y aren't the world's x and z here");
-            return;
-        }
         const std::array<std::int64_t, 2> along{count[axis[0]], count[axis[2]]};
         int step = 1;
         while (((std::max(along[0], along[1]) - 1) / step) + 1 > 4097) {
@@ -1729,9 +1696,9 @@ private:
         // centimeters: the HTerrain's map scale, its transform left unscaled.
         const json::Value& placed = *member(actor, "transform");
         const V3 scale = vec(placed, "scale", {1, 1, 1});
-        hterrain["map_scale"] =
-            json::Array{tidy(scale[axis[0]] * axes_.scale * step), tidy(scale[2] * axes_.scale),
-                        tidy(scale[axis[2]] * axes_.scale * step)};
+        hterrain["map_scale"] = json::Array{tidy_number(scale[axis[0]] * axes_.scale * step),
+                                            tidy_number(scale[2] * axes_.scale),
+                                            tidy_number(scale[axis[2]] * axes_.scale * step)};
         if (holes) {
             render::Image color{.width = heights.width,
                                 .height = heights.height,
@@ -1773,14 +1740,7 @@ private:
         // The HTerrain starts at its (0, 0), the landscape's vertex there, in the actor's space.
         const auto [i0, j0] = vertex(0, 0);
         const V3 local{static_cast<double>(i0), static_cast<double>(j0), 0.0};
-        const json::Value* rotation = member(placed, "rotation");
-        V3 q{};
-        double w = 1.0;
-        if (rotation != nullptr && rotation->is_array() && rotation->as_array().size() == 4) {
-            const json::Array& turn = rotation->as_array();
-            q = {turn[0].as_double(), turn[1].as_double(), turn[2].as_double()};
-            w = turn[3].as_double();
-        }
+        const auto [q, w] = rotation_of(placed);
         const V3 offset = transform_point(quaternion_matrix(q, w),
                                           {local[0] * scale[0], local[1] * scale[1], 0.0});
         json::Value unscaled = placed;
@@ -1824,9 +1784,9 @@ private:
                 problems_.add(cls, where, "an Area3D marks it; what it does is the game's code");
             }
         }
-        const json::Value* rotation = member(*member(actor, "transform"), "rotation");
-        if (rotation != nullptr && rotation->is_array() && rotation->as_array().size() == 4 &&
-            std::abs(rotation->as_array()[3].as_double()) < 0.99999) {
+        const json::Value* transform = member(actor, "transform");
+        if (transform != nullptr && member(*transform, "rotation") != nullptr &&
+            std::abs(rotation_of(*transform).second) < 0.99999) {
             problems_.add("turned volume", where,
                           "its box is the volume's bounds in the world, not turned with it");
         }
@@ -1846,13 +1806,13 @@ private:
     void rigid_body(const json::Value& comp, Entity& entity) {
         json::Value body;
         if (const double mass = number(comp, "mass"); mass > 0.0) {
-            body["mass"] = tidy(mass);
+            body["mass"] = tidy_number(mass);
         }
         if (!flag(comp, "gravity", true)) {
             body["gravity_scale"] = 0.0;
         }
-        body["linear_damp"] = tidy(number(comp, "linear_damping", 0.01));
-        body["angular_damp"] = tidy(number(comp, "angular_damping", 0.0));
+        body["linear_damp"] = tidy_number(number(comp, "linear_damping", 0.01));
+        body["angular_damp"] = tidy_number(number(comp, "angular_damping", 0.0));
         body["angular_damp_mode"] = "replace";
         body["linear_damp_mode"] = "replace";
         entity.components["RigidBody3D"] = std::move(body);
@@ -1919,10 +1879,10 @@ private:
             player["playing"] = false;
         }
         if (const double rate = number(*animation, "play_rate", 1.0); rate != 1.0) {
-            player["speed_scale"] = tidy(rate);
+            player["speed_scale"] = tidy_number(rate);
         }
         if (const double position = number(*animation, "position"); position > 0.0) {
-            player["time"] = tidy(position);
+            player["time"] = tidy_number(position);
         }
         entity.components["AnimationPlayer"] = std::move(player);
     }
@@ -1989,10 +1949,7 @@ private:
         AnimTree tree;
         tree.start = names.front();
         for (const std::string& name : names) {
-            std::string lower = name;
-            std::ranges::transform(lower, lower.begin(), [](unsigned char c) {
-                return static_cast<char>(std::tolower(c));
-            });
+            const std::string lower = lowercase(name);
             if (lower.find("idle") != std::string::npos) {
                 tree.start = name;
                 break;
@@ -2065,11 +2022,11 @@ private:
         }
         if (const json::Value* camera = member(comp, "camera")) {
             json::Value out;
-            out["fov"] = tidy(number(*camera, "fov", 90.0));
+            out["fov"] = tidy_number(number(*camera, "fov", 90.0));
             out["keep_aspect"] = "width"; // Unreal's field of view is across
             if (text(*camera, "projection") == "orthographic") {
                 out["projection"] = "orthogonal";
-                out["size"] = tidy(number(*camera, "ortho_width", 512.0) * axes_.scale);
+                out["size"] = tidy_number(number(*camera, "ortho_width", 512.0) * axes_.scale);
             }
             const std::string possess = text(actor, "auto_possess");
             if (!level.current_camera && !possess.empty() && possess != "disabled") {
@@ -2096,7 +2053,7 @@ private:
             const V3 at =
                 transform_point(axes_matrix_, vec(*member(comp, "transform"), "location"));
             level.environment["fog_enabled"] = true;
-            level.environment["fog_density"] = tidy(number(*fog, "density", 0.02) / 10.0);
+            level.environment["fog_density"] = tidy_number(number(*fog, "density", 0.02) / 10.0);
             const V3 color = vec(*fog, "color", {0.447, 0.638, 1.0});
             const V3 sky = vec(*fog, "sky_contribution", {1.0, 1.0, 1.0});
             if (color[0] + color[1] + color[2] <= 0.0 && sky[0] + sky[1] + sky[2] > 0.0) {
@@ -2104,11 +2061,12 @@ private:
                 // aerial perspective.
                 level.environment["fog_aerial_perspective"] = 1.0;
             } else {
-                level.environment["fog_light_color"] =
-                    json::Array{tidy(color[0]), tidy(color[1]), tidy(color[2]), 1.0};
+                level.environment["fog_light_color"] = json::Array{
+                    tidy_number(color[0]), tidy_number(color[1]), tidy_number(color[2]), 1.0};
             }
-            level.environment["fog_height"] = tidy(at[1] * axes_.scale);
-            level.environment["fog_height_density"] = tidy(number(*fog, "height_falloff", 0.2));
+            level.environment["fog_height"] = tidy_number(at[1] * axes_.scale);
+            level.environment["fog_height_density"] =
+                tidy_number(number(*fog, "height_falloff", 0.2));
             if (flag(*fog, "volumetric")) {
                 level.environment["volumetric_fog_enabled"] = true;
             }
@@ -2502,8 +2460,9 @@ private:
                     }
                 }
                 if (const auto color = niagara_color(context, module, "Color")) {
-                    settings["color"] = json::Array{tidy((*color)[0]), tidy((*color)[1]),
-                                                    tidy((*color)[2]), tidy((*color)[3])};
+                    settings["color"] =
+                        json::Array{tidy_number((*color)[0]), tidy_number((*color)[1]),
+                                    tidy_number((*color)[2]), tidy_number((*color)[3])};
                 }
                 std::optional<std::pair<double, double>> size;
                 if (square && !random_size) {
@@ -2527,16 +2486,16 @@ private:
                     }
                 }
                 if (size) {
-                    settings["scale_min"] = tidy(size->first * axes_.scale);
-                    settings["scale_max"] = tidy(size->second * axes_.scale);
+                    settings["scale_min"] = tidy_number(size->first * axes_.scale);
+                    settings["scale_max"] = tidy_number(size->second * axes_.scale);
                 }
                 if (const auto scale = niagara_numbers(context, module, "Mesh Uniform Scale")) {
-                    settings["scale_min"] = tidy(scale->first);
-                    settings["scale_max"] = tidy(scale->second);
+                    settings["scale_min"] = tidy_number(scale->first);
+                    settings["scale_max"] = tidy_number(scale->second);
                 }
                 if (const auto angle = niagara_numbers(context, module, "Sprite Rotation Angle")) {
-                    settings["angle_min"] = tidy(angle->first);
-                    settings["angle_max"] = tidy(angle->second);
+                    settings["angle_min"] = tidy_number(angle->first);
+                    settings["angle_max"] = tidy_number(angle->second);
                 }
                 continue;
             }
@@ -2555,15 +2514,17 @@ private:
                     }
                     const double low = length(found->first);
                     const double high = length(found->second);
-                    settings["initial_velocity_min"] = tidy(std::min(low, high) * axes_.scale);
-                    settings["initial_velocity_max"] = tidy(std::max(low, high) * axes_.scale);
+                    settings["initial_velocity_min"] =
+                        tidy_number(std::min(low, high) * axes_.scale);
+                    settings["initial_velocity_max"] =
+                        tidy_number(std::max(low, high) * axes_.scale);
                     if (found->first != found->second && speed > 0.0) {
                         // A box of velocities as a cone through its corners.
                         const double reach =
                             length({found->second[0] - middle[0], found->second[1] - middle[1],
                                     found->second[2] - middle[2]});
                         settings["spread"] =
-                            tidy(std::atan2(reach, speed) * 180.0 / std::numbers::pi);
+                            tidy_number(std::atan2(reach, speed) * 180.0 / std::numbers::pi);
                         problems_.add("Niagara random velocity", where,
                                       "a cone through the range's corners stands for its box");
                     }
@@ -2572,14 +2533,14 @@ private:
             }
             if (kind == "addvelocityincone" && spawn) {
                 if (const auto speed = niagara_numbers(context, module, "Velocity Strength")) {
-                    settings["initial_velocity_min"] = tidy(speed->first * axes_.scale);
-                    settings["initial_velocity_max"] = tidy(speed->second * axes_.scale);
+                    settings["initial_velocity_min"] = tidy_number(speed->first * axes_.scale);
+                    settings["initial_velocity_max"] = tidy_number(speed->second * axes_.scale);
                 }
                 const auto axis = niagara_vectors(context, module, "Cone Axis");
                 const V3 direction = axis ? axis->first : V3{0.0, 0.0, 1.0};
                 settings["direction"] = niagara_vector(direction, false);
                 if (const auto angle = niagara_numbers(context, module, "Cone Angle")) {
-                    settings["spread"] = tidy(std::clamp(angle->first / 2.0, 0.0, 180.0));
+                    settings["spread"] = tidy_number(std::clamp(angle->first / 2.0, 0.0, 180.0));
                 }
                 continue;
             }
@@ -2609,8 +2570,8 @@ private:
             }
             if (kind == "spriterotationrate") {
                 if (const auto found = niagara_numbers(context, module, "Rotation Rate")) {
-                    settings["angular_velocity_min"] = tidy(found->first);
-                    settings["angular_velocity_max"] = tidy(found->second);
+                    settings["angular_velocity_min"] = tidy_number(found->first);
+                    settings["angular_velocity_max"] = tidy_number(found->second);
                 }
                 continue;
             }
@@ -2624,10 +2585,10 @@ private:
         const bool gpu = text(emitter, "sim_target").find("gpu") != std::string::npos;
         json::Object particles;
         const double longest = std::max(lifetime.first, lifetime.second);
-        particles["lifetime"] = tidy(longest > 0.0 ? longest : 1.0);
+        particles["lifetime"] = tidy_number(longest > 0.0 ? longest : 1.0);
         if (longest > 0.0 && lifetime.first != lifetime.second) {
             settings["lifetime_randomness"] =
-                tidy(1.0 - (std::min(lifetime.first, lifetime.second) / longest));
+                tidy_number(1.0 - (std::min(lifetime.first, lifetime.second) / longest));
         }
         double amount = std::ceil(rate * longest) + burst;
         if (rate == 0.0 && burst > 0.0) {
@@ -2650,7 +2611,7 @@ private:
             particles["emitting"] = false;
         }
         if (const double warmup = number(system, "warmup_time"); warmup > 0.0) {
-            particles["preprocess"] = tidy(warmup);
+            particles["preprocess"] = tidy_number(warmup);
         }
         if (flag(system, "determinism")) {
             particles["seed"] = static_cast<std::int64_t>(number(system, "random_seed"));
@@ -2734,7 +2695,7 @@ private:
                 has_word(niagara_words(context, module, "Surface Only"), "true") ? "sphere_surface"
                                                                                  : "sphere";
             settings["emission_sphere_radius"] =
-                tidy((radius ? radius->first : 100.0) * axes_.scale);
+                tidy_number((radius ? radius->first : 100.0) * axes_.scale);
             return;
         }
         if (shape == "box" || shape == "plane") {
@@ -2754,12 +2715,13 @@ private:
                 niagara_numbers(context, module, cylinder ? "Cylinder Radius" : "Ring Radius");
             settings["emission_shape"] = "ring";
             settings["emission_ring_axis"] = niagara_vector({0.0, 0.0, 1.0}, false);
-            settings["emission_ring_radius"] = tidy((radius ? radius->first : 100.0) * axes_.scale);
+            settings["emission_ring_radius"] =
+                tidy_number((radius ? radius->first : 100.0) * axes_.scale);
             settings["emission_ring_inner_radius"] = 0.0;
             if (cylinder) {
                 const auto height = niagara_numbers(context, module, "Cylinder Height");
                 settings["emission_ring_height"] =
-                    tidy((height ? height->first : 100.0) * axes_.scale);
+                    tidy_number((height ? height->first : 100.0) * axes_.scale);
             } else {
                 settings["emission_ring_height"] = 0.0;
             }
@@ -2841,11 +2803,11 @@ private:
             out["size"] = triple(size_of({extent[0] * 2.0, extent[1] * 2.0, extent[2] * 2.0}));
         } else if (type == "sphere") {
             out["shape"] = "sphere";
-            out["radius"] = tidy(number(shape, "radius") * axes_.scale);
+            out["radius"] = tidy_number(number(shape, "radius") * axes_.scale);
         } else {
             out["shape"] = "capsule";
-            out["radius"] = tidy(number(shape, "radius") * axes_.scale);
-            out["height"] = tidy(2.0 * number(shape, "half_height") * axes_.scale);
+            out["radius"] = tidy_number(number(shape, "radius") * axes_.scale);
+            out["height"] = tidy_number(2.0 * number(shape, "half_height") * axes_.scale);
             if (axes_.axis[1] != 2) {
                 problems_.add("capsule", where, "it stands along y, not along Unreal's z");
             }
@@ -2870,8 +2832,8 @@ private:
         entity.has_body = true;
     }
 
-    void convert_other(const json::Value& comp, const json::Value& actor, Level& level,
-                       const std::string& id, const std::string& where) {
+    void convert_other(const json::Value& comp, Level& level, const std::string& id,
+                       const std::string& where) {
         const std::string cls = text(comp, "class");
         if (const json::Value* movement = member(comp, "character")) {
             Entity& entity = level.entities[id];
@@ -2879,22 +2841,21 @@ private:
             if (body.is_null()) {
                 body = json::Object{};
             }
-            body["floor_max_angle"] =
-                tidy(number(*movement, "walkable_floor_angle", 44.765) * std::numbers::pi / 180.0);
+            body["floor_max_angle"] = tidy_number(
+                number(*movement, "walkable_floor_angle", 44.765) * std::numbers::pi / 180.0);
             json::Value record;
             record["max_walk_speed"] =
-                tidy(number(*movement, "max_walk_speed", 600.0) * axes_.scale);
+                tidy_number(number(*movement, "max_walk_speed", 600.0) * axes_.scale);
             record["jump_velocity"] =
-                tidy(number(*movement, "jump_z_velocity", 420.0) * axes_.scale);
+                tidy_number(number(*movement, "jump_z_velocity", 420.0) * axes_.scale);
             record["max_step_height"] =
-                tidy(number(*movement, "max_step_height", 45.0) * axes_.scale);
+                tidy_number(number(*movement, "max_step_height", 45.0) * axes_.scale);
             level.record["actors"][id]["character_movement"] = std::move(record);
             problems_.add("CharacterMovementComponent", where,
                           "a CharacterBody3D, moved by gameplay code; its speeds are in the "
                           "report");
             return;
         }
-        (void)actor;
         // Components that only Unreal's editor or engine runs.
         static constexpr std::array<std::string_view, 6> kQuiet{
             "InputComponent",
@@ -2918,8 +2879,9 @@ private:
         if (type == "sky") {
             level.sky_light = intensity;
             const V3 color = vec(light, "color", {255, 255, 255});
-            level.sky_color = json::Array{tidy(color[0] / 255.0), tidy(color[1] / 255.0),
-                                          tidy(color[2] / 255.0), 1.0};
+            level.sky_color =
+                json::Array{tidy_number(color[0] / 255.0), tidy_number(color[1] / 255.0),
+                            tidy_number(color[2] / 255.0), 1.0};
             return;
         }
         json::Value out;
@@ -2929,7 +2891,7 @@ private:
             kind = "DirectionalLight3D";
             energy = intensity / 10.0; // Unreal's lux; its default sun of 10 lux is energy 1
             if (const double angle = number(light, "light_source_angle"); angle > 0.0) {
-                out["light_angular_distance"] = tidy(angle);
+                out["light_angular_distance"] = tidy_number(angle);
             }
         } else {
             // Candelas: Unreal's default local light of 8 cd is energy 1.
@@ -2946,29 +2908,30 @@ private:
             const double range = number(light, "attenuation_radius", 1000.0) * axes_.scale;
             if (type == "point") {
                 kind = "OmniLight3D";
-                out["omni_range"] = tidy(range);
+                out["omni_range"] = tidy_number(range);
             } else {
                 kind = "SpotLight3D";
-                out["spot_range"] = tidy(range);
-                out["spot_angle"] =
-                    tidy(type == "rect" ? 89.0
-                                        : std::min(number(light, "outer_cone_angle", 44.0), 89.0));
+                out["spot_range"] = tidy_number(range);
+                out["spot_angle"] = tidy_number(
+                    type == "rect" ? 89.0
+                                   : std::min(number(light, "outer_cone_angle", 44.0), 89.0));
                 if (type == "rect") {
                     problems_.add("rect light", where, "a spot light shining over its face");
                 }
             }
             if (const double size = number(light, "source_radius"); size > 0.0) {
-                out["light_size"] = tidy(size * axes_.scale);
+                out["light_size"] = tidy_number(size * axes_.scale);
             }
         }
-        out["light_energy"] = tidy(energy);
+        out["light_energy"] = tidy_number(energy);
         if (type == "directional" && level.sun_energy < 0.0) {
             level.sun_energy = energy;
         }
         const V3 color = vec(light, "color", {255, 255, 255});
         if (color != V3{255, 255, 255}) {
-            out["light_color"] = json::Array{tidy(color[0] / 255.0), tidy(color[1] / 255.0),
-                                             tidy(color[2] / 255.0), 1.0};
+            out["light_color"] =
+                json::Array{tidy_number(color[0] / 255.0), tidy_number(color[1] / 255.0),
+                            tidy_number(color[2] / 255.0), 1.0};
         }
         if (flag(light, "shadows", true)) {
             out["shadow_enabled"] = true;
@@ -2996,19 +2959,19 @@ private:
         json::Value out;
         out["stream"] = found->second;
         if (const double volume = number(audio, "volume", 1.0); volume != 1.0) {
-            out["volume_db"] = tidy(volume > 0.0 ? 20.0 * std::log10(volume) : -80.0);
+            out["volume_db"] = tidy_number(volume > 0.0 ? 20.0 * std::log10(volume) : -80.0);
         }
         if (const double pitch = number(audio, "pitch", 1.0); pitch != 1.0) {
-            out["pitch_scale"] = tidy(pitch);
+            out["pitch_scale"] = tidy_number(pitch);
         }
         if (flag(audio, "auto_activate", true)) {
             out["autoplay"] = true;
         }
         if (member(audio, "falloff_distance") != nullptr) {
             const double inner = number(audio, "inner_radius", 400.0) * axes_.scale;
-            out["unit_size"] = tidy(std::max(inner, 1.0));
+            out["unit_size"] = tidy_number(std::max(inner, 1.0));
             out["max_distance"] =
-                tidy(inner + (number(audio, "falloff_distance", 3600.0) * axes_.scale));
+                tidy_number(inner + (number(audio, "falloff_distance", 3600.0) * axes_.scale));
             entity.components["AudioStreamPlayer3D"] = std::move(out);
             problems_.add("linear sound attenuation", where,
                           "it fades as 1 / distance from its inner radius and stops at its "
@@ -3052,7 +3015,7 @@ private:
             if (!level.sky) {
                 level.environment["ambient_light_color"] = level.sky_color;
             }
-            level.environment["ambient_light_energy"] = tidy(level.sky_light);
+            level.environment["ambient_light_energy"] = tidy_number(level.sky_light);
             if (level.sky) {
                 level.environment["reflected_light_source"] = "sky";
             }
@@ -3092,26 +3055,26 @@ private:
             if (!same && most > 0.0) {
                 // Linear, as Unreal's, at the default's brightness, then as it is kept.
                 out["rayleigh_color"] =
-                    json::Array{tidy(linear_to_srgb(color[0] / most * kSkyBlue)),
-                                tidy(linear_to_srgb(color[1] / most * kSkyBlue)),
-                                tidy(linear_to_srgb(color[2] / most * kSkyBlue)), 1.0};
+                    json::Array{tidy_number(linear_to_srgb(color[0] / most * kSkyBlue)),
+                                tidy_number(linear_to_srgb(color[1] / most * kSkyBlue)),
+                                tidy_number(linear_to_srgb(color[2] / most * kSkyBlue)), 1.0};
             }
         }
         if (const double scale = number(sky, "rayleigh_scattering_scale", 0.0331);
             std::abs(scale - 0.0331) > 1e-4) {
-            out["rayleigh_coefficient"] = tidy(2.0 * scale / 0.0331);
+            out["rayleigh_coefficient"] = tidy_number(2.0 * scale / 0.0331);
         }
         if (const double scale = number(sky, "mie_scattering_scale", 0.003996);
             std::abs(scale - 0.003996) > 1e-5) {
-            out["mie_coefficient"] = tidy(0.005 * scale / 0.003996);
+            out["mie_coefficient"] = tidy_number(0.005 * scale / 0.003996);
         }
         if (const double g = number(sky, "mie_anisotropy", 0.8); std::abs(g - 0.8) > 1e-4) {
-            out["mie_eccentricity"] = tidy(g);
+            out["mie_eccentricity"] = tidy_number(g);
         }
         if (level.sun_energy > 0.0) {
             const double zenith = physical_sky_zenith(out, level.sun_energy);
             if (zenith > 0.0) {
-                out["energy_multiplier"] = tidy(kClearSky * level.sun_energy / zenith);
+                out["energy_multiplier"] = tidy_number(kClearSky * level.sun_energy / zenith);
             }
         }
         return out;
@@ -3182,17 +3145,14 @@ private:
     [[nodiscard]] json::Value auto_exposure() const {
         static constexpr std::string_view kSection = "/Script/Engine.RendererSettings";
         const auto on = [&](std::string_view key, bool fallback) {
-            std::string value = engine_ini_.value(kSection, key);
-            std::ranges::transform(value, value.begin(), [](unsigned char c) {
-                return static_cast<char>(std::tolower(c));
-            });
+            const std::string value = lowercase(engine_ini_.value(kSection, key));
             return value.empty() ? fallback : (value == "true" || value == "1");
         };
         if (!on("r.DefaultFeature.AutoExposure", true)) {
             return {};
         }
         const double bias =
-            parse_double(engine_ini_.value(kSection, "r.DefaultFeature.AutoExposure.Bias"))
+            parse_decimal(engine_ini_.value(kSection, "r.DefaultFeature.AutoExposure.Bias"))
                 .value_or(1.0);
         // From Unreal's luminance in candelas a square meter to the engine's sensitivity in ISO.
         const auto sensitivity = [](double luminance) {
@@ -3206,9 +3166,9 @@ private:
         }
         json::Value out;
         out["auto_exposure_enabled"] = true;
-        out["auto_exposure_scale"] = tidy(0.4 * std::exp2(bias - 1.0));
-        out["auto_exposure_min_sensitivity"] = tidy(least);
-        out["auto_exposure_max_sensitivity"] = tidy(most);
+        out["auto_exposure_scale"] = tidy_number(0.4 * std::exp2(bias - 1.0));
+        out["auto_exposure_min_sensitivity"] = tidy_number(least);
+        out["auto_exposure_max_sensitivity"] = tidy_number(most);
         out["auto_exposure_metering"] = "log_average";
         return out;
     }
@@ -3278,7 +3238,7 @@ private:
         add_file(level.scene, formatted ? formatted.value() : json::write(scene) + "\n");
         level.record["scene"] = level.scene;
         if (const double kill = number(data, "kill_z", -1048575.0); kill > -1048575.0) {
-            level.record["kill_y"] = tidy(kill * axes_.scale);
+            level.record["kill_y"] = tidy_number(kill * axes_.scale);
         }
         if (const std::string mode = text(data, "game_mode"); !mode.empty()) {
             level.record["game_mode"] = mode;
@@ -3357,19 +3317,9 @@ private:
         }
         const std::string gravity =
             engine_ini_.value("/Script/Engine.PhysicsSettings", "DefaultGravityZ");
-        const double gravity_z = parse_double(gravity).value_or(-980.0);
-        project["physics_3d"]["gravity"] = tidy(std::abs(gravity_z) * axes_.scale);
+        const double gravity_z = parse_decimal(gravity).value_or(-980.0);
+        project["physics_3d"]["gravity"] = tidy_number(std::abs(gravity_z) * axes_.scale);
         return project;
-    }
-
-    static std::optional<double> parse_double(std::string_view text) {
-        if (text.empty()) {
-            return std::nullopt;
-        }
-        const std::string copy(text);
-        char* end = nullptr;
-        const double value = std::strtod(copy.c_str(), &end);
-        return end == copy.c_str() + copy.size() ? std::optional<double>(value) : std::nullopt;
     }
 
     static void bind(json::Value& project, const std::string& action, json::Value binding) {
@@ -3414,7 +3364,7 @@ private:
                 fields[key] = value;
             }
             const std::string& axis = fields["AxisName"];
-            const double scale = parse_double(fields["Scale"]).value_or(1.0);
+            const double scale = parse_decimal(fields["Scale"]).value_or(1.0);
             const std::vector<Push> pushes = pushes_of(fields["Key"]);
             if (axis.empty() || pushes.empty() || scale == 0.0) {
                 problems_.add("input key " + fields["Key"], "Config/DefaultInput.ini",
@@ -3717,7 +3667,8 @@ private:
         if (type == "slash::Vec4" && comment.starts_with("FColor") && value.is_array()) {
             json::Array out;
             for (const json::Value& channel : value.as_array()) {
-                out.emplace_back(tidy(channel.is_number() ? channel.as_double() / 255.0 : 0.0));
+                out.emplace_back(
+                    tidy_number(channel.is_number() ? channel.as_double() / 255.0 : 0.0));
             }
             return out;
         }
@@ -3931,7 +3882,7 @@ private:
         report["engine"] = "unreal";
         report["engine_version"] = text(export_, "engine_version");
         report["axes"] = axes_.describe();
-        report["meters_per_unit"] = tidy(axes_.scale);
+        report["meters_per_unit"] = tidy_number(axes_.scale);
         json::Value levels = json::Object{};
         for (auto& [path, record] : levels_) {
             levels[path] = std::move(record);

@@ -1,5 +1,7 @@
 #include "slash/scene3d/streaming.hpp"
 
+#include "made_order.hpp"
+
 #include "slash/core/json.hpp"
 #include "slash/world/components.hpp"
 #include "slash/world/scene.hpp"
@@ -28,15 +30,6 @@ constexpr std::string_view kRootSuffix = "_scene";
 struct StreamingState {
     std::map<entt::entity, std::string> failed;
 };
-
-std::vector<entt::entity> made_order(const world::World& world) {
-    std::vector<entt::entity> cells;
-    for (const entt::entity entity : world.ecs().view<const StreamedScene3D>()) {
-        cells.push_back(entity);
-    }
-    std::ranges::sort(cells, {}, [](entt::entity entity) { return entt::to_entity(entity); });
-    return cells;
-}
 
 // The enabled sources' global positions, in the order their entities were made.
 std::vector<Vec3> source_points(const world::World& world, const world::Tree3D& tree) {
@@ -105,7 +98,7 @@ void run(world::World& world, StreamingState& state) {
         const auto* cell = world.ecs().try_get<const StreamedScene3D>(entry.first);
         return cell == nullptr || cell->scene != entry.second;
     });
-    for (const entt::entity entity : made_order(world)) {
+    for (const entt::entity entity : made_order<StreamedScene3D>(world)) {
         // Copied: loading a scene adds entities, which can move the storage.
         const StreamedScene3D cell = world.ecs().get<const StreamedScene3D>(entity);
         const std::string id(world.id_of(entity));
@@ -155,7 +148,7 @@ std::vector<StreamedCell> streamed_cells(const world::World& world) {
     const world::Tree3D tree(world);
     const std::vector<Vec3> sources = source_points(world, tree);
     std::vector<StreamedCell> cells;
-    for (const entt::entity entity : made_order(world)) {
+    for (const entt::entity entity : made_order<StreamedScene3D>(world)) {
         const auto& cell = world.ecs().get<const StreamedScene3D>(entity);
         const std::string_view id = world.id_of(entity);
         cells.push_back({.entity = entity,
@@ -167,7 +160,7 @@ std::vector<StreamedCell> streamed_cells(const world::World& world) {
 
 std::vector<Problem> check_streaming(const world::World& world) {
     std::vector<Problem> problems;
-    for (const entt::entity entity : made_order(world)) {
+    for (const entt::entity entity : made_order<StreamedScene3D>(world)) {
         const auto& cell = world.ecs().get<const StreamedScene3D>(entity);
         const std::string_view id = world.id_of(entity);
         if (!world.ecs().all_of<world::Transform3D>(entity)) {

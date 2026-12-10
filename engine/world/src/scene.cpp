@@ -722,23 +722,19 @@ json::Value changed_fields(const json::Value& defaults, const json::Value* befor
 // components before and after (prefabs applied). before is nullptr for an added entity.
 json::Value changed_components(const ComponentRegistry& components, const json::Value* before,
                                const json::Value& after) {
-    const json::Value* old_components = before;
-    const json::Value* new_components = &after;
     json::Value changes = json::Object{};
-    if (new_components != nullptr) {
-        for (const auto& [name, fields] : new_components->as_object()) {
-            const ComponentType* type = components.find(name);
-            const json::Value defaults = type != nullptr ? type->defaults() : json::Value();
-            const json::Value* old_fields = object_at(old_components, name);
-            json::Value changed = changed_fields(defaults, old_fields, fields);
-            if (old_fields == nullptr || changed.size() > 0) {
-                changes[name] = std::move(changed);
-            }
+    for (const auto& [name, fields] : after.as_object()) {
+        const ComponentType* type = components.find(name);
+        const json::Value defaults = type != nullptr ? type->defaults() : json::Value();
+        const json::Value* old_fields = object_at(before, name);
+        json::Value changed = changed_fields(defaults, old_fields, fields);
+        if (old_fields == nullptr || changed.size() > 0) {
+            changes[name] = std::move(changed);
         }
     }
-    if (old_components != nullptr) {
-        for (const auto& [name, unused] : old_components->as_object()) {
-            if (new_components == nullptr || new_components->find(name) == nullptr) {
+    if (before != nullptr) {
+        for (const auto& [name, unused] : before->as_object()) {
+            if (after.find(name) == nullptr) {
                 changes[name] = json::Value();
             }
         }

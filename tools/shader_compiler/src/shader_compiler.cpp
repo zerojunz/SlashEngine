@@ -11,6 +11,7 @@
 #include <exception>
 #include <glslang/Public/ResourceLimits.h>
 #include <glslang/Public/ShaderLang.h>
+#include <initializer_list>
 #include <mutex>
 #include <span>
 #include <spirv-tools/optimizer.hpp>
@@ -1230,6 +1231,45 @@ void compile_mesh_stage(const render::ShaderSource& source, const Scan& found, M
     stage.hlsl = joined(parts, source);
 }
 
+// The GPU stages of gpu as SPIR-V, and as WGSL with their samplers apart, into out; errors are
+// added where one doesn't compile.
+void compile_gpu_stages(const Parts& gpu, const render::ShaderSource& source,
+                        render::CompiledShader& out, std::vector<std::string>& errors) {
+    out.spirv_vertex = to_spirv(gpu, source, EShLangVertex, "vs_main", errors);
+    if (errors.empty()) {
+        out.spirv_fragment = to_spirv(gpu, source, EShLangFragment, "fs_main", errors);
+    }
+    std::vector<std::uint32_t> wgsl_vertex;
+    std::vector<std::uint32_t> wgsl_fragment;
+    if (errors.empty()) {
+        wgsl_vertex = to_spirv(gpu, source, EShLangVertex, "vs_main", errors, Samplers::Apart);
+    }
+    if (errors.empty()) {
+        wgsl_fragment = to_spirv(gpu, source, EShLangFragment, "fs_main", errors, Samplers::Apart);
+    }
+    if (errors.empty()) {
+        out.wgsl_vertex = to_wgsl(wgsl_vertex, source.path, errors);
+    }
+    if (errors.empty()) {
+        out.wgsl_fragment = to_wgsl(wgsl_fragment, source.path, errors);
+    }
+}
+
+// An error for the first of the CPU modules, those not empty, that ShaderVm can't load.
+Result<void> check_cpu_modules(std::initializer_list<const std::vector<std::uint32_t>*> modules,
+                               const std::string& path) {
+    for (const auto* module : modules) {
+        if (module->empty()) {
+            continue;
+        }
+        if (auto loaded = render::ShaderVm::load(*module); !loaded) {
+            return make_error(ErrorCode::InvalidArgument,
+                              path + ": the CPU can't run it: " + loaded.error().message);
+        }
+    }
+    return {};
+}
+
 Result<render::CompiledShader> compile_spatial(const render::ShaderSource& source) {
     const Scan found = scan(source.code);
     render::CompiledShader out;
@@ -1285,14 +1325,10 @@ Result<render::CompiledShader> compile_spatial(const render::ShaderSource& sourc
     out.glsl_vertex = std::move(vertex.glsl);
     out.wgsl_vertex = std::move(vertex.wgsl);
     out.hlsl_vertex = std::move(vertex.hlsl);
-    for (const auto* module : {&out.cpu_vertex, &out.cpu_fragment, &out.cpu_light}) {
-        if (module->empty()) {
-            continue;
-        }
-        if (auto loaded = render::ShaderVm::load(*module); !loaded) {
-            return make_error(ErrorCode::InvalidArgument,
-                              source.path + ": the CPU can't run it: " + loaded.error().message);
-        }
+    if (auto checked =
+            check_cpu_modules({&out.cpu_vertex, &out.cpu_fragment, &out.cpu_light}, source.path);
+        !checked) {
+        return checked.error();
     }
     return out;
 }
@@ -1303,24 +1339,7 @@ Result<render::CompiledShader> compile_compositor(const render::ShaderSource& so
     out.type = render::ShaderType::Compositor;
     std::vector<std::string> errors;
     const Parts gpu = compositor_parts(source, found);
-    out.spirv_vertex = to_spirv(gpu, source, EShLangVertex, "vs_main", errors);
-    if (errors.empty()) {
-        out.spirv_fragment = to_spirv(gpu, source, EShLangFragment, "fs_main", errors);
-    }
-    std::vector<std::uint32_t> wgsl_vertex;
-    std::vector<std::uint32_t> wgsl_fragment;
-    if (errors.empty()) {
-        wgsl_vertex = to_spirv(gpu, source, EShLangVertex, "vs_main", errors, Samplers::Apart);
-    }
-    if (errors.empty()) {
-        wgsl_fragment = to_spirv(gpu, source, EShLangFragment, "fs_main", errors, Samplers::Apart);
-    }
-    if (errors.empty()) {
-        out.wgsl_vertex = to_wgsl(wgsl_vertex, source.path, errors);
-    }
-    if (errors.empty()) {
-        out.wgsl_fragment = to_wgsl(wgsl_fragment, source.path, errors);
-    }
+    compile_gpu_stages(gpu, source, out, errors);
     if (errors.empty()) {
         out.cpu_fragment = to_spirv(cpu_compositor_parts(source, found), source, EShLangFragment,
                                     "cpu_fragment", errors);
@@ -1336,9 +1355,8 @@ Result<render::CompiledShader> compile_compositor(const render::ShaderSource& so
                           source.path + ": SPIRV-Cross can't translate it: " + error.what());
     }
     out.hlsl = joined(gpu, source);
-    if (auto loaded = render::ShaderVm::load(out.cpu_fragment); !loaded) {
-        return make_error(ErrorCode::InvalidArgument,
-                          source.path + ": the CPU can't run it: " + loaded.error().message);
+    if (auto checked = check_cpu_modules({&out.cpu_fragment}, source.path); !checked) {
+        return checked.error();
     }
     return out;
 }
@@ -1418,25 +1436,7 @@ Result<render::CompiledShader> compile_source(const render::ShaderSource& source
     out.specular_used = found.specular;
     std::vector<std::string> errors;
     const Parts gpu = gpu_parts(source, found);
-    out.spirv_vertex = to_spirv(gpu, source, EShLangVertex, "vs_main", errors);
-    if (errors.empty()) {
-        out.spirv_fragment = to_spirv(gpu, source, EShLangFragment, "fs_main", errors);
-    }
-    // WebGPU's: the same stages with their samplers apart.
-    std::vector<std::uint32_t> wgsl_vertex;
-    std::vector<std::uint32_t> wgsl_fragment;
-    if (errors.empty()) {
-        wgsl_vertex = to_spirv(gpu, source, EShLangVertex, "vs_main", errors, Samplers::Apart);
-    }
-    if (errors.empty()) {
-        wgsl_fragment = to_spirv(gpu, source, EShLangFragment, "fs_main", errors, Samplers::Apart);
-    }
-    if (errors.empty()) {
-        out.wgsl_vertex = to_wgsl(wgsl_vertex, source.path, errors);
-    }
-    if (errors.empty()) {
-        out.wgsl_fragment = to_wgsl(wgsl_fragment, source.path, errors);
-    }
+    compile_gpu_stages(gpu, source, out, errors);
     if (errors.empty() && found.vertex) {
         out.cpu_vertex =
             to_spirv(cpu_vertex_parts(source), source, EShLangVertex, "cpu_vertex", errors);
@@ -1457,16 +1457,11 @@ Result<render::CompiledShader> compile_source(const render::ShaderSource& source
         return make_error(ErrorCode::InvalidArgument,
                           source.path + ": SPIRV-Cross can't translate it: " + error.what());
     }
-    out.hlsl = wrap(source).gpu;
+    out.hlsl = joined(gpu, source);
     // The CPU must run what the GPUs do, or frame captures and material.eval would differ.
-    for (const auto* module : {&out.cpu_vertex, &out.cpu_fragment}) {
-        if (module->empty()) {
-            continue;
-        }
-        if (auto loaded = render::ShaderVm::load(*module); !loaded) {
-            return make_error(ErrorCode::InvalidArgument,
-                              source.path + ": the CPU can't run it: " + loaded.error().message);
-        }
+    if (auto checked = check_cpu_modules({&out.cpu_vertex, &out.cpu_fragment}, source.path);
+        !checked) {
+        return checked.error();
     }
     return out;
 }

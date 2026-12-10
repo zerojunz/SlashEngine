@@ -3,6 +3,7 @@
 #include "slash/world/character.hpp"
 
 #include "creature_cutout.hpp"
+#include "json_fields.hpp"
 
 #include "slash/asset/assets.hpp"
 #include "slash/core/log.hpp"
@@ -25,6 +26,9 @@
 namespace slash::world {
 
 namespace {
+
+using detail::bone_entity_id;
+using detail::read;
 
 constexpr std::string_view kSchema = R"({
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -117,21 +121,6 @@ void read(const json::Value& doc, std::string_view key, float& out) {
 void read(const json::Value& doc, std::string_view key, bool& out) {
     if (const json::Value* value = doc.find(key); value != nullptr) {
         out = value->as_bool();
-    }
-}
-
-void read(const json::Value& doc, std::string_view key, std::string& out) {
-    if (const json::Value* value = doc.find(key); value != nullptr) {
-        out = value->as_string();
-    }
-}
-
-void read(const json::Value& doc, std::string_view key, Vec4& out) {
-    if (const json::Value* value = doc.find(key); value != nullptr) {
-        const json::Array& items = value->as_array();
-        out = {static_cast<float>(items[0].as_double()), static_cast<float>(items[1].as_double()),
-               static_cast<float>(items[2].as_double()),
-               items.size() > 3 ? static_cast<float>(items[3].as_double()) : 1.0F};
     }
 }
 
@@ -319,16 +308,6 @@ std::string cutout_key(const CharacterRecipe& recipe, const Character2D& charact
         }
     }
     return key;
-}
-
-std::string bone_entity_id(std::string_view owner, std::string_view bone) {
-    std::string id(owner);
-    id += '_';
-    id += bone;
-    if (id.size() > 64) {
-        id.resize(64);
-    }
-    return id;
 }
 
 void run_character(World& world, entt::entity entity, CutoutState& state) {

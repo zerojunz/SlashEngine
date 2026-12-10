@@ -1,6 +1,8 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "forward_post.hpp"
 
+#include "vector_math.hpp"
+
 #include "slash/core/bits.hpp"
 #include "slash/core/math.hpp"
 #include "slash/render/image.hpp"
@@ -30,28 +32,6 @@ float power(float x, float y) {
 float smoothstep(float low, float high, float x) {
     const float t = std::clamp((x - low) / (high - low), 0.0F, 1.0F);
     return t * t * (3.0F - (2.0F * t));
-}
-
-float lerp(float a, float b, float t) {
-    return a + ((b - a) * t);
-}
-
-// The 3x3 matrix whose rows are r, times the column c, as HLSL's mul(float3x3(r...), c).
-Float3 rows_times(const std::array<Float3, 3>& r, const Float3& c) {
-    Float3 out{};
-    for (std::size_t i = 0; i < 3; ++i) {
-        out.at(i) = (r.at(i)[0] * c[0]) + (r.at(i)[1] * c[1]) + (r.at(i)[2] * c[2]);
-    }
-    return out;
-}
-
-// The row c times the 3x3 matrix whose rows are r, as HLSL's mul(c, float3x3(r...)).
-Float3 times_rows(const Float3& c, const std::array<Float3, 3>& r) {
-    Float3 out{};
-    for (std::size_t j = 0; j < 3; ++j) {
-        out.at(j) = (c[0] * r[0].at(j)) + (c[1] * r[1].at(j)) + (c[2] * r[2].at(j));
-    }
-    return out;
 }
 
 // The white point for a texture of half floats: at least 1, and 2 for AgX; linear colors have no
@@ -491,10 +471,10 @@ float dof_distance(const ForwardPostUniforms& uniforms, float depth) {
 
 // The depth buffer's value for one of the frame's pixels, as the shader's dof_depth_pixel: the
 // same pixel's, or the one under its center where the depth buffer is smaller.
-float dof_depth(const ForwardPostUniforms& uniforms, std::span<const float> depth,
-                const HdrImage& target, std::uint32_t x, std::uint32_t y) {
+std::size_t dof_depth_index(const ForwardPostUniforms& uniforms, std::uint32_t frame_width,
+                            std::uint32_t x, std::uint32_t y) {
     if (uniforms.dof_jitter[2] == 0.0F) {
-        return depth[(std::size_t{y} * target.width) + x];
+        return (std::size_t{y} * frame_width) + x;
     }
     const auto width = static_cast<std::uint32_t>(uniforms.dof_jitter[2]);
     const auto height = static_cast<std::uint32_t>(uniforms.dof_jitter[3]);
@@ -502,8 +482,13 @@ float dof_depth(const ForwardPostUniforms& uniforms, std::span<const float> dept
         return std::min(static_cast<std::uint32_t>((static_cast<float>(p) + 0.5F) * size * rcp),
                         most - 1);
     };
-    return depth[(std::size_t{at(y, uniforms.dof_jitter[3], uniforms.target[3], height)} * width) +
-                 at(x, uniforms.dof_jitter[2], uniforms.target[2], width)];
+    return (std::size_t{at(y, uniforms.dof_jitter[3], uniforms.target[3], height)} * width) +
+           at(x, uniforms.dof_jitter[2], uniforms.target[2], width);
+}
+
+float dof_depth(const ForwardPostUniforms& uniforms, std::span<const float> depth,
+                const HdrImage& target, std::uint32_t x, std::uint32_t y) {
+    return depth[dof_depth_index(uniforms, target.width, x, y)];
 }
 
 // A pixel's blur size at distance from the camera, as get_blur_size: negative for near blur.
@@ -528,10 +513,6 @@ float dof_blur_size(const ForwardPostUniforms& uniforms, float distance) {
         return smoothstep(far_begin, far_end, distance) * uniforms.dof_blur[0];
     }
     return 0.0F;
-}
-
-Float4 mix4(const Float4& a, const Float4& b, float t) {
-    return {lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t), lerp(a[3], b[3], t)};
 }
 
 // weighted_filter_dir: source blurred along dir, in pixels of the pass, from (u, v). Each sample
@@ -559,7 +540,7 @@ Float4 weighted_filter_dir(const ForwardPostUniforms& uniforms, const HdrImage& 
         radius = std::abs(radius);
         const float limit = sample[3] < color[3] ? std::abs(sample[3]) : std::abs(color[3]);
         const float m = smoothstep(radius - 0.5F, radius + 0.5F, limit);
-        add4(accum, mix4(color, sample, m), 1.0F);
+        add4(accum, lerp4(color, sample, m), 1.0F);
         total += 1.0F;
     }
     return scale4(accum, 1.0F / total);
@@ -922,7 +903,7 @@ void run_dof_blur_pass(const ForwardPostUniforms& uniforms, const HdrImage& sour
                         sample_size = std::clamp(sample_size, 0.0F, std::abs(initial_blur) * 2.0F);
                     }
                     const float m = smoothstep(radius - 0.5F, radius + 0.5F, sample_size);
-                    add4(color, mix4(scale4(color, 1.0F / accum), sample, m), 1.0F);
+                    add4(color, lerp4(scale4(color, 1.0F / accum), sample, m), 1.0F);
                     accum += 1.0F;
                     radius += uniforms.dof_blur[3] / radius;
                     angle += kGoldenAngle;
@@ -967,22 +948,9 @@ void run_motion_blur_pass(const ForwardPostUniforms& uniforms, const HdrImage& w
                           HdrImage& target) {
     resize_target(uniforms, target);
     const bool has_motion = uniforms.motion[3] == 0.0F && !motion.empty();
-    const bool depth_sized = uniforms.dof_jitter[2] != 0.0F;
-    const std::uint32_t depth_width =
-        depth_sized ? static_cast<std::uint32_t>(uniforms.dof_jitter[2]) : target.width;
     // dof_depth_pixel's texel of the depth buffer and motion vectors.
     const auto depth_at = [&](std::uint32_t x, std::uint32_t y) -> std::size_t {
-        if (!depth_sized) {
-            return (std::size_t{y} * target.width) + x;
-        }
-        const auto height = static_cast<std::uint32_t>(uniforms.dof_jitter[3]);
-        const auto place = [](std::uint32_t p, float size, float rcp, std::uint32_t most) {
-            return std::min(static_cast<std::uint32_t>((static_cast<float>(p) + 0.5F) * size * rcp),
-                            most - 1);
-        };
-        return (std::size_t{place(y, uniforms.dof_jitter[3], uniforms.target[3], height)} *
-                depth_width) +
-               place(x, uniforms.dof_jitter[2], uniforms.target[2], depth_width);
+        return dof_depth_index(uniforms, target.width, x, y);
     };
     const auto& r = uniforms.reprojection;
     // blur_motion: the prepass's motion vector where a mesh drew, else the camera's move.
@@ -1202,10 +1170,6 @@ float flare_fade(float u, float v, float power) {
     return std::pow(fade, power);
 }
 
-float fraction(float value) {
-    return value - std::floor(value);
-}
-
 // Lens flares at (u, v): glow mirrored through the middle as ghosts, and a halo.
 Float3 lens_flare(const ForwardPostUniforms& uniforms, std::span<const HdrImage> levels, float u,
                   float v) {
@@ -1225,14 +1189,14 @@ Float3 lens_flare(const ForwardPostUniforms& uniforms, std::span<const HdrImage>
     };
     const int ghosts = static_cast<int>(uniforms.flare[1]);
     for (int i = 0; i < ghosts; ++i) {
-        const float at_u = fraction(flipped_u + (step_u * static_cast<float>(i)));
-        const float at_v = fraction(flipped_v + (step_v * static_cast<float>(i)));
+        const float at_u = fract(flipped_u + (step_u * static_cast<float>(i)));
+        const float at_v = fract(flipped_v + (step_v * static_cast<float>(i)));
         add(at_u, at_v, flare_fade(at_u, at_v, 10.0F));
     }
     const float length = std::sqrt((step_u * step_u) + (step_v * step_v));
     if (length > 0.0F) {
-        const float at_u = fraction(flipped_u + (step_u / length * uniforms.flare[3]));
-        const float at_v = fraction(flipped_v + (step_v / length * uniforms.flare[3]));
+        const float at_u = fract(flipped_u + (step_u / length * uniforms.flare[3]));
+        const float at_v = fract(flipped_v + (step_v / length * uniforms.flare[3]));
         add(at_u, at_v, flare_fade(at_u, at_v, 5.0F));
     }
     for (float& channel : out) {

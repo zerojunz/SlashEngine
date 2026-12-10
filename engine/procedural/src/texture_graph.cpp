@@ -189,13 +189,6 @@ json::Value pair_field(float x, float y, std::string_view description) {
     return numbers_field(fallback, description);
 }
 
-json::Value node_field(std::string_view description) {
-    json::Value field;
-    field["type"] = "string";
-    field["description"] = description;
-    return field;
-}
-
 // A node's schema: its op, the nodes it reads and its settings, as they are once parameters
 // and expressions are worked out.
 json::Value op_schema(const OpSpec& spec) {
@@ -213,7 +206,8 @@ json::Value op_schema(const OpSpec& spec) {
         if (input.empty() || spec.op == GraphOp::Merge) {
             continue;
         }
-        p[input] = node_field(k < spec.required ? "The node read." : "The node read, if any.");
+        p[input] =
+            detail::text_field(k < spec.required ? "The node read." : "The node read, if any.");
         if (k < spec.required) {
             required.emplace_back(input);
         }
@@ -270,8 +264,8 @@ json::Value op_schema(const OpSpec& spec) {
         p["phase"] = number_field(0.0F, "Shift in turns of a band.");
         break;
     case GraphOp::Image:
-        p["path"] = node_field("The image file (PNG, JPEG, KTX2 or another texture graph's "
-                               "output); or give text.");
+        p["path"] = detail::text_field("The image file (PNG, JPEG, KTX2 or another texture graph's "
+                                       "output); or give text.");
         p["text"] = text_stamp_schema();
         break;
     case GraphOp::Levels:
@@ -322,8 +316,8 @@ json::Value op_schema(const OpSpec& spec) {
         }
         break;
     case GraphOp::Channels:
-        p["channels"] = node_field("Four of r, g, b, a, 0 and 1: the output's channels, as "
-                                   "\"rrr1\" for a gray image of the red.");
+        p["channels"] = detail::text_field("Four of r, g, b, a, 0 and 1: the output's channels, as "
+                                           "\"rrr1\" for a gray image of the red.");
         p["channels"]["default"] = "rgba";
         break;
     case GraphOp::NormalFromHeight:
@@ -370,7 +364,7 @@ json::Value top_schema() {
     p["format"]["description"] = "Format version. Must be 1.";
     p["type"]["const"] = kGraphType;
     p["type"]["description"] = "\"graph\" for a texture graph.";
-    p["extends"] = node_field("A graph file this one is a JSON merge patch over.");
+    p["extends"] = detail::text_field("A graph file this one is a JSON merge patch over.");
     p["width"] = integer_field(kDefaultSize, "Width in pixels.", 1, render::kMaxGraphSize);
     p["height"] = integer_field(kDefaultSize, "Height in pixels.", 1, render::kMaxGraphSize);
     p["tiling"] = boolean_field(true, "Whether it tiles: filters wrap across the edges, else "
@@ -397,8 +391,8 @@ json::Value top_schema() {
     output["additionalProperties"] = false;
     output["required"] = json::Array{"name", "node"};
     output["properties"]["name"] =
-        node_field("The output's name, as in \"wall.texture.json::normal\".");
-    output["properties"]["node"] = node_field("The node it is.");
+        detail::text_field("The output's name, as in \"wall.texture.json::normal\".");
+    output["properties"]["node"] = detail::text_field("The node it is.");
     output["properties"]["as"] = names_field(
         kOutputKinds, "color", "color: the node's RGBA; gray: its red in every color channel.");
     json::Value& expect = p["expect"];

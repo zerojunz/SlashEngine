@@ -2,7 +2,6 @@
 
 #include "space.hpp"
 
-#include "slash/core/log.hpp"
 #include "slash/scene3d/ragdoll.hpp"
 #include "slash/world/components.hpp"
 #include "slash/world/tree3d.hpp"
@@ -10,7 +9,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
-#include <cstdint>
 #include <limits>
 #include <map>
 #include <memory>

@@ -25,7 +25,6 @@
 #include <set>
 #include <string>
 #include <string_view>
-#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -918,8 +917,8 @@ float along(Vec2 v, bool vertical) {
     return vertical ? v.y : v.x;
 }
 
-// A scroll bar icon's size, as ScrollBar::_fit_icon_size fits it to icon_max_size, rounded as
-// its callers round it; none for an icon that doesn't load.
+// A scroll bar or slider icon's size, as ScrollBar::_fit_icon_size and Slider::_fit_icon_size fit
+// it to max_size, rounded as its callers round it; none for an icon that doesn't load.
 Vec2 bar_icon(const std::optional<Vec2>& size, int max_size) {
     const Vec2 icon = size.value_or(Vec2{});
     const auto largest = static_cast<int>(std::max(icon.x, icon.y));
@@ -3474,17 +3473,6 @@ struct Builder {
         }
     }
 
-    // Slider::_fit_icon_size: scaled down to fit max_size each way, in whole pixels.
-    static Vec2 fit_slider_icon(Vec2 size, int max_size) {
-        const int largest = static_cast<int>(std::max(size.x, size.y));
-        if (max_size <= 0 || largest <= max_size) {
-            return size;
-        }
-        const double scale = static_cast<double>(max_size) / largest;
-        return {static_cast<float>(static_cast<int>(size.x * scale)),
-                static_cast<float>(static_cast<int>(size.y * scale))};
-    }
-
     // A Slider's track, the filled part of it, its ticks and its grabber, in whole-pixel rects.
     static void slider_boxes(const SliderWork& work, Vec2 rect_size, std::vector<Box>& boxes) {
         const world::Slider& slider = *work.slider;
@@ -3494,9 +3482,8 @@ struct Builder {
         if (std::isnan(ratio)) {
             ratio = 0.0;
         }
-        const auto rounded = [](Vec2 v) { return Vec2{std::round(v.x), std::round(v.y)}; };
-        const Vec2 grabber = rounded(fit_slider_icon(work.grabber_size, work.grabber_max_size));
-        const Vec2 tick = rounded(fit_slider_icon(work.tick_size, work.tick_max_size));
+        const Vec2 grabber = bar_icon(work.grabber_size, work.grabber_max_size);
+        const Vec2 tick = bar_icon(work.tick_size, work.tick_max_size);
         const auto box = [&](const StyleBox& style, int x, int y, int w, int h) {
             boxes.push_back({.style = style,
                              .position = {static_cast<float>(x), static_cast<float>(y)},
@@ -3617,9 +3604,6 @@ struct Builder {
     // A ImageButton's texture for its state and its focused texture over it, as its
     // NOTIFICATION_DRAW.
     void texture_button_boxes(const Node& node, Vec2 size, std::vector<Box>& boxes) const {
-        if (!node.button_state) {
-            return;
-        }
         const world::ImageButton& button = *node.texture_button;
         const auto& textures = node.button_textures;
         const std::array<const std::string*, 5> paths{

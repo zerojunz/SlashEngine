@@ -1,5 +1,7 @@
 #include "slash/command/vehicle.hpp"
 
+#include "stage.hpp"
+
 #include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/text.hpp"
@@ -381,21 +383,12 @@ struct Drive {
     }
 };
 
-SessionOptions drive_options(const Session& host) {
-    SessionOptions options = host.options();
-    options.capture_logs = false;
-    options.write_files = false;
-    std::erase(options.capabilities, Capability::Build);
-    std::erase(options.capabilities, Capability::Network);
-    return options;
-}
-
 // files are read in place of the disk's, as a recipe not yet written.
 Drive make_drive(Session& host, const std::string& recipe, const json::Value& overrides, bool flat,
                  float ppm, bool boat,
                  const std::map<std::string, std::string, std::less<>>& files = {}) {
     Drive drive;
-    SessionOptions options = drive_options(host);
+    SessionOptions options = stage_options(host);
     for (const auto& [path, text] : files) {
         options.files.insert_or_assign(path, text);
     }

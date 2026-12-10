@@ -26,7 +26,6 @@ namespace slash::scene3d {
 // The surfaces of a model a Cloth3D's section names, with their vertices one after another.
 struct ClothSection {
     std::shared_ptr<const Model> model;
-    std::string key; // the model's path and version, and the section: a change makes it again
     // Each surface: its part and its index in the part's mesh, and where its vertices start.
     struct Piece {
         std::size_t part = 0;

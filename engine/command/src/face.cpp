@@ -1,5 +1,9 @@
 #include "slash/command/face.hpp"
 
+#include "params.hpp"
+#include "stage.hpp"
+#include "values.hpp"
+
 #include "slash/canvas/canvas.hpp"
 #include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
@@ -48,29 +52,6 @@ constexpr float kLongitudeLow = -80.0F;
 constexpr float kLongitudeSpan = 160.0F;
 // The rows the side profile's front is measured along, from under the chin to the crown.
 constexpr std::size_t kProfileRows = 96;
-
-double rounded(double value, double places = 1000.0) {
-    return std::round(value * places) / places;
-}
-
-std::string number_text(double value) {
-    std::string text = std::to_string(rounded(value, 100.0));
-    while (text.ends_with('0')) {
-        text.pop_back();
-    }
-    if (text.ends_with('.')) {
-        text.pop_back();
-    }
-    return text;
-}
-
-json::Value failure(const std::string& file, std::string path, std::string message) {
-    json::Value item;
-    item["file"] = file;
-    item["path"] = std::move(path);
-    item["message"] = std::move(message);
-    return item;
-}
 
 // Project files as faces read them: a missing one is an error.
 world::FileReader reader_of(Session& session) {
@@ -307,47 +288,6 @@ struct Rules {
     int tolerance = 0;
 };
 
-bool covers(const json::Value& entry, std::string_view path) {
-    const json::Value* links = entry.find("links");
-    if (links == nullptr || !links->is_array()) {
-        return entry.find("refs") == nullptr;
-    }
-    return std::ranges::any_of(links->as_array(), [&](const json::Value& link) {
-        if (!link.is_string()) {
-            return false;
-        }
-        const std::string_view folder = link.as_string();
-        return path.starts_with(folder) && (path.size() == folder.size() ||
-                                            path[folder.size()] == '/' || folder.ends_with('/'));
-    });
-}
-
-std::optional<std::array<int, 3>> hex_color(const json::Value& value) {
-    if (!value.is_string() || value.as_string().size() != 7 || value.as_string()[0] != '#') {
-        return std::nullopt;
-    }
-    std::array<int, 3> out{};
-    for (std::size_t c = 0; c < 3; ++c) {
-        int channel = 0;
-        for (std::size_t k = 0; k < 2; ++k) {
-            const char digit = value.as_string()[1 + (2 * c) + k];
-            int v = 0;
-            if (digit >= '0' && digit <= '9') {
-                v = digit - '0';
-            } else if (digit >= 'a' && digit <= 'f') {
-                v = digit - 'a' + 10;
-            } else if (digit >= 'A' && digit <= 'F') {
-                v = digit - 'A' + 10;
-            } else {
-                return std::nullopt;
-            }
-            channel = (channel * 16) + v;
-        }
-        out[c] = channel;
-    }
-    return out;
-}
-
 std::vector<std::string> texts_of(const json::Value& entry, std::string_view name) {
     std::vector<std::string> out;
     if (const json::Value* list = entry.find(name); list != nullptr && list->is_array()) {
@@ -358,6 +298,19 @@ std::vector<std::string> texts_of(const json::Value& entry, std::string_view nam
         }
     }
     return out;
+}
+
+// Why a name isn't a sculpt control, with the nearest control if one is close.
+std::string unknown_control_message(std::string_view name) {
+    std::vector<std::string_view> names;
+    for (const world::FaceControl& control : world::face_controls()) {
+        names.push_back(control.name);
+    }
+    std::string message = quoted(name) + " isn't a sculpt control";
+    if (const std::string_view hint = closest_match(name, names); !hint.empty()) {
+        message += "; did you mean " + quoted(hint) + "?";
+    }
+    return message;
 }
 
 struct Storyboard {
@@ -373,10 +326,6 @@ Result<Storyboard> load_rules(Session& session) {
     }
     Storyboard out;
     const json::Object& entries = loaded.value().entries;
-    std::vector<std::string_view> names;
-    for (const world::FaceControl& control : world::face_controls()) {
-        names.push_back(control.name);
-    }
     for (const auto& [id, entry] : entries) {
         if (!std::string_view(id).starts_with(kRulesKind)) {
             continue;
@@ -403,10 +352,7 @@ Result<Storyboard> load_rules(Session& session) {
             controls != nullptr && controls->is_object()) {
             for (const auto& [name, range] : controls->as_object()) {
                 if (!world::face_control_index(name)) {
-                    std::string message = quoted(name) + " isn't a sculpt control";
-                    if (const std::string_view hint = closest_match(name, names); !hint.empty()) {
-                        message += "; did you mean " + quoted(hint) + "?";
-                    }
+                    std::string message = unknown_control_message(name);
                     std::string pointer = "/entries/";
                     pointer += id;
                     pointer += "/controls/";
@@ -527,7 +473,7 @@ struct Cast {
 
 // The project's faces: every designed one but the presets other faces name (whose fields those
 // faces take), so a character made from a face file isn't measured against it.
-Cast read_cast(Session& session, const std::vector<std::string>& files, bool with_presets) {
+Cast read_cast(Session& session, const std::vector<std::string>& files) {
     const world::FileReader read = reader_of(session);
     struct Read {
         std::string path;
@@ -570,7 +516,7 @@ Cast read_cast(Session& session, const std::vector<std::string>& files, bool wit
         found.push_back({.path = path, .pointer = "/face", .doc = std::move(doc).value()});
     }
     for (Read& item : found) {
-        if (!with_presets && item.pointer.empty() && named.contains(item.path)) {
+        if (item.pointer.empty() && named.contains(item.path)) {
             continue;
         }
         world::CharacterFace face;
@@ -700,7 +646,7 @@ Reply face_check(Session& session, const json::Value& params) {
     if (!rules) {
         return Reply::failure(rules.error());
     }
-    Cast cast = read_cast(session, files.value(), false);
+    Cast cast = read_cast(session, files.value());
     std::vector<json::Value> errors;
     if (all) {
         errors = rules.value().problems;
@@ -786,14 +732,6 @@ struct Random {
         return static_cast<std::size_t>(next() % static_cast<std::uint64_t>(count));
     }
 };
-
-std::uint64_t hash_text(std::string_view text) {
-    std::uint64_t h = 1469598103934665603ULL;
-    for (const char c : text) {
-        h = (h ^ static_cast<unsigned char>(c)) * 1099511628211ULL;
-    }
-    return h;
-}
 
 // What a brief asks of a face: control values it leans toward (those it names fixed more
 // tightly), and the rest of the face.
@@ -1174,6 +1112,15 @@ bool filler(std::string_view word) {
     return std::ranges::find(kWords, word) != kWords.end();
 }
 
+// The leans a trait gives.
+void lean_trait(Wish& wish, const Trait& trait) {
+    for (const Lean& lean : trait.leans) {
+        if (!lean.control.empty()) {
+            wish.lean(lean.control, lean.value);
+        }
+    }
+}
+
 // A brief, read as words: traits, modifiers before features, shapes, marks, beards and styles.
 Wish read_brief(std::string_view brief) {
     std::vector<std::string> words;
@@ -1208,6 +1155,23 @@ Wish read_brief(std::string_view brief) {
     Wish wish;
     std::optional<Change> pending;
     std::string pending_word;
+    // A modifier that no feature followed is a trait of the whole face, or is ignored.
+    const auto flush_pending = [&] {
+        if (!pending) {
+            return;
+        }
+        if (const auto trait = trait_words().find(pending_word); trait != trait_words().end()) {
+            for (const Trait& t : traits()) {
+                if (t.word == trait->second) {
+                    lean_trait(wish, t);
+                }
+            }
+            wish.understood.push_back(pending_word);
+        } else {
+            wish.ignored.push_back(pending_word);
+        }
+        pending.reset();
+    };
     for (const std::string& w : words) {
         if (const auto feature = feature_words().find(w); feature != feature_words().end()) {
             if (pending) {
@@ -1231,34 +1195,13 @@ Wish read_brief(std::string_view brief) {
             // "round" and "plump" are traits of the whole face unless a feature follows.
             continue;
         }
-        if (pending) {
-            const auto trait = trait_words().find(pending_word);
-            if (trait != trait_words().end()) {
-                for (const Trait& t : traits()) {
-                    if (t.word == trait->second) {
-                        for (const Lean& lean : t.leans) {
-                            if (!lean.control.empty()) {
-                                wish.lean(lean.control, lean.value);
-                            }
-                        }
-                    }
-                }
-                wish.understood.push_back(pending_word);
-            } else {
-                wish.ignored.push_back(pending_word);
-            }
-            pending.reset();
-        }
+        flush_pending();
         if (const auto trait = trait_words().find(w); trait != trait_words().end()) {
             for (const Trait& t : traits()) {
                 if (t.word != trait->second) {
                     continue;
                 }
-                for (const Lean& lean : t.leans) {
-                    if (!lean.control.empty()) {
-                        wish.lean(lean.control, lean.value);
-                    }
-                }
+                lean_trait(wish, t);
                 if (t.wrinkles >= 0.0F) {
                     wish.wrinkles = std::max(wish.wrinkles.value_or(0.0F), t.wrinkles);
                     if (t.wrinkles > 0.4F) {
@@ -1308,22 +1251,7 @@ Wish read_brief(std::string_view brief) {
             wish.ignored.push_back(w);
         }
     }
-    if (pending) {
-        if (trait_words().contains(pending_word)) {
-            for (const Trait& t : traits()) {
-                if (t.word == trait_words().at(pending_word)) {
-                    for (const Lean& lean : t.leans) {
-                        if (!lean.control.empty()) {
-                            wish.lean(lean.control, lean.value);
-                        }
-                    }
-                }
-            }
-            wish.understood.push_back(pending_word);
-        } else {
-            wish.ignored.push_back(pending_word);
-        }
-    }
+    flush_pending();
     return wish;
 }
 
@@ -1548,17 +1476,10 @@ Reply face_generate(Session& session, const json::Value& params) {
     }
     std::map<std::string, float, std::less<>> fixed;
     if (const json::Value* controls = params.find("controls"); controls != nullptr) {
-        std::vector<std::string_view> names;
-        for (const world::FaceControl& control : world::face_controls()) {
-            names.push_back(control.name);
-        }
         for (const auto& [control, value] : controls->as_object()) {
             if (!world::face_control_index(control)) {
-                std::string message = quoted(control) + " isn't a sculpt control";
-                if (const std::string_view hint = closest_match(control, names); !hint.empty()) {
-                    message += "; did you mean " + quoted(hint) + "?";
-                }
-                return param_error(code::kInvalidParams, "/controls/" + control, message);
+                return param_error(code::kInvalidParams, "/controls/" + control,
+                                   unknown_control_message(control));
             }
             fixed[control] = static_cast<float>(value.as_double());
         }
@@ -1608,7 +1529,7 @@ Reply face_generate(Session& session, const json::Value& params) {
             files_but_out.push_back(path);
         }
     }
-    const Cast cast = read_cast(session, files_but_out, false);
+    const Cast cast = read_cast(session, files_but_out);
     const Asked asks = asked(covering);
     const std::uint64_t seed = params.find("seed") != nullptr
                                    ? static_cast<std::uint64_t>(params.find("seed")->as_int())
@@ -1690,21 +1611,6 @@ Reply face_generate(Session& session, const json::Value& params) {
 }
 
 // ---- face.portrait ----
-
-SessionOptions stage_options(const Session& host) {
-    SessionOptions options = host.options();
-    options.capture_logs = false;
-    options.write_files = false;
-    std::erase(options.capabilities, Capability::Build);
-    return options;
-}
-
-Result<void> called(const Reply& reply, std::string_view what) {
-    if (reply.ok) {
-        return {};
-    }
-    return make_error(ErrorCode::InvalidArgument, std::string(what) + ": " + reply.message);
-}
 
 json::Value vec3(Vec3 v) {
     return json::Array{static_cast<double>(v.x), static_cast<double>(v.y),
@@ -1932,7 +1838,7 @@ Reply face_portrait(Session& session, const json::Value& params) {
     if (!full) {
         return param_error(code::kInvalidParams, "/out", full.error().message);
     }
-    SessionOptions options = stage_options(session);
+    SessionOptions options = stage_options_with_network(session);
     if (face_file) {
         options.files[recipe_path] = recipe_text;
     }

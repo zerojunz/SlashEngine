@@ -1,12 +1,13 @@
 #include "slash/scene3d/virtual_texture.hpp"
 
+#include "made_order.hpp"
+
 #include "slash/scene3d/terrain.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <string>
-#include <utility>
 
 namespace slash::scene3d {
 namespace {
@@ -20,10 +21,6 @@ float srgb_to_linear(float c) {
 float linear_to_srgb(float c) {
     c = std::clamp(c, 0.0F, 1.0F);
     return c < 0.0031308F ? c * 12.92F : (1.055F * std::pow(c, 1.0F / 2.4F)) - 0.055F;
-}
-
-std::uint8_t byte(float value) {
-    return static_cast<std::uint8_t>(std::lround(std::clamp(value, 0.0F, 1.0F) * 255.0F));
 }
 
 float smoothstep(float edge0, float edge1, float x) {
@@ -344,14 +341,14 @@ VirtualTileImages bake_virtual_tile(const VirtualTextureLayout& layout, const Vi
                 apply_decal(decal, point, here);
             }
             const std::size_t at = ((static_cast<std::size_t>(row) * size) + column) * 4;
-            out.albedo.pixels[at] = byte(linear_to_srgb(here.color[0]));
-            out.albedo.pixels[at + 1] = byte(linear_to_srgb(here.color[1]));
-            out.albedo.pixels[at + 2] = byte(linear_to_srgb(here.color[2]));
-            out.albedo.pixels[at + 3] = byte(here.roughness);
+            out.albedo.pixels[at] = to_byte(linear_to_srgb(here.color[0]));
+            out.albedo.pixels[at + 1] = to_byte(linear_to_srgb(here.color[1]));
+            out.albedo.pixels[at + 2] = to_byte(linear_to_srgb(here.color[2]));
+            out.albedo.pixels[at + 3] = to_byte(here.roughness);
             const Vec3 n = here.normal;
-            out.normal.pixels[at] = byte((static_cast<float>(n.x) * 0.5F) + 0.5F);
-            out.normal.pixels[at + 1] = byte((static_cast<float>(-n.z) * 0.5F) + 0.5F);
-            out.normal.pixels[at + 2] = byte((static_cast<float>(n.y) * 0.5F) + 0.5F);
+            out.normal.pixels[at] = to_byte((static_cast<float>(n.x) * 0.5F) + 0.5F);
+            out.normal.pixels[at + 1] = to_byte((static_cast<float>(-n.z) * 0.5F) + 0.5F);
+            out.normal.pixels[at + 2] = to_byte((static_cast<float>(n.y) * 0.5F) + 0.5F);
             out.normal.pixels[at + 3] = 255;
         }
     }
