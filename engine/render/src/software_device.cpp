@@ -2305,8 +2305,8 @@ private:
                     !detail::draws_mesh_blend(draw.material)) {
                     continue;
                 }
-                if (draw.material.shader != ShaderId::None &&
-                    find_shader(draw.material.shader)->vertex.has_value()) {
+                if (const SoftwareShader* game = find_shader(draw.material.shader);
+                    game != nullptr && game->vertex.has_value()) {
                     continue; // a game's vertex() places corners the slots pass wouldn't
                 }
                 const detail::Bounds& bounds = find_mesh(draw.mesh).bounds;

@@ -672,4 +672,28 @@ TEST_CASE("character: a scene whose instance holds a Character2D opens again onc
     REQUIRE_FALSE(typo.ok);
     CHECK(typo.message.find("no instanced scene brings an entity \"hero/bdy\"") !=
           std::string::npos);
+
+    // So is one named like a bone that no children list names, such as a misspelled override,
+    REQUIRE(slash::platform::write_file(project.root + "/stray.scene.json",
+                                        R"({"format": 1, "entities": {
+        "hero": {"extends": "hero.scene.json"},
+        "hero/body_hat": {"components": {"Transform2D": {"position": [1, 2]}}}}})")
+                .ok());
+    const command::Reply stray = project.call("scene.open", R"({"path": "stray.scene.json"})");
+    REQUIRE_FALSE(stray.ok);
+    CHECK(stray.message.find("no instanced scene brings an entity \"hero/body_hat\"") !=
+          std::string::npos);
+
+    // and a bone of an owner whose entry takes its Character2D away.
+    REQUIRE(slash::platform::write_file(project.root + "/bare.scene.json",
+                                        R"({"format": 1, "entities": {
+        "hero": {"extends": "hero.scene.json"},
+        "hero/body": {"components": {"Character2D": null,
+                      "Transform2D": {"children": ["hero/body_head"]}}},
+        "hero/body_head": {"components": {"Transform2D": {}}}}})")
+                .ok());
+    const command::Reply bare = project.call("scene.open", R"({"path": "bare.scene.json"})");
+    REQUIRE_FALSE(bare.ok);
+    CHECK(bare.message.find("no instanced scene brings an entity \"hero/body_head\"") !=
+          std::string::npos);
 }

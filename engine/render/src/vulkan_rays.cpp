@@ -450,6 +450,10 @@ public:
             if (found == meshes_.end()) {
                 auto copy = copy_mesh(native, draw);
                 if (!copy) {
+                    // A known gap, here and where build_meshes fails below: the structures this
+                    // frame added stay in meshes_ unbuilt, and the next frame takes them as
+                    // built. They can't be retired here, since the copies already recorded into
+                    // this frame's command buffer still run and no slot's event says when.
                     return copy.error();
                 }
                 found = meshes_.emplace(key, copy.value()).first;

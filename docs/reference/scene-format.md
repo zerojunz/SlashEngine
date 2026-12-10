@@ -3117,7 +3117,9 @@ inside the scene follow them, so `hero`'s `Transform2D` `children` are `hero/spr
   and `null` leaves the entity out. It cannot have `extends`: the instanced scene decides that.
   An entry for an entity no instanced scene brings is a load error that says why, unless it is
   a bone of a `Character2D`'s or `Creature2D`'s cut-out under an entity an instance brings
-  (`hero/body_head` for `hero/body`), which is saved whole as other cut-out bones are.
+  (`hero/body_head` for `hero/body`), which is saved whole as other cut-out bones are. Such a
+  bone is one that its owner's entry, or another of its bones', lists among its `Transform2D`
+  `children`; any other `hero/body_...` entry is still an error.
 - A scene can instance scenes in turn, so IDs nest: a gun scene instanced as `gun` in the player
   scene gives `hero/gun/muzzle`. Scenes that instance each other in a loop are a load error.
 - Saving writes the instance's `extends` and overrides, an entry for each brought entity that

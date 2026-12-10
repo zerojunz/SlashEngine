@@ -258,9 +258,36 @@ Reply use_interface(world::World& world, xr::TestInterface& test, const std::str
     return Reply::success(std::move(out));
 }
 
-// The rest of xr.set, after "interface": each part in turn, stopping at the first that fails.
+// The rest of xr.set, after "interface". Everything that can fail is checked before the first
+// change: starting the headset announces its trackers at once, and nothing takes an event back.
 Reply set_headset(world::World& world, xr::TestInterface& headset, const json::Value& params) {
-    if (const json::Value* initialize = params.find("initialize")) {
+    const json::Value* initialize = params.find("initialize");
+    if (initialize != nullptr && initialize->as_bool() && !headset.is_initialized() &&
+        headset.trackers().empty()) {
+        // What initialize() does first, so the trackers below are checked against the head and
+        // hands it starts with. It sends no event, and xr_set puts it back when a check fails.
+        headset.reset_trackers(world);
+    }
+    const json::Value* trackers = params.find("trackers");
+    if (trackers != nullptr) {
+        for (const auto& [name, tracker] : trackers->as_object()) {
+            Reply checked =
+                check_tracker(headset, name, tracker, "/trackers/" + json::pointer_escape(name));
+            if (!checked.ok) {
+                return checked;
+            }
+        }
+    }
+    std::optional<xr::PlayArea> play_area;
+    if (const json::Value* mode = params.find("play_area_mode")) {
+        play_area = xr::play_area_named(mode->as_string()).value_or(xr::PlayArea::Unknown);
+        if (!headset.supports_play_area_mode(*play_area)) {
+            return param_error(code::kInvalidArgument, "/play_area_mode",
+                               "the test headset has no " + quoted(mode->as_string()) +
+                                   " play area");
+        }
+    }
+    if (initialize != nullptr) {
         if (initialize->as_bool()) {
             if (auto started = headset.initialize(world); !started) {
                 return Reply::failure(started.error());
@@ -269,25 +296,13 @@ Reply set_headset(world::World& world, xr::TestInterface& headset, const json::V
             headset.uninitialize(world);
         }
     }
-    if (const json::Value* trackers = params.find("trackers")) {
-        for (const auto& [name, tracker] : trackers->as_object()) {
-            Reply checked =
-                check_tracker(headset, name, tracker, "/trackers/" + json::pointer_escape(name));
-            if (!checked.ok) {
-                return checked;
-            }
-        }
+    if (trackers != nullptr) {
         for (const auto& [name, tracker] : trackers->as_object()) {
             set_tracker(headset, name, tracker);
         }
     }
-    if (const json::Value* mode = params.find("play_area_mode")) {
-        if (!headset.set_play_area_mode(
-                world, xr::play_area_named(mode->as_string()).value_or(xr::PlayArea::Unknown))) {
-            return param_error(code::kInvalidArgument, "/play_area_mode",
-                               "the test headset has no " + quoted(mode->as_string()) +
-                                   " play area");
-        }
+    if (play_area) {
+        (void)headset.set_play_area_mode(world, *play_area);
     }
     if (const json::Value* size = params.find("play_area_size")) {
         const json::Array& items = size->as_array();
@@ -331,8 +346,8 @@ Reply xr_set(Session& session, const json::Value& params) {
     if (const json::Value* use = params.find("interface")) {
         return use_interface(world, *test, use->as_string(), params);
     }
-    // xr.set changes no entity, so the session keeps no copy of the world to put back: when a
-    // later part of the call fails, the headset goes back to how it was here.
+    // xr.set changes no entity, so the session keeps no copy of the world to put back: when the
+    // call fails, the headset goes back to how it was here.
     const xr::Snapshot before = xr::save(world);
     Reply reply = set_headset(world, *test, params);
     if (!reply.ok) {
