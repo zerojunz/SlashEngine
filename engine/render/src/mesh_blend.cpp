@@ -100,9 +100,15 @@ MeshBlendSettings mesh_blend_settings_from_json(const json::Value& value) {
     }
     if (const json::Value* found = value.find("profiles"); found != nullptr && found->is_object()) {
         for (const auto& [name, fields] : found->as_object()) {
-            const auto at = std::find_if(out.profiles.begin(), out.profiles.end(),
-                                         [&](const MeshBlendProfile& p) { return p.name == name; });
-            MeshBlendProfile read = at != out.profiles.end() ? *at : MeshBlendProfile{.name = name};
+            // A loop, not a lambda: clang's analyzer loses a structured binding a lambda captures.
+            MeshBlendProfile* was = nullptr;
+            for (MeshBlendProfile& profile : out.profiles) {
+                if (profile.name == name) {
+                    was = &profile;
+                    break;
+                }
+            }
+            MeshBlendProfile read = was != nullptr ? *was : MeshBlendProfile{.name = name};
             if (fields.is_object()) {
                 read_number(fields, "size", 0.0F, 1000.0F, read.size);
                 read_number(fields, "sharpness", 0.01F, 100.0F, read.sharpness);
@@ -110,8 +116,8 @@ MeshBlendSettings mesh_blend_settings_from_json(const json::Value& value) {
                 read_number(fields, "bias", -1.0F, 1.0F, read.bias);
                 read_number(fields, "strength", 0.0F, 1.0F, read.strength);
             }
-            if (at != out.profiles.end()) {
-                *at = read;
+            if (was != nullptr) {
+                *was = read;
             } else {
                 out.profiles.push_back(read);
             }

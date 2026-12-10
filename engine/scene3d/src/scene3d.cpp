@@ -6176,11 +6176,12 @@ void Renderer::apply_mesh_blend(const world::World& world,
     std::unordered_map<entt::entity, std::optional<render::MeshBlendShading>> shading;
     for (Draw& draw : draws_) {
         auto [found, added] = shading.try_emplace(draw.entity);
+        std::optional<render::MeshBlendShading>& blend = found->second;
         if (added) {
-            found->second = shading_of(draw.entity);
+            blend = shading_of(draw.entity);
         }
-        if (found->second) {
-            draw.material.mesh_blend = *found->second;
+        if (blend.has_value()) {
+            draw.material.mesh_blend = *blend;
         }
     }
 }
