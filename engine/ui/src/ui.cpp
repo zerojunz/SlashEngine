@@ -610,13 +610,20 @@ std::vector<Problem> check(const world::World& world, text::Fonts& fonts) {
     // Fonts and textures reported once each.
     std::map<std::string, std::string, std::less<>> font_errors;
     std::map<std::string, std::string, std::less<>> texture_errors;
-    const auto cached = [](auto& cache, const std::string& key, auto&& load) -> const std::string& {
+    const auto cached = [](auto& cache, const std::string& key,
+                           const auto& load) -> const std::string& {
         auto it = cache.find(key);
         if (it == cache.end()) {
-            auto loaded = load();
+            auto loaded = load(key);
             it = cache.emplace(key, loaded ? "" : loaded.error().message).first;
         }
         return it->second;
+    };
+    const auto load_texture = [&fonts](const std::string& path) {
+        return fonts.assets().load<render::Image>(path);
+    };
+    const auto load_font = [&fonts](const std::string& path) {
+        return fonts.metrics(path, text::kDefaultFontSize);
     };
     std::vector<std::pair<std::string, entt::entity>> entities;
     for (const auto [entity] : world.ecs().storage<entt::entity>()->each()) {
@@ -751,15 +758,13 @@ std::vector<Problem> check(const world::World& world, text::Fonts& fonts) {
             if (path.empty() || builtin_icon(path) != nullptr) {
                 continue;
             }
-            const std::string& error = cached(
-                texture_errors, path, [&] { return fonts.assets().load<render::Image>(path); });
+            const std::string& error = cached(texture_errors, path, load_texture);
             if (!error.empty()) {
                 problems.push_back({.id = id, .path = at, .message = error});
             }
         }
         for (const auto& [name, path] : control->theme_fonts) {
-            const std::string& error = cached(
-                font_errors, path, [&] { return fonts.metrics(path, text::kDefaultFontSize); });
+            const std::string& error = cached(font_errors, path, load_font);
             if (!error.empty()) {
                 problems.push_back(
                     {.id = id,
@@ -781,9 +786,7 @@ std::vector<Problem> check(const world::World& world, text::Fonts& fonts) {
                 continue;
             }
             const std::string& texture = style.value().texture;
-            const std::string& error = cached(texture_errors, texture, [&] {
-                return fonts.assets().load<render::Image>(texture);
-            });
+            const std::string& error = cached(texture_errors, texture, load_texture);
             if (!error.empty()) {
                 problems.push_back({.id = id, .path = at + "/texture", .message = error});
             }

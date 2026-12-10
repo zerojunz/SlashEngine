@@ -3183,7 +3183,7 @@ struct Builder {
             boxes.push_back(std::move(box));
         }
         if (node.texture_button != nullptr && node.button_state) {
-            texture_button_boxes(node, size, boxes);
+            texture_button_boxes(node, node.button_state->mode, size, boxes);
         }
         if (node.slider) {
             slider_boxes(*node.slider, size, boxes);
@@ -3603,7 +3603,8 @@ struct Builder {
 
     // A ImageButton's texture for its state and its focused texture over it, as its
     // NOTIFICATION_DRAW.
-    void texture_button_boxes(const Node& node, Vec2 size, std::vector<Box>& boxes) const {
+    void texture_button_boxes(const Node& node, DrawMode button_mode, Vec2 size,
+                              std::vector<Box>& boxes) const {
         const world::ImageButton& button = *node.texture_button;
         const auto& textures = node.button_textures;
         const std::array<const std::string*, 5> paths{
@@ -3623,7 +3624,7 @@ struct Builder {
             }
             return kNone;
         };
-        switch (node.button_state->mode) {
+        switch (button_mode) {
         case DrawMode::Normal:
             drawn = first({kNormal});
             break;

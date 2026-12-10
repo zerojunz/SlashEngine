@@ -16,9 +16,7 @@
 #include <cstdint>
 #include <string_view>
 
-namespace slash::physics3d {
-
-namespace detail {
+namespace slash::physics3d::detail {
 
 std::optional<world::PhysicsMaterial> Space::material(const world::World& world,
                                                       const std::string& path) {
@@ -188,6 +186,4 @@ void Space::apply_fields(const world::World& world, const world::Tree3D& tree, f
     }
 }
 
-} // namespace detail
-
-} // namespace slash::physics3d
+} // namespace slash::physics3d::detail
