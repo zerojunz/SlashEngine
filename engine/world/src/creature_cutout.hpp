@@ -11,13 +11,16 @@
 namespace slash::world::detail {
 
 // The ID of the entity that holds a cut-out's bone: the owner's, an underscore and the bone's
-// name, cut to 64 characters.
+// name, its last part (what follows the instances an instanced owner's ID names) cut to the 64
+// characters an ID holds.
 inline std::string bone_entity_id(std::string_view owner, std::string_view bone) {
     std::string id(owner);
     id += '_';
     id += bone;
-    if (id.size() > 64) {
-        id.resize(64);
+    const std::size_t slash = id.rfind('/');
+    const std::size_t start = slash == std::string::npos ? 0 : slash + 1;
+    if (id.size() - start > 64) {
+        id.resize(start + 64);
     }
     return id;
 }

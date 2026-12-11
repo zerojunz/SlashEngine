@@ -399,7 +399,7 @@ std::pair<V, float> closest(const std::vector<V>& points, const std::vector<floa
     for (std::size_t i = 0; i + 1 < points.size(); ++i) {
         const float span = distances[i + 1] - distances[i];
         const V origin = points[i];
-        const V direction = (points[i + 1] - origin) * (1.0F / span);
+        const V direction = span > 0.0F ? (points[i + 1] - origin) * (1.0F / span) : V{};
         const float d = std::clamp(dot(to - origin, direction), 0.0F, span);
         const V projected = origin + (direction * d);
         const V gap = projected - to;

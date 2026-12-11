@@ -610,6 +610,9 @@ Result<void> tidy(const fs::path& project, json::Value& report) {
             continue;
         }
         std::vector<std::string_view> parts = split_path(file);
+        if (parts.size() < 3) {
+            continue;
+        }
         const std::string assembly(parts.at(1));
         const std::string name = file_stem(file);
         parts.erase(parts.begin(), parts.begin() + 2);

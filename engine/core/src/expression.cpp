@@ -116,6 +116,7 @@ struct Expression::Node {
     json::Value value;
     std::string name;
     std::vector<std::unique_ptr<Node>> children;
+    int depth = 0; // levels of nodes below this one, so running and dropping a tree stay shallow
 };
 
 namespace {
@@ -131,6 +132,12 @@ struct Token {
     json::Value value;  // a constant's
     Op op = Op::Add;    // an operator's; "-" and "+" are Sub and Add until the parser knows
 };
+
+// How many levels of the parser may nest in the text (a pair of parentheses or a call is four of
+// them, so some 128 pairs fit), and how tall the tree may grow (a long chain of "a + b + c" is a
+// tall tree), so parsing, running and dropping one never overflow the stack.
+constexpr int kMaxNesting = 512;
+constexpr int kMaxTreeDepth = 500;
 
 Error error_at(std::size_t at, std::string_view message) {
     return make_error(ErrorCode::InvalidArgument,
@@ -438,6 +445,18 @@ public:
     }
 
 private:
+    // Counts one level of nesting while it lives.
+    class Nest {
+    public:
+        explicit Nest(int& depth) : depth_(depth) { ++depth_; }
+        Nest(const Nest&) = delete;
+        Nest& operator=(const Nest&) = delete;
+        ~Nest() { --depth_; }
+
+    private:
+        int& depth_;
+    };
+
     [[nodiscard]] const Token& current() const { return tokens_[pos_]; }
     [[nodiscard]] bool is_op(Op op) const {
         return current().kind == TokenKind::Op && current().op == op;
@@ -447,6 +466,7 @@ private:
         auto node = std::make_unique<Node>();
         node->kind = Node::Kind::Binary;
         node->op = op;
+        node->depth = 1 + std::max(a->depth, b->depth);
         node->children.push_back(std::move(a));
         node->children.push_back(std::move(b));
         return node;
@@ -456,6 +476,7 @@ private:
         auto node = std::make_unique<Node>();
         node->kind = Node::Kind::Unary;
         node->op = op;
+        node->depth = 1 + a->depth;
         node->children.push_back(std::move(a));
         return node;
     }
@@ -477,14 +498,27 @@ private:
                 return right;
             }
             out = binary(op, std::move(out), std::move(right).value());
+            if (out->depth > kMaxTreeDepth) {
+                return error_at(current().at, "the expression is too long to run");
+            }
         }
         return out;
     }
 
-    Result<std::unique_ptr<Node>> parse_or() { return level({Op::Or}, &Parser::parse_and); }
+    Result<std::unique_ptr<Node>> parse_or() {
+        const Nest nest(nesting_);
+        if (nesting_ > kMaxNesting) {
+            return error_at(current().at, "the expression is nested too deeply");
+        }
+        return level({Op::Or}, &Parser::parse_and);
+    }
     Result<std::unique_ptr<Node>> parse_and() { return level({Op::And}, &Parser::parse_not); }
 
     Result<std::unique_ptr<Node>> parse_not() {
+        const Nest nest(nesting_);
+        if (nesting_ > kMaxNesting) {
+            return error_at(current().at, "the expression is nested too deeply");
+        }
         if (is_op(Op::Not)) {
             ++pos_;
             auto operand = parse_not();
@@ -519,6 +553,10 @@ private:
     }
 
     Result<std::unique_ptr<Node>> parse_sign() {
+        const Nest nest(nesting_);
+        if (nesting_ > kMaxNesting) {
+            return error_at(current().at, "the expression is nested too deeply");
+        }
         if (is_op(Op::Sub) || is_op(Op::Add)) {
             const Op op = current().op == Op::Sub ? Op::Neg : Op::Pos;
             ++pos_;
@@ -532,6 +570,10 @@ private:
     }
 
     Result<std::unique_ptr<Node>> parse_bit_not() {
+        const Nest nest(nesting_);
+        if (nesting_ > kMaxNesting) {
+            return error_at(current().at, "the expression is nested too deeply");
+        }
         if (is_op(Op::BitNot)) {
             ++pos_;
             auto operand = parse_bit_not();
@@ -636,6 +678,11 @@ private:
             }
         }
         ++pos_; // )
+        int deepest = 0;
+        for (const auto& child : node->children) {
+            deepest = std::max(deepest, child->depth);
+        }
+        node->depth = 1 + deepest;
         const auto count = static_cast<int>(node->children.size());
         if (count < info->min_args || (info->max_args >= 0 && count > info->max_args)) {
             std::string expected = std::to_string(info->min_args);
@@ -654,6 +701,7 @@ private:
 
     std::vector<Token> tokens_;
     std::size_t pos_ = 0;
+    int nesting_ = 0;
     std::vector<std::string>& names_;
 };
 
@@ -972,9 +1020,12 @@ Result<json::Value> call(Function function, const std::vector<json::Value>& args
         return json::Value(std::sqrt(x.as_double()));
     case Function::Pow:
         return json::Value(power(x.as_double(), args[1].as_double()));
-    case Function::Lerp:
-        return json::Value(x.as_double() +
-                           ((args[1].as_double() - x.as_double()) * args[2].as_double()));
+    case Function::Lerp: {
+        // Never fused into a multiply-add, which only some CPUs have and which changes the last
+        // bit: this file builds with contractions off.
+        const double step = (args[1].as_double() - x.as_double()) * args[2].as_double();
+        return json::Value(x.as_double() + step);
+    }
     case Function::Fmod:
         return json::Value(std::fmod(x.as_double(), args[1].as_double()));
     case Function::IsEqualApprox: {

@@ -757,3 +757,83 @@ TEST_CASE("fauna: animation.preview measures turns and gait, and animation.tune 
         "animation": "swim", "slide": "length"})")
               .message == "/slide: it has no legs to plant");
 }
+
+TEST_CASE("fauna: a friendly 2D creature comes toward a person on its left, in its own meters") {
+    Project project("fauna_friendly_2d_project", kFiles,
+                    R"({"format": 1, "entities": {"camera": {"components": {
+                        "Transform2D": {"position": [400, 300]}, "Camera2D": {}}}}})");
+    project.ok("creature.place",
+               R"({"recipe": "fauna/dog.creature.json", "id": "dog", "at": [300, 400]})");
+    project.ok("entity.create", R"({"id": "walker", "components": {
+        "Transform2D": {"position": [100, 400]}, "CharacterMover2D": {}}})");
+    project.ok("step", R"({"ticks": 20})");
+    const json::Value dog = project.state("dog");
+    CHECK(field(dog, "mode").as_string() == "following");
+    CHECK(field(dog, "position").as_array()[0].as_double() < 300.0);
+    CHECK(field(dog, "position").as_array()[1].as_double() == doctest::Approx(400.0));
+}
+
+TEST_CASE("fauna: a coat's alpha changed in the recipe rebuilds the 2D cut-out") {
+    constexpr std::string_view kOpaque = R"({"format": 1, "name": "Cat", "kind": "pet",
+        "body": {"length": 0.5, "height": 0.3}, "look": {"coat": [0.5, 0.4, 0.2, 1]}})";
+    constexpr std::string_view kFaded = R"({"format": 1, "name": "Cat", "kind": "pet",
+        "body": {"length": 0.5, "height": 0.3}, "look": {"coat": [0.5, 0.4, 0.2, 0.5]}})";
+    Project project("fauna_coat_alpha_project", {{"fauna/cat.creature.json", kOpaque}},
+                    R"({"format": 1, "entities": {"camera": {"components": {
+                        "Transform2D": {"position": [400, 300]}, "Camera2D": {}}}}})");
+    project.ok("creature.place",
+               R"({"recipe": "fauna/cat.creature.json", "id": "cat", "at": [100, 400]})");
+    project.ok("step", R"({"ticks": 2})");
+    world::World& world = project.session->world();
+    REQUIRE((world.find("cat_body") != entt::null));
+    const auto body_alpha = [&world] {
+        const auto& polygon = world.ecs().get<world::Polygon2D>(world.find("cat_body"));
+        REQUIRE_FALSE(polygon.vertex_colors.empty());
+        return polygon.vertex_colors.front().w;
+    };
+    CHECK(body_alpha() == doctest::Approx(1.0));
+    REQUIRE(slash::platform::write_file(project.root + "/fauna/cat.creature.json", kFaded).ok());
+    project.session->poll_assets();
+    project.ok("step", R"({"ticks": 2})");
+    CHECK(body_alpha() == doctest::Approx(0.5));
+}
+
+TEST_CASE("fauna: a Creature2D in an instanced scene gets its cut-out parts") {
+    Project project("fauna_2d_instanced_project", kFiles,
+                    R"({"format": 1, "entities": {"camera": {"components": {
+                        "Transform2D": {"position": [400, 300]}, "Camera2D": {}}}}})");
+    world::World& world = project.session->world();
+    const entt::entity doe = world.create_part("herd/doe").value();
+    world.ecs().emplace<world::Transform2D>(doe);
+    world::Creature2D creature;
+    creature.recipe = "fauna/deer.creature.json";
+    world.ecs().emplace<world::Creature2D>(doe, creature);
+    project.ok("step", R"({"ticks": 2})");
+    REQUIRE((world.find("herd/doe_body") != entt::null));
+    CHECK(world.ecs().all_of<world::Polygon2D>(world.find("herd/doe_head")));
+    CHECK_FALSE(world.ecs().get<world::Transform2D>(doe).children.empty());
+    // A bone's ID keeps its instance and cuts only its own part to an ID's length.
+    const std::string owner = "herd/" + std::string(60, 'a');
+    CHECK(world::creature_bone_id(owner, "leg_front_near") == owner + "_leg");
+}
+
+TEST_CASE("fauna: a scene whose instance holds a Creature2D opens again once saved") {
+    std::map<std::string, std::string_view> files = kFiles;
+    files["herd.scene.json"] = R"({"format": 1, "root": "root", "entities": {
+        "root": {"components": {"Transform2D": {"children": ["doe"]}}},
+        "doe": {"components": {"Transform2D": {},
+                "Creature2D": {"recipe": "fauna/deer.creature.json"}}}}})";
+    Project project("fauna_2d_saved_instance_project", files,
+                    R"({"format": 1, "entities": {"camera": {"components": {
+                        "Transform2D": {"position": [400, 300]}, "Camera2D": {}}}}})");
+    project.ok("entity.create", R"({"id": "herd", "extends": "herd.scene.json"})");
+    project.ok("step", R"({"ticks": 2})");
+    REQUIRE((project.session->world().find("herd/doe_body") != entt::null));
+
+    project.ok("scene.save", R"({"path": "saved.scene.json"})");
+    project.ok("scene.open", R"({"path": "saved.scene.json"})");
+    world::World& world = project.session->world();
+    const entt::entity body = world.find("herd/doe_body");
+    REQUIRE((body != entt::null));
+    CHECK(world.ecs().all_of<world::Polygon2D>(body));
+}

@@ -207,7 +207,8 @@ Result<GaussianSplats> read_splat_ply(std::string_view bytes) {
         }
         if (w[0] == "element" && w.size() == 3) {
             const std::optional<double> count = parse_decimal(w[2]);
-            if (!count || *count < 0.0 || *count != std::floor(*count)) {
+            // Counts above 2^53 are not whole numbers a size_t can be made of exactly.
+            if (!count || *count < 0.0 || *count > 9.0e15 || *count != std::floor(*count)) {
                 return make_error(ErrorCode::InvalidArgument,
                                   "the .ply file's element " + std::string(w[1]) + " has no count");
             }
@@ -246,6 +247,16 @@ Result<GaussianSplats> read_splat_ply(std::string_view bytes) {
             return make_error(ErrorCode::InvalidArgument,
                               "the .ply file's " + e->name +
                                   " element has a list property, which splats don't have");
+        }
+    }
+
+    // A row with properties takes at least a byte, and a row of text its line's end, so a count
+    // above the file's size is a file that ends early.
+    for (auto e = elements.begin(); e != vertex + 1; ++e) {
+        if ((!e->properties.empty() || *format == PlyFormat::Ascii) && e->count > bytes.size()) {
+            return make_error(ErrorCode::InvalidArgument, "the .ply file ends before its " +
+                                                              std::to_string(vertex->count) +
+                                                              " vertices do");
         }
     }
 
@@ -316,8 +327,13 @@ Result<GaussianSplats> read_splat_ply(std::string_view bytes) {
                                                               " vertices do");
         }
     } else {
-        for (std::size_t i = 0; i < skipped_rows; ++i) {
+        for (std::size_t i = 0; i < skipped_rows && at < bytes.size(); ++i) {
             next_line(bytes, at);
+        }
+        if (vertex->count > bytes.size() - std::min(at, bytes.size())) {
+            return make_error(ErrorCode::InvalidArgument, "the .ply file ends before its " +
+                                                              std::to_string(vertex->count) +
+                                                              " vertices do");
         }
     }
     const std::uint32_t k = out.coefficients();

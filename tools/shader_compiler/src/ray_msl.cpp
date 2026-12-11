@@ -433,7 +433,8 @@ int main(int argc, char** argv) {
         table += "{" + std::to_string(placed.id) + ", " + std::to_string(placed.sampler) + "}";
         table += binding + 1 < bindings ? ", " : "";
     }
-    const std::string shown = source.substr(source.find("engine/"));
+    const std::size_t shown_from = source.rfind("engine/render/");
+    const std::string shown = shown_from == std::string::npos ? source : source.substr(shown_from);
     const std::string kind = hlsl ? "Hlsl" : "Msl";
     const std::string delimiter = hlsl ? "hlsl" : "msl";
     std::ostringstream out;

@@ -623,3 +623,77 @@ TEST_CASE("character: character.generate writes a character unlike the others") 
     REQUIRE(second.ok());
     CHECK(first.value() == second.value());
 }
+
+TEST_CASE("character: a Character2D in an instanced scene gets its cut-out parts") {
+    Project project("character_2d_instanced_project", kFiles);
+    world::World& world = project.session->world();
+    const entt::entity hero = world.create_part("hero/body").value();
+    world::Character2D character;
+    character.recipe = "characters/farmer.character.json";
+    world.ecs().emplace<world::Character2D>(hero, character);
+    project.ok("step", R"({"ticks": 1})");
+    const entt::entity head = world.find("hero/body_head");
+    REQUIRE((head != entt::null));
+    const auto* polygon = world.ecs().try_get<world::Polygon2D>(head);
+    REQUIRE(polygon != nullptr);
+    CHECK(polygon->polygon.size() > 3);
+    const auto& root = world.ecs().get<world::Transform2D>(hero);
+    CHECK(std::ranges::find(root.children, world.find("hero/body_pelvis")) != root.children.end());
+}
+
+TEST_CASE("character: a scene whose instance holds a Character2D opens again once saved") {
+    std::map<std::string, std::string_view> files = kFiles;
+    files["hero.scene.json"] = R"({"format": 1, "root": "root", "entities": {
+        "root": {"components": {"Transform2D": {"children": ["body"]}}},
+        "body": {"components": {"Transform2D": {},
+                 "Character2D": {"recipe": "characters/farmer.character.json"}}}}})";
+    Project project("character_2d_saved_instance_project", files);
+    project.ok("entity.create", R"({"id": "hero", "extends": "hero.scene.json"})");
+    project.ok("step", R"({"ticks": 1})");
+    REQUIRE((project.session->world().find("hero/body_head") != entt::null));
+
+    // The bones are entities no scene brings, saved whole as a plain character's are.
+    project.ok("scene.save", R"({"path": "saved.scene.json"})");
+    project.ok("scene.open", R"({"path": "saved.scene.json"})");
+    world::World& world = project.session->world();
+    const entt::entity head = world.find("hero/body_head");
+    REQUIRE((head != entt::null));
+    CHECK(world.ecs().all_of<world::Polygon2D>(head));
+    project.ok("step", R"({"ticks": 1})");
+    CHECK((world.find("hero/body_head") == head));
+
+    // Any other entry for an entity the instance doesn't bring is still a mistake.
+    REQUIRE(slash::platform::write_file(project.root + "/typo.scene.json",
+                                        R"({"format": 1, "entities": {
+        "hero": {"extends": "hero.scene.json"},
+        "hero/bdy": {"components": {"Transform2D": {"position": [1, 2]}}}}})")
+                .ok());
+    const command::Reply typo = project.call("scene.open", R"({"path": "typo.scene.json"})");
+    REQUIRE_FALSE(typo.ok);
+    CHECK(typo.message.find("no instanced scene brings an entity \"hero/bdy\"") !=
+          std::string::npos);
+
+    // So is one named like a bone that no children list names, such as a misspelled override,
+    REQUIRE(slash::platform::write_file(project.root + "/stray.scene.json",
+                                        R"({"format": 1, "entities": {
+        "hero": {"extends": "hero.scene.json"},
+        "hero/body_hat": {"components": {"Transform2D": {"position": [1, 2]}}}}})")
+                .ok());
+    const command::Reply stray = project.call("scene.open", R"({"path": "stray.scene.json"})");
+    REQUIRE_FALSE(stray.ok);
+    CHECK(stray.message.find("no instanced scene brings an entity \"hero/body_hat\"") !=
+          std::string::npos);
+
+    // and a bone of an owner whose entry takes its Character2D away.
+    REQUIRE(slash::platform::write_file(project.root + "/bare.scene.json",
+                                        R"({"format": 1, "entities": {
+        "hero": {"extends": "hero.scene.json"},
+        "hero/body": {"components": {"Character2D": null,
+                      "Transform2D": {"children": ["hero/body_head"]}}},
+        "hero/body_head": {"components": {"Transform2D": {}}}}})")
+                .ok());
+    const command::Reply bare = project.call("scene.open", R"({"path": "bare.scene.json"})");
+    REQUIRE_FALSE(bare.ok);
+    CHECK(bare.message.find("no instanced scene brings an entity \"hero/body_head\"") !=
+          std::string::npos);
+}

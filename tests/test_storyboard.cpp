@@ -678,3 +678,21 @@ not json
     CHECK(storyboard::changes_since(journal, 3).size() == 1);
     CHECK(storyboard::changes_since(journal, 0).size() == 2);
 }
+
+TEST_CASE("style_edits keeps names made free by a suffix within the name length limit") {
+    const std::string stem = std::string(69, 'a');
+    std::vector<storyboard::Accepted> accepted;
+    for (const char last : {'b', 'c'}) {
+        storyboard::Accepted asset;
+        asset.path = "art/" + stem + last + ".png";
+        asset.reason = "reads well";
+        accepted.push_back(std::move(asset));
+    }
+    const json::Array edits = storyboard::style_edits(cast(), accepted);
+    REQUIRE(edits.size() == 2);
+    const auto id_of = [](const json::Value& edit) { return edit.find("id")->as_string(); };
+    CHECK(id_of(edits[0]) != id_of(edits[1]));
+    for (const json::Value& edit : edits) {
+        CHECK(storyboard::id_error(id_of(edit)).empty());
+    }
+}

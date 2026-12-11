@@ -394,6 +394,12 @@ void SdlReader::read(const SDL_Event& event, world::World& world) {
         if (key.key == Key::None && key.physical_key == Key::None) {
             return;
         }
+        // An event names its key both ways, as parse_event reads one back.
+        if (key.key == Key::None) {
+            key.key = key.physical_key;
+        } else if (key.physical_key == Key::None) {
+            key.physical_key = key.key;
+        }
         key.pressed = event.key.down;
         key.echo = event.key.repeat;
         key.modifiers = modifiers_of(event.key.mod);

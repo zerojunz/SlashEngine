@@ -1,3 +1,5 @@
+#include "../engine/accessibility/src/changes.hpp"
+
 #include "slash/accessibility/accessibility.hpp"
 #include "slash/accessibility/mobile.hpp"
 #include "slash/command/builtin.hpp"
@@ -295,4 +297,33 @@ TEST_CASE("Nodes become UIAccessibilityElements, and VoiceOver's gestures reques
     CHECK(s.get("volume", "Slider").find("value")->as_double() == doctest::Approx(45.0));
     CHECK(s.get("news", "CheckBox").find("pressed")->as_bool() == false);
     CHECK(s.get("log", "ScrollBox").find("scroll_vertical")->as_double() > 0.0);
+}
+
+TEST_CASE("Text crosses JNI as UTF-16 and comes back as the same UTF-8") {
+    namespace detail = accessibility::detail;
+    const std::string emoji = "a\xF0\x9F\x98\x80";
+    const std::u16string units = detail::utf8_to_utf16(emoji);
+    CHECK(units == std::u16string{u'a', char16_t{0xD83D}, char16_t{0xDE00}});
+    CHECK(detail::utf16_to_utf8(units) == emoji);
+
+    const std::string mixed = "caf\xC3\xA9 \xE2\x82\xAC \xF0\x9F\x98\x80!";
+    CHECK(detail::utf16_to_utf8(detail::utf8_to_utf16(mixed)) == mixed);
+
+    // Bytes that are not UTF-8 and lone surrogates are replaced, never copied through.
+    CHECK(detail::utf8_to_utf16("\xC0\x80") == std::u16string{char16_t{0xFFFD}, char16_t{0xFFFD}});
+    CHECK(detail::utf8_to_utf16("\xED\xA0\x80").size() == 3);
+    CHECK(detail::utf16_to_utf8(std::u16string{char16_t{0xD83D}, u'x'}) == "\xEF\xBF\xBD"
+                                                                           "x");
+
+    // A request TalkBack queued with an emoji parses and reaches the control it names.
+    Session s;
+    make_settings(s);
+    const accessibility::Snapshot sent = accessibility::snapshot(s.world(), "Settings");
+    const std::u16string queued =
+        detail::utf8_to_utf16("[{\"node\": \"" + s.text_id("name") +
+                              "\", \"action\": \"set_text\", \"text\": \"" + emoji + "\"}]");
+    const std::vector<accessibility::Request> requests =
+        accessibility::android_requests(parse(detail::utf16_to_utf8(queued)), sent);
+    REQUIRE(requests.size() == 1);
+    CHECK(requests[0].data == json::Value(emoji));
 }

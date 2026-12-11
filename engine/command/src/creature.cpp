@@ -830,6 +830,7 @@ Result<json::Value> filmstrip(Session& session, const MotionTarget& target,
     SessionOptions stage_options = session.options();
     stage_options.capture_logs = false;
     stage_options.write_files = false;
+    stage_options.journal = nullptr;
     std::erase(stage_options.capabilities, Capability::Build);
     std::erase(stage_options.capabilities, Capability::Network);
     Session stage(session.components(), session.commands(), stage_options);

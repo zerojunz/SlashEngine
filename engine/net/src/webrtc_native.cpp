@@ -1198,8 +1198,7 @@ private:
 
     void handshake() {
         const int result = mbedtls_ssl_handshake(&ssl_);
-        if (result == MBEDTLS_ERR_SSL_WANT_READ || result == MBEDTLS_ERR_SSL_WANT_WRITE ||
-            result == MBEDTLS_ERR_SSL_TIMEOUT) {
+        if (result == MBEDTLS_ERR_SSL_WANT_READ || result == MBEDTLS_ERR_SSL_WANT_WRITE) {
             return;
         }
         if (result != 0) {

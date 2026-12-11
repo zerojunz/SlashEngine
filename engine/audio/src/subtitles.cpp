@@ -273,23 +273,31 @@ struct Source {
     std::string file;
     asset::Handle<SubtitleFile> handle;
     std::string error;
+    std::uint64_t retry_tick = 0; // when a file that failed to load is read again
 };
+
+// Ticks between reads of a subtitles file that could not be loaded.
+constexpr std::uint64_t kRetryTicks = 60;
 
 struct State {
     asset::Assets* assets = nullptr;
     std::map<std::string, Source, std::less<>> sources; // by file
     std::vector<ShownSubtitle> shown;
 
-    const SubtitleFile* file(const std::string& path) {
+    const SubtitleFile* file(const std::string& path, std::uint64_t tick) {
         Source& source = sources[path];
-        if (!source.handle && source.error.empty() && assets != nullptr) {
+        if (!source.handle && assets != nullptr && tick >= source.retry_tick) {
             auto loaded = assets->load<SubtitleFile>(path);
             if (loaded) {
                 source.handle = std::move(loaded).value();
+                source.error.clear();
             } else {
-                source.error = loaded.error().message;
-                log::warn("could not read the subtitles",
-                          {{"file", path}, {"detail", source.error}});
+                source.retry_tick = tick + kRetryTicks;
+                if (loaded.error().message != source.error) {
+                    source.error = loaded.error().message;
+                    log::warn("could not read the subtitles",
+                              {{"file", path}, {"detail", source.error}});
+                }
             }
         }
         return source.handle ? source.handle.get() : nullptr;
@@ -362,7 +370,7 @@ void run(State& state, world::World& world) {
             continue;
         }
         const double at = *playing;
-        const SubtitleFile* file = state.file(subtitles.file);
+        const SubtitleFile* file = state.file(subtitles.file, world.tick());
         if (file == nullptr) {
             continue;
         }
@@ -528,7 +536,13 @@ void install_subtitles(world::World& world, asset::Assets& assets) {
     auto state = std::make_shared<State>();
     state->assets = &assets;
     world.ecs().ctx().emplace<Handle>(Handle{state});
-    world.add_reset([state](world::World& /*world*/) { state->shown.clear(); });
+    // Ticks start over with the world, so a file that failed to load is tried again at once.
+    world.add_reset([state](world::World& /*world*/) {
+        state->shown.clear();
+        for (auto& [path, source] : state->sources) {
+            source.retry_tick = 0;
+        }
+    });
     world.add_system(
         "subtitles", [state](world::World& w, double /*tick_seconds*/) { run(*state, w); },
         {.doc = "Shows the subtitle lines of each playing sound or video with Subtitles on every "

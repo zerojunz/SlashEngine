@@ -762,7 +762,7 @@ private:
                         ? static_cast<float>(from_state.stream->beat_count()) * beat_sec
                         : static_cast<float>(from_state.stream->length());
                 // A stream with no length goes at once.
-                src_fade_wait = end == 0 ? 0 : end - current_pos;
+                src_fade_wait = end == 0 ? 0 : std::max(end - current_pos, 0.0F);
                 src_no_loop = !from_state.stream->has_loop();
                 break;
             }
@@ -772,7 +772,8 @@ private:
         } else {
             // The source has no BPM, so just a simple transition.
             if (transition.from_time == TransitionFrom::End && from_state.stream->length() > 0) {
-                src_fade_wait = static_cast<float>(from_state.stream->length()) - current_pos;
+                src_fade_wait =
+                    std::max(static_cast<float>(from_state.stream->length()) - current_pos, 0.0F);
                 src_no_loop = !from_state.stream->has_loop();
             } else {
                 src_fade_wait = 0;
@@ -918,7 +919,7 @@ private:
             const double mix_time = frames * frame_inc;
             if (each.fade_wait < mix_time) {
                 // Time to start!
-                from_frame = static_cast<int>(each.fade_wait * mix_rate_);
+                from_frame = std::clamp(static_cast<int>(each.fade_wait * mix_rate_), 0, frames);
                 each.fade_wait = 0;
                 if (each.fade_speed == 0.0) {
                     queue_next = each.auto_advance;

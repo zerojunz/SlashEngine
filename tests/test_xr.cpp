@@ -402,5 +402,68 @@ TEST_CASE("xr commands: xr.state reports and xr.set moves the test headset") {
     state = ok("xr.state", "{}");
     CHECK(state.find("trackers")->as_object().empty());
     CHECK_FALSE(state.find("interfaces")->as_array()[0].find("initialized")->as_bool());
+
+    // A call that would start it and then fails starts nothing: no tracker is announced, and
+    // the trackers it was checked against are the ones it would have started with.
+    const json::Value subscribed = ok("events.subscribe", "{}");
+    const command::Reply started = session.call(
+        "xr.set",
+        parse(R"({"initialize": true, "trackers": {"right_hnd": {"position": [0, 0, 0]}}})"));
+    REQUIRE_FALSE(started.ok);
+    CHECK(started.message.find("did you mean \"right_hand\"") != std::string::npos);
+    state = ok("xr.state", "{}");
+    CHECK_FALSE(state.find("interfaces")->as_array()[0].find("initialized")->as_bool());
+    CHECK(state.find("trackers")->as_object().empty());
+    json::Value read;
+    read["subscription"] = subscribed.find("subscription")->as_string();
+    const command::Reply events = session.call("events.read", read);
+    REQUIRE(events.ok);
+    CHECK(json::write(events.value).find("tracker_added") == std::string::npos);
+
+    // The same call without the misspelling starts it and announces them.
+    ok("xr.set", R"({"initialize": true, "trackers": {"right_hand": {"position": [0, 0, 0]}}})");
+    const command::Reply announced = session.call("events.read", read);
+    REQUIRE(announced.ok);
+    CHECK(json::write(announced.value).find("tracker_added") != std::string::npos);
     std::filesystem::remove_all(root);
+}
+
+TEST_CASE("xr commands: xr.set checks a headset that never ran against the trackers it starts "
+          "with, before it starts") {
+    world::ComponentRegistry components;
+    world::register_builtin_components(components);
+    command::Registry commands;
+    command::register_builtin_commands(commands);
+    command::SessionOptions options;
+    options.capture_logs = false;
+    command::Session session(components, commands, std::move(options));
+    const auto ok = [&](std::string_view name, std::string_view params) {
+        command::Reply reply = session.call(name, parse(params));
+        REQUIRE_MESSAGE(reply.ok, reply.message);
+        return std::move(reply.value);
+    };
+    json::Value read;
+    read["subscription"] = ok("events.subscribe", "{}").find("subscription")->as_string();
+    json::Value state = ok("xr.state", "{}");
+    REQUIRE_FALSE(state.find("interfaces")->as_array()[0].find("initialized")->as_bool());
+
+    const command::Reply misspelled = session.call(
+        "xr.set",
+        parse(R"({"initialize": true, "trackers": {"right_hnd": {"position": [0, 0, 0]}}})"));
+    REQUIRE_FALSE(misspelled.ok);
+    CHECK(misspelled.message.find("did you mean \"right_hand\"") != std::string::npos);
+    state = ok("xr.state", "{}");
+    CHECK_FALSE(state.find("interfaces")->as_array()[0].find("initialized")->as_bool());
+    CHECK(state.find("trackers")->as_object().empty());
+    command::Reply events = session.call("events.read", read);
+    REQUIRE(events.ok);
+    CHECK(json::write(events.value).find("tracker_added") == std::string::npos);
+
+    ok("xr.set", R"({"initialize": true, "trackers": {"right_hand": {"position": [0.3, 1, 0]}}})");
+    state = ok("xr.state", "{}");
+    CHECK(state.find("interfaces")->as_array()[0].find("initialized")->as_bool());
+    CHECK(state.find("trackers")->find("right_hand") != nullptr);
+    events = session.call("events.read", read);
+    REQUIRE(events.ok);
+    CHECK(json::write(events.value).find("tracker_added") != std::string::npos);
 }

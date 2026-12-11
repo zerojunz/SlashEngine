@@ -345,6 +345,11 @@ std::vector<Family> read_families() {
     const std::string& text = xml.value();
     std::size_t at = 0;
     while ((at = text.find("<family", at)) != std::string::npos) {
+        // The root element, `<familyset>`, is not a family.
+        if (text.compare(at, 10, "<familyset") == 0) {
+            at += 10;
+            continue;
+        }
         const std::size_t tag_end = text.find('>', at);
         const std::size_t close = text.find("</family>", at);
         if (tag_end == std::string::npos || close == std::string::npos) {

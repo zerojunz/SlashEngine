@@ -1,4 +1,5 @@
 #include "slash/net/enet.hpp"
+#include "slash/net/local.hpp"
 #include "slash/net/multiplayer.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
@@ -288,4 +289,34 @@ TEST_CASE("peers authenticate before they are admitted") {
         }));
         CHECK(server.multiplayer().peer_ids().size() == 1);
     }
+}
+
+TEST_CASE("a remote call whose full entity ID starts inside its own header is refused") {
+    net::LocalNetwork network;
+    Game server;
+    Game client;
+    REQUIRE(server.multiplayer().set_peer(network.host().value()).ok());
+    REQUIRE(client.multiplayer().set_peer(network.join().value()).ok());
+    const int client_id = client.multiplayer().unique_id();
+    REQUIRE(step_until({&server, &client}, [&] {
+        return server.multiplayer().peer_ids().size() == 1 &&
+               client.multiplayer().peer_ids().size() == 1;
+    }));
+
+    // An entity named "h", the character the call's own first byte spells, which the client
+    // may call.
+    (void)server.world->create("h");
+    server.multiplayer().set_authority("h", client_id);
+
+    // A call with 32-bit node ID, 16-bit name ID and arguments, whose full ID is said to start at
+    // byte 0, inside the header.
+    const std::vector<std::uint8_t> bad{0x68, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, '{', '}'};
+    client.multiplayer().peer().set_target_peer(1);
+    REQUIRE(client.multiplayer().peer().put_packet(bad).ok());
+
+    // Packets arrive in order, so once this call is heard the bad one has been read.
+    REQUIRE(client.multiplayer().rpc("player", "say", json::Object{{"text", "after"}}).ok());
+    REQUIRE(step_until({&server, &client}, [&] { return !server.said.empty(); }));
+    CHECK(server.said ==
+          std::vector<std::string>{"player:after from " + std::to_string(client_id)});
 }

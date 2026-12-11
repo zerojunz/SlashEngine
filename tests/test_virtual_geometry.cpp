@@ -745,3 +745,18 @@ TEST_CASE("a virtualized Model3D streams its cluster pages with a pool") {
     CHECK(now.pages > first.pages);
     CHECK(now.image.pixels == whole.image.pixels);
 }
+
+TEST_CASE("a cluster page file whose cluster refines its own group is refused") {
+    const scene3d::ClusterHierarchy hierarchy = scene3d::build_cluster_hierarchy(big_ball());
+    REQUIRE(!hierarchy.clusters.empty());
+    REQUIRE(hierarchy.clusters[0].group == 0);
+    std::vector<std::uint8_t> bytes = scene3d::write_cluster_pages(hierarchy);
+    // The first cluster's refined group, just before its group field, set to its own group.
+    const std::size_t refined = 16 + 4 + 8 + 4 + (12 * 4);
+    for (std::size_t k = 0; k < 4; ++k) {
+        bytes[refined + k] = 0;
+    }
+    const auto file = std::make_shared<const std::vector<std::uint8_t>>(std::move(bytes));
+    CHECK_FALSE(scene3d::read_cluster_page_index(scene3d::cluster_pages_in_memory(file)).ok());
+    CHECK_FALSE(scene3d::ClusterStreamer::open(scene3d::cluster_pages_in_memory(file), {}).ok());
+}

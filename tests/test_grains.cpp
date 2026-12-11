@@ -22,6 +22,7 @@
 #include "slash/scene3d/primitive.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
+#include "slash/world/fluid.hpp"
 #include "slash/world/grains.hpp"
 #include "slash/world/vfx.hpp"
 #include "slash/world/world.hpp"
@@ -36,6 +37,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -843,6 +845,22 @@ TEST_CASE("grains: place, state, check and preview through commands") {
     CHECK(preview["samples"].as_array()[1]["t"].as_double() == doctest::Approx(1.0));
     CHECK(preview["capture"]["covered"].as_double() > 0.0);
     CHECK(std::filesystem::exists(project.root + "/previews/sand.png"));
+
+    // A capture is taken within the times a preview may sample.
+    const command::Reply late = project.session->call(
+        "grains.preview",
+        parse(R"({"recipe": "sand.grains.json", "capture": {"at": 61, "size": [8, 8]}})"));
+    REQUIRE_FALSE(late.ok);
+    CHECK(late.message.find("/capture/at") != std::string::npos);
+    // A fluid's preview holds its capture to the same times.
+    REQUIRE(slash::platform::write_file(project.root + "/water.fluid.json",
+                                        R"({"format": 1, "kind": "liquid"})")
+                .ok());
+    const command::Reply wet = project.session->call(
+        "fluid.preview",
+        parse(R"({"recipe": "water.fluid.json", "capture": {"at": 61, "size": [8, 8]}})"));
+    REQUIRE_FALSE(wet.ok);
+    CHECK(wet.message.find("/capture/at") != std::string::npos);
 }
 
 TEST_CASE("grains: a solver elsewhere runs big bodies' passes as the CPU does") {
@@ -960,4 +978,28 @@ TEST_CASE("grains: GPU devices solve grains' passes as the CPU twin does") {
         const bool fast_math = device->backend() == slash::render::Backend::Metal;
         CHECK(worst < (fast_math ? 0.1F * desc.radius : 1e-4F));
     }
+}
+
+TEST_CASE("grains: resting on the bounds or a particle collider pushes no body") {
+    Scene scene;
+    std::vector<entt::entity> pushed;
+    world::FluidHost host;
+    host.gravity = [] { return Vec3f{0.0F, -9.8F, 0.0F}; };
+    host.collide = [](std::span<const Vec3f> points, float,
+                      std::vector<std::optional<world::FluidContact>>& out) {
+        out.assign(points.size(), std::nullopt);
+    };
+    host.push = [&pushed](entt::entity body, Vec3f, Vec3f, float) { pushed.push_back(body); };
+    world::set_fluid_host_3d(scene.world, std::move(host));
+    scene.create("table", R"({"Transform3D": {"position": [3, 0, 0]},
+        "ParticleColliderBox3D": {"size": [2, 0.2, 2]}})");
+    scene.create("pit", R"({"Transform3D": {"position": [0, 1, 0]},
+        "Grains3D": {"recipe": "sand.grains.json", "fill_size": [0.4, 0.4, 0.4],
+                     "bounds_size": [1, 2, 1]}})");
+    scene.create("pile", R"({"Transform3D": {"position": [3, 0.8, 0]},
+        "Grains3D": {"recipe": "sand.grains.json", "fill_size": [0.3, 0.3, 0.3]}})");
+    scene.step(90);
+    CHECK(scene.grains("pit").contacts > 0);
+    CHECK(scene.grains("pile").contacts > 0);
+    CHECK(pushed.empty());
 }

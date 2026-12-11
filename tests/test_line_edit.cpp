@@ -706,3 +706,14 @@ TEST_CASE("input.inject types into a TextField, and ui.layout and ui.clipboard r
     CHECK(edit["text"] == "KaiMira");
     CHECK(edit["caret_column"] == 3);
 }
+
+TEST_CASE("a TextField shows the text after a next line character on its one line") {
+    Fields f;
+    f.field("plain", {20, 20, 300, 40}, R"("text": "abXcd")");
+    f.field("next_line", {20, 80, 300, 40}, R"("text": "ab\u0085cd")");
+    const ui::LineEditView plain = f.view("plain");
+    const ui::LineEditView next_line = f.view("next_line");
+    CHECK(plain.visible_end > 0);
+    CHECK(next_line.visible_start == plain.visible_start);
+    CHECK(next_line.visible_end == plain.visible_end);
+}

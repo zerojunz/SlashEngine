@@ -1,5 +1,6 @@
 #include "slash/npc/crowd.hpp"
 
+#include "slash/core/math.hpp"
 #include "slash/navigation/navigation.hpp"
 #include "slash/world/components.hpp"
 #include "slash/world/tree3d.hpp"
@@ -216,8 +217,8 @@ public:
                     if (d < 1e-4F) {
                         // On top of each other: part by index.
                         const float angle = static_cast<float>(i) * 2.399963F;
-                        apart = {static_cast<real_t>(std::cos(angle)), 0.0F,
-                                 static_cast<real_t>(std::sin(angle))};
+                        const slash::Vec2f turn = slash::cos_sin(angle);
+                        apart = {static_cast<real_t>(turn.x), 0.0F, static_cast<real_t>(turn.y)};
                         push = push + apart;
                         return;
                     }
@@ -263,7 +264,7 @@ public:
             instance.position = read3(agents, at);
             // Models face -z: turn each to the way it walks.
             if ((vx * vx) + (vz * vz) > 1e-6F) {
-                instance.rotation.y = static_cast<real_t>(std::atan2(-vx, -vz));
+                instance.rotation.y = static_cast<real_t>(slash::atan2(-vx, -vz));
             }
             shown.push_back(instance);
         }

@@ -1246,3 +1246,63 @@ TEST_CASE("every device draws light probes' light as the software device does") 
         CHECK(differing <= 10);
     }
 }
+
+TEST_CASE("a sized light's soft shadows stay on its disk with few rays") {
+    const auto bake_room = [](render::RenderDevice* device) {
+        Room room;
+        room.world.ecs().get<world::BakedLighting3D>(room.gi).use_denoiser = false;
+        room.world.ecs().get<world::SunLight3D>(room.world.find("sun")).light_angular_distance =
+            2.0F;
+        scene3d::LightmapSources sources;
+        sources.lightmapping.ray_count[0] = 8;
+        sources.device = device;
+        return scene3d::bake_lightmap(room.world, room.gi, sources).value();
+    };
+    const scene3d::LightmapBake bake = bake_room(nullptr);
+    for (const float value : bake.texels.rgb) {
+        REQUIRE(std::isfinite(value));
+        REQUIRE(value >= 0.0F);
+    }
+    const float lit = brightness(light_at(bake, "floor", floor_uv2(bake, -1.5F, -1.5F)));
+    const float shadowed = brightness(light_at(bake, "floor", floor_uv2(bake, -0.6F, -0.7F)));
+    CAPTURE(lit);
+    CAPTURE(shadowed);
+    CHECK(lit > 0.5F);
+    CHECK(shadowed < lit);
+
+    // A device that traces the bake counts the same rays.
+    const auto gpu = slash::test::gpu_device();
+    if (gpu == nullptr || !gpu->ray_tracing()) {
+        return;
+    }
+    const scene3d::LightmapBake traced = bake_room(gpu.get());
+    REQUIRE(traced.traced_on_gpu);
+    REQUIRE(traced.texels.rgb.size() == bake.texels.rgb.size());
+    double total = 0.0;
+    double off = 0.0;
+    for (std::size_t i = 0; i < bake.texels.rgb.size(); ++i) {
+        REQUIRE(std::isfinite(traced.texels.rgb[i]));
+        total += bake.texels.rgb[i];
+        off += std::abs(bake.texels.rgb[i] - traced.texels.rgb[i]);
+    }
+    CAPTURE(total);
+    CAPTURE(off);
+    CHECK(off < total * 0.05);
+}
+
+TEST_CASE("light probes of nothing are the bounds' corners, whatever the octree depth") {
+    const std::vector<Point> none;
+    const std::vector<Point> one{{1.0F, 2.0F, 3.0F}};
+    for (const int subdiv : {0, 4, 8}) {
+        CAPTURE(subdiv);
+        for (const std::vector<Point>* user : {&none, &one}) {
+            const scene3d::LightmapProbes probes =
+                scene3d::place_lightmap_probes({}, *user, subdiv);
+            CHECK(probes.points.size() == user->size() + 8);
+            for (std::size_t c = 0; c < 3; ++c) {
+                CHECK(std::isfinite(probes.bounds_position.at(c)));
+                CHECK(probes.bounds_size.at(c) == 0.0F);
+            }
+        }
+    }
+}

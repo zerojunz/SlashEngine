@@ -4,11 +4,14 @@
 #include "slash/command/command.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
+#include "slash/core/math.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/scene3d/model.hpp"
 #include "slash/scene3d/vehicle.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
+#include "slash/world/tree2d.hpp"
+#include "slash/world/tree3d.hpp"
 #include "slash/world/vehicle.hpp"
 #include "slash/world/world.hpp"
 
@@ -547,4 +550,79 @@ TEST_CASE("vehicle.design fits a recipe an agent wrote to its targets and writes
     // Undo takes the written file away again.
     project.ok("undo");
     CHECK(!std::filesystem::exists(project.root + "/vehicles/van.vehicle.json"));
+}
+
+TEST_CASE("a 2D car's wheel joints are mounted at the chassis angle slash::atan2 gives") {
+    Project project("vehicle_mount_angle_2d", R"({"format": 1, "entities": {}})");
+    project.ok("vehicle.place", R"({"recipe": "vehicles/car.vehicle.json", "id": "car",
+                                    "at": [0, -20]})");
+    project.get<world::Transform2D>("car").rotation = 0.3F;
+    const world::Tree2D tree(project.world());
+    const world::Affine2D chassis = tree.global_affine(project.world().find("car"));
+    const float expected =
+        slash::atan2(static_cast<float>(chassis.x.y), static_cast<float>(chassis.x.x));
+    project.ok("step", R"({"ticks": 1})");
+    CHECK(project.get<world::Transform2D>("car_wheel_0_groove").rotation == expected);
+    CHECK(project.get<world::Transform2D>("car_wheel_0_spring").rotation == expected);
+}
+
+TEST_CASE(
+    "a rider who gets out stands turned by the portable arctangent of the vehicle's heading") {
+    Project project("vehicle_exit_heading_3d");
+    project.ok("entity.create", R"({"id": "car", "components": {
+        "Transform3D": {"position": [0, 0.05, 0]},
+        "Vehicle3D": {"recipe": "vehicles/car.vehicle.json"}}})");
+    project.ok("entity.create", R"({"id": "dana", "components": {
+        "Transform3D": {"position": [3, 0, 0]}}})");
+    int different = 0;
+    for (int i = 0; i < 240; ++i) {
+        project.get<world::Transform3D>("car").rotation.y =
+            -3.1F + (0.0261F * static_cast<float>(i));
+        project.ok("vehicle.control", R"({"vehicle": "car", "action": "enter", "rider": "dana"})");
+        project.ok("vehicle.control", R"({"vehicle": "car", "action": "exit", "rider": "dana"})");
+        const world::World& w = project.world();
+        const world::Tree3D tree(w);
+        const slash::Vec3 forward = tree.global(w.find("car")).basis({0.0F, 0.0F, 1.0F});
+        world::Transform3D upright;
+        upright.rotation = {
+            0.0F, slash::atan2(static_cast<float>(forward.x), static_cast<float>(forward.z)), 0.0F};
+        const slash::Vec3 expected = world::euler(world::affine(upright));
+        if (!(project.get<world::Transform3D>("dana").rotation.y == expected.y)) {
+            ++different;
+        }
+    }
+    CHECK(different == 0);
+}
+
+TEST_CASE("a vehicle whose idle rpm is not below its max rpm is refused wherever each is set") {
+    const auto idle_errors = [](std::string_view text) {
+        int count = 0;
+        for (const auto& error : world::validate_vehicle(parse(text))) {
+            if (error.path == "/physics/engine/idle_rpm" &&
+                error.message == "idle must be below max_rpm") {
+                ++count;
+            }
+        }
+        return count;
+    };
+    CHECK(idle_errors(R"({"format": 1, "kind": "car", "physics": {"engine": {"max_rpm": 800}}})") ==
+          1);
+    CHECK(idle_errors(
+              R"({"format": 1, "kind": "car", "physics": {"engine": {"idle_rpm": 7000}}})") == 1);
+    CHECK(idle_errors(R"({"format": 1, "kind": "car",
+        "physics": {"engine": {"idle_rpm": 7000, "max_rpm": 6000}}})") == 1);
+    CHECK(idle_errors(
+              R"({"format": 1, "kind": "car", "physics": {"engine": {"max_rpm": 6500}}})") == 0);
+
+    const auto child = world::parse_vehicle(
+        parse(R"({"format": 1, "extends": "vehicles/car.vehicle.json",
+            "physics": {"engine": {"idle_rpm": 7000}}})"),
+        [](std::string_view path) -> slash::Result<std::string> {
+            const auto found = kFiles.find(std::string(path));
+            if (found == kFiles.end()) {
+                return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+            }
+            return std::string(found->second);
+        });
+    CHECK_FALSE(child.ok());
 }

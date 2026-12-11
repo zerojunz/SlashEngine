@@ -1211,3 +1211,33 @@ TEST_CASE("advance expressions, variables and triggers are checked") {
     CHECK(check(1, "x") == "expected a number, true, false or null");
     CHECK(check(2, 1) == "expected true or false");
 }
+
+TEST_CASE(
+    "variables named like a OneShot's or a Transition's parameters are checked as variables") {
+    const auto tree = animation::parse_tree(parse(R"({"format": 1,
+        "variables": {"request": 0, "transition_request": 0},
+        "root": {"type": "Animation", "animation": "idle"}})"));
+    REQUIRE(tree.ok());
+    const auto parameters = animation::tree_parameters(tree.value());
+    REQUIRE(parameters.size() >= 2);
+    CHECK(parameters[0].key == "request");
+    CHECK(parameters[1].key == "transition_request");
+    CHECK(animation::check_parameter(tree.value(), parameters[0], 5).empty());
+    CHECK(animation::check_parameter(tree.value(), parameters[1], 5).empty());
+    CHECK(animation::check_parameter(tree.value(), parameters[0], "fire") == "expected a number");
+
+    // A OneShot's own request still takes the names of requests.
+    const auto shot = animation::parse_tree(parse(R"({"format": 1, "root": {"type": "BlendTree",
+        "nodes": {"idle": {"type": "Animation", "animation": "ten"},
+                  "wave": {"type": "Animation", "animation": "twenty"},
+                  "shot": {"type": "OneShot", "inputs": {"in": "idle", "shot": "wave"}}},
+        "output": "shot"}})"));
+    REQUIRE(shot.ok());
+    const auto shot_parameters = animation::tree_parameters(shot.value());
+    const auto request =
+        std::ranges::find(shot_parameters, "shot/request", &animation::TreeParameter::key);
+    REQUIRE(request != shot_parameters.end());
+    CHECK(animation::check_parameter(shot.value(), *request, 5) ==
+          R"(expected "none", "fire", "abort" or "fade_out")");
+    CHECK(animation::check_parameter(shot.value(), *request, "fire").empty());
+}

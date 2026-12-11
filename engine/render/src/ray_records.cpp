@@ -240,8 +240,15 @@ run_lightmap_passes(const LightmapTrace& trace, std::size_t light_count,
     if (trace.kind != BakeKind::Lightmap) {
         return each_region(trace.kind == BakeKind::MeshOcclusion ? 3 : 4);
     }
-    if (auto ran = each_region(0); !ran) {
-        return ran;
+    // The direct light's soft shadows give each anti-aliasing sample (kAaSamples in the shader) a
+    // place of its own in the light's disk, so that pass counts at least as many rays, as its
+    // twin on the CPU does.
+    constexpr std::uint32_t kAaSamples = 16;
+    params.counts[2] = std::max(trace.rays, kAaSamples);
+    Result<void> direct = each_region(0);
+    params.counts[2] = trace.rays;
+    if (!direct) {
+        return direct;
     }
     if (trace.bounces > 0) {
         const std::uint32_t per_pass = std::max(trace.rays_per_pass, 1U);

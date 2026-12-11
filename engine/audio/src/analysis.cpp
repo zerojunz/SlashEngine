@@ -847,8 +847,8 @@ std::optional<LoopPoints> loop_points(const Sound& sound, const StreamFile* sett
     loop.start = static_cast<std::int64_t>(settings->loop_offset * sound.mix_rate);
     if (settings->bpm > 0 && settings->beat_count > 0) {
         loop.end = std::min<std::int64_t>(
-            sound.frames,
-            static_cast<std::int64_t>(settings->beat_count * sound.mix_rate * 60 / settings->bpm));
+            sound.frames, static_cast<std::int64_t>(static_cast<double>(settings->beat_count) *
+                                                    sound.mix_rate * 60.0 / settings->bpm));
         loop.crossfade = kLoopCrossfade;
     }
     return loop;

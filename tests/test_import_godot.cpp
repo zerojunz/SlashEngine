@@ -32,6 +32,7 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -780,7 +781,8 @@ TEST_CASE("importing a Godot project converts its settings and input map") {
     CHECK(settings.find("window")->find("linux_display_driver")->as_string() == "wayland");
     CHECK(settings.find("max_fps")->as_int() == 120);
     CHECK(settings.find("tick_hz")->as_double() == 30.0);
-    CHECK(settings.find("rendering")->find("texture_filter")->as_string() == "linear");
+    // 3 is Godot's Nearest Mipmap.
+    CHECK(settings.find("rendering")->find("texture_filter")->as_string() == "nearest");
     CHECK(settings.find("rendering")->find("driver")->as_string() == "opengl");
     CHECK(settings.find("rendering")->find("renderer")->as_string() == "compatibility");
     CHECK_FALSE(settings.find("rendering")->find("fallback_to_opengl")->as_bool());
@@ -6094,4 +6096,116 @@ texture = SubResource("GradientTexture1D_bar")
           "textures are 8 bits a channel");
     CHECK(unsupported(report, "NoiseTexture2D.generate_mipmaps").is_object());
     fs::remove_all(project);
+}
+
+TEST_CASE("Godot's default canvas texture filter enum maps to nearest or linear sampling") {
+    const fs::path project = "import_godot_texture_filter";
+    // Nearest, linear, linear with mipmaps and nearest with mipmaps.
+    const std::pair<int, std::string_view> cases[] = {
+        {0, "nearest"}, {1, "linear"}, {2, "linear"}, {3, "nearest"}};
+    for (const auto& [mode, expected] : cases) {
+        fs::remove_all(project);
+        write(project / "godot/project.godot",
+              "config_version=5\n\n[application]\n\nconfig/name=\"Filter\"\n"
+              "run/main_scene=\"res://main.tscn\"\n\n[rendering]\n\n"
+              "textures/canvas_textures/default_texture_filter=" +
+                  std::to_string(mode) + "\n");
+        write(project / "godot/main.tscn",
+              "[gd_scene format=3]\n\n[node name=\"Main\" type=\"Node2D\"]\n");
+        const importer::ImportPlan plan = plan_inside(project);
+        const json::Value settings = parse(files_of(plan).at("project.json"));
+        // project.json leaves out a filter equal to its default, linear.
+        const json::Value* rendering = settings.find("rendering");
+        const json::Value* filter =
+            rendering != nullptr ? rendering->find("texture_filter") : nullptr;
+        const std::string got = filter != nullptr ? filter->as_string() : "linear";
+        CHECK_MESSAGE(got == expected, "filter " << mode);
+    }
+    fs::remove_all(project);
+}
+
+TEST_CASE("a huge item_count on a popup menu does not grow its items without bound") {
+    const fs::path project = "import_godot_item_count";
+    fs::remove_all(project);
+    write(project / "godot/project.godot",
+          "config_version=5\n\n[application]\n\nconfig/name=\"Items\"\n"
+          "run/main_scene=\"res://main.tscn\"\n");
+    write(project / "godot/main.tscn",
+          "[gd_scene format=3]\n\n[node name=\"Menu\" type=\"PopupMenu\"]\n"
+          "item_count = 2000000000\nitem_0/text = \"A\"\n");
+    const importer::ImportPlan plan = plan_inside(project);
+    const auto files = files_of(plan);
+    const json::Value menu = entity(files, "godot/main.scene.json", "menu");
+    const json::Value* list = menu.find("PopupList");
+    REQUIRE(list != nullptr);
+    const json::Value* items = list->find("items");
+    REQUIRE(items != nullptr);
+    CHECK(items->size() <= 4097);
+    CHECK(items->as_array().front().find("text")->as_string() == "A");
+    CHECK(unsupported(plan.report, "PopupMenu.item_count").find("why")->as_string() ==
+          "only the first 4097 items are kept");
+    fs::remove_all(project);
+}
+
+TEST_CASE("a GDScript doc comment above a stand-alone annotation line stays with its variable") {
+    const importer::Script script = importer::read_gdscript(
+        "godot/stats.gd",
+        "extends Node\n\n## Speed in pixels.\n@export_range(0, 10)\nvar speed := 5\n"
+        "\n## Hit points.\n@export\nvar hp: int = 3\n");
+    const auto field = [&](std::string_view name) -> const importer::ScriptField& {
+        const auto found = std::ranges::find(script.fields, name, &importer::ScriptField::name);
+        REQUIRE_MESSAGE(found != script.fields.end(), name);
+        return *found;
+    };
+    CHECK(field("speed").doc == "Speed in pixels.");
+    CHECK(field("hp").doc == "Hit points.");
+}
+
+TEST_CASE("GDScript export_range reads hex and binary bounds and keeps float suffixes off") {
+    const importer::Script script = importer::read_gdscript(
+        "godot/ranges.gd",
+        "extends Node\n\n@export_range(0, 0xFF) var a := 1\n@export_range(0b11, 0x1F) var b := 1\n"
+        "@export_range(0.5, 2.5) var c := 1.0\n");
+    const auto field = [&](std::string_view name) -> const importer::ScriptField& {
+        const auto found = std::ranges::find(script.fields, name, &importer::ScriptField::name);
+        REQUIRE_MESSAGE(found != script.fields.end(), name);
+        return *found;
+    };
+    CHECK(field("a").max == 255.0);
+    CHECK(field("b").min == 3.0);
+    CHECK(field("b").max == 31.0);
+    CHECK(field("c").min == 0.5);
+    CHECK(field("c").max == 2.5);
+}
+
+TEST_CASE("C# Range and Min attributes read hex bounds ending in F") {
+    const importer::Script script = importer::read_csharp(
+        "unity/Assets/Gauge.cs",
+        "using UnityEngine;\n\npublic class Gauge : MonoBehaviour\n{\n"
+        "    [Range(0, 0xFF)] public int level;\n    [Min(0x1F)] public int floor;\n}\n",
+        importer::ScriptSource::UnityCsharp);
+    const auto field = [&](std::string_view name) -> const importer::ScriptField& {
+        const auto found = std::ranges::find(script.fields, name, &importer::ScriptField::name);
+        REQUIRE_MESSAGE(found != script.fields.end(), name);
+        return *found;
+    };
+    CHECK(field("level").max == 255.0);
+    CHECK(field("floor").min == 31.0);
+}
+
+TEST_CASE("C# Color32 arguments read hex and binary literals in their base") {
+    const auto tint = [](std::string_view arguments) {
+        const importer::Script script =
+            importer::read_csharp("unity/Assets/Lamp.cs",
+                                  "using UnityEngine;\n\npublic class Lamp : MonoBehaviour\n{\n"
+                                  "    public Color32 tint = new Color32(" +
+                                      std::string(arguments) + ");\n}\n",
+                                  importer::ScriptSource::UnityCsharp);
+        const auto found = std::ranges::find(script.fields, "tint", &importer::ScriptField::name);
+        REQUIRE(found != script.fields.end());
+        return found->init;
+    };
+    const std::string decimal = tint("255, 255, 0, 255");
+    CHECK_FALSE(decimal.empty());
+    CHECK(tint("0xFF, 0b11111111, 0, 255") == decimal);
 }

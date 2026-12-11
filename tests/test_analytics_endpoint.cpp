@@ -365,3 +365,51 @@ TEST_CASE("engine/ai's HTTP client posts analytics batches in the background") {
     REQUIRE(bodies.size() == 1);
     CHECK(parse(bodies[0]).find("events")->size() == 3);
 }
+
+TEST_CASE("the endpoint backend waits out the retry delay before sending a full batch") {
+    FakeServer server;
+    services::AnalyticsEndpoint roomy = endpoint();
+    roomy.max_queued = 20;
+    auto backend = services::make_endpoint_analytics(roomy, server.options());
+    backend->start(nullptr);
+    backend->log_event("a", json::Value());
+    backend->log_event("b", json::Value()); // first_open, session_start, a, b
+    REQUIRE(server.posts.size() == 1);
+    server.answer(503);
+    backend->poll();
+    CHECK(backend->status().find("queued")->as_int() == 4);
+    for (const char* name : {"c", "d", "e"}) {
+        server.now += 1000;
+        backend->log_event(name, json::Value());
+    }
+    CHECK(server.posts.size() == 1);
+    server.now += 60'000;
+    backend->log_event("f", json::Value());
+    REQUIRE(server.posts.size() == 2);
+    CHECK(server.events(1) == std::vector<std::string>{"first_open", "session_start", "a", "b"});
+}
+
+TEST_CASE("the endpoint backend skips stored events whose fields have the wrong types") {
+    const std::filesystem::path folder = "analytics_endpoint_bad_store";
+    std::filesystem::remove_all(folder);
+    std::filesystem::create_directories(folder);
+    const std::string store = (folder / "analytics.json").string();
+    REQUIRE(slash::platform::write_file(store, R"({"device":"dev","seq":1.5,"events":[
+        {"event":"fine","time":1790000000000,"session":"s1","seq":1},
+        {"event":"late","time":"x","session":"s1"},
+        {"event":1,"time":1790000000000,"session":"s1"},
+        {"event":"anon","time":1790000000000,"session":2},
+        {"event":"who","time":1790000000000,"session":"s1","user_id":7},
+        {"event":"odd","time":1790000000000,"session":"s1","params":5},
+        {"event":"half","time":1790000000000.5,"session":"s1"}]})")
+                .ok());
+    FakeServer server;
+    auto backend = services::make_endpoint_analytics(endpoint(), server.options(store));
+    backend->start(nullptr);
+    CHECK(backend->status().find("queued")->as_int() == 1);
+    backend->flush();
+    REQUIRE(server.posts.size() == 1);
+    CHECK(server.events(0) == std::vector<std::string>{"fine"});
+    backend.reset();
+    std::filesystem::remove_all(folder);
+}

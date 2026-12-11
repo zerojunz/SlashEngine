@@ -320,8 +320,8 @@ private:
         const bool use_loop = settings_.loop;
         const bool beat_loop = use_loop && settings_.bpm > 0 && settings_.beat_count > 0;
         if (beat_loop) {
-            beat_length_frames =
-                static_cast<int>(settings_.beat_count * sound_->mix_rate * 60 / settings_.bpm);
+            beat_length_frames = static_cast<int>(static_cast<double>(settings_.beat_count) *
+                                                  sound_->mix_rate * 60.0 / settings_.bpm);
         }
         while (todo > 0 && active_) {
             // Up to the end of the beats, then one frame at a time.

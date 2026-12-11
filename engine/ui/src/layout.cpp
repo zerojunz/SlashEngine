@@ -1582,6 +1582,7 @@ struct Builder {
         shown.text =
             selected ? item_text(option.items[static_cast<std::size_t>(option.selected)]) : "";
         shown.icon = selected ? option.items[static_cast<std::size_t>(option.selected)].icon : "";
+        shown.language = shown_language(shown.language);
         ButtonWork& work = start_button_node(node, shown, theme, "Dropdown");
         OptionWork& made = node.option.emplace();
         const std::string arrow = theme.icon("arrow");

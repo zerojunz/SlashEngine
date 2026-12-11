@@ -126,27 +126,54 @@ std::vector<std::string> names_of(const std::map<std::string, xr::TestTracker, s
     return names;
 }
 
-Reply set_tracker(xr::TestInterface& test, const std::string& name, const json::Value& params,
-                  const std::string& at) {
+// Finds what would make set_tracker fail, before it changes anything.
+Reply check_tracker(xr::TestInterface& test, const std::string& name, const json::Value& params,
+                    const std::string& at) {
+    const auto& trackers = test.trackers();
+    if (const json::Value* remove = params.find("remove"); remove != nullptr && remove->as_bool()) {
+        return Reply::success({});
+    }
+    if (!trackers.contains(name) && params.find("type") == nullptr) {
+        std::string message =
+            "the test headset has no tracker " + quoted(name) + "; give its type to add one";
+        const std::vector<std::string> names = names_of(trackers);
+        if (const std::string_view hint = closest_match(name, names); !hint.empty()) {
+            message += ", or did you mean " + quoted(hint) + "?";
+        }
+        return param_error(code::kNotFound, at, message);
+    }
+    if (const json::Value* shapes = params.find("blend_shapes")) {
+        for (const auto& [shape_name, weight] : shapes->as_object()) {
+            if (!xr::face_shape_named(shape_name)) {
+                std::vector<std::string_view> names;
+                names.reserve(xr::kFaceShapeCount);
+                for (std::size_t i = 0; i < xr::kFaceShapeCount; ++i) {
+                    names.push_back(xr::face_shape_name(i));
+                }
+                std::string message = quoted(shape_name) + " isn't a face shape";
+                if (const std::string_view hint = closest_match(shape_name, names); !hint.empty()) {
+                    message += "; did you mean " + quoted(hint) + "?";
+                }
+                return param_error(code::kInvalidParams,
+                                   at + "/blend_shapes/" + json::pointer_escape(shape_name),
+                                   message);
+            }
+        }
+    }
+    return Reply::success({});
+}
+
+// Applies one tracker's changes; check_tracker has already accepted them.
+void set_tracker(xr::TestInterface& test, const std::string& name, const json::Value& params) {
     auto& trackers = test.trackers();
     auto found = trackers.find(name);
     if (const json::Value* remove = params.find("remove"); remove != nullptr && remove->as_bool()) {
         if (found != trackers.end()) {
             trackers.erase(found);
         }
-        return Reply::success({});
+        return;
     }
     if (found == trackers.end()) {
-        const json::Value* type = params.find("type");
-        if (type == nullptr) {
-            std::string message =
-                "the test headset has no tracker " + quoted(name) + "; give its type to add one";
-            const std::vector<std::string> names = names_of(trackers);
-            if (const std::string_view hint = closest_match(name, names); !hint.empty()) {
-                message += ", or did you mean " + quoted(hint) + "?";
-            }
-            return param_error(code::kNotFound, at, message);
-        }
         found = trackers.emplace(name, xr::TestTracker{}).first;
     }
     xr::TestTracker& tracker = found->second;
@@ -174,21 +201,11 @@ Reply set_tracker(xr::TestInterface& test, const std::string& name, const json::
     }
     if (const json::Value* shapes = params.find("blend_shapes")) {
         for (const auto& [shape_name, weight] : shapes->as_object()) {
-            const std::optional<std::size_t> shape = xr::face_shape_named(shape_name);
-            if (!shape) {
-                std::vector<std::string_view> names;
-                for (std::size_t i = 0; i < xr::kFaceShapeCount; ++i) {
-                    names.push_back(xr::face_shape_name(i));
-                }
-                std::string message = quoted(shape_name) + " isn't a face shape";
-                if (const std::string_view hint = closest_match(shape_name, names); !hint.empty()) {
-                    message += "; did you mean " + quoted(hint) + "?";
-                }
-                return param_error(code::kInvalidParams,
-                                   at + "/blend_shapes/" + json::pointer_escape(shape_name),
-                                   message);
+            // check_tracker refused the names that are no shape's.
+            if (const std::optional<std::size_t> shape = xr::face_shape_named(shape_name)) {
+                tracker.blend_shapes.insert_or_assign(*shape,
+                                                      static_cast<float>(weight.as_double()));
             }
-            tracker.blend_shapes.insert_or_assign(*shape, static_cast<float>(weight.as_double()));
         }
     }
     if (const json::Value* inputs = params.find("inputs")) {
@@ -205,7 +222,6 @@ Reply set_tracker(xr::TestInterface& test, const std::string& name, const json::
             }
         }
     }
-    return Reply::success({});
 }
 
 // Switches the session between the test headset and the machine's OpenXR runtime. A failed
@@ -242,56 +258,67 @@ Reply use_interface(world::World& world, xr::TestInterface& test, const std::str
     return Reply::success(std::move(out));
 }
 
-Reply xr_set(Session& session, const json::Value& params) {
-    world::World& world = session.world();
-    xr::TestInterface* test = xr::test_interface(world);
-    if (test == nullptr) {
-        return Reply::failure(code::kNotFound, "this session has no test headset");
+// The rest of xr.set, after "interface". Everything that can fail is checked before the first
+// change: starting the headset announces its trackers at once, and nothing takes an event back.
+Reply set_headset(world::World& world, xr::TestInterface& headset, const json::Value& params) {
+    const json::Value* initialize = params.find("initialize");
+    if (initialize != nullptr && initialize->as_bool() && !headset.is_initialized() &&
+        headset.trackers().empty()) {
+        // What initialize() does first, so the trackers below are checked against the head and
+        // hands it starts with. It sends no event, and xr_set puts it back when a check fails.
+        headset.reset_trackers(world);
     }
-    if (const json::Value* use = params.find("interface")) {
-        return use_interface(world, *test, use->as_string(), params);
-    }
-    if (const json::Value* initialize = params.find("initialize")) {
-        if (initialize->as_bool()) {
-            if (auto started = test->initialize(world); !started) {
-                return Reply::failure(started.error());
-            }
-        } else {
-            test->uninitialize(world);
-        }
-    }
-    if (const json::Value* trackers = params.find("trackers")) {
+    const json::Value* trackers = params.find("trackers");
+    if (trackers != nullptr) {
         for (const auto& [name, tracker] : trackers->as_object()) {
-            Reply set =
-                set_tracker(*test, name, tracker, "/trackers/" + json::pointer_escape(name));
-            if (!set.ok) {
-                return set;
+            Reply checked =
+                check_tracker(headset, name, tracker, "/trackers/" + json::pointer_escape(name));
+            if (!checked.ok) {
+                return checked;
             }
         }
     }
+    std::optional<xr::PlayArea> play_area;
     if (const json::Value* mode = params.find("play_area_mode")) {
-        if (!test->set_play_area_mode(
-                world, xr::play_area_named(mode->as_string()).value_or(xr::PlayArea::Unknown))) {
+        play_area = xr::play_area_named(mode->as_string()).value_or(xr::PlayArea::Unknown);
+        if (!headset.supports_play_area_mode(*play_area)) {
             return param_error(code::kInvalidArgument, "/play_area_mode",
                                "the test headset has no " + quoted(mode->as_string()) +
                                    " play area");
         }
     }
+    if (initialize != nullptr) {
+        if (initialize->as_bool()) {
+            if (auto started = headset.initialize(world); !started) {
+                return Reply::failure(started.error());
+            }
+        } else {
+            headset.uninitialize(world);
+        }
+    }
+    if (trackers != nullptr) {
+        for (const auto& [name, tracker] : trackers->as_object()) {
+            set_tracker(headset, name, tracker);
+        }
+    }
+    if (play_area) {
+        (void)headset.set_play_area_mode(world, *play_area);
+    }
     if (const json::Value* size = params.find("play_area_size")) {
         const json::Array& items = size->as_array();
-        test->set_play_area_size(
+        headset.set_play_area_size(
             {static_cast<float>(items[0].as_double()), static_cast<float>(items[1].as_double())});
     }
     if (const json::Value* ipd = params.find("ipd")) {
-        test->set_ipd(static_cast<float>(ipd->as_double()));
+        headset.set_ipd(static_cast<float>(ipd->as_double()));
     }
     if (const json::Value* size = params.find("render_target_size")) {
         const json::Array& items = size->as_array();
-        test->set_render_target_size({static_cast<std::int32_t>(items[0].as_int()),
-                                      static_cast<std::int32_t>(items[1].as_int())});
+        headset.set_render_target_size({static_cast<std::int32_t>(items[0].as_int()),
+                                        static_cast<std::int32_t>(items[1].as_int())});
     }
     if (const json::Value* blend = params.find("environment_blend_mode")) {
-        (void)test->set_environment_blend_mode(
+        (void)headset.set_environment_blend_mode(
             xr::blend_mode_named(blend->as_string()).value_or(xr::BlendMode::Opaque));
     }
     if (const json::Value* center = params.find("center_on_hmd")) {
@@ -308,6 +335,25 @@ Reply xr_set(Session& session, const json::Value& params) {
     json::Value out;
     out["tick"] = world.tick();
     return Reply::success(std::move(out));
+}
+
+Reply xr_set(Session& session, const json::Value& params) {
+    world::World& world = session.world();
+    xr::TestInterface* test = xr::test_interface(world);
+    if (test == nullptr) {
+        return Reply::failure(code::kNotFound, "this session has no test headset");
+    }
+    if (const json::Value* use = params.find("interface")) {
+        return use_interface(world, *test, use->as_string(), params);
+    }
+    // xr.set changes no entity, so the session keeps no copy of the world to put back: when the
+    // call fails, the headset goes back to how it was here.
+    const xr::Snapshot before = xr::save(world);
+    Reply reply = set_headset(world, *test, params);
+    if (!reply.ok) {
+        xr::restore(world, before);
+    }
+    return reply;
 }
 
 Reply xr_state(Session& session, const json::Value& params) {

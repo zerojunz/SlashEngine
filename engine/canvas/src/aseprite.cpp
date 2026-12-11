@@ -22,6 +22,7 @@ constexpr std::uint16_t kFileMagic = 0xA5E0;
 constexpr std::uint16_t kFrameMagic = 0xF1FA;
 constexpr int kMaxSide = 16384;
 constexpr int kMaxFrames = 65535;
+constexpr std::size_t kMaxAnimationFrames = std::size_t{1} << 20;
 
 enum Chunk : std::uint16_t {
     kOldPalette = 0x0004,
@@ -620,8 +621,10 @@ Result<render::Image> aseprite_texture(const AsepriteFile& file, std::string_vie
             const render::Image whole = aseprite_frame(file, key.frame, layers.value());
             const int x0 = std::clamp(key.x, 0, file.width);
             const int y0 = std::clamp(key.y, 0, file.height);
-            const int x1 = std::clamp(key.x + key.width, x0, file.width);
-            const int y1 = std::clamp(key.y + key.height, y0, file.height);
+            const int x1 = static_cast<int>(
+                std::clamp<std::int64_t>(std::int64_t{key.x} + key.width, x0, file.width));
+            const int y1 = static_cast<int>(
+                std::clamp<std::int64_t>(std::int64_t{key.y} + key.height, y0, file.height));
             if (x1 == x0 || y1 == y0) {
                 return make_error(ErrorCode::InvalidArgument,
                                   "slice \"" + std::string(name) + "\" is off the canvas");
@@ -704,11 +707,19 @@ Result<SpriteFrames> aseprite_animations(const AsepriteFile& file, std::string_v
     for (int i = 0; i < count; ++i) {
         all.frames.push_back(frame_of(i));
     }
+    std::size_t total = all.frames.size();
     for (const AsepriteTag& tag : file.tags) {
         Animation animation;
         animation.fps = all.fps;
         animation.loop = tag.repeat == 0;
         const std::vector<int> once = tag_frames(tag);
+        const std::size_t added = once.size() * static_cast<std::size_t>(std::max(tag.repeat, 1));
+        if (added > kMaxAnimationFrames - total) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "tag \"" + tag.name + "\" plays too many frames");
+        }
+        total += added;
+        animation.frames.reserve(added);
         for (int pass = 0; pass < std::max(tag.repeat, 1); ++pass) {
             for (const int index : once) {
                 animation.frames.push_back(frame_of(index));

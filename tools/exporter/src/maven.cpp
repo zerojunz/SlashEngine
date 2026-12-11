@@ -594,6 +594,11 @@ Result<std::string> Resolver::concrete_version(const std::string& group,
         intervals->front().lower.version == intervals->front().upper.version) {
         return intervals->front().lower.version;
     }
+    if (!valid_coordinate_part(group) || !valid_coordinate_part(artifact)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "\"" + group + ":" + artifact +
+                              "\" is not a Maven coordinate a repository could hold");
+    }
     const std::string module = group + ":" + artifact;
     auto listed = listed_.find(module);
     if (listed == listed_.end()) {
@@ -709,6 +714,14 @@ Result<MavenLock> Resolver::resolve(const std::vector<std::string>& dependencies
                 if (dependency.optional || (scope != "compile" && scope != "runtime") ||
                     excluded(node.exclusions, dependency)) {
                     continue;
+                }
+                // A classifier is part of a file name, as the group and the artifact are.
+                if (!dependency.classifier.empty() &&
+                    !valid_coordinate_part(dependency.classifier)) {
+                    return make_error(
+                        ErrorCode::InvalidArgument,
+                        concat({module, ":", version, ": \"", dependency.module(), ":",
+                                dependency.classifier, "\" is not a Maven coordinate"}));
                 }
                 auto wanted =
                     concrete_version(dependency.group, dependency.artifact, dependency.version);

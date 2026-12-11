@@ -511,6 +511,28 @@ std::optional<Translated> number(std::string_view text) {
     return Translated{.type = "float", .value = digits + "F"};
 }
 
+// The number a literal from number() stands for: floats lose their F suffix, hex and binary ints
+// are read in their base.
+double number_value(const Translated& value) {
+    std::string text = value.value;
+    if (value.type == "float") {
+        if (text.ends_with('F')) {
+            text.pop_back();
+        }
+        return std::stod(text);
+    }
+    const bool negative = text.starts_with('-');
+    const std::string_view body = std::string_view(text).substr(negative ? 1 : 0);
+    if (body.starts_with("0b")) {
+        double result = 0.0;
+        for (const char c : body.substr(2)) {
+            result = result * 2.0 + (c == '1' ? 1.0 : 0.0);
+        }
+        return negative ? -result : result;
+    }
+    return std::stod(text);
+}
+
 // value as a float expression: "2" -> "2.0F".
 std::string as_float(const Translated& value) {
     if (value.type == "int" && !value.value.starts_with("0x") && !value.value.starts_with("0b") &&
@@ -1332,15 +1354,8 @@ ScriptField read_variable(const Declared& declaration, const Annotations& annota
             const auto low = parts.size() >= 2 ? number(parts[0]) : std::nullopt;
             const auto high = parts.size() >= 2 ? number(parts[1]) : std::nullopt;
             if (low && high) {
-                std::string low_text = low->value;
-                std::string high_text = high->value;
-                for (std::string* text : {&low_text, &high_text}) {
-                    if (text->ends_with('F')) {
-                        text->pop_back();
-                    }
-                }
-                field.min = std::stod(low_text);
-                field.max = std::stod(high_text);
+                field.min = number_value(*low);
+                field.max = number_value(*high);
             }
         } else if (name == "export_node_path") {
             type = "NodePath";
@@ -1498,7 +1513,7 @@ Script read_gdscript(std::string_view path, std::string_view text, const Gdscrip
         carried.clear();
         annotations.insert(annotations.end(), annotated.annotations.begin(),
                            annotated.annotations.end());
-        const std::string& doc = declaration.doc.empty() ? carried_doc : declaration.doc;
+        const std::string doc = declaration.doc.empty() ? carried_doc : declaration.doc;
         carried_doc.clear();
         std::string_view code = annotated.rest;
         const bool is_static = code.starts_with("static ");
@@ -2085,7 +2100,7 @@ std::string gdscript_value(std::string_view text, std::string_view type, ScriptS
                 if (!n) {
                     return {};
                 }
-                parts.push_back(double_text(std::stod(n->value) / 255.0));
+                parts.push_back(double_text(number_value(*n) / 255.0));
             }
             return "Color(" + join(parts, ", ") + ")";
         }
@@ -3169,11 +3184,7 @@ private:
         if (!value) {
             return std::nullopt;
         }
-        std::string digits = value->value;
-        if (digits.ends_with('F')) {
-            digits.pop_back();
-        }
-        return std::stod(digits);
+        return number_value(*value);
     }
 
     std::string_view text_;

@@ -8,6 +8,7 @@
 #include "slash/world/world.hpp"
 
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <map>
 #include <memory>
@@ -149,6 +150,66 @@ struct Made {
     std::string scene;                       // for a part, the scene its instance extends
 };
 
+// Whether an entry's Transform2D lists an ID among its children.
+bool lists_child(const json::Value& entry, std::string_view id) {
+    const json::Value* components = entry.is_object() ? entry.find("components") : nullptr;
+    const json::Value* transform = components != nullptr && components->is_object()
+                                       ? components->find("Transform2D")
+                                       : nullptr;
+    const json::Value* children =
+        transform != nullptr && transform->is_object() ? transform->find("children") : nullptr;
+    return children != nullptr && children->is_array() &&
+           std::ranges::any_of(children->as_array(), [&](const json::Value& child) {
+               return child.is_string() && child.as_string() == id;
+           });
+}
+
+// Whether an ID no instanced scene brings names a bone of a cut-out. The character_2d system
+// makes each Character2D's and Creature2D's bones entities named after it, "<owner>_<bone>",
+// which scenes save whole; under an owner an instance brings, those are entities no scene has.
+// A saved bone is a child of its owner or of another of its bones, so an entry no children list
+// names is a misspelled ID, as before.
+bool is_cutout_part(const std::map<std::string, Made, std::less<>>& parts,
+                    const json::Object& entries, std::string_view id) {
+    static constexpr std::array<std::string_view, 2> kOwners{"Character2D", "Creature2D"};
+    for (const auto& [owner, part] : parts) {
+        const auto under_owner = [&owner](std::string_view key) {
+            return key.size() > owner.size() + 1 && key.starts_with(owner) &&
+                   key[owner.size()] == '_';
+        };
+        if (!under_owner(id)) {
+            continue;
+        }
+        const auto entry = entries.find(owner);
+        const json::Value* over = entry != entries.end() && entry->second.is_object()
+                                      ? entry->second.find("components")
+                                      : nullptr;
+        const bool draws_cutout = std::ranges::any_of(kOwners, [&](std::string_view name) {
+            // The entry's own value, a null included, replaces what the instance brings.
+            if (over != nullptr && over->is_object()) {
+                if (const json::Value* found = over->find(name)) {
+                    return !found->is_null();
+                }
+            }
+            const json::Value* found =
+                part.components.is_object() ? part.components.find(name) : nullptr;
+            return found != nullptr && !found->is_null();
+        });
+        if (!draws_cutout) {
+            continue;
+        }
+        // The owner's entry and its bones' sort together, from the owner's ID on.
+        for (auto parent = entries.lower_bound(owner);
+             parent != entries.end() && parent->first.starts_with(owner); ++parent) {
+            if ((parent->first == owner || under_owner(parent->first)) &&
+                lists_child(parent->second, id)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // The entities a scene's entries make, sorted by ID: each entry's entity, and for an entry
 // that extends a scene, the scene's other entities under the entry's ID, changed or left out by
 // the entries for them. On failure path names the value at fault. A lenient expansion, for
@@ -213,7 +274,7 @@ Result<std::vector<Made>> expand(const ComponentRegistry& registry, const json::
         const std::string at = entity_path(id);
         const auto part = parts.find(id);
         if (part == parts.end()) {
-            if (lenient) {
+            if (lenient || (entry.is_object() && is_cutout_part(parts, entries, id))) {
                 if (entry.is_object()) {
                     made.push_back({id, effective_components(nullptr, entry.find("components")), "",
                                     nullptr, ""});

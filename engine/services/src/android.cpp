@@ -13,6 +13,7 @@
 #include <SDL3/SDL_system.h>
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <jni.h>
 #include <map>
@@ -151,6 +152,18 @@ Reward reward_of(std::string type, double amount) {
     return {.type = std::move(type), .amount = amount};
 }
 
+// A JSON number as a whole number: a fractional one is cut, one out of range is 0.
+std::int64_t as_integer(const json::Value& value) {
+    if (value.is_int()) {
+        return value.as_int();
+    }
+    const double number = value.as_double();
+    constexpr double kLimit = 9.0e18;
+    return std::isfinite(number) && number > -kLimit && number < kLimit
+               ? static_cast<std::int64_t>(number)
+               : 0;
+}
+
 void report_products(Reports& reports, const std::string& text) {
     auto parsed = json::parse(text);
     if (!parsed || !parsed.value().is_array()) {
@@ -170,7 +183,7 @@ void report_products(Reports& reports, const std::string& text) {
         product.currency = string_at(item, "currency");
         if (const json::Value* micros = item.find("price_micros");
             micros != nullptr && micros->is_number()) {
-            product.price_micros = micros->as_int();
+            product.price_micros = as_integer(*micros);
         }
         const json::Value* available = item.find("available");
         product.available = available == nullptr || !available->is_bool() || available->as_bool();
@@ -181,7 +194,7 @@ void report_products(Reports& reports, const std::string& text) {
 
 std::int64_t number(const json::Value& object, std::string_view key) {
     const json::Value* found = object.find(key);
-    return found != nullptr && found->is_number() ? found->as_int() : 0;
+    return found != nullptr && found->is_number() ? as_integer(*found) : 0;
 }
 
 void report_achievements(Reports& reports, const std::string& text) {
@@ -262,7 +275,7 @@ void report_games(Reports& reports, const std::string& kind, const std::string& 
     } else if (kind == "score_submitted") {
         const auto score = json::parse(message);
         reports.score_submitted(name,
-                                score && score.value().is_number() ? score.value().as_int() : 0);
+                                score && score.value().is_number() ? as_integer(score.value()) : 0);
     } else if (kind == "score_failed") {
         reports.score_failed(name, message);
     } else if (kind == "scores") {

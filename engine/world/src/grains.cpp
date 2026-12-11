@@ -465,13 +465,16 @@ void substep(const GrainsRecipe& recipe, Grains& grains, const GrainsStepInputs&
             if (touched.touched) {
                 predicted[i] = predicted[i] + (touched.normal * std::max(touched.depth, 0.0F));
                 if (!contact) {
-                    contact = FluidContact{
-                        .normal = touched.normal, .depth = 0.0F, .velocity = {}, .body = {}};
+                    contact = FluidContact{.normal = touched.normal,
+                                           .depth = 0.0F,
+                                           .velocity = {},
+                                           .body = entt::null};
                 }
             }
         }
         if (const auto way = keep_in(inputs, predicted[i], recipe.radius, flat); way) {
-            contact = FluidContact{.normal = *way, .depth = 0.0F, .velocity = {}, .body = {}};
+            contact =
+                FluidContact{.normal = *way, .depth = 0.0F, .velocity = {}, .body = entt::null};
         }
         Vec3f v = (predicted[i] - grains.position[i]) * (1.0F / dt);
         if (grains.phase[i] == GrainPhase::Free && !glued(grains, i)) {

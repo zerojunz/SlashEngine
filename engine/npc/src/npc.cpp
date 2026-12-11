@@ -780,7 +780,7 @@ std::vector<json::ValidationError> check_scene(const json::Value& as_written,
             out.second = path + ": " + text.error().message;
         } else if (auto parsed = json::parse(text.value()); !parsed) {
             out.second = path + ": " + parsed.error().message;
-        } else if (auto brain = parse_brain(parsed.value()); !brain) {
+        } else if (auto brain = parse_brain(parsed.value(), reader); !brain) {
             out.second = path + ": " + brain.error().message;
         } else {
             out.first = std::move(brain).value();

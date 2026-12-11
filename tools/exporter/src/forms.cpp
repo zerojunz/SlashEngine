@@ -16,11 +16,18 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace slash::exporter {
+
+namespace detail {
+// The textures that exports ship as they are (defined in export.cpp).
+std::set<std::string, std::less<>> exact_textures(const std::filesystem::path& project_dir);
+} // namespace detail
+
 namespace {
 
 namespace fs = std::filesystem;
@@ -188,6 +195,7 @@ Result<json::Value> describe_texture_forms(const std::string& project_dir,
                           "could not list the project folder: " + error.message());
     }
     std::ranges::sort(files);
+    const std::set<std::string, std::less<>> as_is = detail::exact_textures(root);
 
     struct Total {
         std::uint64_t bytes = 0;
@@ -216,14 +224,21 @@ Result<json::Value> describe_texture_forms(const std::string& project_dir,
         // Each format the wanted platforms ship, made once however many platforms take it.
         std::vector<TextureFormat> formats;
         std::string note;
+        const bool ships_as_is = as_is.contains(file);
+        const auto formats_for = [&](const std::string& platform) {
+            return ships_as_is ? std::vector<TextureFormat>{} : shipped_formats(mode, platform);
+        };
         for (const std::string& platform : wanted) {
-            for (const TextureFormat format : shipped_formats(mode, platform)) {
+            for (const TextureFormat format : formats_for(platform)) {
                 if (const std::string problem = form_problem(image.value(), format);
                     !problem.empty()) {
                     note = problem + ", so it ships as it is";
                 } else if (std::ranges::find(formats, format) == formats.end()) {
                     formats.push_back(format);
                 }
+            }
+            if (ships_as_is && !shipped_formats(mode, platform).empty()) {
+                note = "a terrain or a particle flow field reads its texels, so it ships as it is";
             }
         }
         if (!note.empty()) {
@@ -260,7 +275,7 @@ Result<json::Value> describe_texture_forms(const std::string& project_dir,
         for (const std::string& platform : wanted) {
             Total& total = totals[platform];
             const std::vector<TextureFormat> shipped =
-                note.empty() ? shipped_formats(mode, platform) : std::vector<TextureFormat>{};
+                note.empty() ? formats_for(platform) : std::vector<TextureFormat>{};
             if (shipped.empty()) {
                 total.bytes += bytes.value().size();
                 total.gpu_bytes += gpu_bytes(image.value(), TextureFormat::Rgba8);

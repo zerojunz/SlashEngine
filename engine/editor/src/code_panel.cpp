@@ -203,6 +203,7 @@ void Editor::sync_code() {
                 row["Widget"]["sizing_horizontal"] = "expand_fill";
                 rows.push_back(make("code_file_" + std::to_string(i), row));
             }
+            drop_from("code_file_", code_files_.size());
             set_children(world_.find("code_files"), rows);
         }
         // The open file changed under a panel with nothing unsaved: show it as it is now.

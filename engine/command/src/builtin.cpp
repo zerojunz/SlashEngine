@@ -662,6 +662,7 @@ Reply scene_save(Session& session, const json::Value& params) {
     if (!file) {
         return param_error(file.error(), "/path");
     }
+    const std::string previous_root = session.world().scene_root();
     if (const json::Value* root = params.find("root"); root != nullptr) {
         const std::string& id = root->as_string();
         if (id.empty()) {
@@ -677,8 +678,10 @@ Reply scene_save(Session& session, const json::Value& params) {
         }
     }
     const std::string contents = json::write(world::save_scene(session.world())) + "\n";
+    const std::string saved_root = session.world().scene_root();
     if (!session.dry_running()) {
         if (auto written = session.write_file(file.value(), contents); !written) {
+            session.world().set_scene_root(previous_root);
             return Reply::failure(written.error());
         }
     }
@@ -686,8 +689,8 @@ Reply scene_save(Session& session, const json::Value& params) {
     json::Value result;
     result["path"] = path;
     result["entities"] = session.world().size();
-    if (!session.world().scene_root().empty()) {
-        result["root"] = session.world().scene_root();
+    if (!saved_root.empty()) {
+        result["root"] = saved_root;
     }
     return Reply::success(std::move(result));
 }

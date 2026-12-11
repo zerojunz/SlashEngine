@@ -1002,6 +1002,13 @@ public:
         for (std::size_t slot = 0; slot < kMeshTextures; ++slot) {
             batch.units.at(slot) = binding(slots.at(slot).texture, slots.at(slot).repeat);
         }
+        if (material.shader != ShaderId::None) {
+            batch.program = spatial_programs_.at(material.shader);
+            if (const auto shadow = spatial_shadow_programs_.find(material.shader);
+                shadow != spatial_shadow_programs_.end()) {
+                batch.shadow_program = shadow->second;
+            }
+        }
         mesh_draws_.push_back({.mesh = mesh,
                                .transform = transform,
                                .material = material,
@@ -1220,8 +1227,8 @@ public:
         // A scene that post-processes draws its meshes into a texture first, which the post
         // passes draw over the frame's framebuffer.
         const bool post = frame_.scene && post_processes(frame_.scene->post);
-        gl_.bind_framebuffer(gl::kFramebuffer,
-                             post ? post_targets_.world.framebuffer : frame_framebuffer_);
+        scene_framebuffer_ = post ? post_targets_.world.framebuffer : frame_framebuffer_;
+        gl_.bind_framebuffer(gl::kFramebuffer, scene_framebuffer_);
         gl_.viewport(0, 0, static_cast<GLsizei>(frame_width_), static_cast<GLsizei>(frame_height_));
         gl_.clear_color(frame_.clear.r, frame_.clear.g, frame_.clear.b, frame_.clear.a);
         gl_.clear(gl::kColorBufferBit);
@@ -1485,6 +1492,8 @@ private:
         Bounds bounds;
         IndexRange range; // the triangles it draws: the mesh's own or a LOD's
         std::array<Unit, kMeshTextures> units{};
+        GLuint program = 0;        // a game's spatial shader's, or 0
+        GLuint shadow_program = 0; // the one that draws its shadows, or 0
     };
 
     // Draws a batch's triangles, its vertex array bound.
@@ -1671,6 +1680,8 @@ private:
         const GLenum status = gl_.check_framebuffer_status(gl::kFramebuffer);
         gl_.bind_framebuffer(gl::kFramebuffer, 0);
         if (status != gl::kFramebufferComplete) {
+            gl_.delete_framebuffers(1, &texture.framebuffer);
+            texture.framebuffer = 0;
             return make_error(ErrorCode::PlatformFailure,
                               "OpenGL can't draw into the texture: framebuffer status " +
                                   hex(status));
@@ -2157,10 +2168,9 @@ private:
                     bind_draw_uniforms(placed[i]);
                     // A spatial shader that draws its shadows reads its texture params, the
                     // material's first units, in both stages.
-                    const auto game = spatial_shadow_programs_.find(draw.material.shader);
-                    const bool own = game != spatial_shadow_programs_.end();
+                    const bool own = batch.shadow_program != 0;
                     if (own) {
-                        gl_.use_program(game->second);
+                        gl_.use_program(batch.shadow_program);
                     } else {
                         gl_.use_program(alpha_hashed(draw.material) ? hashed_shadow_program_
                                                                     : shadow_program_);
@@ -2180,7 +2190,7 @@ private:
         }
         gl_.framebuffer_texture_2d(gl::kFramebuffer, gl::kDepthAttachment, gl::kTexture2D, 0, 0);
         gl_.disable(gl::kScissorTest);
-        gl_.bind_framebuffer(gl::kFramebuffer, frame_framebuffer_);
+        gl_.bind_framebuffer(gl::kFramebuffer, scene_framebuffer_);
         gl_.viewport(0, 0, static_cast<GLsizei>(frame_width_), static_cast<GLsizei>(frame_height_));
     }
 
@@ -2236,7 +2246,7 @@ private:
         for (std::size_t p = 0; p < plan.passes.size(); ++p) {
             for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
                 const MeshDraw& draw = mesh_draws_[i];
-                if (spatial_shadow_programs_.contains(draw.material.shader) &&
+                if (mesh_batches_[i].shadow_program != 0 &&
                     shadow_pass_draws(plan.passes[p], draw, mesh_batches_[i].bounds)) {
                     const SpatialUniforms game = shadow_spatial_uniforms(plan.passes[p], draw);
                     shadow_games[(p * mesh_draws_.size()) + i] =
@@ -2296,7 +2306,7 @@ private:
             set_cull(material.cull);
             GLuint program = alpha_hashed(material) ? hashed_mesh_program_ : mesh_program_;
             if (material.shader != ShaderId::None) {
-                program = spatial_programs_.at(material.shader);
+                program = batch.program;
             }
             if (program != used) {
                 gl_.use_program(program);
@@ -2791,6 +2801,7 @@ private:
     bool in_frame_ = false;
     Frame frame_;
     GLuint frame_framebuffer_ = 0;
+    GLuint scene_framebuffer_ = 0; // what the sky and meshes draw into
     std::uint32_t frame_width_ = 0;
     std::uint32_t frame_height_ = 0;
     std::vector<Vertex2D> vertices_;

@@ -1568,3 +1568,40 @@ TEST_CASE("collision shapes draw over sprites, and an overlay's controls over ev
         CHECK(pixel(image.value(), 12, 16) == Rgba{0, 0, 0, 255});
     }
 }
+
+TEST_CASE("a sprite and a polygon of one entity draw in the order they were gathered, at any "
+          "item count") {
+    Scene scene;
+    scene.files.write("red.png", strip_png({{255, 0, 0, 255}}, 4));
+    constexpr int kEntities = 80;
+    for (int i = 0; i < kEntities; ++i) {
+        scene.create("e" + std::to_string(i),
+                     R"({"Transform2D": {}, "Sprite2D": {"texture": "red.png"},
+                         "Polygon2D": {"polygon": [[0, 0], [4, 0], [4, 4], [0, 4]]}})");
+    }
+    const auto device = render::create_null_device();
+    canvas::CanvasRenderer renderer(*device, scene.assets);
+    canvas::FrameContents contents;
+    canvas::CanvasOptions options;
+    options.contents = &contents;
+    REQUIRE(renderer.draw(scene.world, options).ok());
+    REQUIRE(contents.items.size() == 2 * kEntities);
+    for (std::size_t i = 0; i < contents.items.size(); i += 2) {
+        CHECK(contents.items[i].kind == canvas::FrameItem::Kind::Sprite);
+        CHECK(contents.items[i + 1].kind == canvas::FrameItem::Kind::Polygon);
+        CHECK(contents.items[i].entity == contents.items[i + 1].entity);
+    }
+}
+
+TEST_CASE("a sheet of too many frames is refused before its frames are made") {
+    CHECK(first_error(parse(R"({"format": 1, "animations": {"walk": {"texture": "a.png",
+          "hframes": 16384, "vframes": 16384}}})")) ==
+          "/animations/walk: a sheet has at most 65536 frames");
+    CHECK_FALSE(canvas::parse_sprite_frames(parse(R"({"format": 1, "animations": {"walk": {
+          "texture": "a.png", "hframes": 16384, "vframes": 16384}}})"))
+                    .ok());
+    auto sheet = canvas::parse_sprite_frames(parse(R"({"format": 1, "animations": {"walk": {
+          "texture": "a.png", "hframes": 256, "vframes": 256}}})"));
+    REQUIRE(sheet.ok());
+    CHECK(sheet.value().animations.at("walk").frames.size() == 65536);
+}

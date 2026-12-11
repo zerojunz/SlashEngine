@@ -111,7 +111,7 @@ typedef struct SlashComponentInfo {
     const char* doc;  /* one sentence, or NULL */
     uint32_t size;    /* sizeof the struct, at most 4096 */
     uint32_t align;   /* SLASH_ALIGNOF the struct, at most 16 */
-    const void* defaults; /* a struct of default values, or NULL for zeros */
+    const void* defaults; /* a struct of default values, or NULL for zeros, entity fields none */
     const SlashField* fields;
     uint32_t field_count;
 } SlashComponentInfo;

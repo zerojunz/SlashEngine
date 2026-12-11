@@ -380,3 +380,31 @@ TEST_CASE("a library server checks what teammates send it") {
     CHECK(ask("missing", R"({"ids": ["abc"]})").status == 400);
     CHECK(served.all().value().empty());
 }
+
+TEST_CASE("a team folder keeps shared music as music, with its tempo") {
+    const fs::path root = fs::absolute("team_music");
+    fs::remove_all(root);
+    const fs::path shared = root / "share";
+    fs::create_directories(shared);
+    const Teammate alice(root, "alice", team_providers(shared));
+    const library::Library team(shared.string());
+
+    const json::Value made = alice.call("asset.generate", R"({"type": "music",
+        "prompt": "harbor at dawn", "generator": "test", "bpm": 100, "key": "G major"})");
+    CHECK(made.find("team_error") == nullptr);
+    const std::string id = text_of(made, "id");
+    const auto local = alice.library().get(id);
+    REQUIRE(local.ok());
+    CHECK(local.value().type == "music");
+
+    const auto shared_record = team.get(id);
+    REQUIRE(shared_record.ok());
+    CHECK(shared_record.value().type == "music");
+    CHECK(shared_record.value().bpm == local.value().bpm);
+
+    library::Query query;
+    query.type = "music";
+    const auto found = team.all();
+    REQUIRE(found.ok());
+    CHECK(library::search(found.value(), query).size() == 1);
+}

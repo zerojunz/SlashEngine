@@ -14,7 +14,11 @@ count as both), `get_action_strength`, `get_axis` and `get_vector`, and `input::
 them. `project.json`'s `input` adds actions over the built-in `ui_*` ones (`Map::with_defaults`) and
 `pointer` sets touch and mouse emulation. `src/event.cpp` matches events to actions; `src/state.cpp`
 holds the state. `input::SdlReader` (`src/sdl.cpp`) turns SDL's events into input events: games call
-it from `Game::handle_event` and the platform's event handler, and so does `slash-cli run`. Agents
+it from `Game::handle_event` and the platform's event handler, and so does `slash-cli run`. On a
+keyboard layout with no Latin name for a key (Cyrillic, for example), a key event's `key` is its
+physical key, so bindings by `key` still match; a key the engine has no physical name for takes
+its `physical_key` from `key` the same way, so an event reads back from its recorded form as it
+was. Agents
 send events with `input.inject` and read `input.state` and `input.actions`; sessions put input back
 with the world when a command fails or is a dry run. `examples/input-actions` moves a player with
 keys, a stick and taps.

@@ -322,3 +322,31 @@ TEST_CASE("WebRTC multiplayer peers connect as a server and clients, and as a me
         CHECK(peers[0].available_packet_count() == 0);
     }
 }
+
+TEST_CASE("a WebRTC client that loses its server is disconnected") {
+    REQUIRE(net::webrtc_supported());
+    net::WebRtcMultiplayerPeer server;
+    net::WebRtcMultiplayerPeer bob;
+    REQUIRE(server.create_server({}).ok());
+    REQUIRE(bob.create_client(30, {}).ok());
+    auto a = std::make_shared<Connection>();
+    auto b = std::make_shared<Connection>();
+    wire(*a, *b);
+    REQUIRE(server.add_peer(a, 30).ok());
+    REQUIRE(bob.add_peer(b, 1).ok());
+    REQUIRE(a->create_offer().ok());
+    const auto poll = [&] {
+        server.poll();
+        bob.poll();
+    };
+    REQUIRE(
+        pump(poll, [&] { return bob.connection_status() == net::ConnectionStatus::Connected; }));
+    (void)bob.take_events();
+
+    server.close();
+    REQUIRE(
+        pump(poll, [&] { return bob.connection_status() != net::ConnectionStatus::Connected; }));
+    CHECK(bob.connection_status() == net::ConnectionStatus::Disconnected);
+    CHECK(bob.take_events() ==
+          std::vector<net::PeerEvent>{{net::PeerEvent::Kind::Disconnected, 1}});
+}

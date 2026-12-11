@@ -24,7 +24,9 @@ An Aseprite file (`.aseprite` or `.ase`) is used as the artist saved it: a sprit
 its animations at once, reloaded on each save. `canvas::parse_aseprite` reads it by the format's
 public specification: RGBA, grayscale and indexed sprites, layers and groups (hidden ones, their
 opacity), raw, compressed and linked cels, tags and slices. Tilemap layers are left out and other
-blend modes draw as normal; [`aseprite.info`](commands.md#asepriteinfo) lists such notes.
+blend modes draw as normal; [`aseprite.info`](commands.md#asepriteinfo) lists such notes. A file
+whose tags would play more than 1,048,576 frames in all is refused (`tag "<name>" plays too many
+frames`), and a slice that runs past the canvas is cut to it.
 
 As a texture (`Sprite2D.texture` and anything else that names one):
 

@@ -1,6 +1,7 @@
 #include "slash/storyboard/fingerprint.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -354,7 +355,9 @@ Result<Fingerprint> fingerprint_from_json(const json::Value& value) {
                 char* end = nullptr;
                 const std::string part = color.substr(1 + (c * 2), 2);
                 const long channel = std::strtol(part.c_str(), &end, 16);
-                if (end != part.c_str() + 2) {
+                if (std::isxdigit(static_cast<unsigned char>(part[0])) == 0 ||
+                    std::isxdigit(static_cast<unsigned char>(part[1])) == 0 ||
+                    end != part.c_str() + 2) {
                     return bad("palette/" + json::pointer_escape(color),
                                "colors are written \"#rrggbb\"");
                 }

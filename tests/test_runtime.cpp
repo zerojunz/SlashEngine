@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -522,4 +523,40 @@ TEST_CASE("environment variables are read") {
     CHECK(platform::environment_variable("SLASH_TEST_VARIABLE") == "set");
     REQUIRE(SDL_unsetenv_unsafe("SLASH_TEST_VARIABLE") == 0);
     CHECK(platform::environment_variable("SLASH_TEST_VARIABLE").empty());
+}
+
+namespace {
+
+// A games backend alone, as an SDK package for Game Center or Play Games registers.
+class StubGames final : public slash::services::GamesBackend {
+public:
+    [[nodiscard]] std::string_view name() const override { return "stub_games"; }
+    void sign_in(bool /*interactive*/) override {}
+    void load_achievements(std::span<const slash::services::AchievementUnit> /*units*/) override {}
+    void unlock(const slash::services::AchievementUnit& /*unit*/) override {}
+    void set_steps(const slash::services::AchievementUnit& /*unit*/, int /*steps*/) override {}
+    void submit_score(const slash::services::LeaderboardUnit& /*unit*/,
+                      std::int64_t /*score*/) override {}
+    void load_scores(const slash::services::LeaderboardUnit& /*unit*/,
+                     const slash::services::ScoreQuery& /*query*/) override {}
+    void show_achievements() override {}
+    void show_leaderboards(const slash::services::LeaderboardUnit* /*unit*/) override {}
+};
+
+void register_games_only(slash::services::Backends& backends) {
+    backends.games = std::make_unique<StubGames>();
+}
+
+} // namespace
+
+TEST_CASE("a game's summary lists the services when only a games backend runs") {
+    auto game = runtime::Game::start({.data_dir = SLASH_TEST_DATA_DIR "/game",
+                                      .headless = true,
+                                      .max_ticks = 2,
+                                      .register_backends = register_games_only});
+    REQUIRE_MESSAGE(game.ok(), (game.ok() ? std::string() : game.error().message));
+    const json::Value summary = game.value()->summary();
+    REQUIRE(summary.find("services") != nullptr);
+    CHECK(json::write(*summary.find("services"), json::Style::Compact) ==
+          R"({"ads":"none","analytics":[],"games":"stub_games","purchases":"none"})");
 }

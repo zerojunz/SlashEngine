@@ -1011,7 +1011,11 @@ Reply pcg_run(Session& session, const json::Value& params) {
                 ++made;
             }
         } else if (node.op == "multimesh") {
-            const entt::entity entity = world.create(prefix).value();
+            auto made_entity = world.create(prefix);
+            if (!made_entity) {
+                return param_error(code::kInvalidParams, path, made_entity.error().message);
+            }
+            const entt::entity entity = made_entity.value();
             ecs.emplace<world::Transform3D>(entity);
             world::ModelInstances3D multimesh;
             multimesh.mesh = node.fields.find("mesh")->as_string();
@@ -1024,7 +1028,11 @@ Reply pcg_run(Session& session, const json::Value& params) {
             adopt(world, parent, entity, flat);
             made = 1;
         } else if (node.op == "foliage") {
-            const entt::entity entity = world.create(prefix).value();
+            auto made_entity = world.create(prefix);
+            if (!made_entity) {
+                return param_error(code::kInvalidParams, path, made_entity.error().message);
+            }
+            const entt::entity entity = made_entity.value();
             const std::string type = node.fields.find("type")->as_string();
             std::vector<float> instances;
             for (const PcgPoint& point : points) {

@@ -118,7 +118,7 @@ const std::string* message_from(const State& state, std::string_view locale, con
                 continue;
             }
             const std::string* found = get(translation);
-            if (found == nullptr) {
+            if (found == nullptr || found->empty()) {
                 continue;
             }
             best = found;

@@ -802,7 +802,8 @@ LightmapProbes place_lightmap_probes(std::span<const std::array<float, 3>> trian
     bounds.grow_by(length(bounds.size) * 0.001F);
 
     std::vector<Point> placed;
-    if (subdiv <= 0) {
+    // Bounds with no size have no cells to cut them into.
+    if (subdiv <= 0 || !(length(bounds.size) > 0.0F)) {
         for (int i = 0; i < 8; ++i) {
             const Vec3 p = bounds.endpoint(i);
             placed.push_back(

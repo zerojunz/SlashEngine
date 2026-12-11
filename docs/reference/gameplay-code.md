@@ -87,7 +87,8 @@ Game code keeps the player's progress in save slots (`slash/platform/save_data.h
 save game slots: `platform::save_game(slot, data)` writes a slot of JSON whole, `load_game(slot)`
 reads it back with the game version that wrote it and when, `save_slots()` lists them newest
 first for a load menu, and `has_save` and `delete_save` check and empty one. A slot's name is 1
-to 64 lowercase letters, digits, `_` and `-`. Each is `<slot>.save.json` in the save folder,
+to 64 lowercase letters, digits, `_` and `-`, and not a name Windows keeps for a device (`con`,
+`nul`, `com1` and the like). Each is `<slot>.save.json` in the save folder,
 `{"format": 1, "game_version", "saved", "data"}`, written beside itself first and then moved
 into place, so a crash mid-save leaves the last save; a file in a later format, or one that isn't
 a save, is refused rather than misread.

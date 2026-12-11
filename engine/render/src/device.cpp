@@ -1202,7 +1202,8 @@ float distance_field_coverage(const std::array<float, 4>& texel, const DistanceF
         std::max(std::min(texel[0], texel[1]), std::min(std::max(texel[0], texel[1]), texel[2]));
     if (field.outline > 0.0F) {
         const float cr =
-            std::clamp(field.outline, 0.0F, (field.pixel_range / 2.0F) - 1.0F) / field.pixel_range;
+            std::min(std::max(field.outline, 0.0F), (field.pixel_range / 2.0F) - 1.0F) /
+            field.pixel_range;
         d = std::min(d, texel[3]);
         return std::clamp((d - 0.5F + cr) * px_size, 0.0F, 1.0F);
     }

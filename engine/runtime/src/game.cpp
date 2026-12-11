@@ -592,7 +592,8 @@ json::Value Game::summary() const {
     json::Value backends = services::backends_json(world_);
     if (backends.find("ads")->as_string() != "none" ||
         !backends.find("analytics")->as_array().empty() ||
-        backends.find("purchases")->as_string() != "none") {
+        backends.find("purchases")->as_string() != "none" ||
+        backends.find("games")->as_string() != "none") {
         summary["services"] = std::move(backends);
     }
     if (!xr_.is_null()) {

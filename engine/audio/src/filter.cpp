@@ -69,7 +69,7 @@ void Filter::prepare_coefficients(Coeffs* coeffs) const {
         break;
     case Mode::BandLimit: {
         // This one is extra tricky.
-        const double hicutoff = resonance_;
+        const double hicutoff = resonance_ > 0.0F ? static_cast<double>(resonance_) : 0.0001;
         const double centercutoff = (cutoff_ + resonance_) / 2.0;
         const double bandwidth = (std::log(centercutoff) - std::log(hicutoff)) / std::numbers::ln2;
         omega = tau * centercutoff / sampling_rate_;

@@ -210,7 +210,8 @@ struct WebRtcMultiplayerPeer::State {
     int id = 0;
     std::vector<TransferMode> channels;
     int target = kTargetPeerBroadcast;
-    bool connected = false; // a client: once the server is
+    bool connected = false;   // a client: once the server is
+    bool server_lost = false; // a client: the server's connection is gone
     std::map<int, Remote> peers;
     std::deque<Packet> packets;
     Packet current;
@@ -329,6 +330,7 @@ void WebRtcMultiplayerPeer::remove_peer(int peer_id) {
     }
     if (state_->mode == State::Mode::Client && peer_id == kTargetPeerServer) {
         state_->connected = false;
+        state_->server_lost = true;
     }
 }
 
@@ -436,6 +438,7 @@ void WebRtcMultiplayerPeer::close() {
     state_->mode = State::Mode::None;
     state_->id = 0;
     state_->connected = false;
+    state_->server_lost = false;
     state_->target = kTargetPeerBroadcast;
 }
 
@@ -448,6 +451,9 @@ ConnectionStatus WebRtcMultiplayerPeer::connection_status() const {
     case State::Mode::None:
         return ConnectionStatus::Disconnected;
     case State::Mode::Client:
+        if (state_->server_lost) {
+            return ConnectionStatus::Disconnected;
+        }
         return state_->connected ? ConnectionStatus::Connected : ConnectionStatus::Connecting;
     default:
         return ConnectionStatus::Connected;

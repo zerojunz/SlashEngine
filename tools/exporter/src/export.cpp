@@ -690,6 +690,10 @@ Result<bool> stage_texture_forms(std::string_view file, std::string_view bytes,
     return true;
 }
 
+} // namespace
+
+namespace detail {
+
 // The splat and color maps the HTerrains in a project's scenes and prefabs name, and the textures
 // of their vector field attractors. They ship as they are, as the Terrain3D plugin keeps its maps:
 // terrains read their pixels for holes, collision and navigation and particles move by a field's,
@@ -745,6 +749,10 @@ std::set<std::string, std::less<>> exact_textures(const fs::path& project_dir) {
     }
     return maps;
 }
+
+} // namespace detail
+
+namespace {
 
 // A model recipe as a preset's quality tier makes it (scene3d::recipe_form), without its tiers,
 // and the errors of what that makes, with its variants; nullopt for a recipe without the tier.
@@ -867,7 +875,7 @@ bool stage_data(const fs::path& project_dir, const runtime::Project& project, co
     }
     bool found_main = false;
     FormCounts forms;
-    const std::set<std::string, std::less<>> raw_textures = exact_textures(project_dir);
+    const std::set<std::string, std::less<>> raw_textures = detail::exact_textures(project_dir);
     std::set<std::string, std::less<>> quality_tiers;
     bool quality_used = false;
     auto it = fs::recursive_directory_iterator(project_dir, error);

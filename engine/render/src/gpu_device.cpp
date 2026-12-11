@@ -1259,13 +1259,17 @@ public:
         if (it == game_shaders_.end()) {
             return;
         }
-        // The frame being built may still draw with its pipelines, so they go once it is sent.
-        const auto release = [&](SDL_GPUGraphicsPipeline* pipeline) {
-            if (in_frame_) {
-                pending_pipelines_.push_back(pipeline);
-            } else {
-                SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
+        // The frame being built may still draw with it, so it goes once the frame is sent; until
+        // then nothing new draws with it.
+        if (in_frame_) {
+            if (!it->second.retired) {
+                it->second.retired = true;
+                retired_shaders_.push_back(shader);
             }
+            return;
+        }
+        const auto release = [&](SDL_GPUGraphicsPipeline* pipeline) {
+            SDL_ReleaseGPUGraphicsPipeline(device_, pipeline);
         };
         std::erase_if(pipelines_, [&](const Pipeline& pipeline) {
             if (pipeline.game != shader) {
@@ -2332,7 +2336,7 @@ public:
                     *frame.scene,
                     [&](ShaderId id) {
                         const auto found = game_shaders_.find(id);
-                        return found != game_shaders_.end() &&
+                        return found != game_shaders_.end() && !found->second.retired &&
                                found->second.type == ShaderType::Compositor;
                     },
                     [&](TextureId id) { return usable(id); });
@@ -3481,7 +3485,8 @@ private:
         SDL_GPUShader* shadow = nullptr;
         // A compositor shader's pipelines, by the world's format.
         std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>> effect_pipelines;
-        std::string hash{}; // NOLINT(readability-redundant-member-init): shader_hash, in keys
+        std::string hash{};   // NOLINT(readability-redundant-member-init): shader_hash, in keys
+        bool retired = false; // destroyed while a frame was being built; gone once it is sent
     };
 
     // A spatial shader's fragment stages: the compatibility renderer's, the clustered renderer's
@@ -3593,7 +3598,8 @@ private:
             return {};
         }
         const auto found = game_shaders_.find(shader);
-        if (found == game_shaders_.end() || found->second.type != ShaderType::Spatial) {
+        if (found == game_shaders_.end() || found->second.retired ||
+            found->second.type != ShaderType::Spatial) {
             return detail::not_spatial_shader(shader);
         }
         return {};
@@ -3696,7 +3702,8 @@ private:
                 material, frame_.target, [&](TextureId id) { return usable(id); },
                 [&](ShaderId id) {
                     const auto found = game_shaders_.find(id);
-                    return found != game_shaders_.end() && found->second.type == ShaderType::Canvas;
+                    return found != game_shaders_.end() && !found->second.retired &&
+                           found->second.type == ShaderType::Canvas;
                 });
             !checked) {
             return checked;
@@ -7870,7 +7877,13 @@ private:
             info.size = words * 4;
             *buffer = SDL_CreateGPUBuffer(device_, &info);
             if (*buffer == nullptr) {
-                return sdl_error("creating frame generation's buffers failed");
+                auto error = sdl_error("creating frame generation's buffers failed");
+                for (SDL_GPUBuffer** made : {&frames.words, &frames.atoms}) {
+                    if (*made != nullptr) {
+                        pending_buffers_.push_back(std::exchange(*made, nullptr));
+                    }
+                }
+                return error;
             }
         }
         return {};
@@ -9772,7 +9785,7 @@ private:
     // The game's shader with this shader_hash, or None.
     [[nodiscard]] ShaderId shader_named(std::string_view hash) const {
         for (const auto& [id, shader] : game_shaders_) {
-            if (shader.hash == hash) {
+            if (!shader.retired && shader.hash == hash) {
                 return id;
             }
         }
@@ -10220,6 +10233,10 @@ private:
         particle_vertices_ = 0;
         clear_particle_jobs();
         release_pending();
+        // The shaders destroyed while the frame was being built, which it drew with.
+        for (const ShaderId shader : std::exchange(retired_shaders_, {})) {
+            destroy_shader(shader);
+        }
     }
 
     void release_pending() {
@@ -10251,6 +10268,7 @@ private:
     std::uint32_t next_texture_ = 1;
     std::vector<SDL_GPUTexture*> pending_release_;
     std::unordered_map<ShaderId, GameShader> game_shaders_;
+    std::vector<ShaderId> retired_shaders_; // destroyed during the frame being built
     // The keys of the pipelines warm_up can make, as they were first made; the keys warm_up was
     // given whose game shader isn't made yet; how many were made, and of them on demand; and
     // whether warm_up is making them now.

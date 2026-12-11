@@ -3225,6 +3225,7 @@ Reply asset_check(Session& session, const json::Value& params) {
         command::SessionOptions options = session.options();
         options.capture_logs = false;
         options.write_files = false;
+        options.journal = nullptr;
         std::erase(options.capabilities, Capability::Build);
         canvas::SummaryOptions look;
         look.contrast = true;
@@ -3577,6 +3578,7 @@ Reply asset_review(Session& session, const json::Value& params) {
         command::SessionOptions options = session.options();
         options.project_root = root;
         options.capture_logs = false;
+        options.journal = nullptr;
         Session copier(session.components(), session.commands(), options);
         model_path = "model." + record->format;
         if (auto copied = copy_into_project(copier, *libs, *record, model_path); !copied) {
@@ -3588,6 +3590,7 @@ Reply asset_review(Session& session, const json::Value& params) {
     reading.project_root = root;
     reading.capture_logs = false;
     reading.write_files = false;
+    reading.journal = nullptr;
     Session reader(session.components(), session.commands(), reading);
     const scene3d::ModelReader read = project_reader(reader);
     auto bytes = read(model_path);

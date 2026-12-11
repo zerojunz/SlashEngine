@@ -360,6 +360,11 @@ Result<void> read_block(const Reader& reader, std::size_t start, std::size_t end
                                                                       std::to_string(start) +
                                                                       " has a negative lace size");
                 }
+                if (static_cast<std::size_t>(size) > end - at) {
+                    return make_error(ErrorCode::InvalidArgument,
+                                      "the block at byte " + std::to_string(start) +
+                                          " has lace sizes past its end");
+                }
                 sizes.push_back(static_cast<std::size_t>(size));
                 known += static_cast<std::size_t>(size);
             }

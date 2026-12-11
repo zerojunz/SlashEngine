@@ -292,3 +292,19 @@ TEST_CASE("sprite.sheet generates frames from a reference with the asset library
     CHECK(parent["parent"] == made["generated"].as_array()[0]);
     CHECK(fs::exists(root / "project" / "sprites" / "slime.frames.json"));
 }
+
+TEST_CASE("sprite.sheet refuses a sheet that gives only half of each pair of cell sizes") {
+    const fs::path root = fresh("sprite_sheet_half_pairs");
+    save_png(root / "project" / "art" / "walk_sheet.png", blank(36, 10));
+    const Engine engine(root);
+    engine.fail("sprite.sheet", R"({"path": "sprites/x.png", "animation": "a",
+                                     "sheet": {"path": "art/walk_sheet.png", "cell_width": 12,
+                                               "rows": 2}})");
+    engine.fail("sprite.sheet", R"({"path": "sprites/x.png", "animation": "a",
+                                     "sheet": {"path": "art/walk_sheet.png", "columns": 3,
+                                               "cell_height": 10}})");
+    engine.fail("sprite.sheet", R"({"path": "sprites/x.png", "animation": "a",
+                                     "sheet": {"path": "art/walk_sheet.png", "cell_width": 12}})");
+    engine.fail("sprite.sheet", R"({"path": "sprites/x.png", "animation": "a",
+                                     "sheet": {"path": "art/walk_sheet.png", "columns": 3}})");
+}

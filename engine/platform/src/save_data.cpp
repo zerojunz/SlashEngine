@@ -80,6 +80,11 @@ std::string utc_now() {
 }
 
 Error bad_slot(std::string_view slot) {
+    if (!reserved_device_name(slot).empty()) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a save slot can't be named \"" + std::string(slot) +
+                              "\", a name Windows keeps for a device; choose another name");
+    }
     return make_error(ErrorCode::InvalidArgument,
                       "a save slot's name is 1 to 64 lowercase letters, digits, '_' and '-', not "
                       "\"" +
@@ -185,7 +190,7 @@ bool save_data_ready() {
 bool valid_save_slot(std::string_view slot) {
     return !slot.empty() && slot.size() <= kLongestSlot && std::ranges::all_of(slot, [](char c) {
         return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
-    });
+    }) && reserved_device_name(slot).empty();
 }
 
 Result<void> save_game(const SaveStore& store, std::string_view slot, const json::Value& data) {

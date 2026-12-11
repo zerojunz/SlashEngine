@@ -433,3 +433,26 @@ TEST_CASE("score.import and score.export turn MIDI files into scores and back") 
           "/path: music/fake.mid isn't a MIDI file: it has no MThd header");
     std::filesystem::remove_all(root);
 }
+
+TEST_CASE("read_midi refuses a file longer than a score holds before it makes any bars") {
+    // Four maximal delays, one tick a beat: the note starts a billion beats in.
+    std::string track;
+    for (int i = 0; i < 4; ++i) {
+        track += vlq(268435455) + raw({0xB0, 7, 100});
+    }
+    track += vlq(0) + raw({0x90, 60, 80});
+    track += vlq(1) + raw({0x80, 60, 0});
+    track += vlq(0) + raw({0xFF, 0x2F, 0});
+    const auto far = soundtrack::read_midi(header(0, 1, 1) + chunk("MTrk", track), 24);
+    REQUIRE_FALSE(far.ok());
+    CHECK(far.error().message.starts_with("is "));
+    CHECK(far.error().message.ends_with(" bars long; a score holds 1024"));
+
+    // A note a thousand bars in (4 beats of 96 ticks each) still imports.
+    std::string near_track = vlq(1000 * 4 * 96) + raw({0x90, 60, 80});
+    near_track += vlq(96) + raw({0x80, 60, 0});
+    near_track += vlq(0) + raw({0xFF, 0x2F, 0});
+    const auto near = soundtrack::read_midi(header(0, 1, 96) + chunk("MTrk", near_track), 24);
+    REQUIRE(near.ok());
+    CHECK(near.value().score.bars == 1001);
+}

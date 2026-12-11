@@ -289,6 +289,7 @@ public:
         if (candidates == nullptr || !candidates->is_array() || candidates->as_array().empty()) {
             return {};
         }
+        saw_candidate_ = true;
         const json::Value& candidate = candidates->as_array().front();
         if (const std::string finish = string_at(candidate, "finishReason"); !finish.empty()) {
             finish_ = finish;
@@ -320,11 +321,13 @@ public:
     }
 
     Result<Response> finish() override {
-        json::Value candidate;
-        candidate["content"]["role"] = "model";
-        candidate["content"]["parts"] = std::move(parts_);
-        candidate["finishReason"] = finish_;
-        body_["candidates"].push_back(std::move(candidate));
+        if (saw_candidate_) {
+            json::Value candidate;
+            candidate["content"]["role"] = "model";
+            candidate["content"]["parts"] = std::move(parts_);
+            candidate["finishReason"] = finish_;
+            body_["candidates"].push_back(std::move(candidate));
+        }
         return adapter_->parse(body_);
     }
 
@@ -333,6 +336,7 @@ private:
     json::Value body_;
     json::Array parts_;
     std::string finish_;
+    bool saw_candidate_ = false;
 };
 
 std::unique_ptr<StreamState> Gemini::start_stream() const {

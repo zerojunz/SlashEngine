@@ -53,8 +53,8 @@ endif()
 target_compile_options(slash_core PUBLIC $<$<CXX_COMPILER_ID:MSVC>:/Zc:preprocessor>)
 set_source_files_properties(src/version.cpp PROPERTIES
     COMPILE_DEFINITIONS "SLASH_VERSION=\"${PROJECT_VERSION}\"")
-# cos_sin gives the same bits everywhere: no fused multiply-adds, which arm64 compilers would
-# otherwise emit and x86-64 ones not.
-set_source_files_properties(src/math.cpp src/easing.cpp PROPERTIES
+# cos_sin, easing and expressions give the same bits everywhere: no fused multiply-adds, which
+# arm64 compilers would otherwise emit and x86-64 ones not.
+set_source_files_properties(src/math.cpp src/easing.cpp src/expression.cpp PROPERTIES
     COMPILE_OPTIONS "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>")
 slash_engine_target(slash_core)

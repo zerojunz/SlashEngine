@@ -3722,7 +3722,7 @@ PNG and returns its `out` and `size`. The world is left as it was.
 | `parameters` | object | | The recipe's parameters to set |
 | `times` | array of numbers | each layer's start (plus 0.05) and the end | Seconds into the effect to sample, up to 600 |
 | `distance` | number | `0` | The camera's distance (meters, 2D pixels), which picks the level of detail |
-| `capture` | object | | `at` seconds, `out` (default `previews/<file>.png`) and `size` (`[320, 240]`) |
+| `capture` | object | | `at` seconds, up to 600, `out` (default `previews/<file>.png`) and `size` (`[320, 240]`) |
 
 Needs: `read` and `filesystem`.
 
@@ -3818,7 +3818,7 @@ background, so a recipe that draws nothing shows.
 | `recipe` | string | | A `.fluid.json` file |
 | `overrides` | object | | A merge patch over the recipe, to try a change |
 | `times` | number[] | `[0.5, 1.5]` | Seconds into the stage to sample, up to 60 |
-| `capture` | object | | `at` (seconds), `out` (default `previews/<file>.png`) and `size` (`[width, height]`, default `[320, 240]`) |
+| `capture` | object | | `at` (seconds, up to 60), `out` (default `previews/<file>.png`) and `size` (`[width, height]`, default `[320, 240]`) |
 
 ```json
 {"recipe": "liquids/water.fluid.json", "times": [1], "capture": {"at": 1}}
@@ -3907,7 +3907,7 @@ sun, and returns under `samples` what `grains.state` says at each of `times`, wi
 | `recipe` | string | | A `.grains.json` file |
 | `overrides` | object | | A merge patch over the recipe, to try a change |
 | `times` | number[] | `[0.5, 1.5]` | Seconds into the stage to sample, up to 60 |
-| `capture` | object | | `at` (seconds), `out` (default `previews/<file>.png`) and `size` (`[width, height]`, default `[320, 240]`) |
+| `capture` | object | | `at` (seconds, up to 60), `out` (default `previews/<file>.png`) and `size` (`[width, height]`, default `[320, 240]`) |
 
 ```json
 {"recipe": "flesh.grains.json", "overrides": {"glue": {"break": 0.6}}, "capture": {"at": 1}}
@@ -5822,7 +5822,8 @@ No params. Needs: `read`.
 The game's save slots in the project's `.slash/saves/`, where game code saves
 (`platform::save_game`, see [gameplay-code.md](gameplay-code.md#save-data)) in sessions and
 headless runs, so an agent can check what a playtest saved, or seed a save for one to load. A
-slot is 1 to 64 lowercase letters, digits, `_` and `-`. The examples here are from
+slot is 1 to 64 lowercase letters, digits, `_` and `-`, and not a name Windows keeps for a device
+(`con`, `nul`, `com1` and the like). The examples here are from
 [examples/save-data](../../examples/save-data/).
 
 ### save.list
@@ -8495,7 +8496,9 @@ Each texture has its compress `mode`, `size`, file `bytes` and its `forms`: each
 file `bytes`, what it takes on the GPU in `gpu_bytes`, how close its colors stay in `psnr`
 (decibels; left out when the texels are exact, and above about 40 is hard to tell apart) and
 whether it came from the cache. A texture that ships as it is has no forms; one whose sides
-aren't multiples of 4 says so in `note`, and a file that isn't an image has an `error`. Each
+aren't multiples of 4 says so in `note`, as does a terrain's splat or color map and a particle
+flow field's texture, which always ship as they are, and a file that isn't an image has an
+`error`. Each
 platform's `bytes` and `gpu_bytes` total what it ships and what the textures take on its GPU,
 the files shipped as they are counted at 4 bytes a texel. `made` counts the forms made rather
 than read from the cache. A path outside the project fails with `-32002` and the JSON Pointer of

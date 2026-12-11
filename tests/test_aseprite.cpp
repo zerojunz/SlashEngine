@@ -507,3 +507,33 @@ TEST_CASE("aseprite.info describes a file and the paths that name its parts") {
     CHECK_FALSE(
         session.call("aseprite.info", json::parse(R"({"path": "art/hero.png"})").value()).ok);
 }
+
+TEST_CASE("Aseprite tags that would play millions of frames are refused") {
+    Frame first;
+    first.chunks = {layer_chunk("Body", true, 0), cel_chunk(0, 0, 0, 2, 2, kRed),
+                    tags_chunk({{"a", 0, 2, 0, 65535},
+                                {"b", 0, 2, 0, 65535},
+                                {"c", 0, 2, 0, 65535},
+                                {"d", 0, 2, 0, 65535},
+                                {"e", 0, 2, 0, 65535},
+                                {"f", 0, 2, 0, 65535}})};
+    Frame second;
+    Frame third;
+    const canvas::AsepriteFile ase =
+        canvas::parse_aseprite(ase_file(2, 2, 32, {first, second, third})).value();
+    REQUIRE(ase.tags.size() == 6);
+    auto frames = canvas::aseprite_animations(ase, "", "x");
+    REQUIRE_FALSE(frames.ok());
+    CHECK(frames.error().message.find("plays too many frames") != std::string::npos);
+}
+
+TEST_CASE("An Aseprite slice wider than the canvas is clamped to it") {
+    Frame first;
+    first.chunks = {layer_chunk("Body", true, 0), cel_chunk(0, 0, 0, 4, 4, kRed),
+                    slice_chunk("Big", 1, 1, 0x7FFFFFFF, 2)};
+    const canvas::AsepriteFile ase = canvas::parse_aseprite(ase_file(4, 4, 32, {first})).value();
+    auto big = canvas::aseprite_texture(ase, "slice/Big");
+    REQUIRE(big.ok());
+    CHECK(big.value().width == 3);
+    CHECK(big.value().height == 2);
+}

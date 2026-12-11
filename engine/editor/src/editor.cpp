@@ -610,6 +610,13 @@ bool Editor::handle(const input::Event& event) {
             open_palette(!palette_open_);
             return true;
         }
+        // Ctrl+S saves the code panel's file even while its text has focus.
+        if (event.pressed && !event.echo && event.key == input::Key::S &&
+            (event.modifiers.ctrl || event.modifiers.meta) && code_shown_ &&
+            ui::focus_owner(world_) == world_.find("code_text")) {
+            (void)save_code();
+            return true;
+        }
         // Keys go to a field being edited, then to the game while it plays, else to the
         // editor's shortcuts.
         if (editing_text()) {
@@ -1259,6 +1266,9 @@ void Editor::apply_events() {
     }
     if (pressed("code_check")) {
         check_code();
+    }
+    if (!code_dirty()) {
+        code_asked_.clear();
     }
     for (std::size_t i = 0; i < code_files_.size(); ++i) {
         if (pressed("code_file_" + std::to_string(i))) {

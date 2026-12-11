@@ -195,9 +195,11 @@ Result<ClusterPageIndex> read_cluster_page_index(const ClusterPageReader& read) 
         cluster.group = in.i32();
         cluster.depth = in.i32();
         out.index_counts[c] = in.u32();
+        // A group is made from groups emitted before it, so a link to itself or to a later one
+        // would be a cycle.
         if (cluster.refined < -1 || std::cmp_greater_equal(cluster.refined, group_count) ||
-            cluster.group < 0 || std::cmp_greater_equal(cluster.group, group_count) ||
-            out.index_counts[c] % 3 != 0) {
+            (cluster.refined >= 0 && cluster.refined >= cluster.group) || cluster.group < 0 ||
+            std::cmp_greater_equal(cluster.group, group_count) || out.index_counts[c] % 3 != 0) {
             return bad_file("cluster " + std::to_string(c) + " links a group it lacks");
         }
     }

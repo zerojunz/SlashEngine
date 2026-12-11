@@ -14,8 +14,20 @@ Vec2f cos_sin(float radians) {
     // good to a float's last bit; then Taylor series, which IEEE arithmetic gives the same bits
     // everywhere.
     constexpr double kQuarter = std::numbers::pi / 2.0;
-    const double quarters = std::nearbyint(static_cast<double>(radians) / kQuarter);
-    const double r = static_cast<double>(radians) - (quarters * kQuarter);
+    // Past this size a quarter count times a quarter turn is no longer exact in double, so the
+    // exact IEEE remainder takes over.
+    constexpr double kExactReduction = 1e15;
+    double r = 0.0;
+    int quadrant = 0;
+    if (std::fabs(radians) > kExactReduction) {
+        int quarters = 0;
+        r = std::remquo(static_cast<double>(radians), kQuarter, &quarters);
+        quadrant = ((quarters % 4) + 4) % 4;
+    } else {
+        const double quarters = std::nearbyint(static_cast<double>(radians) / kQuarter);
+        r = static_cast<double>(radians) - (quarters * kQuarter);
+        quadrant = static_cast<int>(std::fmod(quarters, 4.0) + 4.0) % 4;
+    }
     const double r2 = r * r;
     const double s =
         r * (1.0 +
@@ -24,7 +36,6 @@ Vec2f cos_sin(float radians) {
         1.0 +
         (r2 * (-0.5 + (r2 * (1.0 / 24.0 +
                              (r2 * (-1.0 / 720.0 + (r2 * (1.0 / 40320.0 - (r2 / 3628800.0)))))))));
-    const auto quadrant = static_cast<int>(std::fmod(quarters, 4.0) + 4.0) % 4;
     const auto fc = static_cast<float>(c);
     const auto fs = static_cast<float>(s);
     switch (quadrant) {

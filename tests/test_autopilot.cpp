@@ -612,3 +612,59 @@ TEST_CASE("autopilot: the bridge talks to an agent service over a WebSocket") {
     CHECK(bridge.finished());
     CHECK(bridge.exit_code() == 0);
 }
+
+TEST_CASE("autopilot: an error frame without a run or with the link kept open leaves the bridge "
+          "running") {
+    SUBCASE("no run") {
+        Game game(write_project("autopilot_error_no_run"));
+        game.frame();
+        game.say(parse(R"({"type": "error", "message": "protocol 2 needed"})"));
+        game.frame();
+        CHECK_FALSE(game.bridge->finished());
+        CHECK(game.bridge->problem() == "the agent service sent an error: protocol 2 needed");
+        game.frames(3);
+        CHECK_FALSE(game.bridge->finished());
+    }
+    SUBCASE("a run with the link kept open") {
+        autopilot::Options options;
+        options.run = parse(R"({"kind": "auto", "prompt": "Play"})");
+        options.stay_open = true;
+        Game game(write_project("autopilot_error_stay_open"), std::move(options));
+        game.frame();
+        game.say(parse(R"({"type": "error", "message": "protocol 2 needed"})"));
+        game.frame();
+        CHECK_FALSE(game.bridge->finished());
+        CHECK(game.bridge->problem() == "the agent service sent an error: protocol 2 needed");
+    }
+}
+
+TEST_CASE("autopilot: controls name the right bracket and arrow keys as Unreal does") {
+    const fs::path project = write_project("autopilot_controls_right");
+    write(project / "project.json",
+          R"({"format": 1, "name": "Walker", "main_scene": "level.scene.json",
+        "gameplay": {"sources": ["src"]}, "input": {
+        "bracket": {"events": [{"physical_key": "BracketRight", "type": "key"}]},
+        "arrow": {"events": [{"physical_key": "Right", "type": "key"}]},
+        "sprint": {"events": [{"physical_key": "Shift", "type": "key"}]}}})");
+    Game game(project);
+    game.welcome();
+    const json::Value context = game.ok("context");
+    const json::Value* controls = context.find("controls");
+    REQUIRE(controls != nullptr);
+    std::string bracket;
+    std::string arrow;
+    std::string sprint;
+    for (const json::Value& control : controls->as_array()) {
+        const std::string& name = control.find("name")->as_string();
+        if (name == "bracket") {
+            bracket = compact(*control.find("keys"));
+        } else if (name == "arrow") {
+            arrow = compact(*control.find("keys"));
+        } else if (name == "sprint") {
+            sprint = compact(*control.find("keys"));
+        }
+    }
+    CHECK(bracket == R"(["RightBracket"])");
+    CHECK(arrow == R"(["Right"])");
+    CHECK(sprint == R"(["LeftShift"])");
+}

@@ -930,3 +930,18 @@ TEST_CASE("a top-level control is placed in the viewport and left out by its con
     scene.set("box", R"({"Widget": {"visible": false}})");
     CHECK_FALSE(scene.layout().find(scene.world.find("tip"))->visible);
 }
+
+TEST_CASE("a nine-patch with no middle texture tile-fits the same number of tiles on every CPU") {
+    Scene scene;
+    scene.files.files["ui/patch.png"] = png(20, 20);
+    scene.create("patch", R"({"Widget": {"offset_right": 400, "offset_bottom": 50},
+                              "NineSlice": {"texture": "ui/patch.png",
+                                                "patch_margin_left": 10, "patch_margin_top": 10,
+                                                "patch_margin_right": 10,
+                                                "patch_margin_bottom": 10, "draw_center": true,
+                                                "axis_stretch_horizontal": "tile_fit"}})");
+    const ui::DrawList drawn = ui::draw_calls(scene.layout(), scene.world, scene.fonts());
+    REQUIRE(drawn.calls.size() == 1);
+    // A left edge, 256 tiles of the middle and a right edge in each of three rows.
+    CHECK(drawn.calls[0].vertices.size() == 3 * (1 + 256 + 1) * 6);
+}

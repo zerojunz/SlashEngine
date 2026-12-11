@@ -196,6 +196,15 @@ SlashComponent register_component(SlashPlugin* plugin, const SlashComponentInfo*
             layout.defaults[field.offset + field.size - 1] = std::byte{0};
         }
     }
+    // Without a defaults struct an entity field starts as none, not as the entity at index 0.
+    if (info->defaults == nullptr) {
+        for (const Field& field : layout.fields) {
+            if (field.type == SLASH_FIELD_ENTITY) {
+                const SlashEntity none = SLASH_NO_ENTITY;
+                std::memcpy(layout.defaults.data() + field.offset, &none, sizeof none);
+            }
+        }
+    }
     const Layout* added = add_layout(std::move(layout));
     if (added == nullptr) {
         registration.errors.push_back(std::string(info->name) +

@@ -1,6 +1,7 @@
 #include "slash/npc/perception.hpp"
 
 #include "slash/core/json.hpp"
+#include "slash/core/math.hpp"
 #include "slash/physics2d/physics2d.hpp"
 #include "slash/physics3d/physics3d.hpp"
 #include "slash/world/tree2d.hpp"
@@ -67,9 +68,9 @@ public:
         }
         if (world_.ecs().all_of<world::Transform2D>(entity)) {
             const world::Transform2D global = tree2d().global(entity);
-            const auto angle = static_cast<real_t>(global.rotation);
+            const slash::Vec2f turn = slash::cos_sin(static_cast<float>(global.rotation));
             return Place{.at = {global.position.x, global.position.y, 0.0F},
-                         .forward = {std::cos(angle), std::sin(angle), 0.0F},
+                         .forward = {turn.x, turn.y, 0.0F},
                          .flat = true};
         }
         return std::nullopt;
@@ -161,8 +162,8 @@ void perceive(world::World& world, entt::entity entity, world::Perceiver& percei
                          ? place.at
                          : place.at + Vec3{0.0F, static_cast<real_t>(perceiver.eye_height), 0.0F};
     const Place eyes{.at = eye, .forward = place.forward, .flat = place.flat};
-    const auto cos_angle =
-        static_cast<real_t>(std::cos(perceiver.sight_angle * std::numbers::pi_v<float> / 180.0F));
+    const real_t cos_angle =
+        slash::cos_sin(perceiver.sight_angle * std::numbers::pi_v<float> / 180.0F).x;
     for (const Source& source : sources) {
         if (source.entity == entity || source.flat != place.flat ||
             !notices(perceiver, source.group)) {

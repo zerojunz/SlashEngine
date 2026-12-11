@@ -1885,8 +1885,10 @@ private:
         }
         if (const Value* filter =
                 number("rendering", "textures/canvas_textures/default_texture_filter")) {
+            // Godot's enum: 0 nearest, 1 linear, 2 linear with mipmaps, 3 nearest with mipmaps.
+            const auto mode = static_cast<std::int64_t>(filter->number());
             project["rendering"]["texture_filter"] =
-                static_cast<std::int64_t>(filter->number()) % 2 == 0 ? "nearest" : "linear";
+                (mode == 0 || mode == 3) ? "nearest" : "linear";
         }
         // Godot's Compatibility renderer is the OpenGL device lighting as Compatibility does, and
         // its fallback setting is the same.
@@ -5597,7 +5599,11 @@ private:
         };
         if (name == "item_count") {
             if (value.kind == Value::Kind::Int && value.integer > 0) {
-                grow(static_cast<std::size_t>(value.integer));
+                if (value.integer > 4097) {
+                    problems_.add(node.type + ".item_count", node.declared,
+                                  "only the first 4097 items are kept");
+                }
+                grow(static_cast<std::size_t>(std::min<std::int64_t>(value.integer, 4097)));
             }
             return true;
         }

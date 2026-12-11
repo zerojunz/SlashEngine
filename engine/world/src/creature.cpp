@@ -350,7 +350,8 @@ std::string cutout_key(const std::vector<CutoutBone>& bones, const Creature2D& c
         for (const CutoutShape& shape : bone.shapes) {
             key += ":" + std::to_string(shape.points.size()) + "," + std::to_string(shape.color.x) +
                    "," + std::to_string(shape.color.y) + "," + std::to_string(shape.color.z) + "," +
-                   std::to_string(shape.points[0].x) + "," + std::to_string(shape.points[0].y);
+                   std::to_string(shape.color.w) + "," + std::to_string(shape.points[0].x) + "," +
+                   std::to_string(shape.points[0].y);
         }
     }
     return key;
@@ -400,8 +401,12 @@ void run_creature(World& world, entt::entity entity, CreatureCutouts& state) {
             continue;
         }
         if (part == entt::null) {
-            auto created = world.create(id);
+            // An owner an instanced scene brought has parts that are the instance's too.
+            auto created =
+                owner.find('/') != std::string::npos ? world.create_part(id) : world.create(id);
             if (!created) {
+                log::warn("creature part can't be made",
+                          {{"id", id}, {"problem", created.error().message}});
                 continue;
             }
             part = created.value();

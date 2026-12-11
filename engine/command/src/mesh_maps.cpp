@@ -84,6 +84,15 @@ void hash_mesh(Sha256& hash, const scene3d::MeshMapMesh& mesh) {
     put(mesh.indices.data(), mesh.indices.size() * sizeof(std::uint32_t));
     put(mesh.parts.data(), mesh.parts.size() * sizeof(std::uint32_t));
     put(mesh.materials.data(), mesh.materials.size() * sizeof(std::uint32_t));
+    for (const std::vector<std::string>* names : {&mesh.part_names, &mesh.material_names}) {
+        const auto name_count = static_cast<std::uint64_t>(names->size());
+        put(&name_count, sizeof(name_count));
+        for (const std::string& name : *names) {
+            const auto length = static_cast<std::uint64_t>(name.size());
+            put(&length, sizeof(length));
+            put(name.data(), name.size());
+        }
+    }
 }
 
 json::Array id_list(const std::vector<std::string>& names) {

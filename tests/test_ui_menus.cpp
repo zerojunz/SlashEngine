@@ -4,6 +4,7 @@
 #include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
 #include "slash/input/input.hpp"
+#include "slash/l10n/l10n.hpp"
 #include "slash/text/text.hpp"
 #include "slash/ui/ui.hpp"
 #include "slash/world/component_registry.hpp"
@@ -29,6 +30,7 @@ namespace asset = slash::asset;
 namespace command = slash::command;
 namespace input = slash::input;
 namespace json = slash::json;
+namespace l10n = slash::l10n;
 namespace text = slash::text;
 namespace ui = slash::ui;
 namespace world = slash::world;
@@ -668,4 +670,36 @@ TEST_CASE("ui.popup, ui.select and ui.layout open, pick from and report popup me
     CHECK(s.fails("ui.select", R"({"id": "size"})") == ": give one of index, item_id or text");
     CHECK(s.fails("ui.popup", R"({"id": "title"})") ==
           "/id: \"title\" has no popup menu: it has no PopupList, Dropdown or MenuButton");
+}
+
+TEST_CASE("an option button shapes its text in the locale's language as a button does") {
+    Gui gui;
+    const auto bytes = [](const std::vector<std::uint8_t>& font) {
+        return std::string(font.begin(), font.end());
+    };
+    gui.files.files["main.ttf"] = bytes(text::box_font(U"x", "Main"));
+    gui.files.files["first.ttf"] = bytes(text::box_font(U"\u05D0", "First"));
+    gui.files.files["second.ttf"] = bytes(text::box_font(U"\u05D0", "Second"));
+    gui.files.files["not_hebrew.font.json"] =
+        R"({"format": 1, "font": "first.ttf", "language_support": {"he": false}})";
+    gui.files.files["main.font.json"] = R"({"format": 1, "font": "main.ttf",
+        "fallbacks": ["not_hebrew.font.json", "second.ttf"]})";
+    gui.fonts().set_system_fallback(false);
+    l10n::Settings settings;
+    settings.test = "he";
+    l10n::install(gui.world, gui.assets, settings);
+
+    gui.create("pick", R"({"Widget": {"theme_override_fonts": {"font": "main.font.json"}},
+        "Dropdown": {"selected": 0, "items": [{"text": "\u05D0"}]}})");
+    gui.create("press", R"({"Widget": {"theme_override_fonts": {"font": "main.font.json"}},
+        "Button": {"text": "\u05D0"}})");
+    const ui::Layout placed = gui.layout();
+    const auto face_of = [&](std::string_view id) {
+        const ui::LabelText* label = placed.label(gui.world.find(id));
+        REQUIRE(label != nullptr);
+        REQUIRE_FALSE(label->text.glyphs.empty());
+        return gui.fonts().face_info(label->text.glyphs.front().face).path;
+    };
+    CHECK(face_of("press") == "second.ttf");
+    CHECK(face_of("pick") == "second.ttf");
 }

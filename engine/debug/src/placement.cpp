@@ -316,7 +316,10 @@ entt::entity Placement::pick(Vec2 point) const {
             const double size = static_cast<double>(extent.x) + static_cast<double>(extent.y) +
                                 static_cast<double>(extent.z);
             constexpr double kSame = 1.0e-4;
-            if (*at < nearest_at - kSame || (*at < nearest_at + kSame && size < nearest_size)) {
+            const bool together = *at < nearest_at + kSame;
+            if (*at < nearest_at - kSame || (together && size < nearest_size) ||
+                (together && size == nearest_size && nearest != entt::null &&
+                 world.id_of(owner) < world.id_of(nearest))) {
                 nearest_at = *at;
                 nearest_size = size;
                 nearest = owner;

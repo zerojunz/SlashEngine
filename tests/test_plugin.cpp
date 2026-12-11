@@ -639,3 +639,53 @@ TEST_CASE("exports compile plugins in from their sources, or ship their librarie
     CHECK(contains(unchecked[1].message, "no library for"));
     fs::remove_all(root);
 }
+
+TEST_CASE("an entity field of a plugin component with no defaults struct starts as none") {
+    struct Link {
+        std::uint32_t target;
+        float weight;
+    };
+    const std::array<SlashField, 2> fields{{
+        {"target", SLASH_FIELD_ENTITY, offsetof(Link, target), 0, nullptr, 0, 0, 0, 0},
+        {"weight", SLASH_FIELD_FLOAT, offsetof(Link, weight), 0, nullptr, 0, 0, 0, 0},
+    }};
+    g_component = {.name = "TestLink",
+                   .doc = nullptr,
+                   .size = sizeof(Link),
+                   .align = alignof(Link),
+                   .defaults = nullptr,
+                   .fields = fields.data(),
+                   .field_count = static_cast<std::uint32_t>(fields.size())};
+    g_system = {};
+    Game game;
+    CHECK(load_error(game.plugins, "link").empty());
+    g_component = {};
+
+    world::World w(game.components);
+    SlashWorld* world = handle(w);
+    const auto create = proc<SlashEntityCreate>("slash_entity_create");
+    const auto component = proc<SlashComponentFind>("slash_component_find")(world, "TestLink");
+    const auto add = proc<SlashComponentAdd>("slash_component_add");
+    const SlashEntity first = create(world, "first");
+    const SlashEntity second = create(world, "second");
+    REQUIRE(first != SLASH_NO_ENTITY);
+    REQUIRE(second != SLASH_NO_ENTITY);
+    REQUIRE(component != 0);
+
+    // Added at its defaults, the field holds none rather than the first entity.
+    const void* added = add(world, second, component);
+    REQUIRE(added != nullptr);
+    SlashEntity target = 0;
+    std::memcpy(&target, added, sizeof target);
+    CHECK(target == SLASH_NO_ENTITY);
+    const world::ComponentType* type = game.components.find("TestLink");
+    REQUIRE(type != nullptr);
+    CHECK(type->get(w, w.find("second"))["target"].is_null());
+
+    // A scene that leaves the field out gets none too, and saves nothing for it.
+    const auto loaded = world::load_scene(w, scene(R"({"third": {"TestLink": {"weight": 2}}})"));
+    REQUIRE_MESSAGE(loaded.ok(), (loaded.ok() ? std::string() : loaded.error().message));
+    CHECK(type->get(w, w.find("third"))["target"].is_null());
+    CHECK(world::save_scene(w)["entities"]["third"]["components"]["TestLink"] ==
+          parse(R"({"weight": 2})"));
+}

@@ -338,3 +338,10 @@ TEST_CASE("style references keep 2D scenes, images, models and materials too") {
               .message.starts_with("/review: storyboard.review isn't registered here"));
     std::filesystem::remove_all(root);
 }
+
+TEST_CASE("fingerprint_from_json refuses palette keys whose channels are not hex digits") {
+    CHECK(storyboard::fingerprint_from_json(parse(R"({"palette": {"#ff00AA": 1}})")).ok());
+    CHECK(!storyboard::fingerprint_from_json(parse(R"({"palette": {"#-1-1-1": 0.5}})")).ok());
+    CHECK(!storyboard::fingerprint_from_json(parse(R"({"palette": {"# 1 1 1": 0.5}})")).ok());
+    CHECK(!storyboard::fingerprint_from_json(parse(R"({"palette": {"#+f+f+f": 0.5}})")).ok());
+}

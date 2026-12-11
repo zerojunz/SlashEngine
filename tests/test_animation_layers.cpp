@@ -280,3 +280,33 @@ TEST_CASE("animation layers: an Animator poses its model by the layered animatio
     REQUIRE(leg != nullptr);
     CHECK(leg->find("rotation")->as_array()[0].as_double() == doctest::Approx(-0.8).epsilon(0.01));
 }
+
+TEST_CASE("animation layers: a library file whose animations are not an object is an error reply") {
+    LegsProject project("animation_layers_malformed_project");
+    const auto write = [&](std::string_view text) {
+        REQUIRE(slash::platform::write_file(project.root + "/bad.anim.json", text).ok());
+    };
+    // No animations member: removing an animation from it leaves it as it is.
+    write(R"({"format": 1})");
+    command::Reply reply = project.call("animation.edit",
+                                        R"({"library": "bad.anim.json", "animation": "walk",
+                                            "set": null})");
+    CHECK(reply.ok);
+    // An animations member of another type is refused, for removing and for setting.
+    write(R"({"format": 1, "animations": "x"})");
+    reply = project.call("animation.edit", R"({"library": "bad.anim.json", "animation": "walk",
+                                               "set": null})");
+    CHECK_FALSE(reply.ok);
+    CHECK(reply.message.find("/animations must be an object") != std::string::npos);
+    reply = project.call("animation.edit", R"({"library": "bad.anim.json", "animation": "walk",
+                                               "set": {"length": 1, "tracks": []}})");
+    CHECK_FALSE(reply.ok);
+    reply = project.call("animation.preview", R"({"library": "bad.anim.json", "animation": "walk",
+                                                  "set": null})");
+    CHECK_FALSE(reply.ok);
+    // A file that is not an object at all is refused too.
+    write("[]");
+    reply = project.call("animation.edit", R"({"library": "bad.anim.json", "animation": "walk",
+                                               "set": null})");
+    CHECK_FALSE(reply.ok);
+}

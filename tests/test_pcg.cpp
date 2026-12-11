@@ -508,3 +508,27 @@ TEST_CASE("pcg.preview and pcg.check look at a graph without placing anything") 
     CHECK(reply.message.find("/reach_from") != std::string::npos);
     CHECK(world.ids().size() == before);
 }
+
+TEST_CASE("pcg.run refuses a multimesh or foliage node whose entity id is already taken") {
+    const Project project("pcg_clash_project");
+    project.write("grass.foliage.json", R"({"format": 1, "kind": "grass", "mesh": "made:blade",
+        "density": 2})");
+    // The spawn node makes v_tree_1, the id the next node asks for.
+    project.write("clash.pcg.json", R"({"format": 1, "nodes": [
+        {"name": "g", "op": "grid", "area": [0, 0, 4, 4], "spacing": 2},
+        {"name": "tree", "op": "spawn", "from": ["g"], "components": {}},
+        {"name": "tree_1", "op": "multimesh", "from": ["g"], "mesh": "made:tree"}]})");
+    command::Reply reply = project.call("pcg.run", R"({"path": "clash.pcg.json", "into": "v"})");
+    CHECK_FALSE(reply.ok);
+    CHECK(reply.message.find("v_tree_1") != std::string::npos);
+
+    // An entity outside the output that already holds the foliage node's id.
+    project.write("grass.pcg.json", R"({"format": 1, "nodes": [
+        {"name": "g", "op": "grid", "area": [0, 0, 4, 4], "spacing": 2},
+        {"name": "grass", "op": "foliage", "from": ["g"], "type": "grass.foliage.json"}]})");
+    REQUIRE(project.call("entity.create", R"({"id": "v_grass", "components": {"Transform3D": {}}})")
+                .ok);
+    reply = project.call("pcg.run", R"({"path": "grass.pcg.json", "into": "v"})");
+    CHECK_FALSE(reply.ok);
+    CHECK(reply.message.find("v_grass") != std::string::npos);
+}

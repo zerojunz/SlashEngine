@@ -482,13 +482,31 @@ public:
             errors_.push_back({"", "expected an object"});
             return;
         }
-        for (json::ValidationError& error : json::validate(doc_, top_schema())) {
+        // A document that extends another is a merge patch: its nodes may hold only the
+        // settings they change, so only their shape is checked here.
+        json::Value shape;
+        if (!complete) {
+            shape = doc_;
+            if (const json::Value* nodes = doc_.find("nodes");
+                nodes != nullptr && nodes->is_object()) {
+                for (auto& [name, node] : shape["nodes"].as_object()) {
+                    if (node.is_object() || node.is_null()) {
+                        node = json::Value(json::Object{});
+                        node["op"] = "patch";
+                    }
+                }
+            }
+        }
+        for (json::ValidationError& error : json::validate(complete ? doc_ : shape, top_schema())) {
             errors_.push_back(std::move(error));
         }
         if (!errors_.empty()) {
             return;
         }
         read_parameters(overrides);
+        if (!complete) {
+            return;
+        }
         const json::Value* nodes = doc_.find("nodes");
         if (nodes != nullptr) {
             for (const auto& [name, node] : nodes->as_object()) {
@@ -718,7 +736,23 @@ private:
             return;
         }
         json::Value resolved = node;
-        resolve(resolved, at);
+        if (spec->op == GraphOp::Image && resolved.is_object()) {
+            // The words an image node draws are text, never a parameter.
+            for (auto& [key, item] : resolved.as_object()) {
+                if (key == "text" && item.is_object()) {
+                    for (auto& [field, value] : item.as_object()) {
+                        if (!value.is_string() ||
+                            (field != "text" && field != "font" && field != "language")) {
+                            resolve(value, at + "/text/" + json::pointer_escape(field));
+                        }
+                    }
+                } else {
+                    resolve(item, at + "/" + json::pointer_escape(key));
+                }
+            }
+        } else {
+            resolve(resolved, at);
+        }
         for (json::ValidationError& error : json::validate(resolved, op_schema(*spec))) {
             error.path = at + error.path;
             errors_.push_back(std::move(error));

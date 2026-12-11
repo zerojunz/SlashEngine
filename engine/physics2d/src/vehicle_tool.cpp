@@ -2,6 +2,7 @@
 
 #include "space.hpp"
 
+#include "slash/core/math.hpp"
 #include "slash/physics2d/physics2d.hpp"
 #include "slash/physics2d/ragdoll.hpp"
 #include "slash/world/components.hpp"
@@ -204,7 +205,7 @@ std::vector<Vec2> circle(float radius, int sides) {
 }
 
 float angle_of(const Affine2D& affine) {
-    return std::atan2(static_cast<float>(affine.x.y), static_cast<float>(affine.x.x));
+    return slash::atan2(static_cast<float>(affine.x.y), static_cast<float>(affine.x.x));
 }
 
 // Each side-view wheel's body and joints; the wheels in side-view order.
@@ -411,7 +412,8 @@ Push aircraft_forces(const VehicleRecipe& recipe, const Scale& s, const Affine2D
     }
     const real_t area = recipe.wing_span * recipe.wing_chord;
     const real_t q = 0.5F * kAir * along * along;
-    const real_t attack = std::atan2(-dot(velocity, up) / s.ppm, along);
+    const real_t attack =
+        slash::atan2(static_cast<float>(-dot(velocity, up) / s.ppm), static_cast<float>(along));
     const real_t coefficient = p.lift * std::clamp<real_t>(0.25F + (4.0F * attack), -0.6F, 1.4F);
     out.force = out.force + (up * (q * area * coefficient * s.ppm));
     // The elevator: nose up turns counterclockwise when facing right.

@@ -172,17 +172,17 @@ Reply display_list(const LiveGame& game, const Session& session, const json::Val
 }
 
 Reply display_set(const LiveGame& game, Session& session, const json::Value& params) {
-    // The scaling first, as it is the one that can fail; the schema has checked the rest.
+    // What can fail is checked before anything is applied; the schema has checked the rest.
+    if (params.find("path_trace") != nullptr && game.path_trace == nullptr) {
+        return param_error(code::kInvalidArgument, "/path_trace",
+                           "this game's frames can't be path traced");
+    }
     if (const json::Value* scaling = params.find("scaling"); scaling != nullptr) {
         if (Reply set = set_scaling(session, *scaling); !set.ok) {
             return set;
         }
     }
     if (const json::Value* paths = params.find("path_trace"); paths != nullptr) {
-        if (game.path_trace == nullptr) {
-            return param_error(code::kInvalidArgument, "/path_trace",
-                               "this game's frames can't be path traced");
-        }
         if (paths->is_null()) {
             game.path_trace->reset();
         } else {

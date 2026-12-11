@@ -4,6 +4,8 @@
 
 #include "slash/asset/assets.hpp"
 #include "slash/canvas/canvas.hpp"
+#include "slash/command/builtin.hpp"
+#include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/math.hpp"
 #include "slash/physics2d/physics2d.hpp"
@@ -18,7 +20,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -399,4 +404,37 @@ TEST_CASE("water: drawing reads the water without changing it or measuring") {
     CHECK(scene.count("water_failed") == 0);
     scene.step(2);
     CHECK(scene.count("water_failed") == 1);
+}
+
+TEST_CASE("water.sample refuses a one-number point in 3D and takes it in 2D") {
+    const std::filesystem::path root = "water_sample_points_project";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root);
+    std::ofstream(root / "calm.water.json") << kCalm;
+    std::ofstream(root / "calm2d.water.json") << kCalm2D;
+    std::ofstream(root / "lake.scene.json") << R"({"format": 1, "entities": {"bay": {"components": {
+        "Transform3D": {}, "Water3D": {"recipe": "calm.water.json", "size": [8, 8]}}}}})";
+    std::ofstream(root / "pool.scene.json")
+        << R"({"format": 1, "entities": {"pool": {"components": {
+        "Transform2D": {}, "Water2D": {"recipe": "calm2d.water.json", "width": 100,
+        "depth": 100}}}}})";
+    world::ComponentRegistry components;
+    slash::command::Registry commands;
+    world::register_builtin_components(components);
+    slash::command::register_builtin_commands(commands);
+    slash::command::SessionOptions options;
+    options.project_root = root.string();
+    options.capture_logs = false;
+    {
+        slash::command::Session session(components, commands, std::move(options));
+        REQUIRE(session.call("scene.open", parse(R"({"path": "lake.scene.json"})")).ok);
+        const slash::command::Reply flat3d =
+            session.call("water.sample", parse(R"({"points": [[1, 1], [5]]})"));
+        REQUIRE_FALSE(flat3d.ok);
+        CHECK(flat3d.message.find("/points/1") != std::string::npos);
+        CHECK(session.call("water.sample", parse(R"({"points": [[1, 1], [1, 2, 1]]})")).ok);
+        REQUIRE(session.call("scene.open", parse(R"({"path": "pool.scene.json"})")).ok);
+        CHECK(session.call("water.sample", parse(R"({"points": [[5]]})")).ok);
+    }
+    std::filesystem::remove_all(root);
 }

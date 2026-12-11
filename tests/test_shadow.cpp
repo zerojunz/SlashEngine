@@ -618,3 +618,21 @@ TEST_CASE("every device shades with virtual shadow maps as with cascades") {
         CHECK(differing <= 40);
     }
 }
+
+TEST_CASE("every device draws shadowed meshes into the post-processed world") {
+    render::Scene3D plain = above(shadowed(LightType::Directional));
+    plain.method = render::RenderMethod::Compatibility;
+    render::Scene3D adjusted = plain;
+    adjusted.post = {.adjustments = true};
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        const Image without = draw_shadow(*device, plain, {});
+        const Image with = draw_shadow(*device, adjusted, {});
+        // The floor, its shaded part and the cube's top keep their colors under neutral
+        // adjustments.
+        for (const auto& where : {kLit, kShaded, kTop}) {
+            CHECK(std::abs(at(with, where) - at(without, where)) <= 6);
+        }
+        CHECK(at(with, kLit) > 40);
+    }
+}

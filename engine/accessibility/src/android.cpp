@@ -6,6 +6,8 @@
 // read every source, such as clang-tidy, from compiling it elsewhere.
 #ifdef __ANDROID__
 
+#include "changes.hpp"
+
 #include "slash/accessibility/mobile.hpp"
 #include "slash/core/log.hpp"
 #include "slash/ui/ui.hpp"
@@ -18,6 +20,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace slash::accessibility {
 namespace {
@@ -97,9 +100,10 @@ public:
         if (auto* queued = static_cast<jstring>(jni->CallStaticObjectMethod(bridge_, take_));
             !failed(jni, "take") && queued != nullptr) {
             std::string text;
-            if (const char* chars = jni->GetStringUTFChars(queued, nullptr); chars != nullptr) {
-                text = chars;
-                jni->ReleaseStringUTFChars(queued, chars);
+            if (const jchar* chars = jni->GetStringChars(queued, nullptr); chars != nullptr) {
+                const std::u16string units(chars, chars + jni->GetStringLength(queued));
+                text = detail::utf16_to_utf8(units);
+                jni->ReleaseStringChars(queued, chars);
             }
             jni->DeleteLocalRef(queued);
             if (auto parsed = json::parse(text); parsed) {
@@ -123,7 +127,9 @@ public:
         const Vec2 viewport = ui::settings(world).viewport;
         if (changes.size() > 0 || viewport != viewport_) {
             const std::string text = json::write(changes, json::Style::Compact);
-            jstring java_text = jni->NewStringUTF(text.c_str());
+            const std::u16string units = detail::utf8_to_utf16(text);
+            const std::vector<jchar> chars(units.begin(), units.end());
+            jstring java_text = jni->NewString(chars.data(), static_cast<jsize>(chars.size()));
             jni->CallStaticVoidMethod(bridge_, apply_, java_text, static_cast<jdouble>(viewport.x),
                                       static_cast<jdouble>(viewport.y));
             (void)failed(jni, "apply");

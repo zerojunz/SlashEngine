@@ -462,7 +462,7 @@ std::string unreal_name(const input::Event& binding) {
     case input::EventType::Key: {
         const Key key = binding.key != Key::None ? binding.key : binding.physical_key;
         for (const NamedKey& named : kNamedKeys) {
-            if (named.key == key && !named.name.starts_with("Right")) {
+            if (named.key == key) {
                 return std::string(named.name);
             }
         }
@@ -850,7 +850,11 @@ struct Bridge::State {
         }
         // Every frame that came in, whatever the state now: a result and the close can come in
         // one poll.
-        while (std::optional<std::string> text = transport->receive()) {
+        while (transport != nullptr) {
+            const std::optional<std::string> text = transport->receive();
+            if (!text) {
+                break;
+            }
             Result<json::Value> frame = json::parse(*text);
             if (!frame.ok() || !frame.value().is_object()) {
                 continue; // (a server's binary hello, or anything that isn't a frame)

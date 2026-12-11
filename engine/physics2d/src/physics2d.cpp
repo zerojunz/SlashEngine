@@ -206,6 +206,9 @@ std::vector<b2ShapeProxy> proxies(const world::Collider2D& shape, Vec2 position,
         }
         for (const detail::Polygon& piece :
              detail::split_convex(detail::convex_hull(points), B2_MAX_POLYGON_VERTICES)) {
+            if (piece.empty()) {
+                continue;
+            }
             std::vector<b2Vec2> corners;
             corners.reserve(piece.size());
             for (const Vec2 corner : piece) {

@@ -3430,8 +3430,7 @@ void Renderer::add_hair(const world::World& world, const world::Tree3D& tree, en
         const render::Material3D made = material(look, textures_, problems_, entity);
         std::vector<render::Vertex3D> vertices;
         std::vector<std::uint32_t> indices;
-        hair_ribbons(growth, guides, frames, camera_place_.origin - render_origin_, vertices,
-                     indices);
+        hair_ribbons(growth, guides, frames, camera_place_.origin, vertices, indices);
         hair_mesh(prefix + "0", entity, vertices, indices, made, layers, casting);
         return;
     }
@@ -3666,7 +3665,7 @@ void Renderer::add_water(const world::WaterBody& body, std::uint32_t cull_mask, 
         Vec2f center;
         Vec2f half = body.half;
         if (!body.bounded) {
-            const Vec3 eye = body.inverse.apply(camera_place_.origin);
+            const Vec3 eye = body.inverse.apply(camera_place_.origin + render_origin_);
             center = to_float(Vec2{eye.x, eye.z});
             half = {recipe.view, recipe.view};
         }

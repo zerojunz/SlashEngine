@@ -1108,3 +1108,11 @@ TEST_CASE("a character's floor and wall options work") {
     CHECK(riding.position("hero").x == doctest::Approx(x));
     CHECK(riding.get<world::CharacterMover2D>("hero").on_floor);
 }
+
+TEST_CASE("overlap_shape of a polygon with no points touches nothing") {
+    Physics physics;
+    physics.box("a", {0.0F, 0.0F}, {20.0F, 20.0F});
+    world::Collider2D empty;
+    empty.shape = "polygon";
+    CHECK(physics2d::overlap_shape(physics.world, empty, {10.0F, 10.0F}, 0.0F).empty());
+}

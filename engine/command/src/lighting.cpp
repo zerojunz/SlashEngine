@@ -501,6 +501,13 @@ Reply light_tune(Session& session, const json::Value& params) {
         }
         lights = std::move(named).value();
     }
+    if (lights.empty()) {
+        return Reply::failure(code::kInvalidParams, "no light with an ID shines, so none can be "
+                                                    "tuned");
+    }
+    if (lights.size() > kMaxLights) {
+        lights.resize(kMaxLights);
+    }
     std::vector<std::pair<Light, double>> shares;
     if (const json::Value* wanted = params.find("shares"); wanted != nullptr) {
         for (const auto& [id, share] : wanted->as_object()) {
@@ -513,13 +520,6 @@ Reply light_tune(Session& session, const json::Value& params) {
             }
             shares.emplace_back(named.value().front(), share.as_double());
         }
-    }
-    if (lights.empty()) {
-        return Reply::failure(code::kInvalidParams, "no light with an ID shines, so none can be "
-                                                    "tuned");
-    }
-    if (lights.size() > kMaxLights) {
-        lights.resize(kMaxLights);
     }
 
     const bool units = scene3d::physical_light_units(world);

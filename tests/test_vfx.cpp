@@ -828,3 +828,11 @@ TEST_CASE("vfx hooks: foliage plays its type's effects where it parts and is har
     CHECK(scene.world.ecs().get<const world::Transform2D>(cut).position.x ==
           doctest::Approx(300.0));
 }
+
+TEST_CASE("vfx.preview refuses a capture time past 600 seconds") {
+    Project project("command_vfx_capture_time_project");
+    const command::Reply late = project.call(
+        "vfx.preview", R"({"recipe": "fx/boom.vfx.json", "capture": {"at": 601, "size": [8, 8]}})");
+    REQUIRE_FALSE(late.ok);
+    CHECK(late.message.find("/capture/at") != std::string::npos);
+}

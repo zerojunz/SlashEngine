@@ -239,3 +239,50 @@ TEST_CASE("face: animation.import_face_capture turns a recording into blend shap
     REQUIRE_FALSE(missing.ok);
     CHECK(missing.message.starts_with("/out: "));
 }
+
+TEST_CASE("face: a two-row recording keeps both keys of a shape that changes") {
+    FaceProject project("face_capture_two_rows_project");
+    std::ofstream(project.root / "pair.csv")
+        << "Time,JawOpen,MouthSmileLeft\n0.0,0.0,0.5\n0.5,1.0,0.5\n";
+    json::Value result = project.ok("animation.import_face_capture", R"({"path": "pair.csv"})");
+    CHECK(result.find("frames")->as_int() == 2);
+    CHECK(result.find("length")->as_double() == doctest::Approx(0.5));
+    json::Value file = parse(read(project.root / "pair.anim.json"));
+    const json::Value& tracks = *file.find("animations")->find("pair")->find("tracks");
+    REQUIRE(tracks.as_array().size() == 2);
+    CHECK(tracks.as_array()[0].find("path")->as_string() == "Model3D/blend_shapes/jawOpen");
+    CHECK(json::write(*tracks.as_array()[0].find("keys"), json::Style::Compact) ==
+          R"([{"time":0.0,"value":0.0},{"time":0.5,"value":1.0}])");
+    CHECK(tracks.as_array()[1].find("keys")->as_array().size() == 1);
+}
+
+TEST_CASE("face: xr.set that names an unknown shape changes no tracker") {
+    FaceProject project("face_tracker_atomic_project");
+    project.ok("scene.open", R"({"path": "main.scene.json"})");
+    project.ok("xr.set", R"({"trackers": {"/user/face_tracker": {"type": "face",
+        "blend_shapes": {"jawOpen": 0.5}}}})");
+    project.ok("step", R"({"ticks": 1})");
+    // Trackers apply in name order, so the one that is added comes before the bad one.
+    const command::Reply wrong =
+        project.call("xr.set", R"({"trackers": {"/user/a_head": {"type": "head"},
+            "/user/face_tracker": {"type": "head", "blend_shapes": {"JawOpne": 1}}}})");
+    REQUIRE_FALSE(wrong.ok);
+    // The headset hands its trackers to the server as the world steps.
+    project.ok("step", R"({"ticks": 1})");
+    json::Value state = project.ok("xr.state", "{}");
+    const json::Value* trackers = state.find("trackers");
+    REQUIRE(trackers != nullptr);
+    CHECK(trackers->find("/user/a_head") == nullptr);
+    const json::Value* face = trackers->find("/user/face_tracker");
+    REQUIRE(face != nullptr);
+    CHECK(face->find("type")->as_string() == "face");
+    CHECK(face->find("blend_shapes")->find("JawOpen")->as_double() == doctest::Approx(0.5));
+}
+
+TEST_CASE("face: Meta's lower lip funnel names reach the lower funnel shapes") {
+    CHECK(shape("LipFunnelerRB") == shape("LipFunnelLowerRight"));
+    CHECK(shape("LipFunnelerLB") == shape("LipFunnelLowerLeft"));
+    CHECK(shape("LipFunnelerRB") != shape("LipSuckLowerRight"));
+    CHECK(shape("LipSuckRB") == shape("LipSuckLowerRight"));
+    CHECK(shape("LipSuckLB") == shape("LipSuckLowerLeft"));
+}

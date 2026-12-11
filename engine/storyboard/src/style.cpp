@@ -270,10 +270,11 @@ std::int64_t power_of_two(std::int64_t n) {
 // An ID of the kind for name not among entries or taken, which it joins.
 std::string free_id(const json::Object& entries, std::set<std::string>& taken,
                     std::string_view kind, std::string_view name) {
-    const std::string base = std::string(kind) + "/" + std::string(name);
-    std::string id = base;
+    std::string id = std::string(kind) + "/" + std::string(name);
     for (int n = 2; entries.contains(id) || taken.contains(id); ++n) {
-        id = base + "_" + std::to_string(n);
+        const std::string suffix = "_" + std::to_string(n);
+        id = std::string(kind) + "/" + std::string(name.substr(0, kMaxNameLength - suffix.size())) +
+             suffix;
     }
     taken.insert(id);
     return id;
