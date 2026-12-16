@@ -162,7 +162,7 @@ int main() {
 
     // history.snapshot keeps every tracked file, the open world and a small frame under a label.
     // The files are already in the store, so only the world and the frame are newly stored. The
-    // IDs and times stay out of the output: they follow from the frame's bytes and the clock.
+    // ID follows from the clock, the writer and the bytes kept, which are the same every run.
     now = kStart + 27000;
     const command::Reply taken =
         invoke(session, "history.snapshot", R"({"label": "before cleanup"})");
@@ -170,8 +170,10 @@ int main() {
     std::printf("history.snapshot {\"label\": \"before cleanup\"}\n");
     if (taken.ok) {
         const json::Value* frame = taken.value.find("frame");
-        print(json::Value(json::Object{{"files", *taken.value.find("files")},
+        print(json::Value(json::Object{{"id", *taken.value.find("id")},
+                                       {"files", *taken.value.find("files")},
                                        {"stored", *taken.value.find("stored")},
+                                       {"scene", *taken.value.find("scene")},
                                        {"unsaved", *taken.value.find("unsaved")},
                                        {"frame", frame != nullptr ? *frame : json::Value()}}));
     } else {

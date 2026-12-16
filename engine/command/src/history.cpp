@@ -409,14 +409,76 @@ std::string mode_name(history::Settings::Mode mode) {
     return "off";
 }
 
-// history.log with snapshots: the snapshots and dropped worlds, newest first. The change filters
-// don't apply to them.
+// Where a history.log page of snapshots starts: the index after the one `before` names (a full ID,
+// a unique prefix of 4 or more hex digits, or "start"), or the newest when it is empty.
+struct SnapshotStart {
+    bool ok = false;
+    Reply failure;
+    std::size_t index = 0;
+};
+
+SnapshotStart snapshot_page_start(const std::vector<history::SnapshotInfo>& snapshots,
+                                  const history::ShortIds& ids, std::string_view before) {
+    SnapshotStart result;
+    std::string prefix(before);
+    bool hex = prefix.size() >= 4;
+    for (char& c : prefix) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (std::isxdigit(byte) == 0) {
+            hex = false;
+            break;
+        }
+        c = static_cast<char>(std::tolower(byte));
+    }
+    std::vector<std::string_view> matches;
+    if (before == "start") {
+        matches = ids.starting_with(before);
+        std::erase_if(matches, [](std::string_view id) { return id != "start"; });
+    } else if (hex) {
+        matches = ids.starting_with(prefix);
+    }
+    if (matches.empty()) {
+        result.failure =
+            param_error(code::kInvalidArgument, "/before",
+                        "no snapshot has an id starting with \"" + std::string(before) +
+                            "\"; use a snapshot ID from the "
+                            "previous reply's next, at least 4 hex digits");
+        return result;
+    }
+    if (matches.size() > 1) {
+        std::string message = "\"" + std::string(before) + "\" matches " +
+                              std::to_string(matches.size()) + " snapshots: ";
+        for (std::size_t i = 0; i < matches.size() && i < 5; ++i) {
+            if (i > 0) {
+                message += ", ";
+            }
+            message += ids.of(matches[i]);
+        }
+        if (matches.size() > 5) {
+            message += ", ...";
+        }
+        result.failure = param_error(code::kInvalidArgument, "/before", message);
+        return result;
+    }
+    for (std::size_t i = 0; i < snapshots.size(); ++i) {
+        if (snapshots[i].id == matches.front()) {
+            result.ok = true;
+            result.index = i + 1;
+            return result;
+        }
+    }
+    result.failure = param_error(code::kInvalidArgument, "/before", "no such snapshot");
+    return result;
+}
+
+// history.log with snapshots: the snapshots and dropped worlds, newest first. limit, since and
+// before page them; client, entity and path, which filter changes, don't apply.
 Reply list_snapshot_infos(history::Recorder& recorder, const json::Value& params) {
-    for (const char* filter : {"client", "entity", "path", "before"}) {
+    for (const char* filter : {"client", "entity", "path"}) {
         if (params.find(filter) != nullptr) {
             return param_error(code::kInvalidArgument, std::string("/") + filter,
                                std::string(filter) +
-                                   " filters or pages changes; it can't be used with snapshots");
+                                   " filters changes; it can't be used with snapshots");
         }
     }
     auto listed = history::list_snapshots(recorder.store());
@@ -442,9 +504,20 @@ Reply list_snapshot_infos(history::Recorder& recorder, const json::Value& params
         all_ids.push_back(info.id);
     }
     const history::ShortIds ids(std::move(all_ids));
+    std::size_t start = 0;
+    if (const json::Value* before = params.find("before");
+        before != nullptr && before->is_string()) {
+        SnapshotStart resolved = snapshot_page_start(listed.value(), ids, before->as_string());
+        if (!resolved.ok) {
+            return resolved.failure;
+        }
+        start = resolved.index;
+    }
     json::Array items;
+    std::string last_id;
     bool more = false;
-    for (const history::SnapshotInfo& info : listed.value()) {
+    for (std::size_t i = start; i < listed.value().size(); ++i) {
+        const history::SnapshotInfo& info = listed.value()[i];
         if (since_ms.has_value()) {
             const std::optional<std::int64_t> time =
                 work::line_time(json::Object{{"time", info.time}});
@@ -457,10 +530,13 @@ Reply list_snapshot_infos(history::Recorder& recorder, const json::Value& params
             break;
         }
         json::Object item;
-        item["id"] = ids.of(info.id);
+        last_id = ids.of(info.id);
+        item["id"] = last_id;
         item["label"] = info.label;
         item["time"] = info.time;
-        item["client"] = info.client;
+        if (!info.client.empty()) {
+            item["client"] = info.client;
+        }
         item["files"] = static_cast<std::int64_t>(info.files);
         if (info.scene.has_value()) {
             item["scene"] = *info.scene;
@@ -484,6 +560,7 @@ Reply list_snapshot_infos(history::Recorder& recorder, const json::Value& params
     result["snapshots"] = std::move(items);
     if (more) {
         result["more"] = true;
+        result["next"] = last_id;
     }
     return Reply::success(json::Value(std::move(result)));
 }
@@ -711,6 +788,10 @@ Reply history_snapshot(Session& session, const json::Value& params) {
     if (recorder == nullptr) {
         return failure;
     }
+    if (recorder->paused()) {
+        return Reply::failure(code::kInvalidArgument,
+                              "snapshots wait until the game stops playing");
+    }
     const json::Value* label = params.find("label");
     history::SnapshotInput input;
     input.label = label != nullptr && label->is_string() ? label->as_string() : std::string();
@@ -719,8 +800,13 @@ Reply history_snapshot(Session& session, const json::Value& params) {
     if (const json::Value* given = params.find("frame"); given != nullptr && given->is_bool()) {
         with_frame = given->as_bool();
     }
-    input.world =
-        history::SnapshotWorld{session.scene_path(), session.unsaved(), session.save().scene};
+    // The world is kept when there is one to keep: a scene is open, or the world has edits. A bare
+    // session's empty world would otherwise replace the one a later restore finds open.
+    const bool keeps_world = !session.scene_path().empty() || session.unsaved();
+    if (keeps_world) {
+        input.world =
+            history::SnapshotWorld{session.scene_path(), session.unsaved(), session.save().scene};
+    }
     if (with_frame) {
         input.frame = draw_thumbnail(session);
     }
@@ -742,8 +828,10 @@ Reply history_snapshot(Session& session, const json::Value& params) {
     out["label"] = input.label;
     out["files"] = static_cast<std::int64_t>(taken.value().files);
     out["stored"] = static_cast<std::int64_t>(taken.value().stored);
-    out["scene"] = session.scene_path();
-    out["unsaved"] = session.unsaved();
+    if (keeps_world) {
+        out["scene"] = session.scene_path();
+        out["unsaved"] = session.unsaved();
+    }
     json::Value frame;
     if (input.frame.has_value()) {
         frame["width"] = static_cast<std::int64_t>(input.frame->width);
@@ -1218,7 +1306,7 @@ void register_history_commands(Registry& registry) {
             "Project history: changes newest first, each with its ID, time, until, client, label, "
             "counts of entries and entities added, removed and changed, and up to 20 entities and "
             "files touched. Filter by client, entity, path or since; page with limit and before. "
-            "snapshots: true lists snapshots instead.",
+            "snapshots: true lists snapshots instead (limit, since and before page them).",
         .capabilities = {Capability::Read},
         .effect = Effect::Read,
         .params =
@@ -1247,8 +1335,9 @@ void register_history_commands(Registry& registry) {
                 snapshots["type"] = "boolean";
                 snapshots["default"] = false;
                 snapshots["description"] =
-                    "List snapshots and dropped worlds, newest first, in place of changes; limit "
-                    "and since apply, client, entity, path and before don't.";
+                    "List snapshots and dropped worlds, newest first, in place of changes; limit, "
+                    "since and before (a snapshot ID, as next gives) apply, client, entity and "
+                    "path don't.";
                 schema["properties"]["snapshots"] = std::move(snapshots);
                 return schema;
             }(),
@@ -1315,7 +1404,7 @@ void register_history_commands(Registry& registry) {
     json::Value snapshot_frame;
     snapshot_frame["type"] = "boolean";
     snapshot_frame["default"] = true;
-    snapshot_frame["description"] = "Keep a small picture of the world (at most 480 px wide).";
+    snapshot_frame["description"] = "Keep a small picture of the world (at most 480 px on a side).";
     registry.add({
         .name = "history.snapshot",
         .description = "Keeps the whole project (files, the open world even unsaved, a frame) in "

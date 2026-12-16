@@ -6,6 +6,7 @@
 #include "slash/render/image.hpp"
 #include "slash/ui/ui.hpp"
 
+#include <algorithm>
 #include <string>
 #include <utility>
 
@@ -13,8 +14,13 @@ namespace slash::command {
 
 std::optional<history::SnapshotFrame> draw_thumbnail(Session& session) {
     const Vec2 viewport = ui::settings(session.world()).viewport;
-    const double scale =
-        viewport.x > kThumbnailWidth ? static_cast<double>(kThumbnailWidth) / viewport.x : 1.0;
+    double scale = 1.0;
+    if (viewport.x > kThumbnailBox) {
+        scale = static_cast<double>(kThumbnailBox) / viewport.x;
+    }
+    if (viewport.y > kThumbnailBox) {
+        scale = std::min(scale, static_cast<double>(kThumbnailBox) / viewport.y);
+    }
     auto captured =
         canvas::capture(session.world(), session.assets(), {.scale = static_cast<float>(scale)});
     if (!captured) {

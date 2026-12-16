@@ -131,8 +131,8 @@ work reaches a point worth keeping. A checkpoint holds:
 - The files the session wrote since the last one, as they are then (the first time the session
   writes a file, it keeps the file as it was before too, so the project can go back to before the
   session started).
-- The world, as `scene.save` writes it, and a frame of it drawn on the CPU, at most 480 pixels
-  wide.
+- The world, as `scene.save` writes it, and a frame of it drawn on the CPU, scaled down to fit
+  480 by 480 pixels.
 
 Each is a line in the journal too (`checkpoint 2: crate on the shelf`). Checkpoints share the
 journals' room (`work.max_mb`) and go with their session's journal.

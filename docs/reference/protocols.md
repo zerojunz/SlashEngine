@@ -23,8 +23,8 @@ SlashEngine is an MCP server speaking protocol versions `2025-11-25`, `2025-06-1
 and `2024-11-05`. It answers `initialize` with the newest version the client also speaks.
 
 **Tools.** An agent starts with the commands most tasks need as tools (`mcp::core_commands`:
-scenes, entities, queries, `batch`, undo, stepping, input, frame checks, tests, building gameplay
-code, the storyboard and the asset library), and `tools_load`, a directory of the rest. OpenAI's
+scenes, entities, queries, `batch`, undo, stepping, input, frame checks, tests, project snapshots,
+building gameplay code, the storyboard and the asset library), and `tools_load`, a directory of the rest. OpenAI's
 API takes at most 128 tools and some clients fewer, and every tool definition is read again on each
 turn, so the engine's commands are loaded only when a task needs them. `tools_load` with no
 arguments lists every command by group (its name up to the first dot):

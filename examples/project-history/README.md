@@ -26,7 +26,7 @@ history.revert {"id":"...","include_later":true}
 history.revert {"id":"..."}
 {"files":[],"reverted":["..."],"scenes":["main.scene.json"]}
 history.snapshot {"label": "before cleanup"}
-{"files":3,"frame":{"height":270,"width":480},"stored":2,"unsaved":true}
+{"files":3,"frame":{"height":270,"width":480},"id":"75ec0b49","scene":"main.scene.json","stored":2,"unsaved":true}
 history.log {"snapshots": true}
 ["before cleanup","start"]
 ```
@@ -48,8 +48,8 @@ history.log {"snapshots": true}
   canonical form. It refuses with the conflicts and the later entries that block them, or reverts
   those first with `include_later`; a dry run reports what it would do. Reverting a revert puts
   the change back.
-- `history.snapshot` keeps every tracked file, the open world (even unsaved) and a frame at most
-  480 px wide under a label, writing only to the store; `history.log`'s `snapshots` lists them,
+- `history.snapshot` keeps every tracked file, the open world (even unsaved) and a frame fitting
+  480x480 px under a label, writing only to the store; `history.log`'s `snapshots` lists them,
   with the worlds sessions dropped. It is refused inside a batch.
 - `project.json`'s `history` object turns recording off (`"mode": "off"`) or keeps it in a shared
   folder (`"mode": "shared"`). Every host that serves a session opens a recorder unless its mode

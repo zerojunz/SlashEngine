@@ -28,12 +28,6 @@
 #include <string_view>
 #include <vector>
 
-namespace json = slash::json;
-namespace command = slash::command;
-namespace history = slash::history;
-namespace platform = slash::platform;
-namespace work = slash::command::work;
-
 using namespace history_fixture;
 
 TEST_CASE("a session publishes the scene it has open") {
