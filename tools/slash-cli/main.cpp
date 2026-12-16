@@ -3417,7 +3417,11 @@ int cmd_history(const std::vector<std::string>& args) {
             name = arg;
             have_name = true;
         } else {
-            return usage_error("unexpected argument for history " + what + ": " + arg);
+            std::string message = "unexpected argument for history ";
+            message += what;
+            message += ": ";
+            message += arg;
+            return usage_error(message);
         }
     }
     if (!have_name && what != "log") {
