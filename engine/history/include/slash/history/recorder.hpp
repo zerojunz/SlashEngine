@@ -34,9 +34,11 @@ struct FileEdit {
 struct EntryInput {
     std::string client;
     std::string command;
+    // NOLINTNEXTLINE(readability-redundant-member-init): an object, not null
     json::Value params = json::Object{}; // already shortened by the caller
     WorldChange world;
     std::vector<FileEdit> files;
+    // NOLINTNEXTLINE(readability-redundant-member-init): an object, not null
     json::Value extra = json::Object{}; // merged into the line, e.g. {"reverts": "<id>"}
     bool draft = false;
 };

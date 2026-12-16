@@ -25,7 +25,6 @@
 #include <mach-o/dyld.h>
 #elif defined(__linux__) && !defined(__ANDROID__)
 #include <climits>
-#include <unistd.h>
 #endif
 
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)

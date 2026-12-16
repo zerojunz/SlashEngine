@@ -441,7 +441,7 @@ Reply history_log(Session& session, const json::Value& params) {
     std::size_t start = all.size();
     if (const json::Value* before = params.find("before");
         before != nullptr && before->is_string()) {
-        IdResolution resolved = resolve_id(all, ids, before->as_string());
+        const IdResolution resolved = resolve_id(all, ids, before->as_string());
         if (!resolved.ok) {
             return resolved.failure;
         }
@@ -505,7 +505,7 @@ Reply history_show(Session& session, const json::Value& params) {
     }
     const std::vector<history::Change>& all = changes.value();
     const history::ShortIds ids(all_entry_ids(all));
-    IdResolution resolved = resolve_id(all, ids, raw);
+    const IdResolution resolved = resolve_id(all, ids, raw);
     if (!resolved.ok) {
         return resolved.failure;
     }
@@ -517,7 +517,7 @@ Reply history_show(Session& session, const json::Value& params) {
     if (const json::Value* given = params.find("full"); given != nullptr && given->is_bool()) {
         full = given->as_bool();
     }
-    Summary summary = summarize(*resolved.change, ids);
+    const Summary summary = summarize(*resolved.change, ids);
     json::Array entries;
     for (const history::Entry* entry : resolved.entries) {
         auto built = entry_json(recorder->store(), *entry, ids, values, full);
@@ -538,7 +538,7 @@ Reply history_status(Session& session, const json::Value& /*params*/) {
     if (recorder == nullptr) {
         return failure;
     }
-    history::Store& store = recorder->store();
+    const history::Store& store = recorder->store();
     auto changes = history::read_changes(store);
     if (!changes) {
         return Reply::failure(changes.error());
@@ -567,8 +567,9 @@ Reply history_status(Session& session, const json::Value& /*params*/) {
     out["bytes"] = static_cast<std::int64_t>(store.bytes());
     json::Value open;
     if (const std::optional<std::int64_t> number = recorder->open_change(); number.has_value()) {
+        const std::int64_t wanted = *number;
         for (const history::Change& change : all) {
-            if (change.writer == recorder->writer() && change.number == *number) {
+            if (change.writer == recorder->writer() && change.number == wanted) {
                 const Summary summary = summarize(change, ids);
                 json::Object open_object;
                 open_object["id"] = summary.id;

@@ -1350,7 +1350,7 @@ Result<void> Session::commit_files() {
         ~Committing() { flag = false; }
         Committing(const Committing&) = delete;
         Committing& operator=(const Committing&) = delete;
-    } committing(committing_);
+    } const committing(committing_);
     // Nothing is written if a file changed on disk since the command read it.
     for (const auto& [path, file] : staged_) {
         if (!file.text && !file.remove) {
