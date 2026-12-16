@@ -1,4 +1,5 @@
 add_library(slash_history
+    src/diff.cpp
     src/store.cpp)
 add_library(slash::history ALIAS slash_history)
 
