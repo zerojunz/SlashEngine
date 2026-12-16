@@ -838,6 +838,9 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
                 }
             }
         }
+        if (options_.history != nullptr) {
+            unsaved_world_from_ = options_.history->last_number();
+        }
     } else if (edited_) {
         const bool next_unsaved = (unsaved_ || world_changed) && !saved_in_call_;
         std::string history_id;

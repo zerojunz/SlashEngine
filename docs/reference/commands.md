@@ -7363,7 +7363,8 @@ calls share).
 ### history.revert
 
 Reverses a [history](history.md#revert) change or entry on the project as it is now, as one undo
-step. A change's ID reverts every entry of the change; an entry's ID reverts that entry. The
+step. A change's ID reverts every entry of the change; an entry's ID reverts that entry (`entry: true`
+takes the ID as an entry's even where it is also its change's). The
 world edits go to the session's open scene (`""` for an unsaved world) or to the scene files,
 which are rewritten in canonical form; file edits are merged three ways and staged with undo.
 A revert is recorded as one history entry whose `reverts` names the reverted entries' full IDs
@@ -7372,16 +7373,19 @@ newest first, and as one undo step. When an edit can't be reverted, the command 
 `removed`, `file`, `missing` or `scene`), the non-empty `scene`, `id`, `component`, `pointer`,
 `path`, `expected`, `now` (large values cut to 4,096 bytes) and `at` fields, and `later` (the
 later entries that touched the same thing, newest first, each `{"id", "client", "label"}`); a
-file of an outside edit or a file or scene that can't be read names no later entry. A dry run
+scanned outside edit of a file is an ordinary entry and is listed; only a `scene` conflict for an
+outside edit, and a file or scene that can't be read, name no later entry. A dry run
 leaves the project unchanged and succeeds with `"conflicts"` in its result when it found some. It
 refuses with `-32005` and `{"scene", "session", "client"}` when a scene it must change is open in
-another live session, and with `-32005` when the scene this session has open would be rewritten
-as a file. Needs: `edit`, `filesystem`.
+another live session, with `-32005` when the scene this session has open has unsaved edits and
+would be rewritten as a file (without unsaved edits the file is written and the open world
+replaced), and with `-32005` when the reverted open world would not load. Needs: `edit`, `filesystem`.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `id` | string, required | | A change's or entry's ID, or any unique prefix of 4 or more hex digits |
 | `include_later` | boolean | `false` | Also revert the later entries that block this one, newest first |
+| `entry` | boolean | `false` | Treat id as one entry's, even where it is also its change's |
 
 ```json
 {"files":[],"reverted":["619e93b2","306839a6"],"scenes":["main.scene.json"]}

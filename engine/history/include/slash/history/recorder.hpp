@@ -99,6 +99,8 @@ public:
     [[nodiscard]] const Writer& writer() const noexcept;
     [[nodiscard]] const RecorderOptions& options() const noexcept;
     [[nodiscard]] std::optional<std::int64_t> open_change() const noexcept;
+    // The `n` of the last line this writer wrote or read back: the number the next line is given.
+    [[nodiscard]] std::int64_t last_number() const noexcept { return next_n_; }
 
 private:
     explicit Recorder(RecorderOptions options, Store store)

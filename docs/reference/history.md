@@ -160,7 +160,8 @@ seconds old, and `history.label` names the calling client's latest change in the
 ## Revert
 
 `history.revert` takes a change's or entry's ID (any unique prefix of 4 or more hex digits; a
-change's ID reverts every entry of the change) and reverses its edits on the project as it is now,
+change's ID reverts every entry of the change; `"entry": true` takes the ID as one entry's, for the
+first entry of a change, whose ID is also the change's) and reverses its edits on the project as it is now,
 as one undo step. It plans from what the project holds now:
 
 - a field set reverts when its value now equals the entry's after, and becomes its before;
@@ -188,7 +189,10 @@ in `data`; nothing is written. Each conflict has `entry` (short ID), `kind` (`fi
 entries not in the revert that touched the same thing, newest first, each as `{"id", "client",
 "label"}`. With `"include_later": true`, the later entries named by conflicts are reverted first,
 newest first, as one revert, until no conflict remains (at most 1,000 entries). Conflicts from
-outside edits, files that can't be read and scenes that can't be read name no later entry.
+a scanned outside edit of a file are ordinary entries, so a `file` conflict lists them in `later`
+and `include_later` reverts them. Only the `scene` conflict for an outside edit of a scene file
+whose world the same revert changes, files and scenes that can't be read, and outside edits not
+yet scanned name no later entry.
 
 A dry run returns the same reply and, when it found conflicts, adds `"conflicts"` to the result
 instead of failing; it changes nothing. The reply is `{"reverted": [short entry IDs, newest
@@ -204,14 +208,22 @@ reverted here (a `scene` conflict if targeted). The command refuses, changing no
 - a scene the revert touches (other than this session's open scene) is open in another live
   session: `-32005` with `{"scene", "session", "client"}` in `data`, naming the session and client
   in the message; a dry run refuses the same way;
-- the revert would write this session's open scene file (reverting a `scene.save` alone):
-  `-32005`, "the scene this session has open reverts through its world edits; revert the change
-  that made them";
-- a planned file path is under `.slash/`: `-32002`.
+- the revert would delete this session's open scene file, or write it as a file edit that this
+  session's world edits don't cover, while the world has unsaved edits: `-32005`, "this session has
+  unsaved edits to <scene>, which this revert rewrites; save or reopen it first". With no unsaved
+  edits (the world equals its file) the revert writes the file and replaces the open world with it,
+  as one undo step: reverting a revert of a closed scene, after opening that scene, does this.
+  Deleting the open scene file is refused with "the scene this session has open reverts through its
+  world edits; revert the change that made them";
+- a planned file or scene path is under `.slash/`: `-32002`;
+- the reverted open world would not load (for example an entity that extends a prefab since
+  deleted): `-32005`, "the reverted world would not load: ...", with `{"scene"}` in `data`;
+  a dry run fails the same way.
 
 Reverting edits made before a session's first save (scene `""`) works only while that world is
 still the unsaved one this session has open; once the scene is saved or another scene is opened,
-the entry is a `scene` conflict. Changes to different lines of a text file merge however close
+the entry is a `scene` conflict, as is an entry this session made in an unsaved world that
+`scene.new`, `scene.open` or `world.restore` has since replaced. Changes to different lines of a text file merge however close
 (unlike git), two insertions at the same place conflict, and a file deleted on one side and
 changed on the other is a whole-file conflict.
 

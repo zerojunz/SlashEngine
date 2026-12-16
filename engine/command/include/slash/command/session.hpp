@@ -248,6 +248,9 @@ public:
     void set_scene_path(std::string path);
     // Whether the world has edits (or undos) since the scene was last opened, made or saved.
     [[nodiscard]] bool unsaved() const noexcept { return unsaved_; }
+    // This writer's lines numbered at or below it were made in a world this session has since
+    // replaced.
+    [[nodiscard]] std::int64_t unsaved_world_from() const noexcept { return unsaved_world_from_; }
 
     // A copy of the world's entities in scene-file form, with the prefabs they extend so it
     // restores without reading prefab files.
@@ -412,6 +415,7 @@ private:
     bool dry_running_ = false;
     bool playing_ = false;
     bool unsaved_ = false;
+    std::int64_t unsaved_world_from_ = 0;
     bool unsaved_aside_ = false; // unsaved_ when Play set the history aside
     bool saved_in_call_ = false; // the outermost command running set the scene's path
     std::map<std::string, Subscription, std::less<>> subscriptions_;

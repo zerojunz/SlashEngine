@@ -193,7 +193,8 @@ made them (owner, 16 Dec 2026: teammates get edits at save).
   about that session's own unsaved world, not this one's: a revert treats it under a name no file
   can have, so it neither blocks this session's unsaved edits nor reverts here. Reverting edits
   made before a session's first save works only while that world is still the unsaved one the
-  session has open.
+  session has open: this session's own `""` entries from a world that `scene.new`, `scene.open` or
+  `world.restore` has since replaced are a `scene` conflict too.
 - A revert writes scene files in canonical form (`world::format_scene`): a file with CRLF line
   endings or non-canonical layout is rewritten canonically without a spurious conflict.
 
@@ -233,13 +234,17 @@ For each edit:
   non-canonical file is rewritten canonically without a spurious conflict).
 - A revert that edits a scene's world skips the file edits of that scene file (its saves); an
   outside edit of a scene file whose world the same revert changes is a `scene` conflict, revert
-  it on its own. A revert refuses to rewrite this session's open scene file (reverting a
-  `scene.save` alone), a scene another live session has open (naming its session and client),
-  and paths under `.slash/`.
+  it on its own. A revert refuses to rewrite this session's open scene file while the world has
+  unsaved edits (without them it writes the file and replaces the world, so a closed-scene revert
+  can be reverted once that scene is open), a scene another live session has open (naming its
+  session and client), a reverted open world that would not load, and paths under `.slash/`.
+  `"entry": true` reverts one entry by an ID that is also its change's.
 - A conflict names the later entries that touched the same thing: their IDs, clients and labels.
-  With `"include_later": true`, those are reverted first, newest first, as one revert. Conflicts
-  from outside edits, from files that can't be read and from scenes that can't be read name no
-  later entry.
+  With `"include_later": true`, those are reverted first, newest first, as one revert. A scanned
+  outside edit is an ordinary entry, so a `file` conflict lists it and `include_later` reverts it;
+  only the `scene` conflict for an outside edit of a scene file whose world the same revert
+  changes, files and scenes that can't be read, and outside edits not yet scanned name no later
+  entry.
 - A revert is one entry (`reverts: [ids]`, newest first, the 64-hex IDs) and one undo step.
   Reverting a revert puts the change back. `undo` and `redo` entries carry `reverts` and
   `reapplies` as arrays too, so reverting a revert names the entries as well.
