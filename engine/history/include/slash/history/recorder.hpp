@@ -114,7 +114,9 @@ private:
     void update_index(const std::vector<FileEdit>& edits,
                       const std::map<std::string, std::string>& after_hashes);
     [[nodiscard]] Result<json::Value> take_seen();
-    [[nodiscard]] Result<json::Value> inline_world(const WorldChange& world);
+    // Replaces each value in a world change's JSON (WorldChange::to_json) whose compact JSON is
+    // over kInlineValueBytes with {"$object": hash}, storing it.
+    [[nodiscard]] Result<void> inline_world(json::Value& root);
 
     RecorderOptions options_;
     Store store_;

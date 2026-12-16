@@ -308,8 +308,7 @@ Result<json::Value> Recorder::take_seen() {
     return seen_;
 }
 
-Result<json::Value> Recorder::inline_world(const WorldChange& world) {
-    json::Value root = world.to_json();
+Result<void> Recorder::inline_world(json::Value& root) {
     const auto inline_value = [this](json::Value& value) -> Result<void> {
         const std::string compact = json::write(value, json::Style::Compact);
         if (compact.size() <= kInlineValueBytes) {
@@ -361,7 +360,7 @@ Result<json::Value> Recorder::inline_world(const WorldChange& world) {
             }
         }
     }
-    return root;
+    return {};
 }
 
 Result<std::string> Recorder::record_entry(const EntryInput& input,
@@ -402,11 +401,12 @@ Result<std::string> Recorder::record_entry(const EntryInput& input,
         body["seen"] = json::Value(moved);
     }
     if (!input.world.empty()) {
-        auto world = inline_world(input.world);
-        if (!world) {
-            return world.error();
+        // Filled in place: GCC 13 takes a json::Value moved into a Result for uninitialized.
+        json::Value world = input.world.to_json();
+        if (auto inlined = inline_world(world); !inlined) {
+            return inlined.error();
         }
-        body["world"] = std::move(world).value();
+        body["world"] = std::move(world);
     }
     json::Object files;
     for (const FileEdit& edit : input.files) {
