@@ -171,3 +171,40 @@ TEST_CASE("the machine ID is made once and kept") {
     auto document = parse(text.value());
     CHECK(document["machine"] == id);
 }
+
+TEST_CASE("a store's log keeps whole lines across many appends") {
+    const TempDir root("history_store_appends");
+    const history::Writer writer{"m1", "s1"};
+    {
+        history::Store store = open_store(root.path);
+        REQUIRE(store.append(writer, parse(R"({"n":1})")).ok());
+        REQUIRE(store.append(writer, parse(R"({"n":2})")).ok());
+    }
+    // A second store (a later session) finds the log ending cleanly and adds no blank line.
+    history::Store store = open_store(root.path);
+    REQUIRE(store.append(writer, parse(R"({"n":3})")).ok());
+    auto text = platform::read_file(root.path + "/logs/m1/s1.jsonl");
+    REQUIRE(text.ok());
+    CHECK(text.value() == "{\"n\":1}\n{\"n\":2}\n{\"n\":3}\n");
+}
+
+TEST_CASE("snapshots come back oldest first and the store counts its bytes") {
+    const TempDir root("history_store_snapshots");
+    history::Store store = open_store(root.path);
+    const std::uint64_t empty = store.bytes();
+    CHECK(empty > 0); // format.json
+
+    REQUIRE(store.put_snapshot("b", parse(R"({"id":"b","time":"2026-12-16T10:00:00.000Z"})")).ok());
+    REQUIRE(store.put_snapshot("a", parse(R"({"id":"a","time":"2026-12-16T11:00:00.000Z"})")).ok());
+    REQUIRE(store.put_snapshot("c", parse(R"({"id":"c","time":"2026-12-16T10:00:00.000Z"})")).ok());
+    auto snapshots = store.snapshots();
+    REQUIRE(snapshots.ok());
+    REQUIRE(snapshots.value().size() == 3);
+    CHECK(snapshots.value()[0]["id"] == "b");
+    CHECK(snapshots.value()[1]["id"] == "c");
+    CHECK(snapshots.value()[2]["id"] == "a");
+
+    auto hash = store.put(std::string(1000, 'x'));
+    REQUIRE(hash.ok());
+    CHECK(store.bytes() > empty + 1000);
+}

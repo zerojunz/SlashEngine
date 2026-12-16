@@ -1,6 +1,5 @@
 #include "slash/history/store.hpp"
 
-#include "slash/core/log.hpp"
 #include "slash/core/sha256.hpp"
 #include "slash/platform/file.hpp"
 
@@ -113,10 +112,12 @@ Result<Store> Store::open(std::string dir) {
                                   " is not supported; expected format " + std::to_string(kFormat));
         }
     } else {
-        auto written = platform::write_file(
-            format_path,
-            json::write(json::Value(json::Object{{"format", kFormat}}), json::Style::Compact) +
-                "\n");
+        // Written whole and moved into place, so a second process opening a new store at the
+        // same moment reads either no file or the whole one.
+        auto written =
+            write_atomic(format_path, json::write(json::Value(json::Object{{"format", kFormat}}),
+                                                  json::Style::Compact) +
+                                          "\n");
         if (!written) {
             return written.error();
         }
@@ -188,8 +189,11 @@ Result<void> Store::append(const Writer& writer, const json::Value& line) {
         return ensured.error();
     }
     const std::string path = join_path(folder, writer.session + ".jsonl");
+    const std::string key = writer.key();
     std::string chunk;
-    if (platform::exists(path)) {
+    // Only this writer's session appends to its log, so after the first look its end is known:
+    // each later append needn't read the whole file again.
+    if (!clean_logs_.contains(key) && platform::exists(path)) {
         auto contents = platform::read_file(path);
         if (!contents) {
             return contents.error();
@@ -200,7 +204,13 @@ Result<void> Store::append(const Writer& writer, const json::Value& line) {
     }
     chunk += json::write(line, json::Style::Compact);
     chunk += '\n';
-    return platform::append_file(path, chunk);
+    auto appended = platform::append_file(path, chunk);
+    if (appended) {
+        clean_logs_.insert(key);
+    } else {
+        clean_logs_.erase(key); // Part of the line may have been written.
+    }
+    return appended;
 }
 
 Result<std::vector<json::Value>> Store::read_log(const Writer& writer) const {
@@ -216,20 +226,17 @@ Result<std::vector<json::Value>> Store::read_log(const Writer& writer) const {
     const std::string& data = text.value();
     std::vector<json::Value> lines;
     std::size_t start = 0;
-    std::size_t number = 0;
     while (start < data.size()) {
         const std::size_t end = data.find('\n', start);
         if (end == std::string::npos) {
             break; // A last line still being written, without its newline.
         }
-        ++number;
         const std::string_view line(data.data() + start, end - start);
         auto parsed = json::parse(line);
+        // A line that isn't JSON is one cut off before the append that healed it; skipped quietly,
+        // since every read meets it again.
         if (parsed) {
             lines.push_back(std::move(parsed).value());
-        } else if (end + 1 < data.size()) {
-            log::warn("skipping bad history log line",
-                      {{"path", path}, {"line", number}, {"error", parsed.error().message}});
         }
         start = end + 1;
     }
@@ -308,9 +315,7 @@ Result<std::vector<json::Value>> Store::snapshots() const {
         }
         auto parsed = json::parse(text.value());
         if (!parsed) {
-            log::warn("skipping bad history snapshot",
-                      {{"file", file}, {"error", parsed.error().message}});
-            continue;
+            continue; // Manifests are written whole, so this one isn't a snapshot of ours.
         }
         Snapshot snapshot;
         snapshot.id = file.substr(0, file.size() - 5);
@@ -354,6 +359,18 @@ const std::string& Store::dir() const noexcept {
 }
 
 Result<std::string> machine_id(std::string_view slash_home) {
+    if (!slash_home.empty()) {
+        auto made = platform::create_directories(slash_home);
+        if (!made) {
+            return made.error();
+        }
+    }
+    // Two processes starting at once must agree on one ID: the first makes it under the lock and
+    // the other reads it.
+    auto lock = platform::lock_file(join_path(slash_home, "machine.lock"));
+    if (!lock) {
+        return lock.error();
+    }
     const std::string path = join_path(slash_home, "machine.json");
     if (platform::exists(path)) {
         auto text = platform::read_file(path);
@@ -372,13 +389,7 @@ Result<std::string> machine_id(std::string_view slash_home) {
         return machine->as_string();
     }
     const std::string id = random_hex(16);
-    if (!slash_home.empty()) {
-        auto made = platform::create_directories(slash_home);
-        if (!made) {
-            return made.error();
-        }
-    }
-    auto written = platform::write_file(
+    auto written = write_atomic(
         path, json::write(json::Value(json::Object{{"machine", id}}), json::Style::Compact) + "\n");
     if (!written) {
         return written.error();

@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -45,6 +46,8 @@ private:
     explicit Store(std::string dir) : dir_(std::move(dir)) {}
 
     std::string dir_;
+    // Writers whose log this store last appended to whole, so it ends with a newline.
+    std::set<std::string> clean_logs_;
 };
 
 // ~/.slash/machine.json's "machine" (16 hex digits), made on first use. `slash_home` is the
