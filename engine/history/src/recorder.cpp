@@ -627,8 +627,8 @@ Result<std::vector<std::string>> Recorder::scan_outside() {
     if (!tried.value().has_value()) {
         return std::vector<std::string>{};
     }
-    const platform::FileLock lock = std::move(tried).value().value();
-    // Loaded inside the lock: another session may have moved it on.
+    // `tried` holds the lock until this returns. Loaded inside it: another session may have
+    // moved the index on.
     auto loaded = load_index();
     if (!loaded) {
         return loaded.error();

@@ -266,7 +266,7 @@ std::string restore_path_problem(std::string_view path) {
         start = end + 1;
     }
     if (!slash::is_project_path(path)) {
-        return "the path must be relative, with \"/\" between names and no empty or \".\" segments";
+        return R"(the path must be relative, with "/" between names and no empty or "." segments)";
     }
     return {};
 }
@@ -288,9 +288,12 @@ Result<RestorePlan> plan_restore(
                               "the snapshot's entry for " + path + " is damaged");
         }
         if (const std::string problem = restore_path_problem(path); !problem.empty()) {
-            return make_error(ErrorCode::InvalidArgument,
-                              "the snapshot lists a path it can't restore: " + path + " (" +
-                                  problem + ")");
+            std::string message = "the snapshot lists a path it can't restore: ";
+            message += path;
+            message += " (";
+            message += problem;
+            message += ')';
+            return make_error(ErrorCode::InvalidArgument, message);
         }
     }
     std::vector<std::string> limits;
