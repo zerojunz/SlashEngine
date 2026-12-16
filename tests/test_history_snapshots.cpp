@@ -992,6 +992,31 @@ TEST_CASE(
     CHECK(world_has(run, "crate"));
 }
 
+TEST_CASE("a restore that opens its saved world with its scene file records the world diff too") {
+    HistorySession run("restore_world_diff_with_file");
+    setup_yard_snapshot(run);
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [30, 40]}}})")
+                .ok);
+    REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+    *run.now += 5000;
+    const command::Reply log_before = run.call("history.log", R"({"entity": "crate"})");
+    REQUIRE(log_before.ok);
+    REQUIRE(run.call("history.restore", R"({"snapshot": "before"})").ok);
+    const json::Value entry = last_entry_of(run, "history.restore");
+    const json::Value* world = entry.find("world");
+    REQUIRE(world != nullptr);
+    CHECK(json::string_at(*world, "scene") == "yard.scene.json");
+    CHECK(names(*world, "changed", "crate"));
+    REQUIRE(entry.find("files") != nullptr);
+    CHECK(entry.find("files")->find("yard.scene.json") != nullptr);
+    // The entity's history finds the restore.
+    const command::Reply log_after = run.call("history.log", R"({"entity": "crate"})");
+    REQUIRE(log_after.ok);
+    CHECK(log_after.value.find("changes")->as_array().size() ==
+          log_before.value.find("changes")->as_array().size() + 1);
+}
+
 TEST_CASE("a restore over unsaved edits of the same scene keeps them as a dropped world") {
     SUBCASE("a snapshot that opens its saved world with its scene file") {
         HistorySession run("restore_dropped_same");
@@ -1154,8 +1179,9 @@ std::string restore_and_edit_change(HistorySession& run) {
 
 } // namespace
 
-TEST_CASE("reverting a change with a restore of the open scene's file and an edit reloads it") {
-    HistorySession run("restore_revert_reload");
+TEST_CASE(
+    "reverting a change with a restore of the open scene's file and an edit goes edit by edit") {
+    HistorySession run("restore_revert_edit_by_edit");
     const std::string change = restore_and_edit_change(run);
     // F1 is what the restore wrote; F2 is what it found.
     const std::string f1 = file_text(run, "yard.scene.json");
@@ -1175,60 +1201,238 @@ TEST_CASE("reverting a change with a restore of the open scene's file and an edi
     }
     SUBCASE("with a later edit that is not in the revert") {
         REQUIRE(run.call("entity.create", R"({"id": "barrel"})").ok);
-        const command::Reply refused =
-            run.session->call("history.revert", json::Object{{"id", change}});
-        REQUIRE_FALSE(refused.ok);
-        CHECK(refused.code == command::code::kConflict);
-        const json::Value* data = refused.data.find("conflicts");
-        REQUIRE(data != nullptr);
-        REQUIRE_FALSE(data->as_array().empty());
-        CHECK(data->as_array()[0].find("later") != nullptr);
-        CHECK(file_text(run, "yard.scene.json") == f1);
-
-        const command::Reply reverted = run.session->call(
-            "history.revert", json::Object{{"id", change}, {"include_later", true}});
-        REQUIRE_MESSAGE(reverted.ok, reverted.message);
-        const std::string f2 = file_text(run, "yard.scene.json");
-        CHECK(f2 != f1);
-        CHECK_FALSE(world_has(run, "barrel"));
-        CHECK(world_position(run, "crate") == parse("[30, 40]"));
-        CHECK_FALSE(run.session->unsaved());
-        REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
-        CHECK(file_text(run, "yard.scene.json") == f2);
-    }
-    SUBCASE("with a save after it, which is no dead end") {
-        REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
         const command::Reply reverted =
             run.session->call("history.revert", json::Object{{"id", change}});
         REQUIRE_MESSAGE(reverted.ok, reverted.message);
-        CHECK(world_position(run, "crate") == parse("[30, 40]"));
-        CHECK_FALSE(run.session->unsaved());
+        // The barrel is no entry's to revert: it stays, unsaved, over the file the revert wrote.
         const std::string f2 = file_text(run, "yard.scene.json");
+        CHECK(f2 != f1);
+        CHECK(world_has(run, "barrel"));
+        CHECK(world_position(run, "crate") == parse("[30, 40]"));
+        CHECK(run.session->unsaved());
+        // Saving writes the barrel with the crate.
         REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
-        CHECK(file_text(run, "yard.scene.json") == f2);
+        CHECK(file_text(run, "yard.scene.json") != f2);
+        CHECK(world_has(run, "barrel"));
+    }
+    SUBCASE("with a save after it, which is no dead end") {
+        REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+        const std::string f3 = file_text(run, "yard.scene.json");
+        const command::Reply reverted =
+            run.session->call("history.revert", json::Object{{"id", change}});
+        REQUIRE_MESSAGE(reverted.ok, reverted.message);
+        // The save took the file over, so the restore's file edit is a save again: the world
+        // reverts, stays unsaved and the next save writes it.
+        CHECK(world_position(run, "crate") == parse("[30, 40]"));
+        CHECK(run.session->unsaved());
+        CHECK(file_text(run, "yard.scene.json") == f3);
+        REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+        CHECK(file_text(run, "yard.scene.json") != f3);
+        CHECK(world_position(run, "crate") == parse("[30, 40]"));
     }
 }
 
-TEST_CASE("reverting a file-only restore alone still refuses over unsaved edits it doesn't cover") {
-    HistorySession run("restore_revert_unsaved_refusal");
+TEST_CASE("a revert loses no unsaved edit that no entry records") {
+    // Review 3, finding 1: a batch that opens the scene and edits it records no world entry.
+    HistorySession run("restore_revert_unrecorded_edit");
+    const std::string change = restore_and_edit_change(run);
+    const std::string f1 = file_text(run, "yard.scene.json");
+    REQUIRE(run.session
+                ->call("batch", parse(R"({"commands": [
+                    {"command": "scene.open", "params": {"path": "yard.scene.json"}},
+                    {"command": "entity.create", "params": {"id": "barrel"}}]})"))
+                .ok);
+    CHECK(world_has(run, "barrel"));
+    CHECK(run.session->unsaved());
+    *run.now += 5000;
+
+    const command::Reply refused =
+        run.session->call("history.revert", json::Object{{"id", change}});
+    // The set of the crate no longer holds what the entry says: a field conflict, and nothing lost.
+    REQUIRE_FALSE(refused.ok);
+    CHECK(refused.code == command::code::kConflict);
+    const json::Value* conflicts = refused.data.find("conflicts");
+    REQUIRE(conflicts != nullptr);
+    REQUIRE_FALSE(conflicts->as_array().empty());
+    CHECK(json::string_at(conflicts->as_array()[0], "kind") == "field");
+    CHECK(world_has(run, "barrel"));
+    CHECK(run.session->unsaved());
+    CHECK(file_text(run, "yard.scene.json") == f1);
+}
+
+TEST_CASE(
+    "a revert that crosses two restores of the open scene's file keeps what they don't cover") {
+    // Review 3, finding 2.
+    HistorySession run("restore_revert_two_restores");
     setup_yard_snapshot(run);
     REQUIRE(run.call("component.set",
                      R"({"id": "crate", "components": {"Transform2D": {"position": [30, 40]}}})")
                 .ok);
     REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+    const std::string f2 = file_text(run, "yard.scene.json");
+    *run.now += 2000;
+    REQUIRE(run.call("history.snapshot", R"({"label": "mid", "frame": false})").ok);
+    *run.now += 5000;
+    REQUIRE(run.call("history.restore", R"({"snapshot": "before"})").ok);
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [11, 21]}}})")
+                .ok);
+    const command::Reply log = run.call("history.log", R"({"limit": 1})");
+    REQUIRE(log.ok);
+    const std::string change = log.value.find("changes")->as_array()[0].find("id")->as_string();
+    *run.now += 5000;
+    REQUIRE(run.call("history.restore", R"({"snapshot": "mid"})").ok);
+    CHECK(file_text(run, "yard.scene.json") == f2);
+    *run.now += 5000;
+    REQUIRE(run.call("entity.create", R"({"id": "barrel"})").ok);
+
+    const command::Reply refused =
+        run.session->call("history.revert", json::Object{{"id", change}});
+    REQUIRE_FALSE(refused.ok);
+    CHECK(refused.code == command::code::kConflict);
+    // The set of the crate no longer holds what the entry says, and the second restore, which
+    // changed it, is named in the conflict.
+    const json::Value* conflicts = refused.data.find("conflicts");
+    REQUIRE(conflicts != nullptr);
+    REQUIRE_FALSE(conflicts->as_array().empty());
+    CHECK(json::string_at(conflicts->as_array()[0], "kind") == "field");
+    CHECK_FALSE(conflicts->as_array()[0].find("later")->as_array().empty());
+
+    const command::Reply reverted =
+        run.session->call("history.revert", json::Object{{"id", change}, {"include_later", true}});
+    REQUIRE_MESSAGE(reverted.ok, reverted.message);
+    // The world edits are really reverted, not skipped as covered by a reload.
+    CHECK(reverted.value.find("scenes")->as_array().size() == 1);
+    // Every entry reported reverted is reverted: the crate is where the project had it, the
+    // barrel (no entry the revert names) stays, and the world, which differs from the file,
+    // is unsaved.
+    CHECK(world_position(run, "crate") == parse("[30, 40]"));
+    CHECK(world_has(run, "barrel"));
+    CHECK(file_text(run, "yard.scene.json") == f2);
+    CHECK(run.session->unsaved());
+    REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+    CHECK(file_text(run, "yard.scene.json") != f2);
+    CHECK(world_has(run, "barrel"));
+    CHECK(world_position(run, "crate") == parse("[30, 40]"));
+}
+
+TEST_CASE("a revert of a held change reverts its edits older than the restore too") {
+    // Review 3, finding 3: an editor prompt holds one change across a save and a restore.
+    HistorySession run("restore_revert_held");
+    setup_yard_snapshot(run);
+    run.recorder->hold("agent");
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [30, 40]}}})")
+                .ok);
+    REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+    REQUIRE(run.call("history.restore", R"({"snapshot": "before"})").ok);
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [11, 21]}}})")
+                .ok);
+    run.recorder->release();
+    const command::Reply log = run.call("history.log", R"({"limit": 1})");
+    REQUIRE(log.ok);
+    const std::string change = log.value.find("changes")->as_array()[0].find("id")->as_string();
+    *run.now += 5000;
+
+    const command::Reply reverted =
+        run.session->call("history.revert", json::Object{{"id", change}});
+    REQUIRE_MESSAGE(reverted.ok, reverted.message);
+    // The first edit is reverted too: the crate is where the project had it before the change,
+    // and the world, which differs from the file, is unsaved.
+    CHECK(world_position(run, "crate") == parse("[10, 20]"));
+    CHECK(run.session->unsaved());
+    REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+    CHECK(world_position(run, "crate") == parse("[10, 20]"));
+    const std::string saved = file_text(run, "yard.scene.json");
+    CHECK(saved.find("30") == std::string::npos);
+}
+
+TEST_CASE("an outside edit after a save leaves a restore's change revertible") {
+    // Review 3, finding 4: with and without include_later.
+    for (const bool include_later : {false, true}) {
+        HistorySession run(include_later ? "restore_revert_outside_later"
+                                         : "restore_revert_outside");
+        const std::string change = restore_and_edit_change(run);
+        REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+        const std::string saved = file_text(run, "yard.scene.json");
+        write_text(run, "yard.scene.json", saved + "\n");
+        const std::string outside = file_text(run, "yard.scene.json");
+        *run.now += 5000;
+
+        json::Object params{{"id", change}};
+        if (include_later) {
+            params["include_later"] = true;
+        }
+        const command::Reply reverted =
+            run.session->call("history.revert", json::Value(std::move(params)));
+        REQUIRE_MESSAGE(reverted.ok, reverted.message);
+        // The world is reverted; the file the outside edit changed is no restore's any more, so
+        // it stays, and the next save writes the world.
+        CHECK(world_position(run, "crate") == parse("[30, 40]"));
+        CHECK(run.session->unsaved());
+        CHECK(file_text(run, "yard.scene.json") == outside);
+        REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+        CHECK(world_position(run, "crate") == parse("[30, 40]"));
+        CHECK(file_text(run, "yard.scene.json").find("30") != std::string::npos);
+    }
+}
+
+TEST_CASE("two restores of the open scene's file, both selected, revert together") {
+    HistorySession run("restore_revert_chain");
+    setup_yard_snapshot(run);
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [30, 40]}}})")
+                .ok);
+    REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+    const std::string f2 = file_text(run, "yard.scene.json");
+    *run.now += 2000;
+    REQUIRE(run.call("history.snapshot", R"({"label": "mid", "frame": false})").ok);
+    *run.now += 5000;
+    REQUIRE(run.call("history.restore", R"({"snapshot": "before"})").ok);
+    const std::string first = run.entries().back().find("id")->as_string();
+    *run.now += 5000;
+    REQUIRE(run.call("history.restore", R"({"snapshot": "mid"})").ok);
+    const std::string second = run.entries().back().find("id")->as_string();
+    *run.now += 5000;
+
+    // The first restore's world edit conflicts with the second's: include_later brings the second
+    // in, and the file, as the revert has planned it so far, is the first one's again.
+    const command::Reply refused =
+        run.session->call("history.revert", json::Object{{"id", first}, {"entry", true}});
+    REQUIRE_FALSE(refused.ok);
+    const command::Reply reverted = run.session->call(
+        "history.revert", json::Object{{"id", first}, {"entry", true}, {"include_later", true}});
+    REQUIRE_MESSAGE(reverted.ok, reverted.message);
+    CHECK(reverted.value.find("reverted")->as_array().size() == 2);
+    CHECK(world_position(run, "crate") == parse("[30, 40]"));
+    CHECK(file_text(run, "yard.scene.json") == f2);
+    (void)second;
+}
+
+TEST_CASE("reverting a restore of the open scene's file keeps unsaved edits no entry records") {
+    HistorySession run("restore_revert_keeps_unsaved");
+    setup_yard_snapshot(run);
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [30, 40]}}})")
+                .ok);
+    REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+    const std::string f2 = file_text(run, "yard.scene.json");
     *run.now += 5000;
     REQUIRE(run.call("history.restore", R"({"snapshot": "before"})").ok);
     const std::string restore_entry = run.entries().back().find("id")->as_string();
     *run.now += 5000;
     REQUIRE(run.call("entity.create", R"({"id": "barrel"})").ok);
-    const std::string before = file_text(run, "yard.scene.json");
 
-    const command::Reply refused =
+    // The restore's world edit and its file revert; the barrel, which the revert doesn't name,
+    // stays and keeps the world unsaved.
+    const command::Reply reverted =
         run.session->call("history.revert", json::Object{{"id", restore_entry}, {"entry", true}});
-    REQUIRE_FALSE(refused.ok);
-    CHECK(refused.message.find("unsaved") != std::string::npos);
-    CHECK(file_text(run, "yard.scene.json") == before);
+    REQUIRE_MESSAGE(reverted.ok, reverted.message);
+    CHECK(file_text(run, "yard.scene.json") == f2);
+    CHECK(world_position(run, "crate") == parse("[30, 40]"));
     CHECK(world_has(run, "barrel"));
+    CHECK(run.session->unsaved());
 }
 
 TEST_CASE("a dry run of reverting a restore whose world edit conflicts reports the conflicts") {

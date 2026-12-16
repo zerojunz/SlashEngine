@@ -921,7 +921,6 @@ history::RevertSource revert_now(Session& session) {
     now.file = [&session](const std::string& path) -> Result<std::optional<std::string>> {
         return session.read_project_file(path);
     };
-    now.open_scene = session.scene_path();
     return now;
 }
 
@@ -1122,10 +1121,7 @@ Reply history_revert(Session& session, const json::Value& params) {
                     "the change that made them");
             }
             const bool with_world = plan.scenes.contains(open_scene);
-            // The world a reload replaces holds only edits the revert includes.
-            const bool reloaded =
-                std::ranges::find(plan.reloaded, open_scene) != plan.reloaded.end();
-            if (session.unsaved() && !with_world && !reloaded) {
+            if (session.unsaved() && !with_world) {
                 return Reply::failure(code::kConflict,
                                       "this session has unsaved edits to " + open_scene +
                                           ", which this revert rewrites; save or reopen it first");

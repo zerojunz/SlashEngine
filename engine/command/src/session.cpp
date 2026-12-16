@@ -871,16 +871,17 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
         std::string history_id;
         if (outer_history) {
             std::vector<history::FileEdit> file_edits = take_file_edits();
-            // A saved world opened along with its scene file is what that file's edit records: a
-            // revert of the entry puts the file back and reloads the world from it.
+            // A saved world opened along with its scene file: the entry records the world's diff
+            // too, and the unsaved world it replaces is kept apart as a dropped one.
             const bool file_is_world =
                 opened != nullptr && !opened->unsaved &&
                 std::ranges::any_of(file_edits, [&](const history::FileEdit& edit) {
                     return edit.path == scene_path_;
                 });
             if (opened != nullptr && unsaved_before && (switched || file_is_world)) {
-                // The unsaved world the opened one replaces is kept, as scene.open keeps it, when
-                // the entry's world diff doesn't start from it.
+                // The unsaved world the opened one replaces is kept, as scene.open keeps it: the
+                // entry's world diff leads to the opened world, and a revert of it leaves the
+                // file as it was, not this world.
                 if (auto dropped = options_.history->dropped(path_before, before.saved.scene,
                                                              history_client());
                     !dropped) {
@@ -892,7 +893,7 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
                 unsaved_world_from_ = options_.history->last_number();
             }
             history::WorldChange change;
-            if (world_changed && after && !file_is_world) {
+            if (world_changed && after) {
                 // An opened scene's world is diffed from the scene file as it was before.
                 change = switched ? history::diff_worlds(opened->base, after->scene, json::Value())
                                   : history::diff_worlds(before.saved.scene, after->scene, touched);
