@@ -239,7 +239,7 @@ constexpr std::string_view kLayout =
       "Widget": {"children": ["inspector_title", "inspector_actions", "inspector_scroll",
                                "add_component", "history_details_scroll"],
                   "theme_constants": {"separation": 4}}}},
-    "inspector_title": {"components": {"Label": {"text": "Nothing selected"}}},
+    "inspector_title": {"components": {"Label": {"text": "Nothing selected"}, "Widget": {}}},
     "inspector_actions": {"components": {
       "StackBox": {},
       "Widget": {"children": ["delete_entity"], "visible": false}}},

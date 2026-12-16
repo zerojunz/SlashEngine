@@ -145,6 +145,18 @@ struct HistoryRow {
     bool operator==(const HistoryRow&) const = default;
 };
 
+// One line of the History tab's details: its text, in a tone, and perhaps a button after it. A
+// line with no text is a button alone.
+struct HistoryDetail {
+    enum class Tone : std::uint8_t { Plain, Dim, Added, Removed, Error };
+    std::string text;
+    Tone tone = Tone::Plain;
+    std::string button;      // the button's ID, "" for none
+    std::string button_text; // what it says
+
+    bool operator==(const HistoryDetail&) const = default;
+};
+
 // A field of the command palette's form: one param of the command picked, and the editor
 // control (a TextField) that holds its value.
 struct PaletteField {
@@ -372,11 +384,37 @@ public:
     [[nodiscard]] const std::vector<HistoryRow>& history_rows() const noexcept {
         return history_rows_;
     }
-    [[nodiscard]] const std::string& history_note() const noexcept { return history_note_; }
+    // What the last click on the tab did (a revert's result or failure) while it is up, else why
+    // the log is empty or off.
+    [[nodiscard]] const std::string& history_note() const noexcept {
+        return history_message_.empty() ? history_note_ : history_message_;
+    }
     // The next page, from history.log's next; nothing when there is none.
     void history_more();
     // How many history.status and history.log calls the tab has made, failed ones too; for tests.
     [[nodiscard]] std::uint64_t history_calls() const noexcept { return history_calls_; }
+
+    // A change's details, in the inspector column in place of the entity inspector while the tab
+    // is shown. Clicking a row (or select_history) asks history.show for the change once and makes
+    // the details from it: the label and counts, a Revert change button, then each entry with
+    // its command, time, Revert button, world changes (`crate Transform2D/position: [0,0] ->
+    // [5,0]`, `added lamp`) and files (`notes.txt +1 -1` and the diff's lines). The details hold
+    // at most 200 lines: a file's diff shows 40 lines then `... <n> more lines`, a value 120
+    // characters then an ellipsis. The selection stays until another row is clicked or
+    // select_history("") closes it, whatever page the log shows and whichever tab is shown.
+    void select_history(std::string id);
+    [[nodiscard]] const std::string& history_selected() const noexcept { return history_selected_; }
+    // The text of the details' lines, top to bottom (the buttons' text is not among them).
+    [[nodiscard]] std::vector<std::string> history_detail_lines() const;
+    // history.revert through run(). On success the note says `Reverted <n> entries` and the feed
+    // shows the revert on the next tick. When the revert is blocked (-32005 with conflicts),
+    // history_conflicts() holds them and the details list what blocks it, with Revert those too
+    // (the same call with include_later) only when a conflict has later entries that block it,
+    // and Cancel; any other failure shows its message in red in the note.
+    command::Reply revert_history(const std::string& id, bool entry, bool include_later);
+    [[nodiscard]] const json::Array& history_conflicts() const noexcept {
+        return history_conflicts_;
+    }
 
     // Places the asset at a point of the viewport, in its pixels: an image's sprite on the 2D
     // world there, a model on the 3D ground (y = 0) under it, then selects what it made.
@@ -441,6 +479,12 @@ private:
     // Asks history.log for the first page, or for the one after history_next_, and keeps its rows.
     void read_history(bool more);
     void show_history_rows();
+    // The details' lines from history_detail_ or the conflicts, and the controls for them.
+    void compose_history_details();
+    void show_history_details();
+    void apply_history_events();
+    // Reads the log at once, after the editor's own revert, if the tab is shown.
+    void read_history_now();
     void apply_palette_events();
     void sync_assets();
     [[nodiscard]] Vec2 world_point(Vec2 point) const;
@@ -558,6 +602,18 @@ private:
     std::uint64_t history_since_edit_ = kHistoryPollTicks;
     bool history_edit_waiting_ = false;
     std::uint64_t history_calls_ = 0;
+    std::string history_selected_;
+    json::Value history_detail_;                 // history.show's reply for the selection
+    std::vector<HistoryDetail> history_details_; // the lines made from it
+    std::vector<std::string> history_entry_ids_; // the entries behind history_revert_entry_<i>
+    bool history_details_dirty_ = true;          // make the controls again
+    json::Array history_conflicts_;              // what blocks the last revert
+    std::string history_revert_id_;              // the blocked revert's change or entry
+    bool history_revert_entry_ = false;
+    std::string history_message_; // what the last click did, over the note
+    bool history_message_error_ = false;
+    bool history_inspector_hidden_ = false; // the entity inspector gives way to the details
+    std::size_t history_made_ = 0;          // the detail rows the controls hold
 };
 
 // Draws the editor's frames: the game into a render target the size of the viewport (at the

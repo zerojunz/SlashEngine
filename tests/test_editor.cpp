@@ -2281,3 +2281,348 @@ TEST_CASE("client colors are fixed for editor, outside and slash-cli and stable 
         CHECK_FALSE(color == editor::kCliClient);
     }
 }
+
+namespace {
+
+bool has_line(const std::vector<std::string>& lines, std::string_view text) {
+    return std::find(lines.begin(), lines.end(), std::string(text)) != lines.end();
+}
+
+// The row of the feed with this label, newest first; the feed must have one.
+std::size_t row_labelled(const Editing& editing, std::string_view label) {
+    const auto& rows = editing.panels->history_rows();
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (rows[i].label == label) {
+            return i;
+        }
+    }
+    FAIL("no change is labelled " << std::string(label));
+    return 0;
+}
+
+float crate_x(const Editing& editing) {
+    const world::World& game = editing.session->world();
+    return game.ecs().get<world::Transform2D>(game.find("crate")).position.x;
+}
+
+void click_row(Editing& editing, std::size_t row) {
+    REQUIRE(editing.click(editing.center_of("history_row_" + std::to_string(row))));
+    editing.tick();
+}
+
+// The right edge of a control as laid out, in window pixels.
+float right_edge(const Editing& editing, std::string_view id) {
+    const world::World& shown_world = *editing.panels->world();
+    const ui::Layout placed = ui::layout(shown_world, *ui::fonts(shown_world), kWindow);
+    const ui::Placed* control = placed.find(shown_world.find(id));
+    REQUIRE_MESSAGE(control != nullptr, id);
+    return control->transform.apply(control->size).x;
+}
+
+} // namespace
+
+TEST_CASE("clicking a change opens its fields' and files' before and after") {
+    Recording recording("editor_history_details");
+    Editing editing(recording.root, recording.recorder.get());
+    editing.session->set_client("editor");
+    editing.ok("entity.create",
+               R"({"id": "crate", "components": {"Transform2D": {"position": [3, 0]}}})");
+    editing.ok("component.set",
+               R"({"id": "crate", "components": {"Transform2D": {"position": [5, 0]}}})");
+    REQUIRE(slash::platform::write_file(recording.root + "/notes.txt", "one\n").ok());
+    editing.ok("history.status");
+    REQUIRE(slash::platform::write_file(recording.root + "/notes.txt", "two\n").ok());
+    open_history(editing);
+    // The entity inspector gives way to the details.
+    CHECK(shown(editing, "history_details_scroll"));
+    for (const char* id :
+         {"inspector_title", "inspector_actions", "inspector_scroll", "add_component"}) {
+        CHECK_FALSE_MESSAGE(shown(editing, id), id);
+    }
+    CHECK(editing.panels->history_selected().empty());
+    CHECK(editing.panels->history_detail_lines().empty());
+
+    // The move: its field, before and after.
+    const std::size_t moved = row_labelled(editing, "component.set");
+    click_row(editing, moved);
+    CHECK(editing.panels->history_selected() == editing.panels->history_rows()[moved].id);
+    const std::vector<std::string> lines = editing.panels->history_detail_lines();
+    REQUIRE(lines.size() >= 3);
+    CHECK(lines[0] == "component.set");
+    CHECK(lines[1].starts_with("editor \xC2\xB7 "));
+    CHECK(has_line(lines, "crate Transform2D/position: [3.0,0.0] \xE2\x86\x92 [5.0,0.0]"));
+    CHECK(shown(editing, "history_revert_change"));
+    CHECK(shown(editing, "history_revert_entry_0"));
+    CHECK_FALSE(shown(editing, "history_revert_later"));
+    CHECK_FALSE(shown(editing, "history_revert_cancel"));
+    CHECK(text_of(editing, "history_revert_change") == "Revert change");
+    // The row stands out, and the other rows don't.
+    {
+        const world::World& panels = *editing.panels->world();
+        CHECK(panels.ecs()
+                  .get<world::Button>(panels.find("history_row_" + std::to_string(moved)))
+                  .pressed);
+        CHECK_FALSE(panels.ecs().get<world::Button>(panels.find("history_row_0")).pressed);
+    }
+
+    // The outside edit of the file: its path, how much changed and the diff's lines.
+    const std::size_t edited = row_labelled(editing, "outside");
+    click_row(editing, edited);
+    const std::vector<std::string> file_lines = editing.panels->history_detail_lines();
+    CHECK(has_line(file_lines, "notes.txt +1 \xE2\x88\x92"
+                               "1"));
+    CHECK(has_line(file_lines, "+two"));
+    CHECK(has_line(file_lines, "-one"));
+    // A change of an added entity.
+    click_row(editing, row_labelled(editing, "entity.create"));
+    CHECK(has_line(editing.panels->history_detail_lines(), "added crate"));
+
+    // Clicking the same row again keeps it open; the selection survives another tab.
+    const std::string selected = editing.panels->history_selected();
+    click_row(editing, row_labelled(editing, "entity.create"));
+    CHECK(editing.panels->history_selected() == selected);
+    CHECK(editing.click(editing.center_of("scene_tab")));
+    editing.tick();
+    CHECK(editing.panels->history_selected() == selected);
+    CHECK_FALSE(shown(editing, "history_details_scroll"));
+    CHECK(shown(editing, "inspector_title"));
+    CHECK(shown(editing, "inspector_scroll"));
+    CHECK(editing.panels->world()
+              ->ecs()
+              .get<world::Label>(editing.panels->world()->find("inspector_title"))
+              .text == "Nothing selected");
+    open_history(editing);
+    CHECK(has_line(editing.panels->history_detail_lines(), "added crate"));
+    CHECK(shown(editing, "history_details_scroll"));
+    CHECK_FALSE(shown(editing, "inspector_title"));
+
+    // select_history("") closes them.
+    editing.panels->select_history("");
+    CHECK(editing.panels->history_selected().empty());
+    CHECK(editing.panels->history_detail_lines().empty());
+    // An unknown ID says so in the note, in red, and selects nothing.
+    editing.panels->select_history("zzzz");
+    CHECK(editing.panels->history_selected().empty());
+    CHECK_FALSE(editing.panels->history_note().empty());
+}
+
+TEST_CASE("the selected change stays open when a refresh pushes its row off the page") {
+    Recording recording("editor_history_selected");
+    Editing editing(recording.root, recording.recorder.get());
+    editing.session->set_client("editor");
+    editing.ok("entity.create", R"({"id": "crate", "components": {"Transform2D": {}}})");
+    open_history(editing);
+    click_row(editing, 0);
+    const std::string selected = editing.panels->history_selected();
+    REQUIRE_FALSE(selected.empty());
+    for (std::size_t i = 0; i < editor::kHistoryRows + 2; ++i) {
+        editing.ok("entity.create", "{\"id\": \"e" + std::to_string(i) + "\"}");
+    }
+    for (std::uint64_t i = 0; i < 2 * editor::kHistoryPollTicks; ++i) {
+        editing.tick();
+    }
+    const auto& rows = editing.panels->history_rows();
+    CHECK(std::none_of(rows.begin(), rows.end(),
+                       [&](const editor::HistoryRow& row) { return row.id == selected; }));
+    CHECK(editing.panels->history_selected() == selected);
+    CHECK(has_line(editing.panels->history_detail_lines(), "added crate"));
+}
+
+TEST_CASE("Revert reverts a change in one click and the feed shows the revert") {
+    Recording recording("editor_history_revert");
+    Editing editing(recording.root, recording.recorder.get());
+    editing.session->set_client("editor");
+    editing.ok("entity.create",
+               R"({"id": "crate", "components": {"Transform2D": {"position": [3, 0]}}})");
+    editing.ok("component.set",
+               R"({"id": "crate", "components": {"Transform2D": {"position": [5, 0]}}})");
+    open_history(editing);
+    click_row(editing, row_labelled(editing, "component.set"));
+    REQUIRE(crate_x(editing) == doctest::Approx(5.0F));
+
+    CHECK(editing.click(editing.center_of("history_revert_change")));
+    editing.tick();
+    CHECK(crate_x(editing) == doctest::Approx(3.0F));
+    CHECK(editing.panels->history_note() == "Reverted 1 entry");
+    CHECK(shown(editing, "history_note"));
+    // One undo step: undoing it puts the crate back at 5.
+    editing.ok("undo");
+    CHECK(crate_x(editing) == doctest::Approx(5.0F));
+    editing.ok("redo");
+    CHECK(crate_x(editing) == doctest::Approx(3.0F));
+    // The feed's newest row is the revert, by the editor; nothing waited for the poll.
+    const auto& rows = editing.panels->history_rows();
+    REQUIRE_FALSE(rows.empty());
+    CHECK(rows.front().client == "editor");
+    CHECK(rows.front().label == "history.revert");
+    // The details of the reverted change stay open.
+    CHECK(has_line(editing.panels->history_detail_lines(),
+                   "crate Transform2D/position: [3.0,0.0] \xE2\x86\x92 [5.0,0.0]"));
+
+    // The call went through the console as the editor's own, and an entry's own Revert works too.
+    editing.panels->select_history(rows[row_labelled(editing, "history.revert")].id);
+    CHECK(editing.click(editing.center_of("history_revert_entry_0")));
+    editing.tick();
+    CHECK(crate_x(editing) == doctest::Approx(5.0F));
+    CHECK(editing.panels->history_note() == "Reverted 1 entry");
+    CHECK(editing.panels->history_rows().front().label == "history.revert");
+}
+
+TEST_CASE("a blocked revert lists what blocks it and reverts those too") {
+    Recording recording("editor_history_blocked");
+    Editing editing(recording.root, recording.recorder.get());
+    editing.session->set_client("editor");
+    editing.ok("entity.create",
+               R"({"id": "crate", "components": {"Transform2D": {"position": [3, 0]}}})");
+    editing.ok("component.set",
+               R"({"id": "crate", "components": {"Transform2D": {"position": [5, 0]}}})");
+    editing.session->set_client("agent");
+    editing.ok("component.set",
+               R"({"id": "crate", "components": {"Transform2D": {"position": [9, 0]}}})");
+    editing.session->set_client("editor");
+    open_history(editing);
+    // The first move is the older of the two labelled changes.
+    const auto& rows = editing.panels->history_rows();
+    std::size_t first = rows.size();
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (rows[i].label == "component.set") {
+            first = i;
+        }
+    }
+    REQUIRE(first < rows.size());
+    click_row(editing, first);
+    CHECK(editing.click(editing.center_of("history_revert_change")));
+    editing.tick();
+
+    // Nothing was reverted; what blocks it is listed, with the entries that came later.
+    CHECK(crate_x(editing) == doctest::Approx(9.0F));
+    const json::Array& conflicts = editing.panels->history_conflicts();
+    REQUIRE(conflicts.size() == 1);
+    CHECK(json::string_at(conflicts[0], "kind") == "field");
+    const json::Value* later = conflicts[0].find("later");
+    REQUIRE(later != nullptr);
+    REQUIRE(later->is_array());
+    REQUIRE(later->as_array().size() == 1);
+    CHECK(json::string_at(later->as_array()[0], "client") == "agent");
+    CHECK_FALSE(editing.panels->history_note().empty());
+    const std::vector<std::string> lines = editing.panels->history_detail_lines();
+    CHECK(lines.front() == "Blocked by");
+    CHECK(has_line(lines, "field: crate Transform2D/position"));
+    CHECK(has_line(lines, "  later: agent \xC2\xB7 component.set"));
+    CHECK(shown(editing, "history_revert_later"));
+    CHECK(shown(editing, "history_revert_cancel"));
+    CHECK_FALSE(shown(editing, "history_revert_change"));
+
+    // Cancel clears them and shows the details again.
+    CHECK(editing.click(editing.center_of("history_revert_cancel")));
+    editing.tick();
+    CHECK(editing.panels->history_conflicts().empty());
+    CHECK(has_line(editing.panels->history_detail_lines(),
+                   "crate Transform2D/position: [3.0,0.0] \xE2\x86\x92 [5.0,0.0]"));
+    CHECK(shown(editing, "history_revert_change"));
+    CHECK_FALSE(shown(editing, "history_revert_later"));
+    CHECK(editing.panels->history_note().empty());
+
+    // Revert those too reverts both, newest first.
+    CHECK(editing.click(editing.center_of("history_revert_change")));
+    editing.tick();
+    REQUIRE(editing.panels->history_conflicts().size() == 1);
+    CHECK(editing.click(editing.center_of("history_revert_later")));
+    editing.tick();
+    CHECK(crate_x(editing) == doctest::Approx(3.0F));
+    CHECK(editing.panels->history_conflicts().empty());
+    CHECK(editing.panels->history_note() == "Reverted 2 entries");
+    CHECK(editing.panels->history_rows().front().label == "history.revert");
+    CHECK_FALSE(shown(editing, "history_revert_later"));
+}
+
+TEST_CASE("a blocked revert with nothing later offers no Revert those too") {
+    Recording recording("editor_history_nolater");
+    Editing editing(recording.root, recording.recorder.get());
+    editing.session->set_client("editor");
+    editing.ok("entity.create", R"({"id": "crate", "components": {"Transform2D": {}}})");
+    // The world the crate was made in is replaced by another: reverting its creation can't say
+    // where, and no later entry is to blame.
+    editing.ok("scene.new", R"({"path": "other.scene.json"})");
+    open_history(editing);
+    click_row(editing, row_labelled(editing, "entity.create"));
+    const command::Reply reply =
+        editing.panels->revert_history(editing.panels->history_selected(), false, false);
+    editing.tick();
+    REQUIRE_FALSE(reply.ok);
+    CHECK(reply.code == command::code::kConflict);
+    const json::Array& conflicts = editing.panels->history_conflicts();
+    REQUIRE(conflicts.size() == 1);
+    const json::Value* later = conflicts[0].find("later");
+    CHECK((later == nullptr || later->as_array().empty()));
+    CHECK(editing.panels->history_note() == reply.message);
+    CHECK_FALSE(editing.panels->history_note().empty());
+    // The note says why, in red, and the only way out is Cancel.
+    const world::World& panels = *editing.panels->world();
+    CHECK(panels.ecs()
+              .get<world::Widget>(panels.find("history_note"))
+              .theme_colors.at("font_color") == editor::kErrorColor);
+    CHECK_FALSE(shown(editing, "history_revert_later"));
+    CHECK(shown(editing, "history_revert_cancel"));
+    CHECK(editing.panels->history_detail_lines().front() == "Blocked by");
+    // Another failure, a revert of nothing, shows its message and no conflicts.
+    const command::Reply refused = editing.panels->revert_history("zzzz", false, false);
+    CHECK_FALSE(refused.ok);
+    CHECK(editing.panels->history_conflicts().empty());
+    CHECK(editing.panels->history_note() == refused.message);
+}
+
+TEST_CASE("the details stay within their caps") {
+    Recording recording("editor_history_caps");
+    Editing editing(recording.root, recording.recorder.get());
+    editing.session->set_client("editor");
+    // A text file of 10,000 lines, every one of them changed outside, and a label of 200
+    // characters (history.label's most).
+    std::string before;
+    std::string after;
+    for (int i = 0; i < 10000; ++i) {
+        // The first line is the long one; the file stays under history's 256 KiB diff limit.
+        before += "line " + std::to_string(i) + (i == 0 ? " " + std::string(200, 'y') : "") + "\n";
+        after += "LINE " + std::to_string(i) + (i == 0 ? " " + std::string(200, 'x') : "") + "\n";
+    }
+    REQUIRE(slash::platform::write_file(recording.root + "/big.txt", before).ok());
+    editing.ok("history.status");
+    REQUIRE(slash::platform::write_file(recording.root + "/big.txt", after).ok());
+    editing.ok("entity.create", R"({"id": "crate", "components": {"Transform2D": {}}})");
+    const std::string long_label(200, 'L');
+    editing.ok("history.label", "{\"text\": \"" + long_label + "\"}");
+    open_history(editing);
+    click_row(editing, row_labelled(editing, "outside"));
+
+    const std::vector<std::string> lines = editing.panels->history_detail_lines();
+    CHECK(lines.size() <= 200);
+    // The file's line, 40 lines of its diff and how many more there are.
+    REQUIRE(lines.size() >= 45);
+    CHECK(lines[3].starts_with("big.txt +10000 "));
+    CHECK(lines[4].starts_with("@@ "));
+    CHECK(lines[43].starts_with("-line 38"));
+    // Long lines are cut to 120 characters and an ellipsis.
+    CHECK(lines[5].starts_with("-line 0 yyy"));
+    CHECK(lines[5].size() == 120 + 3);
+    CHECK(lines[5].ends_with("\xE2\x80\xA6"));
+    CHECK(lines[44] == "\xE2\x80\xA6 " + std::to_string(20001 - 40) + " more lines");
+    CHECK(lines.size() == 45);
+    // The label row: all of it is in the change, the row cuts it with an ellipsis, and nothing
+    // sticks out of the column.
+    const std::size_t labelled = row_labelled(editing, long_label);
+    CHECK(editing.panels->history_rows()[labelled].label.size() == 200);
+    click_row(editing, labelled);
+    CHECK(editing.panels->history_detail_lines().front() == long_label);
+    const world::World& panels = *editing.panels->world();
+    CHECK(panels.ecs().get<world::Label>(panels.find("history_detail_text_0")).overflow ==
+          "trim_ellipsis");
+    const float column = right_edge(editing, "history_details_scroll");
+    CHECK(column <= right_edge(editing, "inspector_panel"));
+    for (const char* id : {"history_detail_0", "history_detail_text_0", "history_detail_1"}) {
+        CHECK_MESSAGE(right_edge(editing, id) <= column + 0.5F, id);
+    }
+    click_row(editing, row_labelled(editing, "outside"));
+    for (const char* id : {"history_detail_3", "history_detail_text_3", "history_detail_43"}) {
+        CHECK_MESSAGE(right_edge(editing, id) <= column + 0.5F, id);
+    }
+}

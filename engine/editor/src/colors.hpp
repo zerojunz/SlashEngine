@@ -13,6 +13,11 @@ inline constexpr Vec4 kErrorColor{1.0F, 0.45F, 0.4F, 1.0F};
 // Plain notes and results.
 inline constexpr Vec4 kNoteColor{0.75F, 0.78F, 0.84F, 1.0F};
 
+// The History tab's details: lines a diff adds and removes, and its context.
+inline constexpr Vec4 kAddedColor{0.55F, 0.9F, 0.6F, 1.0F};
+inline constexpr Vec4 kRemovedColor{1.0F, 0.55F, 0.5F, 1.0F};
+inline constexpr Vec4 kDimColor{0.6F, 0.63F, 0.7F, 1.0F};
+
 // The History tab's colors by who made a change: the editor itself, edits made outside the engine
 // and slash-cli have colors of their own; every other client takes one of kClientColors by its
 // name.

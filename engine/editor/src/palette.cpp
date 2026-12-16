@@ -422,6 +422,7 @@ void Editor::apply_palette_events() {
     if (pressed("history_more_row")) {
         history_more();
     }
+    apply_history_events();
     for (std::size_t i = 0; i < scene_files_.size(); ++i) {
         if (pressed("scene_file_" + std::to_string(i))) {
             const std::string path = scene_files_[i];
