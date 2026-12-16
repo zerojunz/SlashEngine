@@ -93,41 +93,62 @@ inline const json::Value* value_at(const json::Value& root, std::string_view poi
 }
 
 // Sets `value` at `pointer` in `root`, making objects on the way; "" replaces `root`.
-inline void set_at(json::Value& root, std::string_view pointer, json::Value value) {
+// An array index that is not a number or is past the end changes nothing and returns false.
+[[nodiscard]] inline bool set_at(json::Value& root, std::string_view pointer, json::Value value) {
     if (pointer.empty()) {
         root = std::move(value);
-        return;
+        return true;
     }
     if (pointer.front() != '/') {
-        return;
+        return false;
     }
     const std::vector<std::string> segments = split_pointer(pointer);
+    {
+        const json::Value* current = &root;
+        for (const std::string& key : segments) {
+            if (current->is_array()) {
+                const std::optional<std::size_t> index = array_index(key);
+                if (!index.has_value() || *index >= current->as_array().size()) {
+                    return false;
+                }
+                current = &current->as_array()[*index];
+            } else if (current->is_object()) {
+                const json::Value* child = current->find(key);
+                if (child == nullptr) {
+                    break;
+                }
+                current = child;
+            } else {
+                break;
+            }
+        }
+    }
     json::Value* current = &root;
     for (std::size_t i = 0; i < segments.size(); ++i) {
         const std::string& key = segments[i];
         const bool last = i + 1 == segments.size();
         if (current->is_array()) {
             const std::optional<std::size_t> index = array_index(key);
-            if (index.has_value() && *index < current->as_array().size()) {
-                json::Value& child = current->as_array()[*index];
-                if (last) {
-                    child = std::move(value);
-                    return;
-                }
-                if (!child.is_object() && !child.is_array()) {
-                    child = json::Object{};
-                }
-                current = &child;
-                continue;
+            if (!index.has_value() || *index >= current->as_array().size()) {
+                return false;
             }
-            *current = json::Object{};
+            json::Value& child = current->as_array()[*index];
+            if (last) {
+                child = std::move(value);
+                return true;
+            }
+            if (!child.is_object() && !child.is_array()) {
+                child = json::Object{};
+            }
+            current = &child;
+            continue;
         }
         if (!current->is_object()) {
             *current = json::Object{};
         }
         if (last) {
             current->as_object()[key] = std::move(value);
-            return;
+            return true;
         }
         json::Value& child = current->as_object()[key];
         if (!child.is_object() && !child.is_array()) {
@@ -135,6 +156,7 @@ inline void set_at(json::Value& root, std::string_view pointer, json::Value valu
         }
         current = &child;
     }
+    return true;
 }
 
 // Removes whatever `pointer` names in `root`, if anything; "" leaves `root` null.

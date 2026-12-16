@@ -168,6 +168,24 @@ bool touches_file(const ParsedEntry& entry, std::string_view path) {
     return entry.files != nullptr && entry.files->find(path) != nullptr;
 }
 
+// Whether the entity (and, for a field below it, the object holding the field) exists now.
+bool holder_exists(const json::Value& root, std::string_view entity_base, std::string_view pointer,
+                   std::string_view target_pointer) {
+    const json::Value* entity = detail::value_at(root, entity_base);
+    if (entity == nullptr || !entity->is_object()) {
+        return false;
+    }
+    if (pointer.empty()) {
+        return true;
+    }
+    const std::size_t slash = target_pointer.rfind('/');
+    if (slash == std::string_view::npos) {
+        return false;
+    }
+    const json::Value* holder = detail::value_at(root, target_pointer.substr(0, slash));
+    return holder != nullptr && holder->is_object();
+}
+
 struct LaterQuery {
     enum class Kind : std::uint8_t { World, File };
     Kind kind = Kind::World;
@@ -209,36 +227,70 @@ struct SceneState {
 struct FileState {
     bool read = false;
     bool failed = false;
+    std::optional<std::string> initial;
+    std::optional<std::string> bytes;
+};
+
+struct CachedScene {
+    bool read = false;
+    bool failed = false;
+    json::Value value;
+};
+
+struct CachedFile {
+    bool read = false;
+    bool failed = false;
     std::optional<std::string> bytes;
 };
 
 } // namespace
 
 std::vector<const Entry*> ordered_entries(const std::vector<Change>& changes) {
-    std::vector<const Entry*> entries;
+    std::map<std::string, std::vector<const Entry*>, std::less<>> sequences;
+    std::size_t total = 0;
     for (const Change& change : changes) {
         for (const Entry& entry : change.entries) {
-            entries.push_back(&entry);
+            sequences[entry.writer.key()].push_back(&entry);
+            ++total;
         }
     }
-    std::stable_sort(entries.begin(), entries.end(), [](const Entry* a, const Entry* b) {
-        const std::string a_time = json::string_at(a->line, "time");
-        const std::string b_time = json::string_at(b->line, "time");
-        if (a_time != b_time) {
-            return a_time < b_time;
+    for (auto& [key, entries] : sequences) {
+        (void)key;
+        std::stable_sort(entries.begin(), entries.end(), [](const Entry* a, const Entry* b) {
+            const json::Value* a_n = a->line.find("n");
+            const json::Value* b_n = b->line.find("n");
+            const std::int64_t an = a_n != nullptr && a_n->is_int() ? a_n->as_int() : 0;
+            const std::int64_t bn = b_n != nullptr && b_n->is_int() ? b_n->as_int() : 0;
+            return an < bn;
+        });
+    }
+    std::vector<const Entry*> ordered;
+    ordered.reserve(total);
+    std::map<std::string, std::size_t, std::less<>> positions;
+    while (ordered.size() < total) {
+        const std::string* best_key = nullptr;
+        const Entry* best = nullptr;
+        std::string best_time;
+        for (const auto& [key, entries] : sequences) {
+            const std::size_t position = positions[key];
+            if (position >= entries.size()) {
+                continue;
+            }
+            const Entry* candidate = entries[position];
+            const std::string time = json::string_at(candidate->line, "time");
+            if (best == nullptr || time < best_time || (time == best_time && key < *best_key)) {
+                best = candidate;
+                best_time = time;
+                best_key = &key;
+            }
         }
-        const std::string a_key = a->writer.key();
-        const std::string b_key = b->writer.key();
-        if (a_key != b_key) {
-            return a_key < b_key;
+        if (best == nullptr) {
+            break;
         }
-        const json::Value* a_n = a->line.find("n");
-        const json::Value* b_n = b->line.find("n");
-        const std::int64_t an = a_n != nullptr && a_n->is_int() ? a_n->as_int() : 0;
-        const std::int64_t bn = b_n != nullptr && b_n->is_int() ? b_n->as_int() : 0;
-        return an < bn;
-    });
-    return entries;
+        ordered.push_back(best);
+        ++positions[*best_key];
+    }
+    return ordered;
 }
 
 Result<json::Value> load_objects(const Store& store, const json::Value& value) {
@@ -286,11 +338,64 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
                                                           " entries");
     }
 
+    std::map<std::string, CachedScene, std::less<>> cached_scenes;
+    std::map<std::string, CachedFile, std::less<>> cached_files;
+    const auto load_scene = [&](const std::string& scene) -> const CachedScene& {
+        CachedScene& cached = cached_scenes[scene];
+        if (cached.read) {
+            return cached;
+        }
+        cached.read = true;
+        if (!now.scene) {
+            cached.failed = true;
+            return cached;
+        }
+        auto loaded = now.scene(scene);
+        if (!loaded) {
+            cached.failed = true;
+            return cached;
+        }
+        cached.value = std::move(loaded).value();
+        return cached;
+    };
+    const auto load_file = [&](const std::string& path) -> const CachedFile& {
+        CachedFile& cached = cached_files[path];
+        if (cached.read) {
+            return cached;
+        }
+        cached.read = true;
+        if (!now.file) {
+            cached.failed = true;
+            return cached;
+        }
+        auto loaded = now.file(path);
+        if (!loaded) {
+            cached.failed = true;
+            return cached;
+        }
+        cached.bytes = std::move(loaded).value();
+        return cached;
+    };
+
     const auto plan_once =
         [&](const std::set<std::string, std::less<>>& selected_now) -> Result<RevertPlan> {
         RevertPlan plan;
         std::map<std::string, SceneState, std::less<>> scenes;
         std::map<std::string, FileState, std::less<>> files;
+        std::set<std::string, std::less<>> world_edited_scenes;
+        for (const ParsedEntry& entry : ordered) {
+            if (!selected_now.contains(entry.id)) {
+                continue;
+            }
+            const bool edits_world =
+                (entry.changed != nullptr && !entry.changed->as_object().empty()) ||
+                (entry.added != nullptr && !entry.added->as_object().empty()) ||
+                (entry.removed != nullptr && !entry.removed->as_object().empty());
+            if (edits_world) {
+                world_edited_scenes.insert(entry.scene);
+            }
+        }
+        plan.scenes_touched.assign(world_edited_scenes.begin(), world_edited_scenes.end());
 
         const auto ensure_scene = [&](const std::string& scene) {
             SceneState& state = scenes[scene];
@@ -298,16 +403,11 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
                 return;
             }
             state.read = true;
-            if (!now.scene) {
-                state.failed = true;
-                return;
+            const CachedScene& cached = load_scene(scene);
+            state.failed = cached.failed;
+            if (!cached.failed) {
+                state.value = cached.value;
             }
-            auto loaded = now.scene(scene);
-            if (!loaded) {
-                state.failed = true;
-                return;
-            }
-            state.value = std::move(loaded).value();
         };
         const auto ensure_file = [&](const std::string& path) {
             FileState& state = files[path];
@@ -315,16 +415,10 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
                 return;
             }
             state.read = true;
-            if (!now.file) {
-                state.failed = true;
-                return;
-            }
-            auto loaded = now.file(path);
-            if (!loaded) {
-                state.failed = true;
-                return;
-            }
-            state.bytes = std::move(loaded).value();
+            const CachedFile& cached = load_file(path);
+            state.failed = cached.failed;
+            state.initial = cached.bytes;
+            state.bytes = cached.bytes;
         };
 
         for (std::size_t index = ordered.size(); index-- > 0;) {
@@ -417,8 +511,6 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
                                         conflict.id = entity_id;
                                         conflict.component = component;
                                         conflict.pointer = pointer;
-                                        conflict.later = later_world(entry.scene, entity_id,
-                                                                     component, pointer, false);
                                         plan.conflicts.push_back(std::move(conflict));
                                         continue;
                                     }
@@ -437,15 +529,26 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
                                     if (current != nullptr) {
                                         current_value = *current;
                                     }
+                                    bool reverted = false;
                                     if (current_value == after) {
                                         if (before.has_value()) {
-                                            detail::set_at(state.value, target_pointer,
-                                                           std::move(*before));
+                                            const bool holder_ok =
+                                                current_value.has_value() ||
+                                                holder_exists(state.value, entity_base, pointer,
+                                                              target_pointer);
+                                            if (holder_ok &&
+                                                detail::set_at(state.value, target_pointer,
+                                                               std::move(*before))) {
+                                                state.dirty = true;
+                                                reverted = true;
+                                            }
                                         } else {
                                             detail::remove_at(state.value, target_pointer);
+                                            state.dirty = true;
+                                            reverted = true;
                                         }
-                                        state.dirty = true;
-                                    } else {
+                                    }
+                                    if (!reverted) {
                                         RevertConflict conflict;
                                         conflict.kind = "field";
                                         conflict.entry = entry.id;
@@ -475,7 +578,6 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
                                 conflict.entry = entry.id;
                                 conflict.scene = entry.scene;
                                 conflict.id = entity_id;
-                                conflict.later = later_world(entry.scene, entity_id, {}, {}, true);
                                 plan.conflicts.push_back(std::move(conflict));
                                 continue;
                             }
@@ -509,7 +611,6 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
                                 conflict.entry = entry.id;
                                 conflict.scene = entry.scene;
                                 conflict.id = entity_id;
-                                conflict.later = later_world(entry.scene, entity_id, {}, {}, true);
                                 plan.conflicts.push_back(std::move(conflict));
                                 continue;
                             }
@@ -517,9 +618,9 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
                                 "/entities/" + json::pointer_escape(entity_id);
                             const json::Value* current =
                                 detail::value_at(state.value, target_pointer);
-                            if (current == nullptr) {
+                            if (current == nullptr &&
                                 detail::set_at(state.value, target_pointer,
-                                               std::move(loaded).value().value);
+                                               std::move(loaded).value().value)) {
                                 state.dirty = true;
                             } else {
                                 RevertConflict conflict;
@@ -537,6 +638,9 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
 
             if (entry.files != nullptr) {
                 for (const auto& [path, pair] : entry.files->as_object()) {
+                    if (world_edited_scenes.contains(path)) {
+                        continue;
+                    }
                     if (!pair.is_array() || pair.as_array().size() != 2) {
                         return make_error(ErrorCode::InvalidArgument,
                                           "a history file edit is not [before, after]");
@@ -594,7 +698,6 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
                         conflict.kind = "missing";
                         conflict.entry = entry.id;
                         conflict.path = path;
-                        conflict.later = later_file(path);
                         plan.conflicts.push_back(std::move(conflict));
                         continue;
                     }
@@ -606,17 +709,11 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
                                 slash::sha256_hex(*file.bytes) == *after_hash.value();
                     }
                     if (equal) {
-                        if (before_bytes != file.bytes) {
-                            plan.files.push_back(FileEdit{path, file.bytes, before_bytes});
-                        }
                         file.bytes = std::move(before_bytes);
                     } else {
                         MergeResult merged =
                             merge_files(path, after_bytes, file.bytes, before_bytes);
                         if (merged.clean()) {
-                            if (merged.bytes != file.bytes) {
-                                plan.files.push_back(FileEdit{path, file.bytes, merged.bytes});
-                            }
                             file.bytes = std::move(merged.bytes);
                         } else {
                             const std::vector<LaterEntry> later = later_file(path);
@@ -638,6 +735,11 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
         for (auto& [scene, state] : scenes) {
             if (state.dirty) {
                 plan.scenes.emplace(scene, std::move(state.value));
+            }
+        }
+        for (const auto& [path, state] : files) {
+            if (!state.failed && state.initial != state.bytes) {
+                plan.files.push_back(FileEdit{path, state.initial, state.bytes});
             }
         }
         return plan;

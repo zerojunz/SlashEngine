@@ -17,7 +17,8 @@
 // says which edits conflict and which later entries touched them.
 namespace slash::history {
 
-// Every entry of `changes` in the order they happened: by "time", then writer key, then "n".
+// Every entry of `changes` in the order they happened: a merge of each writer's entries taken in
+// "n" order, picking next the head with the smallest "time", then writer key.
 [[nodiscard]] std::vector<const Entry*> ordered_entries(const std::vector<Change>& changes);
 
 // `value` with every {"$object": hash} replaced by the stored JSON it names, whole.
@@ -60,8 +61,11 @@ struct RevertConflict {
 struct RevertPlan {
     std::vector<std::string> entries;                       // 64-hex IDs reverted, newest first
     std::map<std::string, json::Value, std::less<>> scenes; // changed scenes' new scene-file form
-    // before: the bytes now; after: the reverted bytes (nullopt removes).
+    // before: the bytes now; after: the reverted bytes (nullopt removes), one per path.
     std::vector<FileEdit> files;
+    // Every scene ("", the unsaved world, included) the final targets' world edits name,
+    // conflicted ones included, sorted and unique.
+    std::vector<std::string> scenes_touched;
     std::vector<RevertConflict> conflicts;
 };
 

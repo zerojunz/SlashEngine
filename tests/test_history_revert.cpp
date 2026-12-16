@@ -1,3 +1,5 @@
+#include "../engine/history/src/pointer.hpp"
+
 #include "slash/core/json.hpp"
 #include "slash/core/sha256.hpp"
 #include "slash/history/diff.hpp"
@@ -617,6 +619,24 @@ TEST_CASE("test_history_revert files revert, merge, and conflict") {
     }
 }
 
+TEST_CASE("test_history_revert two entries on one file give one file record") {
+    RevertFixture f("one_file_record");
+    f.files["notes.txt"] = std::string("v2\n");
+    const std::string e1 =
+        f.record(file_entry("notes.txt", std::string("v0\n"), std::string("v1\n")));
+    const std::string e2 =
+        f.record(file_entry("notes.txt", std::string("v1\n"), std::string("v2\n")));
+
+    auto plan = f.plan({e1, e2});
+    REQUIRE(plan.ok());
+    CHECK(plan.value().conflicts.empty());
+    CHECK(plan.value().entries == std::vector<std::string>{e2, e1});
+    REQUIRE(plan.value().files.size() == 1);
+    CHECK(plan.value().files.front().path == "notes.txt");
+    CHECK(plan.value().files.front().before == std::optional<std::string>("v2\n"));
+    CHECK(plan.value().files.front().after == std::optional<std::string>("v0\n"));
+}
+
 TEST_CASE("test_history_revert reverting a revert puts the change back") {
     RevertFixture f("revert_of_revert");
     const std::string scene = "levels/yard.scene.json";
@@ -665,6 +685,66 @@ TEST_CASE("test_history_revert reverting a revert puts the change back") {
           parse(R"({"entities": {"crate": {"components": {"Transform2D": {"x": 2}}}}})"));
 }
 
+TEST_CASE("test_history_revert a change saved with its scene reverts through the world only") {
+    RevertFixture f("scene_save");
+    const std::string scene = "yard.scene.json";
+    const std::string v0 = json::write(parse(R"({"entities": {
+            "crate": {"components": {"Transform2D": {"x": 1}}},
+            "barrel": {"components": {"Transform2D": {"y": 5}}}
+        }})"),
+                                       json::Style::Compact);
+    const std::string v1 = json::write(parse(R"({"entities": {
+            "crate": {"components": {"Transform2D": {"x": 2}}},
+            "barrel": {"components": {"Transform2D": {"y": 6}}}
+        }})"),
+                                       json::Style::Compact);
+    f.scenes[scene] = parse(v1);
+    f.files[scene] = v1;
+
+    history::EntryInput b = world_entry("editor", "component.set", scene);
+    b.world.changed = json::Object{
+        {"barrel",
+         json::Object{
+             {"Transform2D", json::Object{{"/y", change_value(json::Value(5), json::Value(6))}}}}}};
+    const std::string id_b = f.record(std::move(b));
+    (void)id_b;
+
+    f.recorder->hold("agent");
+    history::EntryInput c = world_entry("agent", "component.set", scene);
+    c.world.changed = json::Object{
+        {"crate",
+         json::Object{
+             {"Transform2D", json::Object{{"/x", change_value(json::Value(1), json::Value(2))}}}}}};
+    const std::string id_c = f.record(std::move(c));
+    history::EntryInput save;
+    save.client = "agent";
+    save.command = "scene.save";
+    save.params = json::Object{};
+    save.files.push_back(history::FileEdit{scene, v0, v1});
+    const std::string id_save = f.record(std::move(save));
+    f.recorder->release();
+
+    auto plan = f.plan({id_c, id_save});
+    REQUIRE(plan.ok());
+    CHECK(plan.value().conflicts.empty());
+    REQUIRE(plan.value().scenes.contains(scene));
+    CHECK(plan.value().scenes.at(scene) == parse(R"({
+        "entities": {
+            "crate": {"components": {"Transform2D": {"x": 1}}},
+            "barrel": {"components": {"Transform2D": {"y": 6}}}
+        }
+    })"));
+    CHECK(plan.value().files.empty());
+
+    auto file_only = f.plan({id_save});
+    REQUIRE(file_only.ok());
+    CHECK(file_only.value().scenes.empty());
+    REQUIRE(file_only.value().files.size() == 1);
+    CHECK(file_only.value().files.front().path == scene);
+    CHECK(file_only.value().files.front().before == std::optional<std::string>(v1));
+    CHECK(file_only.value().files.front().after == std::optional<std::string>(v0));
+}
+
 TEST_CASE("test_history_revert a scene that can't be read is one conflict") {
     RevertFixture f("scene_error");
     const std::string scene = "levels/yard.scene.json";
@@ -691,6 +771,262 @@ TEST_CASE("test_history_revert a scene that can't be read is one conflict") {
     CHECK(plan.value().entries == std::vector<std::string>{id});
 }
 
+TEST_CASE("test_history_revert a field of an entity destroyed later is a conflict") {
+    RevertFixture f("field_destroyed_later");
+    const std::string scene = "levels/yard.scene.json";
+    f.scenes[scene] = parse(R"({"entities": {}})");
+    history::EntryInput a = world_entry("agent", "component.set", scene);
+    a.world.changed = json::Object{
+        {"crate",
+         json::Object{{"Transform2D", json::Object{{"/rotation", change_value(json::Value(0.5),
+                                                                              std::nullopt)}}}}}};
+    const std::string id_a = f.record(std::move(a));
+    history::EntryInput b = world_entry("editor", "entity.destroy", scene);
+    b.world.removed = json::Object{{"crate", parse(R"({"components": {"Transform2D": {}}})")}};
+    const std::string id_b = f.record(std::move(b));
+    REQUIRE(f.recorder->label_client("tore down the crate", "editor").ok());
+
+    auto plan = f.plan({id_a});
+    REQUIRE(plan.ok());
+    CHECK(plan.value().entries == std::vector<std::string>{id_a});
+    REQUIRE(plan.value().conflicts.size() == 1);
+    const history::RevertConflict& conflict = plan.value().conflicts.front();
+    CHECK(conflict.kind == "field");
+    CHECK(conflict.entry == id_a);
+    CHECK(conflict.scene == scene);
+    CHECK(conflict.id == "crate");
+    CHECK(conflict.component == "Transform2D");
+    CHECK(conflict.pointer == "/rotation");
+    CHECK_FALSE(conflict.expected.has_value());
+    CHECK_FALSE(conflict.now.has_value());
+    REQUIRE(conflict.later.size() == 1);
+    CHECK(conflict.later.front().id == id_b);
+    CHECK(conflict.later.front().client == "editor");
+    CHECK(conflict.later.front().label == "tore down the crate");
+    CHECK(plan.value().scenes.empty());
+
+    auto included = f.plan({id_a}, true);
+    REQUIRE(included.ok());
+    CHECK(included.value().conflicts.empty());
+    CHECK(included.value().entries == std::vector<std::string>{id_b, id_a});
+    REQUIRE(included.value().scenes.contains(scene));
+    CHECK(included.value().scenes.at(scene) ==
+          parse(R"({"entities": {"crate": {"components": {"Transform2D": {"rotation": 0.5}}}}})"));
+}
+
+TEST_CASE("test_history_revert a component of an entity destroyed later is a conflict") {
+    RevertFixture f("component_destroyed_later");
+    const std::string scene = "levels/yard.scene.json";
+    const json::Value sprite = parse(R"({"texture": "crate.png"})");
+    f.scenes[scene] = parse(R"({"entities": {}})");
+    history::EntryInput a = world_entry("agent", "component.remove", scene);
+    a.world.changed = json::Object{
+        {"crate",
+         json::Object{{"Sprite2D", json::Object{{"", change_value(sprite, std::nullopt)}}}}}};
+    const std::string id_a = f.record(std::move(a));
+    history::EntryInput b = world_entry("editor", "entity.destroy", scene);
+    b.world.removed =
+        json::Object{{"crate", parse(R"({"components": {"Transform2D": {"position": [1, 2]}}})")}};
+    const std::string id_b = f.record(std::move(b));
+    REQUIRE(f.recorder->label_client("tore down the crate", "editor").ok());
+
+    auto plan = f.plan({id_a});
+    REQUIRE(plan.ok());
+    CHECK(plan.value().entries == std::vector<std::string>{id_a});
+    REQUIRE(plan.value().conflicts.size() == 1);
+    const history::RevertConflict& conflict = plan.value().conflicts.front();
+    CHECK(conflict.kind == "field");
+    CHECK(conflict.entry == id_a);
+    CHECK(conflict.scene == scene);
+    CHECK(conflict.id == "crate");
+    CHECK(conflict.component == "Sprite2D");
+    CHECK(conflict.pointer.empty());
+    CHECK_FALSE(conflict.expected.has_value());
+    CHECK_FALSE(conflict.now.has_value());
+    REQUIRE(conflict.later.size() == 1);
+    CHECK(conflict.later.front().id == id_b);
+    CHECK(conflict.later.front().client == "editor");
+    CHECK(conflict.later.front().label == "tore down the crate");
+    CHECK(plan.value().scenes.empty());
+
+    auto included = f.plan({id_a}, true);
+    REQUIRE(included.ok());
+    CHECK(included.value().conflicts.empty());
+    CHECK(included.value().entries == std::vector<std::string>{id_b, id_a});
+    REQUIRE(included.value().scenes.contains(scene));
+    CHECK(included.value().scenes.at(scene) == parse(R"({
+        "entities": {
+            "crate": {"components": {
+                "Transform2D": {"position": [1, 2]},
+                "Sprite2D": {"texture": "crate.png"}
+            }}
+        }
+    })"));
+}
+
+TEST_CASE("test_history_revert scenes_touched lists every target's world scene, sorted and "
+          "unique") {
+    RevertFixture f("scenes_touched");
+    const auto add_field = [&](const std::string& scene, const char* field, int before, int after) {
+        history::EntryInput input = world_entry("agent", "component.set", scene);
+        input.world.changed = json::Object{
+            {"crate", json::Object{{"Transform2D",
+                                    json::Object{{field, change_value(json::Value(before),
+                                                                      json::Value(after))}}}}}};
+        return f.record(std::move(input));
+    };
+    f.scenes[""] = parse(R"({"entities": {"crate": {"components": {"Transform2D": {"x": 2}}}}})");
+    const std::string id_unsaved = add_field("", "/x", 1, 2);
+    f.scenes["levels/z.scene.json"] =
+        parse(R"({"entities": {"crate": {"components": {"Transform2D": {"x": 2, "y": 2}}}}})");
+    const std::string id_z_x = add_field("levels/z.scene.json", "/x", 1, 2);
+    const std::string id_z_y = add_field("levels/z.scene.json", "/y", 1, 2);
+    const std::string id_missing = add_field("levels/a.scene.json", "/x", 1, 2);
+    f.files["notes.txt"] = std::string("v1");
+    const std::string id_file =
+        f.record(file_entry("notes.txt", std::string("v0"), std::string("v1")));
+
+    auto plan = f.plan({id_unsaved, id_z_x, id_z_y, id_missing, id_file});
+    REQUIRE(plan.ok());
+    CHECK(plan.value().scenes_touched ==
+          std::vector<std::string>{"", "levels/a.scene.json", "levels/z.scene.json"});
+}
+
+TEST_CASE("test_history_revert each scene and file is read at most once across include_later "
+          "rounds") {
+    RevertFixture f("read_once");
+    const std::string scene = "levels/yard.scene.json";
+    f.scenes[scene] =
+        parse(R"({"entities": {"crate": {"components": {"Transform2D": {"x": 3}}}}})");
+    f.files["notes.txt"] = std::string("v1");
+    history::EntryInput a = world_entry("agent", "component.set", scene);
+    a.world.changed = json::Object{
+        {"crate",
+         json::Object{
+             {"Transform2D", json::Object{{"/x", change_value(json::Value(1), json::Value(2))}}}}}};
+    a.files.push_back(history::FileEdit{"notes.txt", std::string("v0"), std::string("v1")});
+    const std::string id_a = f.record(std::move(a));
+    history::EntryInput b = world_entry("editor", "component.set", scene);
+    b.world.changed = json::Object{
+        {"crate",
+         json::Object{
+             {"Transform2D", json::Object{{"/x", change_value(json::Value(2), json::Value(3))}}}}}};
+    const std::string id_b = f.record(std::move(b));
+
+    int scene_calls = 0;
+    int file_calls = 0;
+    history::RevertSource source;
+    source.scene = [&](const std::string& name) -> slash::Result<json::Value> {
+        ++scene_calls;
+        const auto it = f.scenes.find(name);
+        if (it == f.scenes.end()) {
+            return slash::make_error(slash::ErrorCode::NotFound, "no scene " + name);
+        }
+        return it->second;
+    };
+    source.file = [&](const std::string& path) -> slash::Result<std::optional<std::string>> {
+        ++file_calls;
+        const auto it = f.files.find(path);
+        if (it == f.files.end()) {
+            return std::optional<std::string>{};
+        }
+        return it->second;
+    };
+    const auto changes = f.changes();
+    auto plan = history::plan_revert(f.recorder->store(), changes, {id_a}, true, source);
+    REQUIRE(plan.ok());
+    CHECK(plan.value().conflicts.empty());
+    CHECK(plan.value().entries == std::vector<std::string>{id_b, id_a});
+    CHECK(scene_calls == 1);
+    CHECK(file_calls == 1);
+}
+
+TEST_CASE("test_history_revert one writer's entries keep n order when its clock goes back") {
+    RevertFixture f("order_clock_back");
+    const std::string scene = "levels/yard.scene.json";
+    history::EntryInput first = world_entry("agent", "component.set", scene);
+    first.world.changed = json::Object{
+        {"crate",
+         json::Object{
+             {"Transform2D", json::Object{{"/x", change_value(json::Value(1), json::Value(2))}}}}}};
+    const std::string id1 = f.record(std::move(first));
+    *f.now -= 200000;
+    history::EntryInput second = world_entry("agent", "component.set", scene);
+    second.world.changed = json::Object{
+        {"crate",
+         json::Object{
+             {"Transform2D", json::Object{{"/y", change_value(json::Value(1), json::Value(2))}}}}}};
+    const std::string id2 = f.record(std::move(second));
+
+    auto lines = f.recorder->store().read_log(f.writer);
+    REQUIRE(lines.ok());
+    REQUIRE(lines.value().size() == 2);
+    const json::Value* n1 = lines.value()[0].find("n");
+    const json::Value* n2 = lines.value()[1].find("n");
+    REQUIRE(n1 != nullptr);
+    REQUIRE(n2 != nullptr);
+    REQUIRE(n1->as_int() < n2->as_int());
+    const std::string time1 = json::string_at(lines.value()[0], "time");
+    const std::string time2 = json::string_at(lines.value()[1], "time");
+    REQUIRE(time2 < time1);
+
+    const auto changes = f.changes();
+    const auto ordered = history::ordered_entries(changes);
+    REQUIRE(ordered.size() == 2);
+    CHECK(ordered[0]->id == id1);
+    CHECK(ordered[1]->id == id2);
+}
+
+TEST_CASE("test_history_revert set_at refuses a bad array index without changing anything") {
+    json::Value root = parse(R"({"items": [1, 2], "nested": {"items": [3]}})");
+    const json::Value before = root;
+    CHECK_FALSE(history::detail::set_at(root, "/items/2", json::Value(3)));
+    CHECK(root == before);
+    CHECK_FALSE(history::detail::set_at(root, "/items/x", json::Value(3)));
+    CHECK(root == before);
+    CHECK_FALSE(history::detail::set_at(root, "/nested/items/1", json::Value(3)));
+    CHECK(root == before);
+    CHECK(history::detail::set_at(root, "/items/1", json::Value(3)));
+    CHECK(root == parse(R"({"items": [1, 3], "nested": {"items": [3]}})"));
+    CHECK(history::detail::set_at(root, "/nested/items/0", json::Value(4)));
+    CHECK(root == parse(R"({"items": [1, 3], "nested": {"items": [4]}})"));
+}
+
+TEST_CASE("test_history_revert a missing conflict has no later entries and adds no blockers") {
+    RevertFixture f("missing_no_later");
+    const std::string scene = "levels/yard.scene.json";
+    f.scenes[scene] =
+        parse(R"({"entities": {"crate": {"components": {"TileMapLayer": {"rows": "after"}}}}})");
+    history::EntryInput broken = world_entry("agent", "component.set", scene);
+    broken.world.changed = json::Object{
+        {"crate",
+         json::Object{
+             {"TileMapLayer",
+              json::Object{
+                  {"/rows",
+                   change_value(
+                       json::Value(1),
+                       parse(
+                           R"({"$object": "0000000000000000000000000000000000000000000000000000000000000000"})"))}}}}}};
+    const std::string broken_id = f.record(std::move(broken));
+    history::EntryInput later = world_entry("editor", "component.set", scene);
+    later.world.changed = json::Object{
+        {"crate", json::Object{{"TileMapLayer",
+                                json::Object{{"/rows", change_value(json::Value("after"),
+                                                                    json::Value("later"))}}}}}};
+    const std::string later_id = f.record(std::move(later));
+    (void)later_id;
+
+    auto plan = f.plan({broken_id}, true);
+    REQUIRE(plan.ok());
+    CHECK(plan.value().entries == std::vector<std::string>{broken_id});
+    REQUIRE(plan.value().conflicts.size() == 1);
+    CHECK(plan.value().conflicts.front().kind == "missing");
+    CHECK(plan.value().conflicts.front().entry == broken_id);
+    CHECK(plan.value().conflicts.front().later.empty());
+    CHECK(plan.value().scenes.empty());
+}
+
 TEST_CASE("test_history_revert an entry with no edits is listed and changes nothing") {
     RevertFixture f("no_edits");
     history::EntryInput input;
@@ -705,4 +1041,5 @@ TEST_CASE("test_history_revert an entry with no edits is listed and changes noth
     CHECK(plan.value().conflicts.empty());
     CHECK(plan.value().scenes.empty());
     CHECK(plan.value().files.empty());
+    CHECK(plan.value().scenes_touched.empty());
 }
