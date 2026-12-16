@@ -1033,12 +1033,16 @@ TEST_CASE("history.revert refuses with conflicts and changes nothing") {
     const std::string second_move = run.entries().back().find("id")->as_string();
     const std::size_t before = run.entries().size();
     const std::size_t undo_before = run.session->undo_labels().size();
+    const bool unsaved_before = run.session->unsaved();
     REQUIRE(before == 3);
 
     const command::Reply reply =
         run.session->call("history.revert", json::Object{{"id", first_move}});
     CHECK_FALSE(reply.ok);
     CHECK(reply.code == command::code::kConflict);
+    CHECK(reply.message.find(", or pass include_later to revert the later entries first") !=
+          std::string::npos);
+    CHECK(run.session->unsaved() == unsaved_before);
     const json::Value* conflicts = reply.data.find("conflicts");
     REQUIRE(conflicts != nullptr);
     REQUIRE(conflicts->as_array().size() == 1);
@@ -1075,6 +1079,7 @@ TEST_CASE("a dry run of history.revert says what it would do") {
                      R"({"id": "crate", "components": {"Transform2D": {"position": [96, 200]}}})")
                 .ok);
     REQUIRE(run.entries().size() == 3);
+    const bool unsaved_before = run.session->unsaved();
 
     const command::Reply clean = run.session->call(
         "history.revert",
@@ -1098,6 +1103,7 @@ TEST_CASE("a dry run of history.revert says what it would do") {
     CHECK(conflicted_result->find("conflicts")->as_array()[0].find("kind")->as_string() == "field");
     CHECK(crate_position(run) == std::vector<double>{96, 200});
     CHECK(run.entries().size() == 3);
+    CHECK(run.session->unsaved() == unsaved_before);
 }
 
 TEST_CASE("history.revert acts on a scene file no session has open") {
@@ -1412,12 +1418,14 @@ TEST_CASE("a revert whose world would not load fails and changes nothing") {
     const json::Value world_before = *world_reply.value.find("scene");
     const std::size_t entries_before = run.entries().size();
     const std::size_t undo_before = run.session->undo_labels().size();
+    const bool unsaved_before = run.session->unsaved();
 
     const command::Reply reply =
         run.session->call("history.revert", json::Object{{"id", destroy_id}});
     CHECK_FALSE(reply.ok);
     CHECK(reply.code == command::code::kConflict);
     CHECK(reply.message.find("would not load") != std::string::npos);
+    CHECK(run.session->unsaved() == unsaved_before);
     CHECK(reply.data.find("scene")->as_string().empty());
     const command::Reply after = run.call("scene.get");
     REQUIRE(after.ok);
@@ -1435,6 +1443,7 @@ TEST_CASE("a revert whose world would not load fails and changes nothing") {
     CHECK(*after_dry.value.find("scene") == world_before);
     CHECK(run.session->undo_labels().size() == undo_before);
     CHECK(run.entries().size() == entries_before);
+    CHECK(run.session->unsaved() == unsaved_before);
 }
 
 TEST_CASE("a revert whose world loads puts the entity back with its prefab") {
@@ -1484,6 +1493,8 @@ TEST_CASE("edits from a replaced unsaved world don't revert onto the new one") {
     REQUIRE(conflicts != nullptr);
     REQUIRE(conflicts->as_array().size() == 1);
     CHECK(conflicts->as_array()[0].find("kind")->as_string() == "scene");
+    CHECK(reply.message.find("include_later") == std::string::npos);
+    CHECK(reply.message.find("see conflicts") != std::string::npos);
     CHECK(crate_position(run) == std::vector<double>{5, 5});
     const command::Reply after = run.call("scene.get");
     REQUIRE(after.ok);
@@ -1735,9 +1746,11 @@ TEST_CASE("a dry run of a closed-scene revert and a file revert leaves the disk 
         const std::string before = platform::read_file(run.root + "/yard.scene.json").value();
         const std::size_t entries_before = run.entries().size();
         const std::size_t undo_before = run.session->undo_labels().size();
+        const bool unsaved_before = run.session->unsaved();
         const command::Reply dry =
             run.session->call("history.revert", json::Object{{"id", edit_id}, {"dry_run", true}});
         REQUIRE_MESSAGE(dry.ok, dry.message);
+        CHECK(run.session->unsaved() == unsaved_before);
         CHECK(dry.value.find("dry_run")->as_bool());
         const json::Value* result = dry.value.find("result");
         REQUIRE(result != nullptr);
@@ -1839,4 +1852,314 @@ TEST_CASE("history.revert writes a merged prefab edit canonically") {
     CHECK(text.value().find("rotation") == std::string::npos);
     const json::Value contents = parse(text.value());
     CHECK(*contents.find("components")->find("Transform2D")->find("position") == parse("[1, 2]"));
+}
+
+namespace {
+
+// A closed-scene revert of a move in yard.scene.json, then yard.scene.json opened: reverting that
+// revert rewrites the open scene's file (the mirror path). Returns the revert's entry ID.
+std::string mirror_setup(HistorySession& run) {
+    REQUIRE(run.call("entity.create",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [10, 20]}}})")
+                .ok);
+    REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+    *run.now += 4000;
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [30, 40]}}})")
+                .ok);
+    const std::string move = run.entries().back().find("id")->as_string();
+    REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+    *run.now += 4000;
+    REQUIRE(run.call("scene.new", R"({"path": "lobby.scene.json"})").ok);
+    const command::Reply first =
+        run.session->call("history.revert", json::Object{{"id", move}, {"entry", true}});
+    REQUIRE_MESSAGE(first.ok, first.message);
+    const std::string revert_entry = run.entries().back().find("id")->as_string();
+    REQUIRE(run.call("scene.open", R"({"path": "yard.scene.json"})").ok);
+    *run.now += 4000;
+    return revert_entry;
+}
+
+} // namespace
+
+TEST_CASE("history.revert can't follow a world replacement in the same batch") {
+    HistorySession run("revert_batch_replaced");
+    REQUIRE(run.call("entity.create",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [1, 1]}}})")
+                .ok);
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [5, 5]}}})")
+                .ok);
+    const std::string move = run.entries().back().find("id")->as_string();
+    const command::Reply world_reply = run.call("scene.get");
+    REQUIRE(world_reply.ok);
+    const json::Value world_before = *world_reply.value.find("scene");
+    const std::size_t entries_before = run.entries().size();
+    const std::size_t lines_before = run.lines().size();
+    const std::size_t undo_before = run.session->undo_labels().size();
+    const bool unsaved_before = run.session->unsaved();
+
+    json::Array commands;
+    commands.emplace_back(json::Object{{"command", "scene.new"}, {"params", json::Object{}}});
+    commands.emplace_back(json::Object{
+        {"command", "entity.create"},
+        {"params",
+         parse(R"({"id": "crate", "components": {"Transform2D": {"position": [1, 1]}}})")}});
+    commands.emplace_back(
+        json::Object{{"command", "history.revert"}, {"params", json::Object{{"id", move}}}});
+    const command::Reply reply =
+        run.session->call("batch", json::Object{{"commands", std::move(commands)}});
+    CHECK_FALSE(reply.ok);
+    CHECK(reply.code == command::code::kConflict);
+    CHECK(reply.message.find("history.revert can't follow a command that replaced the world in "
+                             "the same batch; run it on its own") != std::string::npos);
+    const command::Reply after = run.call("scene.get");
+    REQUIRE(after.ok);
+    CHECK(*after.value.find("scene") == world_before);
+    CHECK(crate_position(run) == std::vector<double>{5, 5});
+    CHECK(run.session->undo_labels().size() == undo_before);
+    CHECK(run.entries().size() == entries_before);
+    CHECK(run.lines().size() == lines_before);
+    CHECK(run.session->unsaved() == unsaved_before);
+}
+
+TEST_CASE("reverting a revert that removed a prefab puts the prefab and its instance back") {
+    HistorySession run("revert_revert_prefab");
+    REQUIRE(run.call("entity.create",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [1, 2]}}})")
+                .ok);
+    *run.now += 4000;
+    const command::Reply made = run.call("batch",
+                                         R"({"commands": [
+            {"command": "prefab.save", "params": {"id": "crate", "path": "box.prefab.json"}},
+            {"command": "entity.create", "params": {"id": "b", "extends": "box.prefab.json"}}]})");
+    REQUIRE_MESSAGE(made.ok, made.message);
+    const std::string batch_entry = run.entries().back().find("id")->as_string();
+    REQUIRE(platform::exists(run.root + "/box.prefab.json"));
+    const std::string prefab_text = platform::read_file(run.root + "/box.prefab.json").value();
+    *run.now += 4000;
+    const command::Reply first =
+        run.session->call("history.revert", json::Object{{"id", batch_entry}, {"entry", true}});
+    REQUIRE_MESSAGE(first.ok, first.message);
+    CHECK_FALSE(run.call("entity.get", R"({"id": "b"})").ok);
+    CHECK_FALSE(platform::exists(run.root + "/box.prefab.json"));
+    const std::string revert_entry = run.entries().back().find("id")->as_string();
+    *run.now += 4000;
+
+    const command::Reply world_reply = run.call("scene.get");
+    REQUIRE(world_reply.ok);
+    const json::Value world_before = *world_reply.value.find("scene");
+    const std::size_t undo_before = run.session->undo_labels().size();
+    const bool unsaved_before = run.session->unsaved();
+    const command::Reply dry = run.session->call(
+        "history.revert", json::Object{{"id", revert_entry}, {"entry", true}, {"dry_run", true}});
+    REQUIRE_MESSAGE(dry.ok, dry.message);
+    CHECK_FALSE(platform::exists(run.root + "/box.prefab.json"));
+    const command::Reply after_dry = run.call("scene.get");
+    REQUIRE(after_dry.ok);
+    CHECK(*after_dry.value.find("scene") == world_before);
+    CHECK(run.session->undo_labels().size() == undo_before);
+    CHECK(run.session->unsaved() == unsaved_before);
+
+    const command::Reply second =
+        run.session->call("history.revert", json::Object{{"id", revert_entry}, {"entry", true}});
+    REQUIRE_MESSAGE(second.ok, second.message);
+    const command::Reply b = run.call("entity.get", R"({"id": "b"})");
+    REQUIRE_MESSAGE(b.ok, b.message);
+    CHECK(b.value.find("extends")->as_string() == "box.prefab.json");
+    REQUIRE(platform::exists(run.root + "/box.prefab.json"));
+    CHECK(platform::read_file(run.root + "/box.prefab.json").value() == prefab_text);
+    CHECK(run.session->undo_labels().size() == undo_before + 1);
+
+    REQUIRE(run.call("undo").ok);
+    CHECK_FALSE(run.call("entity.get", R"({"id": "b"})").ok);
+    CHECK_FALSE(platform::exists(run.root + "/box.prefab.json"));
+    CHECK(run.session->undo_labels().size() == undo_before);
+}
+
+TEST_CASE("a mirror revert refuses over the batch's own unsaved edits") {
+    HistorySession run("revert_mirror_batch_edit");
+    const std::string revert_entry = mirror_setup(run);
+    REQUIRE(crate_position(run) == std::vector<double>{10, 20});
+    const std::string file_before = platform::read_file(run.root + "/yard.scene.json").value();
+    const std::size_t undo_before = run.session->undo_labels().size();
+    const std::size_t entries_before = run.entries().size();
+
+    json::Array commands;
+    commands.emplace_back(json::Object{
+        {"command", "component.set"},
+        {"params",
+         parse(R"({"id": "crate", "components": {"Transform2D": {"position": [50, 60]}}})")}});
+    commands.emplace_back(
+        json::Object{{"command", "history.revert"},
+                     {"params", json::Object{{"id", revert_entry}, {"entry", true}}}});
+    const command::Reply reply =
+        run.session->call("batch", json::Object{{"commands", std::move(commands)}});
+    CHECK_FALSE(reply.ok);
+    CHECK(reply.code == command::code::kConflict);
+    CHECK(reply.message.find("unsaved edits to yard.scene.json") != std::string::npos);
+    CHECK(crate_position(run) == std::vector<double>{10, 20});
+    CHECK(platform::read_file(run.root + "/yard.scene.json").value() == file_before);
+    CHECK(run.session->undo_labels().size() == undo_before);
+    CHECK(run.entries().size() == entries_before);
+    CHECK_FALSE(run.session->unsaved());
+}
+
+TEST_CASE("a mirror revert refuses a scene another session has open") {
+    HistorySession run("revert_mirror_elsewhere");
+    const std::string revert_entry = mirror_setup(run);
+    OtherSession other(run, {"m1", "s2"});
+    other.session->set_client("other-client");
+    const command::Reply opened =
+        other.session->call("scene.open", json::Object{{"path", "yard.scene.json"}});
+    REQUIRE_MESSAGE(opened.ok, opened.message);
+    const std::string file_before = platform::read_file(run.root + "/yard.scene.json").value();
+    const std::size_t entries_before = run.entries().size();
+    const std::size_t undo_before = run.session->undo_labels().size();
+
+    for (const bool dry_run : {false, true}) {
+        json::Object params{{"id", revert_entry}, {"entry", true}};
+        if (dry_run) {
+            params["dry_run"] = true;
+        }
+        const command::Reply reply = run.session->call("history.revert", json::Value(params));
+        CHECK_FALSE(reply.ok);
+        CHECK(reply.code == command::code::kConflict);
+        CHECK(reply.data.find("scene")->as_string() == "yard.scene.json");
+        CHECK(reply.data.find("session")->as_string() == "s2");
+        CHECK(reply.data.find("client")->as_string() == "other-client");
+        CHECK(platform::read_file(run.root + "/yard.scene.json").value() == file_before);
+        CHECK(crate_position(run) == std::vector<double>{10, 20});
+        CHECK(run.entries().size() == entries_before);
+        CHECK(run.session->undo_labels().size() == undo_before);
+    }
+}
+
+TEST_CASE("a dry run of a mirror revert changes nothing") {
+    HistorySession run("revert_mirror_dry");
+    const std::string revert_entry = mirror_setup(run);
+    const command::Reply world_reply = run.call("scene.get");
+    REQUIRE(world_reply.ok);
+    const json::Value world_before = *world_reply.value.find("scene");
+    const std::string file_before = platform::read_file(run.root + "/yard.scene.json").value();
+    const std::size_t entries_before = run.entries().size();
+    const std::size_t undo_before = run.session->undo_labels().size();
+    const bool unsaved_before = run.session->unsaved();
+
+    const command::Reply dry = run.session->call(
+        "history.revert", json::Object{{"id", revert_entry}, {"entry", true}, {"dry_run", true}});
+    REQUIRE_MESSAGE(dry.ok, dry.message);
+    const command::Reply after = run.call("scene.get");
+    REQUIRE(after.ok);
+    CHECK(*after.value.find("scene") == world_before);
+    CHECK(platform::read_file(run.root + "/yard.scene.json").value() == file_before);
+    CHECK(run.session->scene_path() == "yard.scene.json");
+    CHECK(run.session->unsaved() == unsaved_before);
+    CHECK(run.session->undo_labels().size() == undo_before);
+    CHECK(run.entries().size() == entries_before);
+}
+
+TEST_CASE("a mirror revert whose scene can no longer load fails and changes nothing") {
+    HistorySession run("revert_mirror_unloadable");
+    REQUIRE(run.call("entity.create",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [1, 2]}}})")
+                .ok);
+    REQUIRE(run.call("prefab.save", R"({"id": "crate", "path": "box.prefab.json"})").ok);
+    REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+    *run.now += 4000;
+    REQUIRE(run.call("entity.create", R"({"id": "b", "extends": "box.prefab.json"})").ok);
+    const std::string create_entry = run.entries().back().find("id")->as_string();
+    REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+    *run.now += 4000;
+    REQUIRE(run.call("scene.new", R"({"path": "lobby.scene.json"})").ok);
+    const command::Reply first =
+        run.session->call("history.revert", json::Object{{"id", create_entry}, {"entry", true}});
+    REQUIRE_MESSAGE(first.ok, first.message);
+    const std::string revert_entry = run.entries().back().find("id")->as_string();
+    REQUIRE(run.call("scene.open", R"({"path": "yard.scene.json"})").ok);
+    REQUIRE(platform::remove_file(run.root + "/box.prefab.json").ok());
+    *run.now += 4000;
+    const command::Reply world_reply = run.call("scene.get");
+    REQUIRE(world_reply.ok);
+    const json::Value world_before = *world_reply.value.find("scene");
+    const std::string file_before = platform::read_file(run.root + "/yard.scene.json").value();
+    const std::size_t entries_before = run.entries().size();
+    const std::size_t undo_before = run.session->undo_labels().size();
+    const bool unsaved_before = run.session->unsaved();
+
+    const command::Reply reply =
+        run.session->call("history.revert", json::Object{{"id", revert_entry}, {"entry", true}});
+    // The text is formatted by loading it, which finds the prefab missing before the scratch load.
+    REQUIRE_FALSE(reply.ok);
+    CHECK(reply.message.find("box.prefab.json") != std::string::npos);
+    const command::Reply after = run.call("scene.get");
+    REQUIRE(after.ok);
+    CHECK(*after.value.find("scene") == world_before);
+    CHECK(platform::read_file(run.root + "/yard.scene.json").value() == file_before);
+    CHECK(run.session->scene_path() == "yard.scene.json");
+    CHECK(run.session->unsaved() == unsaved_before);
+    CHECK(run.session->undo_labels().size() == undo_before);
+    CHECK(run.entries().size() == entries_before);
+}
+
+TEST_CASE("scene.open replacing an unsaved world keeps its edits from reverting onto the new one") {
+    HistorySession run("revert_open_replaced_unsaved");
+    REQUIRE(run.call("entity.create",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [5, 5]}}})")
+                .ok);
+    REQUIRE(run.call("scene.save", R"({"path": "b.scene.json"})").ok);
+    REQUIRE(run.call("scene.new").ok);
+    REQUIRE(run.call("entity.create",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [1, 1]}}})")
+                .ok);
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [3, 3]}}})")
+                .ok);
+    const std::string move = run.entries().back().find("id")->as_string();
+    REQUIRE(run.call("scene.open", R"({"path": "b.scene.json"})").ok);
+    const command::Reply world_reply = run.call("scene.get");
+    REQUIRE(world_reply.ok);
+    const json::Value world_before = *world_reply.value.find("scene");
+    const std::size_t entries_before = run.entries().size();
+    const std::size_t undo_before = run.session->undo_labels().size();
+    const bool unsaved_before = run.session->unsaved();
+
+    const command::Reply reply =
+        run.session->call("history.revert", json::Object{{"id", move}, {"entry", true}});
+    CHECK_FALSE(reply.ok);
+    CHECK(reply.code == command::code::kConflict);
+    const json::Value* conflicts = reply.data.find("conflicts");
+    REQUIRE(conflicts != nullptr);
+    REQUIRE(conflicts->as_array().size() == 1);
+    CHECK(conflicts->as_array()[0].find("kind")->as_string() == "scene");
+    const command::Reply after = run.call("scene.get");
+    REQUIRE(after.ok);
+    CHECK(*after.value.find("scene") == world_before);
+    CHECK(crate_position(run) == std::vector<double>{5, 5});
+    CHECK(run.session->undo_labels().size() == undo_before);
+    CHECK(run.entries().size() == entries_before);
+    CHECK(run.session->unsaved() == unsaved_before);
+}
+
+TEST_CASE("a reopened writer's earlier unsaved-world lines count as replaced") {
+    HistorySession run("revert_reopened_writer");
+    REQUIRE(run.call("entity.create",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [1, 1]}}})")
+                .ok);
+    *run.now += 4000;
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [5, 5]}}})")
+                .ok);
+    const std::string move = run.entries().back().find("id")->as_string();
+
+    // A second session of the same writer, as each `slash-cli call` is.
+    OtherSession next(run, run.writer);
+    const command::Reply reply =
+        next.session->call("history.revert", json::Object{{"id", move}, {"entry", true}});
+    CHECK_FALSE(reply.ok);
+    CHECK(reply.code == command::code::kConflict);
+    const json::Value* conflicts = reply.data.find("conflicts");
+    REQUIRE(conflicts != nullptr);
+    REQUIRE(conflicts->as_array().size() == 1);
+    CHECK(conflicts->as_array()[0].find("kind")->as_string() == "scene");
 }

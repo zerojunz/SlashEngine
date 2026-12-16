@@ -7377,9 +7377,12 @@ scanned outside edit of a file is an ordinary entry and is listed; only a `scene
 outside edit, and a file or scene that can't be read, name no later entry. A dry run
 leaves the project unchanged and succeeds with `"conflicts"` in its result when it found some. It
 refuses with `-32005` and `{"scene", "session", "client"}` when a scene it must change is open in
-another live session, with `-32005` when the scene this session has open has unsaved edits and
-would be rewritten as a file (without unsaved edits the file is written and the open world
-replaced), and with `-32005` when the reverted open world would not load. Needs: `edit`, `filesystem`.
+another live session (the open scene's file included, when it would be rewritten), with `-32005`
+when the scene this session has open has unsaved edits, the batch's own included, and would be
+rewritten as a file (without unsaved edits the file is written and the open world replaced), with
+`-32005` when the reverted open world would not load, and with `-32005` when it follows a
+`scene.new`, `scene.open`, `replay.run` or `replay.seek` in the same batch. The conflicts message
+suggests `include_later` only when a conflict has later entries. Needs: `edit`, `filesystem`.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |

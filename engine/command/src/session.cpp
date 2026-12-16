@@ -428,6 +428,11 @@ Session::Session(const world::ComponentRegistry& component_registry,
     if (options_.plugins != nullptr) {
         options_.plugins->attach(world_);
     }
+    if (options_.history != nullptr) {
+        // A writer that reopens has lines from worlds this session never held: they count as
+        // replaced.
+        unsaved_world_from_ = options_.history->last_number();
+    }
     publish_open_scene();
 }
 

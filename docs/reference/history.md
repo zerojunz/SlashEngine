@@ -208,13 +208,17 @@ reverted here (a `scene` conflict if targeted). The command refuses, changing no
 - a scene the revert touches (other than this session's open scene) is open in another live
   session: `-32005` with `{"scene", "session", "client"}` in `data`, naming the session and client
   in the message; a dry run refuses the same way;
-- the revert would delete this session's open scene file, or write it as a file edit that this
-  session's world edits don't cover, while the world has unsaved edits: `-32005`, "this session has
-  unsaved edits to <scene>, which this revert rewrites; save or reopen it first". With no unsaved
-  edits (the world equals its file) the revert writes the file and replaces the open world with it,
-  as one undo step: reverting a revert of a closed scene, after opening that scene, does this.
-  Deleting the open scene file is refused with "the scene this session has open reverts through its
-  world edits; revert the change that made them";
+- the revert would delete this session's open scene file: `-32005`, "the scene this session has open
+  reverts through its world edits; revert the change that made them";
+- the revert would write this session's open scene file as a file edit (reverting a revert of a
+  closed scene, after opening that scene) while the world has unsaved edits, including edits made
+  earlier in the same batch: `-32005`, "this session has unsaved edits to <scene>, which this
+  revert rewrites; save or reopen it first". With no unsaved edits (the world equals its file) the
+  revert writes the file and replaces the open world with it, as one undo step, and refuses like
+  any other scene when another live session has that scene open;
+- it follows a command that replaced the world earlier in the same batch (`scene.new`,
+  `scene.open`, `replay.run` or `replay.seek`): `-32005`, "history.revert can't follow a command
+  that replaced the world in the same batch; run it on its own". A dry run refuses the same way;
 - a planned file or scene path is under `.slash/`: `-32002`;
 - the reverted open world would not load (for example an entity that extends a prefab since
   deleted): `-32005`, "the reverted world would not load: ...", with `{"scene"}` in `data`;
@@ -223,7 +227,8 @@ reverted here (a `scene` conflict if targeted). The command refuses, changing no
 Reverting edits made before a session's first save (scene `""`) works only while that world is
 still the unsaved one this session has open; once the scene is saved or another scene is opened,
 the entry is a `scene` conflict, as is an entry this session made in an unsaved world that
-`scene.new`, `scene.open` or `world.restore` has since replaced. Changes to different lines of a text file merge however close
+`scene.new`, `scene.open`, `replay.run` or `replay.seek` has since replaced, or that an earlier
+session of the same writer made (`world.restore` edits the world and doesn't replace it). Changes to different lines of a text file merge however close
 (unlike git), two insertions at the same place conflict, and a file deleted on one side and
 changed on the other is a whole-file conflict.
 

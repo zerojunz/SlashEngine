@@ -251,6 +251,13 @@ public:
     // This writer's lines numbered at or below it were made in a world this session has since
     // replaced.
     [[nodiscard]] std::int64_t unsaved_world_from() const noexcept { return unsaved_world_from_; }
+    // Whether a command that replaces the world (scene.new, scene.open, replay.run, replay.seek)
+    // succeeded earlier in the current outermost call, so a batch's later commands act on a new
+    // world.
+    [[nodiscard]] bool world_replaced_in_call() const noexcept { return replaced_; }
+    // Whether an edit command that changed the world succeeded earlier in the current outermost
+    // call, so the world has changes no entry records yet.
+    [[nodiscard]] bool world_edited_in_call() const noexcept { return edited_; }
 
     // A copy of the world's entities in scene-file form, with the prefabs they extend so it
     // restores without reading prefab files.

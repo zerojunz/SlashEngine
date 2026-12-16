@@ -193,8 +193,9 @@ made them (owner, 16 Dec 2026: teammates get edits at save).
   about that session's own unsaved world, not this one's: a revert treats it under a name no file
   can have, so it neither blocks this session's unsaved edits nor reverts here. Reverting edits
   made before a session's first save works only while that world is still the unsaved one the
-  session has open: this session's own `""` entries from a world that `scene.new`, `scene.open` or
-  `world.restore` has since replaced are a `scene` conflict too.
+  session has open: this session's own `""` entries from a world that `scene.new`, `scene.open`,
+  `replay.run` or `replay.seek` has since replaced, or that an earlier session of the same writer
+  made, are a `scene` conflict too. (`world.restore` edits the world and doesn't replace it.)
 - A revert writes scene files in canonical form (`world::format_scene`): a file with CRLF line
   endings or non-canonical layout is rewritten canonically without a spurious conflict.
 
