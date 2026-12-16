@@ -760,7 +760,7 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
     } else if (replaced_) {
         clear_history();
         if (outer_history && unsaved_before) {
-            const std::string client = client_.empty() ? std::string("agent") : client_;
+            const std::string client = history_client();
             if (auto dropped = options_.history->dropped(path_before, before.saved.scene, client);
                 !dropped) {
                 log::warn("the project history could not record a dropped world",
@@ -797,7 +797,7 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
             }
             if (!change.empty() || !file_edits.empty()) {
                 history::EntryInput input;
-                input.client = client_.empty() ? std::string("agent") : client_;
+                input.client = history_client();
                 input.command = std::string(command->name);
                 input.params = work::short_params(args);
                 input.world = std::move(change);
@@ -845,7 +845,7 @@ void Session::record_loose_writes(std::string_view command, const json::Value& a
     if (input.files.empty()) {
         return;
     }
-    input.client = client_.empty() ? std::string("agent") : client_;
+    input.client = history_client();
     input.command = std::string(command);
     input.params = work::short_params(args);
     input.draft = draft;
@@ -1049,7 +1049,7 @@ Reply Session::undo() {
             }
         }
         history::EntryInput input;
-        input.client = client_.empty() ? std::string("agent") : client_;
+        input.client = history_client();
         input.command = "undo";
         input.world = std::move(change);
         input.files = std::move(edits);
@@ -1119,7 +1119,7 @@ Reply Session::redo() {
             }
         }
         history::EntryInput input;
-        input.client = client_.empty() ? std::string("agent") : client_;
+        input.client = history_client();
         input.command = "redo";
         input.world = std::move(change);
         input.files = std::move(edits);
@@ -1148,7 +1148,9 @@ void Session::merge_undo(std::size_t steps, std::string label) {
     }
     const bool record_history = options_.history != nullptr && !watching_;
     if (record_history) {
-        (void)options_.history->label(label);
+        // The steps' change is the calling client's latest (the editor holds a prompt's rounds
+        // in one); an outside edit found meanwhile is a change of its own and keeps its name.
+        (void)options_.history->label_client(label, history_client());
     }
     // The world as it was before the first step that changed it, and every step's calls and
     // files in order.

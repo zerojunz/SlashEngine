@@ -641,7 +641,7 @@ Reply history_label(Session& session, const json::Value& params) {
         text_value != nullptr && text_value->is_string() ? text_value->as_string() : std::string();
     // The calling client's latest change, as the session records its entries: an outside edit
     // scanned just now may be the open change, and is not what the agent means.
-    const std::string client = session.client().empty() ? std::string("agent") : session.client();
+    const std::string client = session.history_client();
     auto labeled = recorder->label_client(text, client);
     if (!labeled) {
         return Reply::failure(labeled.error());

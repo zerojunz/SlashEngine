@@ -41,7 +41,10 @@ world as an object.
 ## Changes and labels
 
 An entry joins its client's open change until the client edits after 3 seconds of quiet, another
-client edits, `scene.save`, `work.checkpoint` or `work.plan` runs, or the session ends. A change's
+client edits, `scene.save`, `work.checkpoint` or `work.plan` runs, or the session ends. An editor
+prompt is one change labelled `prompt: <first words>`, whatever the quiet between its rounds; an
+outside edit or another client's entry while it runs is a change of its own, and readers group a
+change's entries by number wherever they are in the log. A change's
 label is its last label line, else its first entry's command. `history.label` names the calling
 client's latest change in this session, open or closed, by appending `{"label": {"change": <n>, "text": "…"}}` to its log; the last
 label wins.

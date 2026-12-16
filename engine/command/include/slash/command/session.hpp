@@ -199,6 +199,10 @@ public:
     // Who is calling, for records such as the storyboard journal: the MCP client's name, or "".
     // A watcher can't change it.
     [[nodiscard]] const std::string& client() const noexcept { return client_; }
+    // The client the history records this session's entries under: client(), or "agent".
+    [[nodiscard]] std::string history_client() const {
+        return client_.empty() ? std::string("agent") : client_;
+    }
     void set_client(std::string client) {
         if (!watching_) {
             client_ = std::move(client);

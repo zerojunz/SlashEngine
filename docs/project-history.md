@@ -195,7 +195,10 @@ An entry joins the open change of its client unless one of these closed it first
 - another client edited;
 - the session ended.
 
-An editor prompt is one change labelled `prompt: <first words>`. `history.label` names the calling
+An editor prompt is one change labelled `prompt: <first words>`: the recorder holds it for the
+prompt's client (`Recorder::hold` and `release`), so every round's entries join it however long the
+model takes, and an outside edit or another client's entry meanwhile is a change of its own. A
+change's entries need not sit together in the log; readers group them by number. `history.label` names the calling
 client's latest change in the session, open or closed, by appending a line of its own to the log
 (`{"label": {"change": 4, "text": "…"}}`); the last such line wins (my call). It names the
 client's change rather than the open one because an outside edit found just before the label

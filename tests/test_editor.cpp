@@ -6,6 +6,8 @@
 #include "slash/core/json.hpp"
 #include "slash/debug/placement.hpp"
 #include "slash/editor/editor.hpp"
+#include "slash/history/log.hpp"
+#include "slash/history/recorder.hpp"
 #include "slash/input/input.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/render/device.hpp"
@@ -58,12 +60,13 @@ struct Editing {
     std::unique_ptr<editor::Editor> panels;
 
     // root is the project folder, which only a test that writes files sets.
-    explicit Editing(std::string root = {}) {
+    explicit Editing(std::string root = {}, slash::history::Recorder* history = nullptr) {
         world::register_builtin_components(components);
         command::register_builtin_commands(commands);
         command::register_run_commands(commands);
         command::SessionOptions options;
         options.capture_logs = false;
+        options.history = history;
         options.write_files = !root.empty();
         if (!root.empty()) {
             options.project_root = std::move(root);
@@ -1079,6 +1082,44 @@ TEST_CASE("a prompt runs only the tools it offers, sends only the project's imag
     CHECK(last[last.size() - 1].role == slash::ai::Role::User);
     CHECK(last[last.size() - 2].role == slash::ai::Role::Assistant);
     CHECK(last[last.size() - 3].role == slash::ai::Role::User);
+}
+
+TEST_CASE("a prompt's rounds are one history change, however long the model takes") {
+    const std::string root = "editor_prompt_history";
+    std::filesystem::remove_all(root);
+    REQUIRE(slash::platform::create_directories(root).ok());
+    std::unique_ptr<slash::history::Recorder> recorder;
+    {
+        // Every look at the clock is four seconds on: past the quiet time that ends a change.
+        auto now = std::make_shared<std::int64_t>(1795352703120);
+        slash::history::RecorderOptions options;
+        options.project_root = root;
+        options.writer = {"m1", "s1"};
+        options.clock = [now] { return *now += 4000; };
+        auto opened = slash::history::Recorder::open(std::move(options));
+        REQUIRE_MESSAGE(opened.ok(), (opened.ok() ? std::string() : opened.error().message));
+        recorder = std::move(opened).value();
+    }
+    {
+        Editing editing(root, recorder.get());
+        auto model = std::make_shared<Scripted>(std::vector<slash::ai::Message>{
+            calls({{.id = "1", .name = "entity_create", .arguments = parse(R"({"id": "lamp"})")}}),
+            calls({{.id = "2",
+                    .name = "component_set",
+                    .arguments = parse(R"({"id": "lamp", "components": {
+                        "Transform2D": {"position": [5, 0]}}})")}}),
+            says("Added a lamp.")});
+        editing.panels->set_assistant(model, "scripted");
+        REQUIRE(editing.panels->prompt("add a lamp").ok());
+        finish(editing);
+    }
+    auto changes = slash::history::read_changes(recorder->store());
+    REQUIRE(changes.ok());
+    REQUIRE(changes.value().size() == 1);
+    CHECK(changes.value()[0].entries.size() == 2);
+    CHECK(changes.value()[0].label == "prompt: add a lamp");
+    recorder.reset();
+    std::filesystem::remove_all(root);
 }
 
 TEST_CASE("prompts send images and the view, and hold undo while they run") {

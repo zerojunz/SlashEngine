@@ -4,6 +4,7 @@
 #include "slash/command/work.hpp"
 #include "slash/core/json.hpp"
 #include "slash/history/diff.hpp"
+#include "slash/history/log.hpp"
 #include "slash/history/recorder.hpp"
 #include "slash/history/store.hpp"
 #include "slash/platform/file.hpp"
@@ -504,4 +505,41 @@ TEST_CASE("recording costs under a millisecond a command on a 1,000-entity scene
     const double per_command =
         std::chrono::duration<double, std::milli>(spent).count() / static_cast<double>(kCommands);
     CHECK_MESSAGE(per_command < 1.0, per_command, " ms per command");
+}
+
+TEST_CASE("a held prompt over two rounds is one labelled change, apart from an outside edit") {
+    HistorySession h("prompt_hold");
+    h.recorder->hold(h.session->history_client());
+    const std::uint64_t before = h.session->recorded_steps();
+    REQUIRE(h.call("entity.create", R"({"id": "lamp"})").ok);
+    // The model takes its time; meanwhile a file changes outside, found before the next call.
+    *h.now += 4000;
+    REQUIRE(platform::write_file(h.root + "/notes.txt", "outside\n").ok());
+    REQUIRE(h.call("entity.create", R"({"id": "crate"})").ok);
+    h.recorder->release();
+    h.session->merge_undo(static_cast<std::size_t>(h.session->recorded_steps() - before),
+                          "prompt: add things");
+
+    auto changes = history::read_changes(h.recorder->store());
+    REQUIRE(changes.ok());
+    REQUIRE(changes.value().size() == 2);
+    const history::Change& prompt = changes.value()[0];
+    CHECK(prompt.entries.size() == 2);
+    CHECK(prompt.label == "prompt: add things");
+    const history::Change& outside = changes.value()[1];
+    REQUIRE(outside.entries.size() == 1);
+    CHECK(json::string_at(outside.entries[0].line, "client") == "outside");
+    CHECK(outside.label == "outside");
+}
+
+TEST_CASE("a held prompt while the editor plays writes nothing") {
+    HistorySession h("prompt_hold_paused");
+    h.recorder->pause();
+    h.recorder->hold(h.session->history_client());
+    const std::uint64_t before = h.session->recorded_steps();
+    REQUIRE(h.call("entity.create", R"({"id": "lamp"})").ok);
+    h.recorder->release();
+    h.session->merge_undo(static_cast<std::size_t>(h.session->recorded_steps() - before),
+                          "prompt: add a lamp");
+    CHECK(h.lines().empty());
 }

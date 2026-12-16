@@ -364,9 +364,15 @@ Result<json::Value> Recorder::inline_world(const WorldChange& world) {
 Result<std::string> Recorder::record_entry(const EntryInput& input,
                                            std::map<std::string, std::string>* after_hashes) {
     const std::int64_t now_ms = now();
-    const bool starts_new = !open_change_.has_value() || input.client != open_client_ ||
-                            (now_ms - last_entry_ms_ > kChangeIdleMs);
-    const std::int64_t change_no = starts_new ? last_change_ + 1 : *open_change_;
+    const bool held = held_client_.has_value() && input.client == *held_client_;
+    std::int64_t change_no = 0;
+    if (held) {
+        change_no = held_change_.has_value() ? *held_change_ : last_change_ + 1;
+    } else {
+        const bool starts_new = !open_change_.has_value() || input.client != open_client_ ||
+                                (now_ms - last_entry_ms_ > kChangeIdleMs);
+        change_no = starts_new ? last_change_ + 1 : *open_change_;
+    }
     const std::int64_t n = next_n_ + 1;
 
     json::Object body;
@@ -456,7 +462,11 @@ Result<std::string> Recorder::record_entry(const EntryInput& input,
         seen_written_[key] = last.as_int();
     }
     next_n_ = n;
-    last_change_ = change_no;
+    // A held change can be older than changes written meanwhile, so the newest number is kept.
+    last_change_ = std::max(last_change_, change_no);
+    if (held) {
+        held_change_ = change_no;
+    }
     open_change_ = change_no;
     open_client_ = input.client;
     client_latest_[input.client] = change_no;
@@ -686,16 +696,6 @@ json::Value label_line(std::int64_t change, const std::string& text, std::int64_
 
 } // namespace
 
-Result<void> Recorder::label(std::string text) {
-    if (paused_) {
-        return {};
-    }
-    if (!open_change_.has_value()) {
-        return make_error(ErrorCode::InvalidArgument, "no history change is open to label");
-    }
-    return store_.append(options_.writer, label_line(*open_change_, text, now(), open_client_));
-}
-
 Result<std::int64_t> Recorder::label_client(std::string text, std::string_view client) {
     const auto found = client_latest_.find(client);
     if (found == client_latest_.end()) {
@@ -712,6 +712,17 @@ Result<std::int64_t> Recorder::label_client(std::string text, std::string_view c
         return appended.error();
     }
     return change;
+}
+
+void Recorder::hold(std::string client) {
+    held_client_ = std::move(client);
+    held_change_.reset();
+}
+
+void Recorder::release() noexcept {
+    // open_change_ is already the last change written (the held one, if it was), or none.
+    held_client_.reset();
+    held_change_.reset();
 }
 
 void Recorder::keep_lock(platform::FileLock lock) {

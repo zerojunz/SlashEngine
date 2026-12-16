@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -140,14 +141,14 @@ TEST_CASE("an idle gap, another client or close_change starts a new change") {
     CHECK(lines.value()[5].find("n")->as_int() == 6);
 }
 
-TEST_CASE("a label names the open change") {
+TEST_CASE("a label names the client's latest change") {
     const TempDir root("history_recorder_label");
     auto now = std::make_shared<std::int64_t>(0);
     auto recorder = open_recorder(root.path, [now] { return *now; });
 
-    CHECK_FALSE(recorder->label("nothing open").ok());
+    CHECK_FALSE(recorder->label_client("nothing recorded", "claude-code").ok());
     REQUIRE(recorder->record(entry("claude-code", "entity.create")).ok());
-    CHECK(recorder->label("crate on the shelf").ok());
+    CHECK(recorder->label_client("crate on the shelf", "claude-code").ok());
 
     auto changes = history::read_changes(recorder->store());
     REQUIRE(changes.ok());
@@ -155,7 +156,7 @@ TEST_CASE("a label names the open change") {
     CHECK(changes.value()[0].label == "crate on the shelf");
     CHECK(changes.value()[0].number == 1);
 
-    CHECK(recorder->label("renamed").ok());
+    CHECK(recorder->label_client("renamed", "claude-code").ok());
     auto relabeled = history::read_changes(recorder->store());
     REQUIRE(relabeled.ok());
     REQUIRE(relabeled.value().size() == 1);
@@ -169,8 +170,11 @@ TEST_CASE("a label names the open change") {
     CHECK_FALSE(lines.value()[1].find("n") != nullptr);
     CHECK(lines.value()[1].find("label")->find("change")->as_int() == 1);
 
+    // A closed change is still the client's latest.
     recorder->close_change();
-    CHECK_FALSE(recorder->label("closed").ok());
+    auto closed = recorder->label_client("closed", "claude-code");
+    REQUIRE(closed.ok());
+    CHECK(closed.value() == 1);
 }
 
 TEST_CASE("a paused recorder labels nothing") {
@@ -179,15 +183,73 @@ TEST_CASE("a paused recorder labels nothing") {
     auto recorder = open_recorder(root.path, [now] { return *now; });
     REQUIRE(recorder->record(entry("claude-code", "entity.create")).ok());
     recorder->pause();
-    CHECK(recorder->label("while playing").ok());
+    CHECK(recorder->label_client("while playing", "claude-code").ok());
     auto lines = recorder->store().read_log({"m1", "s1"});
     REQUIRE(lines.ok());
     CHECK(lines.value().size() == 1);
     recorder->resume();
-    CHECK(recorder->label("after").ok());
+    CHECK(recorder->label_client("after", "claude-code").ok());
     lines = recorder->store().read_log({"m1", "s1"});
     REQUIRE(lines.ok());
     CHECK(lines.value().size() == 2);
+}
+
+TEST_CASE("a held change takes its client's entries across quiet time and other clients") {
+    const TempDir root("history_recorder_hold");
+    auto now = std::make_shared<std::int64_t>(0);
+    auto recorder = open_recorder(root.path, [now] { return *now; });
+    const auto record = [&](std::string client, std::string command) {
+        REQUIRE(recorder->record(entry(std::move(client), std::move(command))).ok());
+    };
+
+    recorder->hold("editor");
+    record("editor", "entity.create"); // the held change: 1
+    *now = 4000;
+    record("outside", "outside"); // 2
+    *now = 8000;
+    record("editor", "component.set");      // back to 1, past the quiet time
+    record("claude-code", "entity.create"); // 3
+    recorder->close_change();               // a scene.save doesn't end a held change
+    *now = 12000;
+    record("editor", "entity.destroy"); // 1
+    recorder->release();
+    // The held change was the last written, so it stays open for its client.
+    *now = 12100;
+    record("editor", "component.set"); // 1
+    *now = 20000;
+    record("editor", "component.set"); // 4
+
+    auto lines = recorder->store().read_log({"m1", "s1"});
+    REQUIRE(lines.ok());
+    std::vector<std::int64_t> numbers;
+    for (const json::Value& line : lines.value()) {
+        numbers.push_back(line.find("change")->as_int());
+    }
+    CHECK(numbers == std::vector<std::int64_t>{1, 2, 1, 3, 1, 1, 4});
+
+    // Readers group a change's entries wherever they are in the log.
+    auto changes = history::read_changes(recorder->store());
+    REQUIRE(changes.ok());
+    REQUIRE(changes.value().size() == 4);
+    CHECK(changes.value()[0].number == 1);
+    CHECK(changes.value()[0].entries.size() == 4);
+    CHECK(changes.value()[0].label == "entity.create");
+}
+
+TEST_CASE("a hold whose change isn't the last written leaves no change open") {
+    const TempDir root("history_recorder_hold_closed");
+    auto now = std::make_shared<std::int64_t>(0);
+    auto recorder = open_recorder(root.path, [now] { return *now; });
+    recorder->hold("editor");
+    REQUIRE(recorder->record(entry("editor", "entity.create")).ok());
+    REQUIRE(recorder->record(entry("outside", "outside")).ok());
+    recorder->release();
+    CHECK(recorder->open_change() == std::optional<std::int64_t>(2));
+    REQUIRE(recorder->record(entry("editor", "component.set")).ok());
+    auto lines = recorder->store().read_log({"m1", "s1"});
+    REQUIRE(lines.ok());
+    REQUIRE(lines.value().size() == 3);
+    CHECK(lines.value()[2].find("change")->as_int() == 3);
 }
 
 TEST_CASE("a paused recorder records nothing") {

@@ -54,12 +54,17 @@ public:
     // Writes one entry line; returns its 64-hex ID, or "" while paused.
     [[nodiscard]] Result<std::string> record(EntryInput input);
     void close_change() noexcept;
-    // Appends {"label": {"change": <n>, "text": text}}; fails when no change is open.
-    [[nodiscard]] Result<void> label(std::string text);
     // Appends the same label line for `client`'s latest change in this writer's log, open or
     // closed, and returns its number; fails when the client has recorded nothing in this writer.
     // While paused it writes nothing and returns the number.
     [[nodiscard]] Result<std::int64_t> label_client(std::string text, std::string_view client);
+    // Holds a change open for `client`, as the editor does while a prompt runs: the client's
+    // next entry starts a change and its later ones join it, however long the quiet between them
+    // and whatever other clients record in between (each in a change of its own), until
+    // release(). close_change() doesn't end a held change.
+    void hold(std::string client);
+    // Ends the hold; the held change stays open only if it was the last one written.
+    void release() noexcept;
     // Holds lock until the recorder is destroyed, such as the lock that keeps a writer's log to
     // one process.
     void keep_lock(platform::FileLock lock);
@@ -133,6 +138,9 @@ private:
     // Each other writer's last "n" as this writer's entries last wrote it in their "seen".
     std::map<std::string, std::int64_t, std::less<>> seen_written_;
     std::vector<platform::FileLock> kept_locks_;
+    // The client hold() named and, once it has recorded, its held change.
+    std::optional<std::string> held_client_;
+    std::optional<std::int64_t> held_change_;
 };
 
 } // namespace slash::history
