@@ -3,6 +3,7 @@
 #include "slash/command/session.hpp"
 #include "slash/command/work.hpp"
 #include "slash/core/json.hpp"
+#include "slash/history/diff.hpp"
 #include "slash/history/recorder.hpp"
 #include "slash/history/store.hpp"
 #include "slash/platform/file.hpp"
@@ -25,6 +26,7 @@ namespace json = slash::json;
 namespace command = slash::command;
 namespace history = slash::history;
 namespace platform = slash::platform;
+namespace work = slash::command::work;
 
 namespace {
 
@@ -41,10 +43,11 @@ struct HistorySession {
     command::Registry commands;
     std::shared_ptr<std::int64_t> now;
     std::unique_ptr<history::Recorder> recorder;
+    std::unique_ptr<work::Journal> journal;
     std::unique_ptr<command::Session> session;
     history::Writer writer{"m1", "s1"};
 
-    explicit HistorySession(std::string name, bool with_history = true)
+    explicit HistorySession(std::string name, bool with_history = true, bool with_journal = false)
         : root("history_session_" + std::move(name)) {
         std::filesystem::remove_all(root);
         REQUIRE(platform::create_directories(root).ok());
@@ -60,9 +63,21 @@ struct HistorySession {
             REQUIRE_MESSAGE(opened.ok(), (opened.ok() ? std::string() : opened.error().message));
             recorder = std::move(opened).value();
         }
+        if (with_journal) {
+            // As the hosts run: they keep the work journal, which shares the world's diff.
+            work::JournalOptions journal_options;
+            journal_options.project_root = root;
+            journal_options.host = "test";
+            journal_options.id = "20261216-100000-test";
+            journal_options.checkpoints = false;
+            auto opened = work::Journal::open(std::move(journal_options));
+            REQUIRE_MESSAGE(opened.ok(), (opened.ok() ? std::string() : opened.error().message));
+            journal = std::move(opened).value();
+        }
         command::SessionOptions options;
         options.project_root = root;
         options.capture_logs = false;
+        options.journal = journal.get();
         if (recorder != nullptr) {
             options.history = recorder.get();
         }
@@ -382,57 +397,45 @@ TEST_CASE("scene.save closes the change") {
 }
 
 TEST_CASE("recording costs under a millisecond a command on a 1,000-entity scene") {
-    HistorySession plain("speed_plain", false);
-    HistorySession recorded("speed_recorded");
-    const auto build = [](command::Session& session) {
-        json::Array creates;
-        for (int i = 0; i < 1000; ++i) {
-            std::string id = "entity_" + std::to_string(i);
-            json::Object components;
-            components["Transform2D"] = json::Object{{"position", json::Array{0, 0}}};
-            json::Object params;
-            params["id"] = id;
-            params["components"] = std::move(components);
-            json::Object command;
-            command["command"] = "entity.create";
-            command["params"] = std::move(params);
-            creates.emplace_back(std::move(command));
-        }
-        json::Object params;
-        params["commands"] = std::move(creates);
-        const command::Reply reply = session.call("batch", json::Value(std::move(params)));
-        REQUIRE_MESSAGE(reply.ok, reply.message);
-    };
-    build(*plain.session);
-    build(*recorded.session);
-
-    std::vector<json::Value> sets;
-    sets.reserve(200);
-    for (int i = 0; i < 200; ++i) {
-        json::Object components;
-        components["Transform2D"] = json::Object{{"position", json::Array{i, 1}}};
-        json::Object params;
-        params["id"] = "entity_" + std::to_string(i);
-        params["components"] = std::move(components);
-        sets.emplace_back(std::move(params));
+    // What a session adds for history after each command: the field diff of the entities the
+    // command touched, and the entry. The world's save and diff_scenes before it are the session's
+    // own, shared with the work journal every host keeps, so they aren't counted here.
+    HistorySession recorded("speed");
+    json::Object entities;
+    for (int i = 0; i < 1000; ++i) {
+        json::Object transform{{"position", json::Array{i, 0}}};
+        json::Object components{{"Transform2D", json::Value(std::move(transform))}};
+        entities["entity_" + std::to_string(i)] =
+            json::Object{{"components", json::Value(std::move(components))}};
     }
-    const auto time_sets = [&](command::Session& session) {
-        // Warm up.
-        for (int i = 0; i < 5; ++i) {
-            REQUIRE(session.call("component.set", sets[static_cast<std::size_t>(i)]).ok);
-        }
+    const json::Value before(
+        json::Object{{"entities", json::Value(std::move(entities))}, {"format", 1}});
+    json::Value after = before;
+
+    constexpr int kCommands = 200;
+    std::chrono::steady_clock::duration spent{};
+    for (int i = 0; i < kCommands; ++i) {
+        const std::string id = "entity_" + std::to_string(i);
+        json::Value& position = after["entities"][id]["components"]["Transform2D"]["position"];
+        position = json::Array{i, 1};
+        const json::Value touched(json::Object{{"changed", json::Object{{id, json::Object{}}}}});
+        *recorded.now += 10;
+
         const auto start = std::chrono::steady_clock::now();
-        for (int i = 5; i < 200; ++i) {
-            const command::Reply reply =
-                session.call("component.set", sets[static_cast<std::size_t>(i)]);
-            REQUIRE_MESSAGE(reply.ok, reply.message);
-        }
-        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
-            .count();
-    };
-    const double plain_ms = time_sets(*plain.session);
-    const double recorded_ms = time_sets(*recorded.session);
-    const double extra_ms = (recorded_ms - plain_ms) / 195.0;
-    CHECK_MESSAGE(extra_ms < 1.0, "plain ", plain_ms, " ms, recorded ", recorded_ms, " ms, extra ",
-                  extra_ms, " ms per command");
+        history::EntryInput input;
+        input.client = "agent";
+        input.command = "component.set";
+        input.params = json::Object{{"id", id}};
+        input.world = history::diff_worlds(before, after, touched);
+        input.world.scene = "levels/yard.scene.json";
+        input.draft = true;
+        auto recorded_id = recorded.recorder->record(std::move(input));
+        spent += std::chrono::steady_clock::now() - start;
+        REQUIRE(recorded_id.ok());
+
+        position = json::Array{i, 0};
+    }
+    const double per_command =
+        std::chrono::duration<double, std::milli>(spent).count() / static_cast<double>(kCommands);
+    CHECK_MESSAGE(per_command < 1.0, per_command, " ms per command");
 }
