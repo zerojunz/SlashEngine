@@ -3,6 +3,7 @@
 #include "slash/command/session.hpp"
 #include "slash/command/work.hpp"
 #include "slash/core/json.hpp"
+#include "slash/core/sha256.hpp"
 #include "slash/history/diff.hpp"
 #include "slash/history/log.hpp"
 #include "slash/history/recorder.hpp"
@@ -112,6 +113,21 @@ struct HistorySession {
         return out;
     }
 };
+
+// The strings an entry's field holds as an array, or an empty list when the field is absent.
+std::vector<std::string> listed(const json::Value& entry, std::string_view key) {
+    const json::Value* value = entry.find(key);
+    if (value == nullptr) {
+        return {};
+    }
+    REQUIRE(value->is_array());
+    std::vector<std::string> out;
+    for (const json::Value& item : value->as_array()) {
+        REQUIRE(item.is_string());
+        out.push_back(item.as_string());
+    }
+    return out;
+}
 
 } // namespace
 
@@ -305,7 +321,7 @@ TEST_CASE("undo and redo are entries that name the step") {
     entries = run.entries();
     REQUIRE(entries.size() == 2);
     CHECK(entries[1].find("command")->as_string() == "undo");
-    CHECK(entries[1].find("reverts")->as_string() == step);
+    CHECK(listed(entries[1], "reverts") == std::vector<std::string>{step});
     CHECK(entries[1].find("client")->as_string() == "agent");
     CHECK(entries[1].find("world")->find("removed")->find("crate") != nullptr);
 
@@ -314,7 +330,7 @@ TEST_CASE("undo and redo are entries that name the step") {
     entries = run.entries();
     REQUIRE(entries.size() == 3);
     CHECK(entries[2].find("command")->as_string() == "redo");
-    CHECK(entries[2].find("reapplies")->as_string() == step);
+    CHECK(listed(entries[2], "reapplies") == std::vector<std::string>{step});
     CHECK(entries[2].find("world")->find("added")->find("crate") != nullptr);
 }
 
@@ -333,14 +349,14 @@ TEST_CASE("undoing merged steps names their first entry") {
     entries = run.entries();
     REQUIRE(entries.size() == 3);
     REQUIRE(entries[2].find("reverts") != nullptr);
-    CHECK(entries[2].find("reverts")->as_string() == first);
+    CHECK(listed(entries[2], "reverts") == std::vector<std::string>{first});
     CHECK(entries[2].find("world")->find("removed")->find("crate") != nullptr);
 
     REQUIRE(run.call("redo").ok);
     entries = run.entries();
     REQUIRE(entries.size() == 4);
     REQUIRE(entries[3].find("reapplies") != nullptr);
-    CHECK(entries[3].find("reapplies")->as_string() == first);
+    CHECK(listed(entries[3], "reapplies") == std::vector<std::string>{first});
 }
 
 TEST_CASE("undos in a row name their own steps and a new edit leaves nothing to redo") {
@@ -356,8 +372,8 @@ TEST_CASE("undos in a row name their own steps and a new edit leaves nothing to 
     REQUIRE(run.call("undo").ok);
     entries = run.entries();
     REQUIRE(entries.size() == 4);
-    CHECK(entries[2].find("reverts")->as_string() == made_b);
-    CHECK(entries[3].find("reverts")->as_string() == made_a);
+    CHECK(listed(entries[2], "reverts") == std::vector<std::string>{made_b});
+    CHECK(listed(entries[3], "reverts") == std::vector<std::string>{made_a});
     CHECK(entries[3].find("world")->find("removed")->find("a") != nullptr);
 
     REQUIRE(run.call("entity.create", R"({"id": "c"})").ok);
@@ -382,7 +398,7 @@ TEST_CASE("undoing a file edit reverses its file pair") {
     entries = run.entries();
     REQUIRE(entries.size() == 2);
     CHECK(entries[1].find("command")->as_string() == "undo");
-    CHECK(entries[1].find("reverts")->as_string() == step);
+    CHECK(listed(entries[1], "reverts") == std::vector<std::string>{step});
     const json::Value* undone = entries[1].find("files")->find("storyboard/world.json");
     REQUIRE(undone != nullptr);
     CHECK(undone->as_array()[0] == first_after);
@@ -393,11 +409,104 @@ TEST_CASE("undoing a file edit reverses its file pair") {
     entries = run.entries();
     REQUIRE(entries.size() == 3);
     CHECK(entries[2].find("command")->as_string() == "redo");
-    CHECK(entries[2].find("reapplies")->as_string() == step);
+    CHECK(listed(entries[2], "reapplies") == std::vector<std::string>{step});
     const json::Value* redone = entries[2].find("files")->find("storyboard/world.json");
     REQUIRE(redone != nullptr);
     CHECK(redone->as_array()[0] == undone_after);
     CHECK(redone->as_array()[1] == first_after);
+}
+
+TEST_CASE("a command's history extra rides on its entry") {
+    HistorySession run("history_extra");
+    run.commands.add({
+        .name = "test.extra",
+        .description = "Creates a crate and adds fields to its history entry.",
+        .capabilities = {command::Capability::Edit},
+        .effect = command::Effect::Edit,
+        .params = parse(
+            R"({"type": "object", "additionalProperties": false, "properties": {"id": {"type": "string"}}})"),
+        .handler =
+            [](command::Session& session, const json::Value& params) {
+                const json::Value* id = params.find("id");
+                const std::string name = id != nullptr ? id->as_string() : "crate";
+                command::Reply reply = session.call("entity.create", json::Object{{"id", name}});
+                if (reply.ok) {
+                    session.set_history_extra(json::Object{{"reverts", json::Array{"abc"}}});
+                }
+                return reply;
+            },
+    });
+
+    REQUIRE(run.call("test.extra").ok);
+    std::vector<json::Value> entries = run.entries();
+    REQUIRE(entries.size() == 1);
+    CHECK(entries[0].find("reverts") != nullptr);
+    CHECK(listed(entries[0], "reverts") == std::vector<std::string>{"abc"});
+    CHECK(entries[0].find("world")->find("added")->find("crate") != nullptr);
+
+    // A nested call through batch adds to the same outer entry.
+    REQUIRE(
+        run.call("batch", R"({"commands": [{"command": "test.extra", "params": {"id": "box"}}]})")
+            .ok);
+    entries = run.entries();
+    REQUIRE(entries.size() == 2);
+    CHECK(entries[1].find("command")->as_string() == "batch");
+    CHECK(listed(entries[1], "reverts") == std::vector<std::string>{"abc"});
+
+    // The next outermost command starts with nothing extra.
+    REQUIRE(run.call("entity.create", R"({"id": "lid"})").ok);
+    entries = run.entries();
+    REQUIRE(entries.size() == 3);
+    CHECK(entries[2].find("reverts") == nullptr);
+}
+
+TEST_CASE("a removed file's undo puts it back and redo removes it") {
+    HistorySession run("remove_file");
+    REQUIRE(platform::write_file(run.root + "/notes.txt", "hi").ok());
+    run.commands.add({
+        .name = "test.remove",
+        .description = "Removes notes.txt and records how to undo it.",
+        .capabilities = {command::Capability::Edit, command::Capability::Filesystem},
+        .effect = command::Effect::Edit,
+        .params = parse(R"({"type": "object", "additionalProperties": false})"),
+        .handler =
+            [](command::Session& session, const json::Value& /*params*/) {
+                if (auto removed = session.stage_remove("notes.txt"); !removed) {
+                    return command::Reply::failure(removed.error());
+                }
+                session.add_undo_file("notes.txt", "hi", std::nullopt);
+                return command::Reply::success(json::Object{});
+            },
+    });
+
+    REQUIRE(run.call("test.remove").ok);
+    CHECK_FALSE(platform::exists(run.root + "/notes.txt"));
+    std::vector<json::Value> entries = run.entries();
+    REQUIRE(entries.size() == 1);
+    const std::string first = entries[0].find("id")->as_string();
+    const json::Value* removed = entries[0].find("files")->find("notes.txt");
+    REQUIRE(removed != nullptr);
+    CHECK(*removed == json::Array{slash::sha256_hex("hi"), nullptr});
+
+    REQUIRE(run.call("undo").ok);
+    CHECK(platform::read_file(run.root + "/notes.txt").value() == "hi");
+    entries = run.entries();
+    REQUIRE(entries.size() == 2);
+    CHECK(entries[1].find("command")->as_string() == "undo");
+    CHECK(listed(entries[1], "reverts") == std::vector<std::string>{first});
+    const json::Value* restored = entries[1].find("files")->find("notes.txt");
+    REQUIRE(restored != nullptr);
+    CHECK(*restored == json::Array{nullptr, slash::sha256_hex("hi")});
+
+    REQUIRE(run.call("redo").ok);
+    CHECK_FALSE(platform::exists(run.root + "/notes.txt"));
+    entries = run.entries();
+    REQUIRE(entries.size() == 3);
+    CHECK(entries[2].find("command")->as_string() == "redo");
+    CHECK(listed(entries[2], "reapplies") == std::vector<std::string>{first});
+    const json::Value* redo_removed = entries[2].find("files")->find("notes.txt");
+    REQUIRE(redo_removed != nullptr);
+    CHECK(*redo_removed == json::Array{slash::sha256_hex("hi"), nullptr});
 }
 
 TEST_CASE("commands while the editor plays record nothing") {
@@ -480,7 +589,7 @@ TEST_CASE("scene.save closes the change") {
     REQUIRE(run.call("entity.create", R"({"id": "crate"})").ok);
     REQUIRE(run.call("scene.save", R"({"path": "levels/one.scene.json"})").ok);
     CHECK_FALSE(run.recorder->open_change().has_value());
-    REQUIRE(run.call("entity.create", R"({"id": "box"})").ok);
+    REQUIRE(run.call("entity.create", R"({"id": "lid"})").ok);
 
     // The save's own entry holds its file and ends the change it joined.
     const std::vector<json::Value> entries = run.entries();

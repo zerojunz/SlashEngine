@@ -39,7 +39,7 @@ struct EntryInput {
     WorldChange world;
     std::vector<FileEdit> files;
     // NOLINTNEXTLINE(readability-redundant-member-init): an object, not null
-    json::Value extra = json::Object{}; // merged into the line, e.g. {"reverts": "<id>"}
+    json::Value extra = json::Object{}; // merged into the line, e.g. {"reverts": ["<id>"]}
     bool draft = false;
 };
 
