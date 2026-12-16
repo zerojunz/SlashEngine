@@ -2,6 +2,7 @@
 #include "slash/command/command.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
+#include "slash/core/log.hpp"
 #include "slash/core/sha256.hpp"
 #include "slash/history/index.hpp"
 #include "slash/history/log.hpp"
@@ -14,9 +15,12 @@
 
 #include <doctest/doctest.h>
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <future>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -42,6 +46,12 @@ struct TempDir {
     TempDir(TempDir&&) = delete;
     TempDir& operator=(TempDir&&) = delete;
 };
+
+json::Value parse(std::string_view text) {
+    auto parsed = json::parse(text);
+    REQUIRE_MESSAGE(parsed.ok(), (parsed.ok() ? std::string() : parsed.error().message));
+    return std::move(parsed).value();
+}
 
 void put(const std::string& root, const std::string& path, std::string_view text) {
     const std::string full = root + "/" + path;
@@ -455,4 +465,127 @@ TEST_CASE("a session records an outside edit before the command that finds it") 
     REQUIRE(all.size() == 2);
     CHECK(json::string_at(all[0], "client") == "outside");
     CHECK(json::string_at(all[1], "command") == "entity.create");
+}
+
+TEST_CASE("a scan while another holds the index lock records nothing and doesn't wait") {
+    TempDir dir("history_outside_contended");
+    put(dir.path, "a.txt", "alpha");
+    auto clock = std::make_shared<std::int64_t>(1795352703120);
+    auto recorder = open_recorder(dir.path, {"m1", "s1"}, clock);
+    put(dir.path, "a.txt", "beta");
+    *clock += 1000;
+
+    auto lock = platform::lock_file(dir.path + "/.slash/history-state/index.lock");
+    REQUIRE(lock.ok());
+    std::optional<platform::FileLock> held(std::move(lock).value());
+    auto scan = std::async(std::launch::async, [&recorder] { return recorder->maybe_scan(); });
+    const bool finished = scan.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+    held.reset(); // Lets a scan that waits go on, so the test ends either way.
+    auto scanned = scan.get();
+    CHECK(finished);
+    REQUIRE(scanned.ok());
+    if (finished) {
+        CHECK(scanned.value().empty());
+        CHECK(outside_entries(recorder->store()).empty());
+    }
+
+    // The look counted for the once-a-second pace; a second later the edit is found.
+    *clock += 999;
+    CHECK(recorder->maybe_scan().value().empty());
+    *clock += 1;
+    CHECK(recorder->maybe_scan().value() == std::vector<std::string>{"a.txt"});
+}
+
+TEST_CASE("polling assets finds no outside edit; the next command does") {
+    TempDir dir("history_outside_poll");
+    put(dir.path, "notes.txt", "one");
+    slash::world::ComponentRegistry components;
+    command::Registry commands;
+    slash::world::register_builtin_components(components);
+    command::register_builtin_commands(commands);
+    auto clock = std::make_shared<std::int64_t>(1795352703120);
+    auto recorder = open_recorder(dir.path, {"m1", "s1"}, clock);
+    command::SessionOptions options;
+    options.project_root = dir.path;
+    options.capture_logs = false;
+    options.history = recorder.get();
+    command::Session session(components, commands, options);
+
+    put(dir.path, "notes.txt", "two");
+    *clock += 1000;
+    // The run, edit and serve loops poll every few ticks: no scan there.
+    session.poll_assets();
+    CHECK(outside_entries(recorder->store()).empty());
+    REQUIRE(session.call("entity.create", json::Object{{"id", "crate"}}).ok);
+    const std::vector<json::Value> all = entries(recorder->store());
+    REQUIRE(all.size() == 2);
+    CHECK(json::string_at(all[0], "client") == "outside");
+    CHECK(json::string_at(all[1], "command") == "entity.create");
+}
+
+TEST_CASE("the first open stores files before it takes the index lock and keeps a start "
+          "snapshot made meanwhile") {
+    TempDir dir("history_outside_first_open");
+    for (int i = 0; i < 20; ++i) {
+        put(dir.path, "f" + std::to_string(i) + ".txt", "file " + std::to_string(i));
+    }
+    auto lock = platform::lock_file(dir.path + "/.slash/history-state/index.lock");
+    REQUIRE(lock.ok());
+    std::optional<platform::FileLock> held(std::move(lock).value());
+    auto opening = std::async(std::launch::async, [&dir] {
+        history::RecorderOptions options;
+        options.project_root = dir.path;
+        options.writer = {"m1", "s1"};
+        return history::Recorder::open(std::move(options));
+    });
+    // The files reach the store while another process holds the lock.
+    const std::string objects = dir.path + "/.slash/history/objects";
+    bool stored = false;
+    for (int tries = 0; tries < 500 && !stored; ++tries) {
+        if (platform::exists(objects)) {
+            auto listed = platform::list_files(objects);
+            stored = listed.ok() && listed.value().size() >= 20;
+        }
+        if (!stored) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+    CHECK(stored);
+    // Another process makes the start snapshot meanwhile; the opener keeps it.
+    {
+        auto other = history::Store::open(dir.path + "/.slash/history");
+        REQUIRE(other.ok());
+        REQUIRE(other.value()
+                    .put_snapshot("start", parse(R"({"id":"start","label":"theirs","files":{}})"))
+                    .ok());
+    }
+    held.reset();
+    auto opened = opening.get();
+    REQUIRE_MESSAGE(opened.ok(), (opened.ok() ? std::string() : opened.error().message));
+    auto snapshots = opened.value()->store().snapshots();
+    REQUIRE(snapshots.ok());
+    REQUIRE(snapshots.value().size() == 1);
+    CHECK(json::string_at(snapshots.value()[0], "label") == "theirs");
+    CHECK(platform::exists(dir.path + "/.slash/history-state/index.json"));
+}
+
+TEST_CASE("the first open of a large project says it is storing files") {
+    TempDir dir("history_outside_many_files");
+    for (int i = 0; i < 1001; ++i) {
+        put(dir.path, "files/f" + std::to_string(i) + ".txt", std::to_string(i));
+    }
+    std::vector<std::string> lines;
+    const slash::log::Sink previous = slash::log::sink();
+    slash::log::set_sink(
+        [&lines](slash::log::Level /*level*/, std::string_view line) { lines.emplace_back(line); });
+    { auto recorder = open_recorder(dir.path); }
+    slash::log::set_sink(previous);
+    bool said = false;
+    for (const std::string& line : lines) {
+        if (line.find("history: storing files for the start snapshot") != std::string::npos &&
+            line.find("1001") != std::string::npos) {
+            said = true;
+        }
+    }
+    CHECK(said);
 }

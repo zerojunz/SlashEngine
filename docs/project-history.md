@@ -148,7 +148,7 @@ cheap.
 | --- | --- |
 | A command that changed the world or a file | An entry under its client |
 | `undo`, `redo` | An entry with what they changed, `reverts` or `reapplies` naming the entry |
-| A tracked file changed outside a command (an IDE, git, an export from Blender) | An entry under the client `outside`, found when the session starts, on each poll (at most once a second) and before each history command |
+| A tracked file changed outside a command (an IDE, git, an export from Blender) | An entry under the client `outside`, found when the session starts and before each outermost command, history commands included (at most once a second, and never waiting for another session's lock) |
 | Hot reloads (`asset.reload`, `gameplay.reload`) | Nothing new: the outside entry already holds the file |
 | Commands while the editor plays (between `set_aside_history` and `bring_back_history`) | Nothing |
 | `scene.open`, `scene.new`, `world.restore` | Nothing, as they change no project content; when they throw away unsaved edits, a `dropped` line keeps that world as an object, which `history.restore` can reopen |

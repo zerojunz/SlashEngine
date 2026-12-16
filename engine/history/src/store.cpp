@@ -28,16 +28,26 @@ constexpr std::size_t kMaxCompressedObject = std::size_t{64} * 1024 * 1024;
 
 using detail::join_path;
 
+// An object larger than this is compressed only if its first kCompressionProbe bytes are.
+constexpr std::size_t kCompressionProbe = std::size_t{64} * 1024;
+
 bool is_hash(std::string_view hash) {
-    if (hash.size() != kHashLength) {
-        return false;
-    }
-    for (const char c : hash) {
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
-            return false;
-        }
-    }
-    return true;
+    return hash.size() == kHashLength && std::ranges::all_of(hash, [](char c) {
+               return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+           });
+}
+
+// Whether a zlib stream of bytes, with the object header, saves at least a tenth of them.
+bool compresses(std::string_view bytes) {
+    int compressed_size = 0;
+    unsigned char* compressed =
+        slash_history_deflate(reinterpret_cast<const unsigned char*>(bytes.data()),
+                              static_cast<int>(bytes.size()), &compressed_size);
+    const bool saves =
+        compressed != nullptr && compressed_size > 0 &&
+        (static_cast<std::size_t>(compressed_size) + kZlibHeader) * 10 <= bytes.size() * 9;
+    slash_history_free(compressed);
+    return saves;
 }
 
 std::string random_hex(std::size_t digits) {
@@ -134,6 +144,14 @@ Result<Store> Store::open(std::string dir) {
     return store;
 }
 
+bool Store::has_snapshot(std::string_view id) const {
+    if (id.empty() || id.find('/') != std::string_view::npos ||
+        id.find('\\') != std::string_view::npos) {
+        return false;
+    }
+    return platform::exists(join_path(join_path(dir_, "snapshots"), std::string(id) + ".json"));
+}
+
 Result<std::string> Store::put(std::string_view bytes) {
     const std::string hash = sha256_hex(bytes);
     const std::size_t first = 2;
@@ -147,8 +165,11 @@ Result<std::string> Store::put(std::string_view bytes) {
     }
     std::string contents;
     // A zlib stream is kept when it saves at least a tenth of the object's bytes; anything else
-    // (incompressible data, an empty object, or one over kMaxCompressedObject) stays raw.
-    if (!bytes.empty() && bytes.size() <= kMaxCompressedObject) {
+    // (incompressible data, an empty object, or one over kMaxCompressedObject) stays raw. An
+    // object over kCompressionProbe is first judged by its start, so a large file that won't
+    // shrink (an image, a sound) isn't deflated whole for nothing.
+    if (!bytes.empty() && bytes.size() <= kMaxCompressedObject &&
+        (bytes.size() <= kCompressionProbe || compresses(bytes.substr(0, kCompressionProbe)))) {
         int compressed_size = 0;
         unsigned char* compressed =
             slash_history_deflate(reinterpret_cast<const unsigned char*>(bytes.data()),

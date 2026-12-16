@@ -98,7 +98,10 @@ private:
     [[nodiscard]] bool ignored(std::string_view path) const;
     [[nodiscard]] Result<std::vector<std::string>> tracked_files() const;
     // Stores every tracked file once and makes `index` hold them, returning each one's hash.
-    [[nodiscard]] Result<std::map<std::string, std::string>> index_all(FileIndex& index);
+    // `start_snapshot` says so in the log first when there are over kAnnouncedFiles files.
+    [[nodiscard]] Result<std::map<std::string, std::string>> index_all(FileIndex& index,
+                                                                       bool start_snapshot = false);
+    static constexpr std::size_t kAnnouncedFiles = 1000;
     // The index on disk; one that can't be read is made again from the files, recording nothing.
     [[nodiscard]] Result<FileIndex> load_index();
     void update_index(const std::vector<FileEdit>& edits,

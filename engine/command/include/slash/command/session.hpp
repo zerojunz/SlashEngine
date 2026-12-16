@@ -417,7 +417,7 @@ private:
     // them; `args` are the command's params. `draft` marks the world as unsaved.
     void record_loose_writes(std::string_view command, const json::Value& args, bool draft);
     // Looks for edits made outside the engine, at most once a second, and records them.
-    void scan_outside_edits();
+    void scan_outside_edits() const;
     bool replaying_ = false; // undo or redo is running a step's calls
     bool watching_ = false;
     bool journaling_ = false; // the outermost command running now goes in the journal

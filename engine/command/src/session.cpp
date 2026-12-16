@@ -611,6 +611,9 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
     // afresh.
     if (depth_ == 0) {
         loose_writes_.clear();
+        // Before the command, so an outside edit comes before the command's own entry. Not in
+        // poll_assets, which the run, edit and serve loops call every few ticks.
+        scan_outside_edits();
         poll_assets();
         world_.forget_prefabs();
         if (command->effect != Effect::Read) {
@@ -852,7 +855,7 @@ void Session::record_loose_writes(std::string_view command, const json::Value& a
     }
 }
 
-void Session::scan_outside_edits() {
+void Session::scan_outside_edits() const {
     if (options_.history == nullptr || watching_ || depth_ > 0) {
         return;
     }
@@ -1536,8 +1539,6 @@ std::optional<gameplay::Load> Session::poll_gameplay() {
 
 void Session::poll_assets() {
     SLASH_PROFILE_ZONE("Session::poll_assets");
-    // Before the command that polls, so an outside edit comes before that command's own entry.
-    scan_outside_edits();
     poll_project();
     (void)poll_gameplay();
     std::vector<asset::Assets::Change> changes = assets_.poll();

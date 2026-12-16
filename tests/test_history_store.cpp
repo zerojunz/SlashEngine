@@ -101,6 +101,30 @@ TEST_CASE("the store keeps each content once") {
     CHECK(got.value() == "abc");
 }
 
+TEST_CASE("an object over 64 KiB whose start doesn't shrink is kept raw") {
+    const TempDir root("history_store_prefix");
+    history::Store store = open_store(root.path);
+    // The start decides: a whole deflate of a large file that won't shrink costs as much as the
+    // file, so one whose first 64 KiB don't save a tenth is stored as it is.
+    const std::string data = incompressible_bytes(64 * 1024) + std::string(1024 * 1024, '\0');
+    auto hash = store.put(data);
+    REQUIRE(hash.ok());
+    auto stored = platform::read_file(object_path(store, hash.value()));
+    REQUIRE(stored.ok());
+    CHECK(stored.value().size() == data.size() + 1);
+    CHECK(stored.value()[0] == '0');
+    CHECK(store.get(hash.value()).value() == data);
+
+    // One whose start shrinks is still compressed whole.
+    const std::string rows = compressible_bytes() + incompressible_bytes(4096);
+    auto compressed = store.put(rows);
+    REQUIRE(compressed.ok());
+    auto kept = platform::read_file(object_path(store, compressed.value()));
+    REQUIRE(kept.ok());
+    CHECK(kept.value()[0] == 'z');
+    CHECK(store.get(compressed.value()).value() == rows);
+}
+
 TEST_CASE("objects read back byte for byte") {
     const TempDir root("history_store_bytes");
     history::Store store = open_store(root.path);

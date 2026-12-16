@@ -48,11 +48,13 @@ label wins.
 
 ## Outside edits
 
-Tracked files changed outside the engine (a text editor, git, Blender) are found when a session
-polls and before each history command, at most once a second. The machine's sessions share one
-index under the project's `.slash/history-state/` and a lock file, so an edit is recorded once, in
-one entry under the client `outside` and command `outside`. Paths matching `history.ignore` and
-the store's own folder are never tracked.
+Tracked files changed outside the engine (a text editor, git, Blender) are found before each
+outermost command, history commands included, at most once a second; the run, edit and serve
+loops' polling between ticks doesn't look. The machine's sessions share one index under the
+project's `.slash/history-state/` and a lock file, so an edit is recorded once, in one entry under
+the client `outside` and command `outside`. A look never waits for the lock: when another session
+holds it, the look finds nothing and the next one, a second later, tries again. Paths matching
+`history.ignore` and the store's own folder are never tracked.
 
 A file is compared by its modification time and size first and by its bytes' hash only when
 those differ, so a file saved unchanged records nothing. Files the session writes itself, such as
@@ -89,10 +91,15 @@ One format for both modes, append-only so any file sync merges two copies by tak
   snapshots/<id>.json             snapshot manifests; the first open writes the "start" snapshot
 ```
 
+The first open stores every tracked file for the `start` snapshot (saying so in the log when there
+are over 1,000) before it takes the index lock, so other sessions keep recording meanwhile; it
+then writes the manifest and the machine's index only if no other session wrote them first.
+
 An object's name is the SHA-256 of its raw bytes whatever its codec. Its first byte is the codec:
 `'0'` is followed by the raw bytes, and `'z'` by the raw size (8 bytes, little-endian) and a zlib
 stream of them. `'z'` is used for objects up to 64 MiB when it is at least 10% smaller than the
-raw bytes; empty, incompressible and larger objects keep `'0'`. Reading inflates into exactly the
+raw bytes; empty, incompressible and larger objects keep `'0'`. An object over 64 KiB is
+compressed only if its first 64 KiB are, so a large image or sound isn't deflated for nothing. Reading inflates into exactly the
 declared size, so a damaged or hostile object can't grow past it, and every read checks the bytes
 hash to the object's name, failing when the file is damaged or its codec is unknown.
 

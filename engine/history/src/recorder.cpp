@@ -129,24 +129,22 @@ Result<std::unique_ptr<Recorder>> Recorder::open(RecorderOptions options) {
     }
 
     // The first open stores every tracked file as the "start" snapshot; a machine that has none
-    // of its own index (a teammate's synced store) indexes the files as they are. Under the
-    // index lock, so two sessions opening at once make one snapshot.
-    auto lock = platform::lock_file(join_path(recorder->state_dir(), "index.lock"));
-    if (!lock) {
-        return lock.error();
-    }
-    auto snapshots = recorder->store_.snapshots();
-    if (!snapshots) {
-        return snapshots.error();
-    }
-    const bool has_snapshot = !snapshots.value().empty();
-    if (!has_snapshot || !platform::exists(join_path(recorder->state_dir(), "index.json"))) {
+    // of its own index (a teammate's synced store) indexes the files as they are. Storing the
+    // files can take a while in a large project, so it runs without the index lock (objects are
+    // written whole, so two sessions storing one at once is harmless); the manifest and index are
+    // written under it, each only if no other session wrote one meanwhile.
+    const std::string index_file = join_path(recorder->state_dir(), "index.json");
+    if (!recorder->store_.has_snapshot("start") || !platform::exists(index_file)) {
         FileIndex index(recorder->state_dir());
-        auto hashes = recorder->index_all(index);
+        auto hashes = recorder->index_all(index, true);
         if (!hashes) {
             return hashes.error();
         }
-        if (!has_snapshot) {
+        auto lock = platform::lock_file(join_path(recorder->state_dir(), "index.lock"));
+        if (!lock) {
+            return lock.error();
+        }
+        if (!recorder->store_.has_snapshot("start")) {
             json::Object files;
             for (auto& [path, hash] : hashes.value()) {
                 files[path] = std::move(hash);
@@ -164,8 +162,10 @@ Result<std::unique_ptr<Recorder>> Recorder::open(RecorderOptions options) {
                 return put.error();
             }
         }
-        if (auto saved = index.save(); !saved) {
-            return saved.error();
+        if (!platform::exists(index_file)) {
+            if (auto saved = index.save(); !saved) {
+                return saved.error();
+            }
         }
         recorder->last_scan_ms_ = recorder->now();
     }
@@ -217,10 +217,15 @@ Result<std::vector<std::string>> Recorder::tracked_files() const {
     return out;
 }
 
-Result<std::map<std::string, std::string>> Recorder::index_all(FileIndex& index) {
+Result<std::map<std::string, std::string>> Recorder::index_all(FileIndex& index,
+                                                               bool start_snapshot) {
     auto files = tracked_files();
     if (!files) {
         return files.error();
+    }
+    if (start_snapshot && files.value().size() > kAnnouncedFiles) {
+        log::info("history: storing files for the start snapshot",
+                  {{"files", files.value().size()}});
     }
     index = FileIndex(state_dir());
     std::map<std::string, std::string> hashes;
@@ -553,9 +558,15 @@ Result<std::vector<std::string>> Recorder::scan_outside() {
     if (paused_) {
         return std::vector<std::string>{};
     }
-    auto lock = platform::lock_file(join_path(state_dir(), "index.lock"));
+    // A scan runs before a command, so it never waits: when another session holds the lock
+    // (recording, scanning or storing a start snapshot), this look finds nothing and the next,
+    // a second later, tries again.
+    auto lock = platform::try_lock_file(join_path(state_dir(), "index.lock"));
     if (!lock) {
         return lock.error();
+    }
+    if (!lock.value().has_value()) {
+        return std::vector<std::string>{};
     }
     // Loaded inside the lock: another session may have moved it on.
     auto loaded = load_index();

@@ -28,8 +28,9 @@ class Store {
 public:
     // Opens or creates the store folder; writes format.json {"format": 1}; refuses other formats.
     [[nodiscard]] static Result<Store> open(std::string dir);
-    [[nodiscard]] Result<std::string>
-    put(std::string_view bytes); // 64-hex SHA-256; no-op when present
+    // Stores bytes as objects/<2>/<62>, compressed when that saves a tenth (judged by the first
+    // 64 KiB for larger objects); returns the 64-hex SHA-256. A no-op when present.
+    [[nodiscard]] Result<std::string> put(std::string_view bytes);
     [[nodiscard]] Result<std::string> get(std::string_view hash) const;
     [[nodiscard]] bool has(std::string_view hash) const;
     // Appends one '\n'-terminated line of compact JSON to logs/<machine>/<session>.jsonl, first
@@ -43,6 +44,8 @@ public:
     [[nodiscard]] Result<std::vector<Writer>> writers() const; // sorted by key
     [[nodiscard]] Result<void> put_snapshot(std::string_view id, const json::Value& manifest);
     [[nodiscard]] Result<std::vector<json::Value>> snapshots() const; // sorted by "time"
+    // Whether snapshots/<id>.json exists, without reading it.
+    [[nodiscard]] bool has_snapshot(std::string_view id) const;
     [[nodiscard]] std::uint64_t bytes() const;
     [[nodiscard]] const std::string& dir() const noexcept;
 
