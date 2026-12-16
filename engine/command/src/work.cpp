@@ -6,6 +6,7 @@
 #include "slash/command/session.hpp"
 #include "slash/core/log.hpp"
 #include "slash/core/text.hpp"
+#include "slash/core/time.hpp"
 #include "slash/core/version.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/platform/process.hpp"
@@ -428,22 +429,7 @@ Settings read_settings(std::string_view project_root) {
 // Times ------------------------------------------------------------------------------------------
 
 std::string format_time(std::int64_t unix_milliseconds) {
-    std::int64_t seconds = unix_milliseconds / 1000;
-    std::int64_t millis = unix_milliseconds % 1000;
-    if (millis < 0) {
-        millis += 1000;
-        --seconds;
-    }
-    std::int64_t days = seconds / 86400;
-    std::int64_t of_day = seconds % 86400;
-    if (of_day < 0) {
-        of_day += 86400;
-        --days;
-    }
-    const Civil date = civil_from_days(days);
-    return pad(date.year, 4) + "-" + pad(date.month, 2) + "-" + pad(date.day, 2) + "T" +
-           pad(of_day / 3600, 2) + ":" + pad((of_day / 60) % 60, 2) + ":" + pad(of_day % 60, 2) +
-           "." + pad(millis, 3) + "Z";
+    return slash::format_utc_time(unix_milliseconds);
 }
 
 std::optional<std::int64_t> line_time(const json::Value& line) {

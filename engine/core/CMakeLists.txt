@@ -10,6 +10,7 @@ add_library(slash_core
     src/math.cpp
     src/sha256.cpp
     src/text.cpp
+    src/time.cpp
     src/version.cpp)
 add_library(slash::core ALIAS slash_core)
 
