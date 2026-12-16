@@ -890,6 +890,7 @@ Result<render::Image> draw_model(Session& host, const Prepared& prepared, const 
     options.capture_logs = false;
     options.write_files = false;
     options.journal = nullptr;
+    options.history = nullptr;
     std::erase(options.capabilities, Capability::Build);
     std::erase(options.capabilities, Capability::Network);
     Session stage(host.components(), host.commands(), options);

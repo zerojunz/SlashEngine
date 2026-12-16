@@ -76,6 +76,7 @@ Result<std::vector<render::Image>> turntable(Session& session, const std::string
     options.capture_logs = false;
     options.write_files = false;
     options.journal = nullptr;
+    options.history = nullptr;
     std::erase(options.capabilities, Capability::Build);
     Session shown(session.components(), session.commands(), options);
     world::World& world = shown.world();

@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -569,4 +570,31 @@ TEST_CASE("a held prompt while the editor plays writes nothing") {
     h.session->merge_undo(static_cast<std::size_t>(h.session->recorded_steps() - before),
                           "prompt: add a lamp");
     CHECK(h.lines().empty());
+}
+
+TEST_CASE("sessions a command runs on its own record nothing in the project's history") {
+    HistorySession run("private_sessions");
+    const auto put = [&](const std::string& path, std::string_view text) {
+        std::filesystem::create_directories(
+            std::filesystem::path(run.root + "/" + path).parent_path());
+        std::ofstream(run.root + "/" + path, std::ios::binary) << text;
+    };
+    put("project.json",
+        R"({"name": "Private", "version": "1.0.0", "main_scene": "main.scene.json"})");
+    put("main.scene.json", R"({"entities": {}, "format": 1})");
+    put("tests/main.test.json", R"({"scene": "main.scene.json", "tests": {"makes_a_probe": {
+        "steps": [{"command": "entity.create", "params": {"id": "probe"}}]}}})");
+
+    // test.run plays each test in a session of its own over the host's options.
+    const command::Reply ran = run.call("test.run", R"({"paths": ["tests/main.test.json"]})");
+    REQUIRE_MESSAGE(ran.ok, ran.message);
+    CHECK(ran.value.find("passed")->as_int() == 1);
+    for (const json::Value& line : run.entries()) {
+        CHECK(line.find("command")->as_string() != "entity.create");
+    }
+    // The host's own edits are still recorded.
+    REQUIRE(run.call("entity.create", R"({"id": "crate"})").ok);
+    const std::vector<json::Value> entries = run.entries();
+    REQUIRE_FALSE(entries.empty());
+    CHECK(entries.back().find("command")->as_string() == "entity.create");
 }
