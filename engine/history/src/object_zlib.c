@@ -1,7 +1,7 @@
 /* The zlib compressor and inflater the history store's objects use: stb_image_write's deflate and
    stb_image's inflate, kept static here and given to the store under names of their own, so they
    meet no other copy of stb. */
-#include "zlib.h"
+#include "object_zlib.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STB_IMAGE_STATIC
@@ -22,8 +22,8 @@ unsigned char* slash_history_deflate(const unsigned char* data, int length, int*
     return stbi_zlib_compress((unsigned char*)data, length, out_length, 8);
 }
 
-char* slash_history_inflate(const char* data, int length, int* out_length) {
-    return stbi_zlib_decode_malloc(data, length, out_length);
+int slash_history_inflate(const char* data, int length, char* out, int out_length) {
+    return stbi_zlib_decode_buffer(out, out_length, data, length);
 }
 
 void slash_history_free(void* p) {

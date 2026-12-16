@@ -190,9 +190,11 @@ An entry joins the open change of its client unless one of these closed it first
 - another client edited;
 - the session ended.
 
-An editor prompt is one change labelled `prompt: <first words>`. `history.label` names the open
-change by appending a line of its own to the log (`{"label": {"change": 4, "text": "…"}}`); the
-last such line wins (my call). A change's label otherwise comes from its first command.
+An editor prompt is one change labelled `prompt: <first words>`. `history.label` names the calling
+client's latest change in the session, open or closed, by appending a line of its own to the log
+(`{"label": {"change": 4, "text": "…"}}`); the last such line wins (my call). It names the
+client's change rather than the open one because an outside edit found just before the label
+would otherwise take it. A change's label otherwise comes from its first command.
 
 ## Revert
 
@@ -296,7 +298,7 @@ updated for the two.
 | `history.show` | One change or entry: each field's and file's before and after, line diffs for text; `values: false` for paths only | `read` |
 | `history.diff` | What differs between two snapshots or entries | `read` |
 | `history.status` | Mode, writers, size, outside edits found, teammates' entries waiting, open conflicts | `read` |
-| `history.label` | Names the open change | `edit` |
+| `history.label` | Names the calling client's latest change | `edit` |
 | `history.revert` | Above | `edit`, `filesystem` |
 | `history.snapshot` | Above | `edit` |
 | `history.restore` | Above | `edit`, `filesystem` |

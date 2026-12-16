@@ -80,9 +80,11 @@ One format for both modes, append-only so any file sync merges two copies by tak
 ```
 
 An object's name is the SHA-256 of its raw bytes whatever its codec. Its first byte is the codec:
-`'0'` is followed by the raw bytes, and `'z'` by a zlib stream of them, used when it is at least
-10% smaller than the raw bytes; incompressible objects keep `'0'`. Reading a `'z'` object checks
-the inflated bytes hash to its name and fails if the file is damaged or the codec is unknown.
+`'0'` is followed by the raw bytes, and `'z'` by the raw size (8 bytes, little-endian) and a zlib
+stream of them. `'z'` is used for objects up to 64 MiB when it is at least 10% smaller than the
+raw bytes; empty, incompressible and larger objects keep `'0'`. Reading inflates into exactly the
+declared size, so a damaged or hostile object can't grow past it, and every read checks the bytes
+hash to the object's name, failing when the file is damaged or its codec is unknown.
 
 A reader skips a last line without a newline or that isn't JSON. Each machine's ID (16 hex
 digits) lives in `~/.slash/machine.json`; a session ID is the work journal's or the UTC start time

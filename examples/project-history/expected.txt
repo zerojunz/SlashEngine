@@ -3,4 +3,4 @@ history.log {}
 history.show {"id":"7f04b1fb"}
 {"change":{"added":0,"changed":0,"client":"outside","entities":[],"entries":1,"files":["notes.txt"],"id":"7f04b1fb","label":"outside","removed":0,"time":"2026-11-22T13:05:06.000Z","until":"2026-11-22T13:05:06.000Z"},"entries":[{"command":"outside","files":{"notes.txt":{"after_bytes":30,"before_bytes":23,"diff":"--- before\n+++ after\n@@ -1,2 +1,2 @@\n first line\n-second line\n+second line edited\n"}},"id":"7f04b1fb","n":4,"params":{},"time":"2026-11-22T13:05:06.000Z"}]}
 history.status {}
-{"bytes":2139,"changes":2,"dir":".slash/history","entries":4,"mode":"local","open_change":{"entries":1,"id":"7f04b1fb","label":"outside"},"snapshots":1,"writers":1}
+{"bytes":2147,"changes":2,"dir":".slash/history","entries":4,"mode":"local","open_change":{"entries":1,"id":"7f04b1fb","label":"outside"},"snapshots":1,"writers":1}

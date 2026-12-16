@@ -7341,7 +7341,7 @@ params. Needs: `read`. Each `slash-cli call` is a writer session of its own, so 
 `open_change` is null.
 
 ```json
-{"bytes":2139,"changes":2,"dir":".slash/history","entries":4,"mode":"local","open_change":{"entries":1,"id":"7f04b1fb","label":"outside"},"snapshots":1,"writers":1}
+{"bytes":2147,"changes":2,"dir":".slash/history","entries":4,"mode":"local","open_change":{"entries":1,"id":"7f04b1fb","label":"outside"},"snapshots":1,"writers":1}
 ```
 
 ### history.label
