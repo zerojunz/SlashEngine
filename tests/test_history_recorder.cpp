@@ -173,6 +173,23 @@ TEST_CASE("a label names the open change") {
     CHECK_FALSE(recorder->label("closed").ok());
 }
 
+TEST_CASE("a paused recorder labels nothing") {
+    const TempDir root("history_recorder_paused_label");
+    auto now = std::make_shared<std::int64_t>(0);
+    auto recorder = open_recorder(root.path, [now] { return *now; });
+    REQUIRE(recorder->record(entry("claude-code", "entity.create")).ok());
+    recorder->pause();
+    CHECK(recorder->label("while playing").ok());
+    auto lines = recorder->store().read_log({"m1", "s1"});
+    REQUIRE(lines.ok());
+    CHECK(lines.value().size() == 1);
+    recorder->resume();
+    CHECK(recorder->label("after").ok());
+    lines = recorder->store().read_log({"m1", "s1"});
+    REQUIRE(lines.ok());
+    CHECK(lines.value().size() == 2);
+}
+
 TEST_CASE("a paused recorder records nothing") {
     const TempDir root("history_recorder_paused");
     auto now = std::make_shared<std::int64_t>(0);

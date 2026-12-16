@@ -467,12 +467,19 @@ Result<std::string> Recorder::record(EntryInput input) {
 }
 
 Result<FileIndex> Recorder::load_index() {
-    auto loaded = FileIndex::load(state_dir());
-    if (loaded) {
-        return loaded;
+    // open() always leaves an index, so one gone since (a cleaned .slash folder) is made again
+    // from the files as they are rather than read as empty, which would make every file new.
+    std::string problem = "the file index is missing";
+    if (platform::exists(join_path(state_dir(), "index.json"))) {
+        auto loaded = FileIndex::load(state_dir());
+        if (loaded) {
+            return loaded;
+        }
+        problem = loaded.error().message;
     }
-    log::warn("the project history's file index was unreadable and is made again",
-              {{"detail", loaded.error().message}});
+    log::warn("the project history's file index was unreadable and is made again; edits made "
+              "outside the engine since the last look are not recorded",
+              {{"detail", problem}});
     FileIndex index(state_dir());
     auto hashes = index_all(index);
     if (!hashes) {
@@ -506,9 +513,17 @@ void Recorder::update_index(const std::vector<FileEdit>& edits,
             index.value().files().erase(edit.path);
             continue;
         }
+        // The stamp is trusted only for the bytes the entry holds: another writer may have
+        // replaced the file since, even at the same size. The stamp comes before the bytes, so
+        // a write after the read changes the stamp; a stamp that matches nothing has the next
+        // scan look.
         IndexedFile entry{stamp->modified, stamp->size, hash->second};
-        if (stamp->size != edit.after->size()) {
-            // Not the bytes the entry holds: a stamp that matches nothing has the next scan look.
+        bool same = stamp->size == edit.after->size();
+        if (same) {
+            auto bytes = platform::read_file(project_path(edit.path));
+            same = bytes && sha256_hex(bytes.value()) == hash->second;
+        }
+        if (!same) {
             entry.modified = 0;
             entry.size = 0;
         }
@@ -521,10 +536,10 @@ void Recorder::update_index(const std::vector<FileEdit>& edits,
 }
 
 Result<std::vector<std::string>> Recorder::scan_outside() {
+    last_scan_ms_ = now();
     if (paused_) {
         return std::vector<std::string>{};
     }
-    last_scan_ms_ = now();
     auto lock = platform::lock_file(join_path(state_dir(), "index.lock"));
     if (!lock) {
         return lock.error();

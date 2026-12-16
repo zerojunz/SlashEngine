@@ -172,6 +172,80 @@ TEST_CASE("files a command writes are not outside edits") {
     CHECK(outside_entries(recorder->store()).empty());
 }
 
+TEST_CASE("a write after the engine's at the same size is still an outside edit") {
+    TempDir dir("history_outside_same_size");
+    put(dir.path, "notes.txt", "one");
+    auto recorder = open_recorder(dir.path);
+    // The engine wrote "two", then another writer put "six" (the same size) before the history
+    // indexed it: the index may not take the stamp for the engine's bytes.
+    put(dir.path, "notes.txt", "six");
+    history::EntryInput input;
+    input.client = "agent";
+    input.command = "storyboard.edit";
+    input.files.push_back({"notes.txt", "one", "two"});
+    REQUIRE(recorder->record(std::move(input)).ok());
+    auto scanned = recorder->scan_outside();
+    REQUIRE(scanned.ok());
+    REQUIRE(scanned.value().size() == 1);
+    const std::vector<json::Value> outside = outside_entries(recorder->store());
+    REQUIRE(outside.size() == 1);
+    const json::Value* pair = outside[0].find("files")->find("notes.txt");
+    REQUIRE(pair != nullptr);
+    CHECK(pair->as_array()[0].as_string() == slash::sha256_hex("two"));
+    CHECK(pair->as_array()[1].as_string() == slash::sha256_hex("six"));
+}
+
+TEST_CASE("a damaged or missing index is made again, not read as empty") {
+    TempDir dir("history_outside_damaged");
+    put(dir.path, "a.txt", "alpha");
+    put(dir.path, "b.txt", "beta");
+    auto recorder = open_recorder(dir.path);
+    const std::string index = dir.path + "/.slash/history-state/index.json";
+    for (const std::string_view damaged :
+         {std::string_view(R"({})"), std::string_view(R"({"files": []})"),
+          std::string_view(R"([1, 2])"), std::string_view(R"({"files": {"a.txt": {"size": 5}}})"),
+          std::string_view("")}) {
+        CAPTURE(damaged);
+        if (damaged.empty()) {
+            REQUIRE(platform::remove_file(index).ok());
+        } else {
+            REQUIRE(platform::write_file(index, damaged).ok());
+        }
+        // Made again from the files as they are: nothing looks new.
+        auto scanned = recorder->scan_outside();
+        REQUIRE(scanned.ok());
+        CHECK(scanned.value().empty());
+        CHECK(outside_entries(recorder->store()).empty());
+    }
+    // And the index made again still knows each file's bytes.
+    put(dir.path, "a.txt", "alpha, edited");
+    auto scanned = recorder->scan_outside();
+    REQUIRE(scanned.ok());
+    REQUIRE(scanned.value().size() == 1);
+    const std::vector<json::Value> outside = outside_entries(recorder->store());
+    REQUIRE(outside.size() == 1);
+    const json::Value* pair = outside[0].find("files")->find("a.txt");
+    REQUIRE(pair != nullptr);
+    CHECK(pair->as_array()[0].as_string() == slash::sha256_hex("alpha"));
+}
+
+TEST_CASE("a paused recorder scans nothing and keeps its once-a-second pace") {
+    TempDir dir("history_outside_paused");
+    put(dir.path, "a.txt", "alpha");
+    auto clock = std::make_shared<std::int64_t>(1795352703120);
+    auto recorder = open_recorder(dir.path, {"m1", "s1"}, clock);
+    recorder->pause();
+    put(dir.path, "a.txt", "beta");
+    *clock += 1000;
+    CHECK(recorder->maybe_scan().value().empty());
+    CHECK(outside_entries(recorder->store()).empty());
+    recorder->resume();
+    // The paused look counted, so the next waits a second from it.
+    CHECK(recorder->maybe_scan().value().empty());
+    *clock += 1000;
+    CHECK(recorder->maybe_scan().value().size() == 1);
+}
+
 TEST_CASE("two sessions see an outside edit once") {
     TempDir dir("history_outside_two");
     put(dir.path, "notes.txt", "one");

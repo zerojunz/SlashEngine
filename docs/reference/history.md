@@ -44,6 +44,15 @@ index under the project's `.slash/history-state/` and a lock file, so an edit is
 one entry under the client `outside` and command `outside`. Paths matching `history.ignore` and
 the store's own folder are never tracked.
 
+A file is compared by its modification time and size first and by its bytes' hash only when
+those differ, so a file saved unchanged records nothing. Files the session writes itself, such as
+`scene.save`'s scene, are recorded as that command's entry and never as outside edits. A missing
+or damaged index is made again from the files as they are, with a warning: edits made outside the
+engine since the last look are then not recorded. Files written while the editor plays its game
+are found by the first look after it stops. When two sessions share a project, a file one of them
+writes can, rarely, also be recorded by the other as an outside edit, if the other looks between
+the write and its record.
+
 ## Settings
 
 `project.json`'s `history` object, also on [project format](project-format.md):

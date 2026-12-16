@@ -41,22 +41,25 @@ Result<FileIndex> FileIndex::load(std::string state_dir) {
     }
     auto parsed = json::parse(text.value());
     if (!parsed) {
-        // A half-written or damaged index is rebuilt by the next scan, which finds every file
-        // new; keep the history's own copy of those out of the way by starting empty.
+        // The recorder makes a damaged index again from the files as they are.
         return make_error(ErrorCode::InvalidArgument,
                           "the history's file index is not JSON: " + parsed.error().message);
     }
-    const json::Value* files = parsed.value().find("files");
+    // An index that parses but isn't one is as damaged as one that doesn't: read as empty, it
+    // would make every file look new.
+    const json::Value* files = parsed.value().is_object() ? parsed.value().find("files") : nullptr;
     if (files == nullptr || !files->is_object()) {
-        return index;
+        return make_error(ErrorCode::InvalidArgument,
+                          "the history's file index has no \"files\" object");
     }
     for (const auto& [name, entry] : files->as_object()) {
-        const json::Value* modified = entry.find("modified");
-        const json::Value* size = entry.find("size");
-        const json::Value* hash = entry.find("hash");
+        const json::Value* modified = entry.is_object() ? entry.find("modified") : nullptr;
+        const json::Value* size = entry.is_object() ? entry.find("size") : nullptr;
+        const json::Value* hash = entry.is_object() ? entry.find("hash") : nullptr;
         if (modified == nullptr || !modified->is_int() || size == nullptr || !size->is_int() ||
-            hash == nullptr || !hash->is_string()) {
-            continue;
+            size->as_int() < 0 || hash == nullptr || !hash->is_string()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "the history's file index has a bad entry for " + name);
         }
         index.files_[name] = {modified->as_int(), static_cast<std::uint64_t>(size->as_int()),
                               hash->as_string()};

@@ -786,6 +786,7 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
             add_files(files);
             add_files(written_files_);
             add_files(loose_writes_);
+            loose_writes_.clear();
             history::WorldChange change;
             if (world_changed && after) {
                 change = history::diff_worlds(before.saved.scene, after->scene, touched);
@@ -828,6 +829,7 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
 
 void Session::record_loose_writes(std::string_view command, const json::Value& args, bool draft) {
     if (options_.history == nullptr || watching_ || options_.history->paused()) {
+        loose_writes_.clear();
         return;
     }
     history::EntryInput input;
@@ -945,7 +947,8 @@ Result<void> Session::write_file(const std::string& full, std::string_view conte
     }
     // The history keeps what a command writes outside the staged path: what was there, and what is.
     std::optional<UndoFile> loose;
-    if (options_.history != nullptr && !watching_ && depth_ > 0 && !committing_) {
+    if (options_.history != nullptr && !watching_ && !options_.history->paused() && depth_ > 0 &&
+        !committing_) {
         std::string relative =
             options_.project_root.empty() || options_.project_root == "."
                 ? full
