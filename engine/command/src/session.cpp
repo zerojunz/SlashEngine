@@ -1837,10 +1837,14 @@ json::Value Session::scene_file_base(const std::string& scene) const {
         return {};
     }
     const auto text = read_disk(scene);
-    if (!text || !text.value().has_value()) {
+    if (!text) {
         return {};
     }
-    auto parsed = json::parse(*text.value());
+    const std::optional<std::string>& bytes = text.value();
+    if (!bytes.has_value()) {
+        return {};
+    }
+    auto parsed = json::parse(*bytes);
     if (!parsed) {
         return {};
     }
