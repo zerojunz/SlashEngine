@@ -218,16 +218,10 @@ TEST_CASE("a damaged compressed object fails to read") {
     const TempDir root("history_store_damaged");
     history::Store store = open_store(root.path);
 
-    std::string data;
-    const std::string row = R"({"id":"Player","health":100,"items":["sword","shield"]})"
-                            "\n";
-    while (data.size() < 100 * 1024) {
-        data += row;
-    }
+    const std::string data = compressible_bytes();
     auto hash = store.put(data);
     REQUIRE(hash.ok());
-    const std::string path =
-        store.dir() + "/objects/" + hash.value().substr(0, 2) + "/" + hash.value().substr(2);
+    const std::string path = object_path(store, hash.value());
     auto stored = platform::read_file(path);
     REQUIRE(stored.ok());
     REQUIRE(stored.value().size() > 8);

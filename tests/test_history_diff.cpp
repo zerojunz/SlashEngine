@@ -141,6 +141,32 @@ TEST_CASE("test_history_diff added and removed components and entities") {
     CHECK(change.added.find("enemy") == nullptr);
 }
 
+TEST_CASE("test_history_diff a removed component has only a before, at the empty pointer") {
+    const json::Value before = parse(R"({
+        "entities": {
+            "crate": {"components": {
+                "Transform2D": {"position": [64, 180]},
+                "Sprite2D": {"texture": "textures/crate.png", "flip_h": true}
+            }}
+        }
+    })");
+    const json::Value after = parse(R"({
+        "entities": {"crate": {"components": {"Transform2D": {"position": [64, 180]}}}}
+    })");
+    const json::Value touched = parse(R"({"changed": {"crate": {"Sprite2D": null}}})");
+
+    const history::WorldChange change = history::diff_worlds(before, after, touched);
+    const json::Value* crate = change.changed.find("crate");
+    REQUIRE(crate != nullptr);
+    CHECK(crate->as_object().size() == 1);
+    const json::Value* sprite = crate->find("Sprite2D");
+    REQUIRE(sprite != nullptr);
+    CHECK(*sprite ==
+          parse(R"({"": {"before": {"texture": "textures/crate.png", "flip_h": true}}})"));
+    CHECK(change.added.find("crate") == nullptr);
+    CHECK(change.removed.find("crate") == nullptr);
+}
+
 TEST_CASE("test_history_diff keys with slashes are escaped") {
     const json::Value before = parse(
         R"({"entities": {"crate": {"components": {"Sprite2D": {"material_params": {"a/b~c": 1}}}}}})");

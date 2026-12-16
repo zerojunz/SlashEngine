@@ -2,8 +2,9 @@
 // .slash/history, field by field and file by file, and a session's edits are grouped into
 // changes. A session opens a two-entity project, adds a crate, moves and turns it, and then a
 // text file is edited outside the engine. history.log lists the changes newest first,
-// history.show opens the first of them with its file's before, after and line diff, and
-// history.status says what the store holds. The clock and writer are fixed so the output repeats.
+// history.show opens the first of them with its file's sizes and line diff (full: true would add
+// the text), and history.status says what the store holds. The clock and writer are fixed so the
+// output repeats.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"

@@ -288,8 +288,13 @@ Result<std::intptr_t> open_for_lock(const std::string& name) {
                               std::system_category().message(static_cast<int>(GetLastError())));
     }
     std::wstring wide(static_cast<std::size_t>(needed), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, name.c_str(), static_cast<int>(name.size()), wide.data(),
-                        needed);
+    const int written = MultiByteToWideChar(CP_UTF8, 0, name.c_str(), static_cast<int>(name.size()),
+                                            wide.data(), needed);
+    if (written != needed) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not convert \"" + name + "\" to a wide path: " +
+                              std::system_category().message(static_cast<int>(GetLastError())));
+    }
     const HANDLE handle = CreateFileW(wide.c_str(), GENERIC_READ | GENERIC_WRITE,
                                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                       nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
