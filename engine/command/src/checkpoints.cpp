@@ -214,7 +214,7 @@ Result<Written> written_since(const history::Store& store, const history::Writer
 }
 
 json::Array strings(const std::vector<std::string>& list) {
-    return json::Array(list.begin(), list.end());
+    return {list.begin(), list.end()};
 }
 
 // Keeps the project as checkpoint n + 1 of `journal_session` (n the highest it has): a snapshot

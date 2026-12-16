@@ -3112,6 +3112,7 @@ int cmd_work_checkpoints(const std::vector<std::string>& args) {
     // The frames are in the history's store; video.encode reads project files, so they are put in
     // a folder of their own while it runs.
     const std::string frames_folder = ".slash/work/video/" + id;
+    const std::string frames_dir = project + "/" + frames_folder;
     for (const auto& checkpoint : list) {
         if (!checkpoint.frame) {
             continue;
@@ -3127,12 +3128,19 @@ int cmd_work_checkpoints(const std::vector<std::string>& args) {
         if (here != size) {
             continue;
         }
-        const std::string path = frames_folder + "/" + std::to_string(checkpoint.n) + ".png";
-        if (auto made = slash::platform::create_directories(project + "/" + frames_folder); !made) {
-            return failure("could not write the frames", made.error());
+        if (frames.empty()) {
+            if (auto made = slash::platform::create_directories(frames_dir); !made) {
+                return failure("could not write the frames", made.error());
+            }
         }
-        if (auto written = slash::platform::write_file(project + "/" + path, png.value());
-            !written) {
+        std::string path = frames_folder;
+        path += '/';
+        path += std::to_string(checkpoint.n);
+        path += ".png";
+        std::string file = project;
+        file += '/';
+        file += path;
+        if (auto written = slash::platform::write_file(file, png.value()); !written) {
             return failure("could not write the frames", written.error());
         }
         frames.emplace_back(path);
