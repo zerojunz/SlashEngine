@@ -211,9 +211,11 @@ reverted here (a `scene` conflict if targeted). The command refuses, changing no
 - the revert would delete this session's open scene file: `-32005`, "the scene this session has open
   reverts through its world edits; revert the change that made them";
 - the revert would write this session's open scene file as a file edit (reverting a revert of a
-  closed scene, after opening that scene) while the world has unsaved edits, including edits made
-  earlier in the same batch: `-32005`, "this session has unsaved edits to <scene>, which this
-  revert rewrites; save or reopen it first". With no unsaved edits (the world equals its file) the
+  closed scene, after opening that scene) while the world has unsaved edits: `-32005`, "this
+  session has unsaved edits to <scene>, which this revert rewrites; save or reopen it first"; or
+  after an earlier command in the same batch changed the world or files: `-32005`, "an earlier
+  command in this call changed the project; a revert that rewrites <scene> must run on its own".
+  With no unsaved edits (the world equals its file) the
   revert writes the file and replaces the open world with it, as one undo step, and refuses like
   any other scene when another live session has that scene open;
 - it follows a command that replaced the world earlier in the same batch (`scene.new`,

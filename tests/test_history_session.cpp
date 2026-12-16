@@ -2038,7 +2038,7 @@ TEST_CASE("a mirror revert refuses over the batch's own unsaved edits") {
         run.session->call("batch", json::Object{{"commands", std::move(commands)}});
     CHECK_FALSE(reply.ok);
     CHECK(reply.code == command::code::kConflict);
-    CHECK(reply.message.find("unsaved edits to yard.scene.json") != std::string::npos);
+    CHECK(reply.message.find("must run on its own") != std::string::npos);
     CHECK(crate_position(run) == std::vector<double>{10, 20});
     CHECK(platform::read_file(run.root + "/yard.scene.json").value() == file_before);
     CHECK(run.session->undo_labels().size() == undo_before);
@@ -2130,9 +2130,11 @@ TEST_CASE("a mirror revert whose scene can no longer load fails and changes noth
 
     const command::Reply reply =
         run.session->call("history.revert", json::Object{{"id", revert_entry}, {"entry", true}});
-    // The text is formatted by loading it, which finds the prefab missing before the scratch load.
     REQUIRE_FALSE(reply.ok);
+    CHECK(reply.code == command::code::kConflict);
+    CHECK(reply.message.find("the reverted world would not load") != std::string::npos);
     CHECK(reply.message.find("box.prefab.json") != std::string::npos);
+    CHECK(json::string_at(reply.data, "scene") == "yard.scene.json");
     const command::Reply after = run.call("scene.get");
     REQUIRE(after.ok);
     CHECK(*after.value.find("scene") == world_before);
