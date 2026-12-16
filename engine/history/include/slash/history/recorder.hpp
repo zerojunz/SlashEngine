@@ -110,6 +110,9 @@ public:
     // the start snapshot's with the world and frame filled in and an ID that is the SHA-256 of
     // its compact JSON without "id". Fails while paused.
     [[nodiscard]] Result<SnapshotResult> snapshot(const SnapshotInput& input);
+    // Whether the history leaves a project path (a file or folder) out: it is under one of the
+    // settings' `ignore` folders or the store's own folder.
+    [[nodiscard]] bool ignored(std::string_view path) const;
     [[nodiscard]] Store& store() noexcept;
     [[nodiscard]] const Writer& writer() const noexcept;
     [[nodiscard]] const RecorderOptions& options() const noexcept;
@@ -129,7 +132,6 @@ private:
     [[nodiscard]] std::string state_dir() const;
     [[nodiscard]] std::string open_scene_path() const;
     [[nodiscard]] std::string project_path(std::string_view path) const;
-    [[nodiscard]] bool ignored(std::string_view path) const;
     [[nodiscard]] Result<std::vector<std::string>> tracked_files() const;
     // Stores every tracked file once and makes `index` hold them, returning each one's hash.
     // `start_snapshot` says so in the log first when there are over kAnnouncedFiles files.

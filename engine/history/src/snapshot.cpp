@@ -262,6 +262,10 @@ std::string restore_path_problem(std::string_view path) {
             })) {
             return "the path is under .slash/, which holds the engine's own state";
         }
+        // Windows drops a trailing '.' or space from a name, so ".slash./x" would reach .slash/.
+        if (segment.size() > 1 && (segment.back() == '.' || segment.back() == ' ')) {
+            return R"(a name in the path ends in "." or a space, which Windows drops)";
+        }
         first = false;
         start = end + 1;
     }
@@ -275,7 +279,8 @@ Result<RestorePlan> plan_restore(
     const Store& store, const json::Value& manifest,
     const std::map<std::string, std::string, std::less<>>& now_hashes,
     const std::vector<std::string>& paths,
-    const std::function<Result<std::optional<std::string>>(const std::string& path)>& read_now) {
+    const std::function<Result<std::optional<std::string>>(const std::string& path)>& read_now,
+    const std::function<bool(std::string_view path)>& ignored) {
     const json::Value* files = manifest.find("files");
     if (files == nullptr || !files->is_object() || stored_file_list(manifest)) {
         return make_error(ErrorCode::InvalidArgument,
@@ -322,7 +327,7 @@ Result<RestorePlan> plan_restore(
     }
     RestorePlan plan;
     for (const std::string& path : all) {
-        if (!selected(path)) {
+        if (!selected(path) || (ignored && ignored(path))) {
             continue;
         }
         const json::Value* wanted = files->find(path);

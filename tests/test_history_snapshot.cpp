@@ -686,11 +686,15 @@ TEST_CASE("a path limit names a folder, not a prefix of names") {
 
 TEST_CASE("restore_path_problem refuses odd spellings") {
     for (const char* bad :
-         {"", "/x", "\\x", "C:/x", "C:x", "..", "../x", "d/../x", "d\\..\\x", ".slash", ".slash/x",
-          ".SLASH/x", ".Slash", "./d", "d/./b", "d\\b.txt", "d//x", "d//", "d/b:c"}) {
+         {"",          "/x",       "\\x",    "C:/x",     "C:x",
+          "..",        "../x",     "d/../x", "d\\..\\x", ".slash",
+          ".slash/x",  ".SLASH/x", ".Slash", "./d",      "d/./b",
+          "d\\b.txt",  "d//x",     "d//",    "d/b:c",    ".slash./history-state/index.json",
+          ".slash /x", "d/x.",     "d /x",   "x ",       "d/..."}) {
         CHECK_MESSAGE(!history::restore_path_problem(bad).empty(), bad);
     }
-    for (const char* fine : {"d", "d/", "d/b.txt", "a.txt", "slash/x", ".slashed/x", "d/.slash"}) {
+    for (const char* fine : {"d", "d/", "d/b.txt", "a.txt", "slash/x", ".slashed/x", "d/.slash",
+                             ".gitignore", "a.b/c", "a b/c"}) {
         CHECK_MESSAGE(history::restore_path_problem(fine).empty(), fine);
     }
 }
@@ -725,6 +729,42 @@ TEST_CASE("plan_restore refuses a manifest that names a path it can't restore") 
     CHECK(plan.error().code == slash::ErrorCode::InvalidArgument);
     CHECK(plan.error().message.find("a.txt") != std::string::npos);
     CHECK(plan.error().message.find("damaged") != std::string::npos);
+}
+
+TEST_CASE("plan_restore leaves out the paths the history ignores") {
+    const TempDir root("history_snapshot_ignored");
+    write(root.path, "a.txt", "a");
+    auto recorder = open_recorder(root.path, [] { return std::int64_t{1000}; });
+    // The store's own folder is always ignored; in shared mode it sits among the project's files.
+    const std::string store_dir = recorder->options().settings.dir;
+    CHECK(recorder->ignored(store_dir + "/logs/m2/s9.jsonl"));
+    CHECK(recorder->ignored(store_dir));
+    CHECK_FALSE(recorder->ignored("a.txt"));
+
+    json::Object files;
+    for (const char* path : {"a.txt", "build/x", "history/logs/m2/s9.jsonl"}) {
+        files[path] = recorder->store().put(path).value();
+    }
+    json::Object manifest;
+    manifest["files"] = json::Value(std::move(files));
+    const json::Value value(std::move(manifest));
+    const std::map<std::string, std::string, std::less<>> now_hashes;
+    const auto read_now = read_now_in(root.path);
+    const auto ignored = [](std::string_view path) {
+        return path.starts_with("build/") || path.starts_with("history/");
+    };
+
+    auto plan = history::plan_restore(recorder->store(), value, now_hashes, {}, read_now, ignored);
+    REQUIRE(plan.ok());
+    REQUIRE(plan.value().files.size() == 1);
+    CHECK(plan.value().files[0].path == "a.txt");
+    CHECK(plan.value().files[0].after == std::optional<std::string>("a.txt"));
+
+    // Naming an ignored folder changes nothing either.
+    auto limited =
+        history::plan_restore(recorder->store(), value, now_hashes, {"build"}, read_now, ignored);
+    REQUIRE(limited.ok());
+    CHECK(limited.value().files.empty());
 }
 
 TEST_CASE("plan_restore reads the file now for every path it plans") {

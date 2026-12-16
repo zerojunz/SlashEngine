@@ -134,11 +134,17 @@ refused snapshot records no entry, stores no object and writes no manifest.
 `Recorder::snapshot` takes the index lock and holds it from the scan for outside edits until the
 manifest is written, waiting for it where a command's scan never does. The outside edits land as
 an `outside` entry before the snapshot, and no other session records or scans in between, so the
-snapshot holds no bytes no entry explains. Then it stores the files whose index stamp changed, the
-world and the frame, writes the manifest and closes the open change. A tracked file that can't be
-read fails the snapshot (and `Recorder::tracked_hashes`), naming it; a file that has gone is
-skipped. `tracked_hashes` also waits for the index lock, and makes a missing index again from the
-files and saves it, as every read of the index does.
+snapshot holds no bytes another session's entry could have explained. The lock keeps out
+recorders, not editors: a file saved while the snapshot runs, after the scan looked at it, is kept
+with its new bytes, and the next scan records the edit after the snapshot. Then it stores the
+files whose index stamp changed, the world and the frame, writes the manifest and closes the open
+change. `stored` counts the objects the store didn't hold before the call, the scan's included,
+but not the files a missing index is made again from. A tracked file that can't be read fails the
+snapshot (and `Recorder::tracked_hashes`), naming it; a file that has gone is skipped. A snapshot
+that fails after its scan may leave the scan's `outside` entry and some objects (harmless, since
+objects are named by their bytes); only a refused one leaves nothing. `tracked_hashes` also waits
+for the index lock, and makes a missing index again from the files and saves it, as every read of
+the index does.
 
 A name given for a snapshot (`history::find_snapshot`) is its full ID, a unique hex prefix of 4 or
 more digits (in either case), `start`, or an exact label (the newest wins), tried in that order: a
@@ -149,10 +155,13 @@ twice is listed once, at its newest time.
 
 `history::plan_restore` turns a snapshot and the files now into the edits that put its files
 back, sorted by path, optionally limited to some paths and folders (`d` and `d/` limit it to what
-is under `d`, not to `dd`). The edit's `before` is the file as `read_now` returns it, for every
-path planned, so a file the recorder ignores now still has its bytes put back by an undo.
+is under `d`, not to `dd`). Paths the history ignores (`Recorder::ignored`: the `ignore` folders
+and the store's own folder, which in shared mode sits among the project's files) are left out,
+whatever the snapshot lists. The edit's `before` is the file as `read_now` returns it, for every
+path planned, so undoing a restore puts back exactly what was there.
 `restore_path_problem` refuses an empty path, an absolute one (`/x`, `\x`, `C:x`), one with a `..`
-segment, one under `.slash/` (in any case), and one that is not a project path: it must be
+segment, one under `.slash/` (in any case), one with a name ending in `.` or a space (Windows drops
+those, so `.slash./x` would reach `.slash/`), and one that is not a project path: it must be
 relative, with `/` between names and no empty or `.` segments, no `\` and no `:`; one trailing `/`
 is allowed. `plan_restore` runs it on every path in the snapshot's own `files` and fails, naming
 the path, when the snapshot lists one it refuses, or when a `files` value is not a hash string.

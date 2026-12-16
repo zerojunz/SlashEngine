@@ -89,8 +89,8 @@ struct SnapshotMatch {
 [[nodiscard]] Result<json::Value> load_snapshot(const Store& store, const SnapshotInfo& info);
 
 // Why a restore path is refused ("" when it is fine): empty, absolute, a ".." segment, under
-// .slash/ (any case), or not a project path (empty or "." segments, "\\", ":"). One trailing "/"
-// is allowed.
+// .slash/ (any case), a name ending in "." or a space (which Windows drops), or not a project
+// path (empty or "." segments, "\\", ":"). One trailing "/" is allowed.
 [[nodiscard]] std::string restore_path_problem(std::string_view path);
 
 // Files that differ between a snapshot and now, as edits putting the snapshot's back: before is
@@ -101,12 +101,15 @@ struct RestorePlan {
 
 // Plans putting a snapshot's files back. `now_hashes` is every tracked file's hash now and
 // `read_now` reads one file's bytes now (nullopt: absent). `paths` (already checked with
-// restore_path_problem) limits it to those files and folders; empty means all. The edits are
-// sorted by path. A missing object fails, naming the path.
+// restore_path_problem) limits it to those files and folders; empty means all. Paths `ignored`
+// says the history leaves out (Recorder::ignored: its ignore folders and the store's own) are
+// left out of the plan whatever the snapshot lists. The edits are sorted by path. A missing
+// object fails, naming the path.
 [[nodiscard]] Result<RestorePlan> plan_restore(
     const Store& store, const json::Value& manifest,
     const std::map<std::string, std::string, std::less<>>& now_hashes,
     const std::vector<std::string>& paths,
-    const std::function<Result<std::optional<std::string>>(const std::string& path)>& read_now);
+    const std::function<Result<std::optional<std::string>>(const std::string& path)>& read_now,
+    const std::function<bool(std::string_view path)>& ignored = {});
 
 } // namespace slash::history
