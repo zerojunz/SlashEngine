@@ -312,6 +312,22 @@ TEST_CASE("history.log refuses a before that names no snapshot") {
     }
 }
 
+TEST_CASE("history.log refuses a before that names no change at its pointer") {
+    HistorySession run("change_bad_before");
+    REQUIRE(run.call("entity.create", R"({"id": "crate"})").ok);
+    for (const char* bad : {"ffffffff", "zzzz", "abc"}) {
+        json::Value params;
+        params["before"] = bad;
+        const command::Reply refused = run.session->call("history.log", params);
+        CHECK_FALSE(refused.ok);
+        CHECK(refused.code == command::code::kInvalidArgument);
+        const json::Value* pointer = refused.data.find("path");
+        REQUIRE(pointer != nullptr);
+        CHECK(pointer->as_string() == "/before");
+        CHECK(refused.message.starts_with("/before: "));
+    }
+}
+
 TEST_CASE("history.log with snapshots refuses path and entity at their pointers") {
     HistorySession run("snapshot_filter_pointers");
     const command::Reply by_path = run.call("history.log", R"({"snapshots": true, "path": "a"})");
@@ -2867,6 +2883,9 @@ TEST_CASE("snapshot_files records files only and names sessions with unsaved edi
 
     OtherSession other(run, history::Writer{"m1", "s2"});
     CHECK_FALSE(command::snapshot_files(*other.recorder, "").ok());
+    // history.restore names snapshots by labels of at most 200 characters.
+    CHECK_FALSE(command::snapshot_files(*other.recorder, std::string(201, 'x')).ok());
+    CHECK(command::snapshot_files(*other.recorder, std::string(200, 'x')).ok());
     const Result<json::Value> taken = command::snapshot_files(*other.recorder, "from a terminal");
     REQUIRE_MESSAGE(taken.ok(), (taken.ok() ? std::string() : taken.error().message));
     const std::string id = json::string_at(taken.value(), "id");
@@ -2889,6 +2908,9 @@ TEST_CASE("snapshot_files records files only and names sessions with unsaved edi
     CHECK((frame == nullptr || frame->is_null()));
 }
 
+namespace {
+
+// How many snapshots the store holds.
 std::size_t snapshot_count(history::Recorder& recorder) {
     const auto snapshots = history::list_snapshots(recorder.store());
     REQUIRE(snapshots.ok());
@@ -2913,6 +2935,8 @@ std::size_t restore_entries(history::Recorder& recorder, const history::Writer& 
     return count;
 }
 
+} // namespace
+
 TEST_CASE("restore_project refuses while a session runs and restores when none does") {
     HistorySession run("restore_project");
     REQUIRE(platform::write_file(run.root + "/notes.txt", "one").ok());
@@ -2930,6 +2954,8 @@ TEST_CASE("restore_project refuses while a session runs and restores when none d
         CHECK(refused.code == command::code::kConflict);
         CHECK(refused.message.find("s1") != std::string::npos);
         CHECK(json::string_at(refused.data, "session") == "s1");
+        // The host is there too, for a session with no client, whose message names its host.
+        CHECK(refused.data.find("host") != nullptr);
         CHECK(platform::read_file(run.root + "/notes.txt").value() == "two");
         // Refused before anything is kept or logged.
         CHECK(snapshot_count(*other.recorder) == snapshots_before);
@@ -2993,15 +3019,20 @@ TEST_CASE("restore_project refuses a dropped world before keeping anything") {
     const std::size_t snapshots_before = snapshot_count(*later.recorder);
     const std::size_t restores_before =
         restore_entries(*later.recorder, history::Writer{"m1", "s3"});
-    for (const bool dry_run : {true, false}) {
-        const command::Reply refused =
-            command::restore_project(*later.session, "dropped: unsaved world", {}, dry_run);
-        REQUIRE_FALSE(refused.ok);
-        CHECK(refused.code == command::code::kInvalidArgument);
-        CHECK(refused.message.find("running session") != std::string::npos);
-        CHECK(json::string_at(refused.data, "path") == "/snapshot");
-        CHECK(snapshot_count(*later.recorder) == snapshots_before);
-        CHECK(restore_entries(*later.recorder, history::Writer{"m1", "s3"}) == restores_before);
+    // With paths too: the refusal says why, rather than the dry run's "restore it without
+    // paths", which would only lead to this refusal.
+    const std::vector<std::vector<std::string>> path_lists = {{}, {"notes.txt"}};
+    for (const std::vector<std::string>& paths : path_lists) {
+        for (const bool dry_run : {true, false}) {
+            const command::Reply refused =
+                command::restore_project(*later.session, "dropped: unsaved world", paths, dry_run);
+            REQUIRE_FALSE(refused.ok);
+            CHECK(refused.code == command::code::kInvalidArgument);
+            CHECK(refused.message.find("running session") != std::string::npos);
+            CHECK(json::string_at(refused.data, "path") == "/snapshot");
+            CHECK(snapshot_count(*later.recorder) == snapshots_before);
+            CHECK(restore_entries(*later.recorder, history::Writer{"m1", "s3"}) == restores_before);
+        }
     }
 }
 
@@ -3057,6 +3088,8 @@ TEST_CASE("restore_project names the snapshot it kept when the restore then fail
         OtherSession later(run, history::Writer{"m1", "s3"});
         const command::Reply failed = command::restore_project(*later.session, "one", {}, false);
         REQUIRE_FALSE(failed.ok);
+        // The restore's own code for the write it could not make.
+        CHECK(failed.code == command::code::kPlatformFailure);
         const std::string kept = json::string_at(failed.data, "kept");
         REQUIRE_FALSE(kept.empty());
         CHECK(failed.message.find(kept) != std::string::npos);
@@ -3068,6 +3101,8 @@ TEST_CASE("restore_project names the snapshot it kept when the restore then fail
             found = found || (info.id.starts_with(kept) && info.label == "before restoring one");
         }
         CHECK(found);
+    } else {
+        MESSAGE("skipped: the read-only folder stays writable (running as root?)");
     }
     std::filesystem::permissions(run.root + "/sub", std::filesystem::perms::owner_all);
 }

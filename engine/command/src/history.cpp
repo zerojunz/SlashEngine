@@ -505,7 +505,7 @@ Reply history_log(Session& session, const json::Value& params) {
         before != nullptr && before->is_string()) {
         const IdResolution resolved = resolve_id(all, ids, before->as_string());
         if (!resolved.ok) {
-            return resolved.failure;
+            return param_error(resolved.failure.code, "/before", resolved.failure.message);
         }
         start = static_cast<std::size_t>(resolved.change - all.data());
     }
@@ -2034,6 +2034,11 @@ Result<json::Value> snapshot_files(history::Recorder& recorder, std::string labe
     if (label.empty()) {
         return make_error(ErrorCode::InvalidArgument, "a snapshot needs a label");
     }
+    if (label.size() > kMaxSnapshotLabel) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a snapshot's label is at most 200 characters, as history.restore names "
+                          "snapshots by labels that long");
+    }
     history::SnapshotInput input;
     input.label = std::move(label);
     input.client = "slash-cli";
@@ -2087,23 +2092,12 @@ Reply restore_project(Session& session, std::string_view snapshot,
         json::Object data;
         data["session"] = first.session;
         data["client"] = first.client;
+        data["host"] = first.host;
         return Reply::failure(code::kConflict, std::move(message), json::Value(std::move(data)));
     }
-    json::Object params;
-    params["snapshot"] = std::string(snapshot);
-    if (!paths.empty()) {
-        params["paths"] = json::Array(paths.begin(), paths.end());
-    }
-    // A dry run says which snapshot the name means, so the one kept first can carry its label,
-    // and refuses what a real restore would, before anything is kept.
-    json::Object dry_params = params;
-    dry_params["dry_run"] = true;
-    const Reply planned = session.call("history.restore", json::Value(std::move(dry_params)));
-    if (!planned.ok) {
-        return planned;
-    }
     // A dropped world has no files: restoring it only opens it in this session, which ends with
-    // the process.
+    // the process. Refused before the dry run, whose own refusals (such as paths a dropped world
+    // lacks) would point elsewhere; a name that resolves to nothing is left to the dry run.
     const auto listed = history::list_snapshots(recorder->store());
     if (!listed) {
         return Reply::failure(listed.error());
@@ -2114,6 +2108,19 @@ Reply restore_project(Session& session, std::string_view snapshot,
         return param_error(code::kInvalidArgument, "/snapshot",
                            "a dropped world can only be restored in a running session: open it "
                            "there with history.restore");
+    }
+    json::Object params;
+    params["snapshot"] = std::string(snapshot);
+    if (!paths.empty()) {
+        params["paths"] = json::Array(paths.begin(), paths.end());
+    }
+    // A dry run says which snapshot the name means, so the one kept first can carry its label,
+    // and refuses what a real restore would, before anything is kept.
+    json::Object dry_params = params;
+    dry_params["dry_run"] = true;
+    Reply planned = session.call("history.restore", json::Value(std::move(dry_params)));
+    if (!planned.ok) {
+        return planned;
     }
     if (dry_run) {
         return planned;
@@ -2133,7 +2140,11 @@ Reply restore_project(Session& session, std::string_view snapshot,
     }
     const auto kept_id = short_snapshot(recorder->store(), kept.value().id);
     if (!kept_id) {
-        return Reply::failure(kept_id.error());
+        Reply failed = Reply::failure(kept_id.error());
+        failed.message += "; the project as it was is kept as snapshot ";
+        failed.message += kept.value().id;
+        failed.data["kept"] = kept.value().id;
+        return failed;
     }
     Reply restored = session.call("history.restore", json::Value(std::move(params)));
     if (!restored.ok) {

@@ -89,6 +89,20 @@ run_cli(2 history log --limit abc)
 run_cli(2 history show)
 run_cli(2 history snapshot)
 run_cli(2 history restore)
+# run_cli loses an empty argument through ARGN, so call it directly: a quoted "" stays.
+execute_process(COMMAND ${CLI} history snapshot ""
+    WORKING_DIRECTORY ${WORKDIR}
+    RESULT_VARIABLE code
+    OUTPUT_VARIABLE out
+    ERROR_VARIABLE err)
+if(NOT code EQUAL 2)
+    message(FATAL_ERROR "history snapshot \"\" exited ${code}, expected 2\nstdout: ${out}\nstderr: ${err}")
+endif()
+expect_contains("${err}" "not empty" "history snapshot with an empty label")
+# history.restore names snapshots by labels of at most 200 characters.
+string(REPEAT "x" 201 long_label)
+run_cli(2 history snapshot ${long_label})
+expect_contains("${CLI_ERR}" "at most 200 characters" "history snapshot with a long label")
 file(GLOB_RECURSE store_after LIST_DIRECTORIES false ${WORKDIR}/.slash/*)
 if(NOT "${store_before}" STREQUAL "${store_after}")
     message(FATAL_ERROR "a usage error wrote to the store:\nbefore: ${store_before}\nafter: ${store_after}")

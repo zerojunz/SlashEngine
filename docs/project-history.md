@@ -369,6 +369,16 @@ Decisions taken building `slash-cli history` (phase 3):
   given. A snapshot's unsaved world is not kept by a terminal restore, which warns on stderr.
 - `log` and `show` print the command's reply as JSON, as `slash-cli call` does; there is no text
   mode. `resolve`, `compact` and `serve` wait for the phases that need them and exit 2.
+- A terminal restore refuses a dropped world (`/snapshot`), with or without `--path`: its world
+  would open only in the restore's own session, which ends with the process. A running session
+  restores it with `history.restore`.
+- Failures keep the command's own code and `data`. One after the `before restoring` snapshot was
+  kept names that snapshot in the message and in `data.kept`, so the project as it was can be
+  found again.
+- `history log --before <id>` pages back through changes, or through snapshots with
+  `--snapshots`; an ID that names nothing is refused at `/before`.
+- Snapshot labels are 1 to 200 characters everywhere, since `history.restore` names snapshots by
+  label.
 
 ## Editor
 

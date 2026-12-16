@@ -741,8 +741,8 @@ the machine's call writer, as [`call`](#call) does. Each prints JSON on stdout. 
   snapshots instead of changes.
 - `history show <id>` prints [`history.show`](commands.md#historyshow)'s reply for a change or
   entry ID (a unique prefix of 4 or more hex digits); `--paths` leaves the values out.
-- `history snapshot "<label>"` (the label can't be empty) keeps every tracked file as a snapshot under the client
-  `slash-cli`, with no world and no frame. It prints the snapshot's short ID, its label, how many
+- `history snapshot "<label>"` (1 to 200 characters, as `history.restore` takes) keeps every
+  tracked file as a snapshot under the client `slash-cli`, with no world and no frame. It prints the snapshot's short ID, its label, how many
   files it lists, how many objects it newly stored and `unsaved_elsewhere`, the running sessions
   whose worlds hold edits no file has, which it can't keep. Each is also a warning on stderr.
 - `history restore <snapshot>` puts a snapshot's files back (its full ID, a unique hex prefix, `start`
@@ -752,10 +752,10 @@ the machine's call writer, as [`call`](#call) does. Each prints JSON on stdout. 
   session's dry-run wrapper, `{"changes":…,"dry_run":true,"result":…}`, with `history.restore`'s
   reply as `result`, keeps no snapshot and writes no file. Otherwise it prints
   [`history.restore`](commands.md#historyrestore)'s reply and `kept`, that snapshot's short ID.
-  - It refuses with `-32005`, naming the session and its client (also in `data`), while any other
-    session runs in the project.
+  - It refuses with `-32005`, naming the session and its client (in `data` with its host), while
+    any other session runs in the project.
   - It refuses a dropped world (`dropped: unsaved world`, from `history log --snapshots`) with
-    `-32002` at `/snapshot`, before keeping anything: a dropped world has no files, and a terminal's
+    `-32002` at `/snapshot`, with or without `--path`, before keeping anything: a dropped world has no files, and a terminal's
     session ends with the command, so only a running session can keep it open (`history.restore`
     there).
   - Any other failure prints the failing command's own code and `data`, as `call history.restore`
@@ -773,7 +773,7 @@ $ slash-cli history restore "before the boss room"
 $ slash-cli history restore "before the boss room" --dry-run
 {"changes":{},"dry_run":true,"result":{"files":{"paths":["notes.txt"],"removed":0,"written":1},"label":"before the boss room","snapshot":"d1ff37cf","world":null}}
 $ slash-cli history restore start
-{"error":{"code":-32005,"message":"session 20261216-212650-4f2a (claude-code) is running; restore once no agent is working in the project"}}
+{"error":{"code":-32005,"data":{"client":"claude-code","host":"studio-mac","session":"20261216-212650-4f2a"},"message":"session 20261216-212650-4f2a (claude-code) is running; restore once no agent is working in the project"}}
 ```
 
 `resolve`, `compact` and `serve` are not there yet and exit 2, as does any other subcommand.
