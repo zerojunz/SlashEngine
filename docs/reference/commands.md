@@ -108,7 +108,7 @@ as `entity.get`, reject it as an unknown param.
 | Run | [`step`](#step), [`run.until`](#rununtil), [`play`](#play), [`pause`](#pause) |
 | Replays | [`replay.record`](#replayrecord), [`replay.stop`](#replaystop), [`replay.run`](#replayrun), [`replay.seek`](#replayseek) |
 | Tests | [`test.run`](#testrun), [`playtest.run`](#playtestrun) |
-| History | [`undo`](#undo), [`redo`](#redo), [`history.get`](#historyget), [`history.log`](#historylog), [`history.show`](#historyshow), [`history.status`](#historystatus), [`history.label`](#historylabel), [`history.snapshot`](#historysnapshot), [`history.revert`](#historyrevert) |
+| History | [`undo`](#undo), [`redo`](#redo), [`history.get`](#historyget), [`history.log`](#historylog), [`history.show`](#historyshow), [`history.status`](#historystatus), [`history.label`](#historylabel), [`history.snapshot`](#historysnapshot), [`history.restore`](#historyrestore), [`history.revert`](#historyrevert) |
 | Work | [`work.feed`](#workfeed), [`work.digest`](#workdigest), [`work.checkpoint`](#workcheckpoint), [`work.checkpoints`](#workcheckpoints), [`work.compare`](#workcompare), [`work.view`](#workview), [`work.timeline`](#worktimeline), [`work.report`](#workreport), [`work.plan`](#workplan), [`work.pause`](#workpause), [`work.resume`](#workresume), [`work.note`](#worknote) |
 | Several at once | [`batch`](#batch) |
 | Observe | [`events.subscribe`](#eventssubscribe), [`events.read`](#eventsread), [`events.unsubscribe`](#eventsunsubscribe), [`log.tail`](#logtail), [`frame.capture`](#framecapture), [`frame.summary`](#framesummary), [`canvas.convert`](#canvasconvert) |
@@ -7396,6 +7396,32 @@ a recorder (`history is off for this session`). Needs: `edit`.
 more), `files` how many tracked files it holds, `stored` how many objects it added to the store
 (files, world and frame), `scene` the open scene's path (`""` for an unsaved world; absent when no
 world was kept) and `frame` its size, or null.
+
+### history.restore
+
+Puts a [history](history.md#restore) snapshot back, its files and its world, as one history entry
+(`restores` names the snapshot) and one undo step. The snapshot is named by its ID, a unique prefix
+of 4 or more hex digits, `start` or an exact label (the newest wins); a dropped world from
+`history.log` with `snapshots` opens unsaved and writes no file. Every tracked file that differs
+is written back, added again or removed; the snapshot's world is opened unless `paths` limits the
+restore, when the open world is reloaded only if the restore writes its scene file. Undo puts back
+the world, the scene path and the unsaved flag. It fails with `-32001` and "did you mean" for an
+unknown name, `-32002` for an ambiguous prefix, a bad path (at `/paths/<i>`), `paths` with a
+dropped world or a call inside a `batch`, and `-32005` with `{"scene", "session", "client"}` when
+another live session has open a scene file it would write or remove (a dry run too). A dry run
+returns the same reply and changes nothing. Needs: `edit`, `filesystem`.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `snapshot` | string, required | | A snapshot's ID or unique prefix, `start`, or its exact label |
+| `paths` | array of strings, up to 1,000 | all files | Put back only these files and folders |
+
+```json
+{"files":{"paths":["notes.txt"],"removed":0,"written":1},"label":"before cleanup","snapshot":"75ec0b49","world":{"reopened":true,"scene":"main.scene.json","unsaved":true}}
+```
+
+`snapshot` is the snapshot's short ID, `files` counts the files written and removed with the first
+50 paths, and `world` is null when the world was left alone.
 
 ### history.revert
 

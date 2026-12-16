@@ -694,7 +694,7 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
         return reply;
     }
 
-    Snapshot before{command->name, save(), {}, true, {}, {}};
+    Snapshot before{command->name, save(), {}, true, {}, {}, std::nullopt};
     // Input events a failed command or dry run stepped through wait for the next tick again,
     // focus, hover and buttons being pressed are as they were, and so are the world's events.
     // Requests to models asked meanwhile are cancelled, and agents' paths are as they were.
@@ -713,6 +713,7 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
     replaced_ = false;
     history_returned_ = false;
     saved_in_call_.reset();
+    opened_.reset();
     pending_events_.clear();
     buffering_events_ = true;
     dry_running_ = dry_run;
@@ -779,6 +780,12 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
     if (!calls.empty() || !files.empty()) {
         after = save();
         world_changed = !same_world(before.saved, *after);
+    }
+    // A world that was opened is put back with its scene path and unsaved flag, even when its
+    // entities came out the same.
+    const OpenedWorld* const opened = opened_.has_value() && !replaced_ ? &*opened_ : nullptr;
+    if (opened != nullptr) {
+        world_changed = true;
     }
     const bool outer_history =
         outermost_call && options_.history != nullptr && !watching_ && !options_.history->paused();
@@ -852,15 +859,40 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
         }
     } else if (edited_) {
         // Edits before a save in the same call are saved; edits after it are not.
-        const bool next_unsaved =
+        const bool switched = opened != nullptr && opened->scene != path_before;
+        bool next_unsaved =
             saved_in_call_ ? (after ? after->scene : world::save_scene(world_)) != *saved_in_call_
                            : (unsaved_ || world_changed);
+        if (opened != nullptr) {
+            next_unsaved = opened->unsaved;
+        }
         std::string history_id;
         if (outer_history) {
             std::vector<history::FileEdit> file_edits = take_file_edits();
+            if (switched && unsaved_before) {
+                // The unsaved world the opened one replaces is kept, as scene.open keeps it.
+                if (auto dropped = options_.history->dropped(path_before, before.saved.scene,
+                                                             history_client());
+                    !dropped) {
+                    log::warn("the project history could not record a dropped world",
+                              {{"detail", dropped.error().message}});
+                }
+            }
+            if (switched) {
+                unsaved_world_from_ = options_.history->last_number();
+            }
             history::WorldChange change;
-            if (world_changed && after) {
-                change = history::diff_worlds(before.saved.scene, after->scene, touched);
+            // A saved world opened along with its scene file is what that file's edit records: a
+            // revert of the entry puts the file back and reloads the world from it.
+            const bool file_is_world =
+                opened != nullptr && !opened->unsaved &&
+                std::ranges::any_of(file_edits, [&](const history::FileEdit& edit) {
+                    return edit.path == scene_path_;
+                });
+            if (world_changed && after && !file_is_world) {
+                // An opened scene's world is diffed from the scene file as it was before.
+                change = switched ? history::diff_worlds(opened->base, after->scene, json::Value())
+                                  : history::diff_worlds(before.saved.scene, after->scene, touched);
                 change.scene = scene_path_;
             }
             if (!change.empty() || !file_edits.empty()) {
@@ -886,6 +918,9 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
         before.restores_world = world_changed;
         if (!world_changed) {
             before.saved = {};
+        }
+        if (opened != nullptr) {
+            before.place = WorldPlace{path_before, unsaved_before};
         }
         before.history_id = std::move(history_id);
         remember(undo_, std::move(before));
@@ -1086,7 +1121,10 @@ Reply Session::undo() {
                      std::move(target.calls),
                      target.restores_world,
                      std::move(target.files),
-                     target.history_id};
+                     target.history_id,
+                     target.place.has_value()
+                         ? std::optional<WorldPlace>(WorldPlace{scene_path_, unsaved_})
+                         : std::nullopt};
     const bool record_history =
         options_.history != nullptr && !watching_ && depth_ <= 1 && !options_.history->paused();
     const bool publish =
@@ -1107,7 +1145,15 @@ Reply Session::undo() {
         if (publish) {
             publish_changes("undo", current.saved, target.saved, &touched);
         }
-        unsaved_ = true;
+        if (target.place.has_value()) {
+            scene_path_ = target.place->scene;
+            unsaved_ = target.place->unsaved;
+            if (depth_ == 0) {
+                publish_open_scene();
+            }
+        } else {
+            unsaved_ = true;
+        }
     }
     remember(redo_, std::move(current));
     if (record_history) {
@@ -1156,7 +1202,10 @@ Reply Session::redo() {
                      std::move(target.calls),
                      target.restores_world,
                      std::move(target.files),
-                     target.history_id};
+                     target.history_id,
+                     target.place.has_value()
+                         ? std::optional<WorldPlace>(WorldPlace{scene_path_, unsaved_})
+                         : std::nullopt};
     const bool record_history =
         options_.history != nullptr && !watching_ && depth_ <= 1 && !options_.history->paused();
     const bool publish =
@@ -1177,7 +1226,15 @@ Reply Session::redo() {
         if (publish) {
             publish_changes("redo", current.saved, target.saved, &touched);
         }
-        unsaved_ = true;
+        if (target.place.has_value()) {
+            scene_path_ = target.place->scene;
+            unsaved_ = target.place->unsaved;
+            if (depth_ == 0) {
+                publish_open_scene();
+            }
+        } else {
+            unsaved_ = true;
+        }
     }
     remember(undo_, std::move(current));
     if (record_history) {
@@ -1228,11 +1285,13 @@ void Session::merge_undo(std::size_t steps, std::string label) {
                     .calls = {},
                     .restores_world = false,
                     .files = {},
-                    .history_id = {}};
+                    .history_id = {},
+                    .place = std::nullopt};
     const auto first = undo_.end() - static_cast<std::ptrdiff_t>(steps);
     for (auto step = first; step != undo_.end(); ++step) {
         if (step->restores_world && !merged.restores_world) {
             merged.saved = std::move(step->saved);
+            merged.place = std::move(step->place);
             merged.restores_world = true;
         }
         // Undoing the merged step reverts from its first recorded entry on, so it names that one.
@@ -1718,6 +1777,19 @@ void Session::restore(const SavedWorld& saved) {
     SLASH_ASSERT(loaded.ok(), "a session snapshot failed to load");
     // The entities put back are the ones the other peers know.
     net::multiplayer(world_).rebind();
+}
+
+Result<void> Session::open_world(const SavedWorld& saved, std::string scene, bool unsaved,
+                                 const json::Value& base) {
+    if (depth_ == 0 || replaying_) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a world is opened only by a command that edits");
+    }
+    restore(saved);
+    scene_path_ = scene;
+    unsaved_ = unsaved;
+    opened_ = OpenedWorld{std::move(scene), unsaved, base};
+    return {};
 }
 
 Result<std::string> Session::subscribe(std::vector<std::string> kinds,

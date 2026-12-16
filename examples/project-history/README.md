@@ -9,7 +9,9 @@ outside edit) with its file's unified line diff and sizes, and `history.status` 
 The crate is then moved twice more in separate changes: reverting the first move fails with a
 conflict naming the later move, `include_later` reverts both, and reverting that revert puts both
 moves back. Last, `history.snapshot` keeps the project (its files, the open world and a small frame) under
-a label, and `history.log` with `snapshots` lists the snapshots (the new one and `start`). The clock and writer are fixed, so [expected.txt](expected.txt) repeats.
+a label, and `history.log` with `snapshots` lists the snapshots (the new one and `start`). After a bad edit
+of the crate and of the text file, `history.restore` of "before cleanup" puts both back as one undo
+step, and `undo` makes the bad edit again. The clock and writer are fixed, so [expected.txt](expected.txt) repeats.
 
 ```text
 history.log {}
@@ -29,6 +31,12 @@ history.snapshot {"label": "before cleanup"}
 {"files":3,"frame":{"height":270,"width":480},"id":"75ec0b49","scene":"main.scene.json","stored":2,"unsaved":true}
 history.log {"snapshots": true}
 ["before cleanup","start"]
+history.restore {"snapshot": "before cleanup"}
+{"files":{"paths":["notes.txt"],"removed":0,"written":1},"label":"before cleanup","snapshot":"75ec0b49","world":{"reopened":true,"scene":"main.scene.json","unsaved":true}}
+crate at [128.0,180.0], notes.txt first line\nsecond line edited\n
+undo {}
+{"can_redo":1,"can_undo":8,"undone":"history.restore"}
+crate at [0.0,0.0], notes.txt oops\n
 ```
 
 - A session records every command that changed the world or a project file: its client, the
@@ -51,6 +59,9 @@ history.log {"snapshots": true}
 - `history.snapshot` keeps every tracked file, the open world (even unsaved) and a frame fitting
   480x480 px under a label, writing only to the store; `history.log`'s `snapshots` lists them,
   with the worlds sessions dropped. It is refused inside a batch.
+- `history.restore` puts a snapshot back (its files, and its world when `paths` doesn't limit it)
+  as one history entry (`restores`) and one undo step; undo also puts back the open scene and
+  whether it was unsaved. It refuses while another live session has open a scene it would write.
 - `project.json`'s `history` object turns recording off (`"mode": "off"`) or keeps it in a shared
   folder (`"mode": "shared"`). Every host that serves a session opens a recorder unless its mode
   is off.

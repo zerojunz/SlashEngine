@@ -13,6 +13,9 @@
 
 #include <cctype>
 #include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -421,4 +424,499 @@ TEST_CASE("history.snapshot needs the edit capability") {
         read_only.call("history.snapshot", parse(R"({"label": "x", "frame": false})"));
     CHECK_FALSE(refused.ok);
     CHECK(refused.code == command::code::kPermissionDenied);
+}
+
+namespace {
+
+// A command that writes one project file through the session, as an agent's own command would.
+void add_write_command(HistorySession& run) {
+    run.commands.add({
+        .name = "test.write",
+        .description = "Writes a project file.",
+        .capabilities = {command::Capability::Edit, command::Capability::Filesystem},
+        .effect = command::Effect::Edit,
+        .params = parse(R"({"type": "object", "additionalProperties": false,
+            "properties": {"path": {"type": "string"}, "text": {"type": "string"}}})"),
+        .handler =
+            [](command::Session& session, const json::Value& params) {
+                const std::string path = json::string_at(params, "path");
+                auto before = session.read_project_file(path);
+                if (!before) {
+                    return command::Reply::failure(before.error());
+                }
+                const std::string text = json::string_at(params, "text");
+                auto staged = session.stage_file(path, text);
+                if (!staged) {
+                    return command::Reply::failure(staged.error());
+                }
+                session.add_undo_file(path, before.value(), text);
+                return command::Reply::success(json::Value(json::Object{}));
+            },
+    });
+}
+
+std::string file_text(HistorySession& run, const std::string& name) {
+    auto text = platform::read_file(run.root + "/" + name);
+    REQUIRE(text.ok());
+    return text.value();
+}
+
+bool file_exists(HistorySession& run, const std::string& name) {
+    return std::filesystem::exists(run.root + "/" + name);
+}
+
+void write_text(HistorySession& run, const std::string& name, const std::string& text) {
+    REQUIRE(platform::write_file(run.root + "/" + name, text).ok());
+}
+
+// An entity's Transform2D position in the session's world, or null.
+json::Value world_position(HistorySession& run, const std::string& id) {
+    const json::Value scene = run.session->save().scene;
+    const json::Value* entities = scene.find("entities");
+    const json::Value* entity = entities != nullptr ? entities->find(id) : nullptr;
+    const json::Value* components = entity != nullptr ? entity->find("components") : nullptr;
+    const json::Value* transform =
+        components != nullptr ? components->find("Transform2D") : nullptr;
+    const json::Value* position = transform != nullptr ? transform->find("position") : nullptr;
+    return position != nullptr ? *position : json::Value();
+}
+
+// Like world_position, through entity.get: components an entity gets from its prefab show too.
+json::Value entity_position(HistorySession& run, const std::string& id) {
+    const command::Reply got = run.session->call("entity.get", json::Object{{"id", id}});
+    REQUIRE_MESSAGE(got.ok, got.message);
+    const json::Value* components = got.value.find("components");
+    const json::Value* transform =
+        components != nullptr ? components->find("Transform2D") : nullptr;
+    const json::Value* position = transform != nullptr ? transform->find("position") : nullptr;
+    return position != nullptr ? *position : json::Value();
+}
+
+bool world_has(HistorySession& run, const std::string& id) {
+    const json::Value scene = run.session->save().scene;
+    const json::Value* entities = scene.find("entities");
+    return entities != nullptr && entities->find(id) != nullptr;
+}
+
+// The 64-hex ID of the snapshot a reply's short ID names.
+std::string full_snapshot_id(HistorySession& run, const std::string& short_id) {
+    auto listed = history::list_snapshots(run.recorder->store());
+    REQUIRE(listed.ok());
+    for (const history::SnapshotInfo& info : listed.value()) {
+        if (info.id.starts_with(short_id)) {
+            return info.id;
+        }
+    }
+    FAIL("no snapshot starts with " << short_id);
+    return {};
+}
+
+// The short ID of the newest snapshot or dropped world whose label is `label`.
+std::string snapshot_named(HistorySession& run, const std::string& label) {
+    const command::Reply listed = run.call("history.log", R"({"snapshots": true, "limit": 50})");
+    REQUIRE(listed.ok);
+    for (const json::Value& item : listed.value.find("snapshots")->as_array()) {
+        if (json::string_at(item, "label") == label) {
+            return json::string_at(item, "id");
+        }
+    }
+    FAIL("no snapshot labelled " << label);
+    return {};
+}
+
+std::size_t outside_lines(history::Recorder& recorder, const history::Writer& writer) {
+    auto lines = recorder.store().read_log(writer);
+    REQUIRE(lines.ok());
+    std::size_t count = 0;
+    for (const json::Value& line : lines.value()) {
+        if (line.find("command") != nullptr && json::string_at(line, "client") == "outside") {
+            ++count;
+        }
+    }
+    return count;
+}
+
+// A saved yard with a crate at (10, 20), notes.txt, and a snapshot labelled "before" of it.
+std::string setup_yard_snapshot(HistorySession& run) {
+    REQUIRE(run.call("entity.create",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [10, 20]}}})")
+                .ok);
+    REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+    write_text(run, "notes.txt", "first");
+    *run.now += 2000;
+    const command::Reply snapshot = run.call("history.snapshot", R"({"label": "before"})");
+    REQUIRE_MESSAGE(snapshot.ok, snapshot.message);
+    *run.now += 5000;
+    return json::string_at(snapshot.value, "id");
+}
+
+const json::Value& files_of(const json::Value& value) {
+    const json::Value* files = value.find("files");
+    REQUIRE(files != nullptr);
+    return *files;
+}
+
+} // namespace
+
+TEST_CASE("history.restore puts files and the world back as one entry and one undo step") {
+    HistorySession run("restore_basic");
+    add_write_command(run);
+    const std::string before_id = setup_yard_snapshot(run);
+
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [30, 40]}}})")
+                .ok);
+    REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+    REQUIRE(run.call("test.write", R"({"path": "notes.txt", "text": "second"})").ok);
+    REQUIRE(run.call("test.write", R"({"path": "extra.txt", "text": "outside"})").ok);
+    *run.now += 5000;
+    const std::string moved_yard = file_text(run, "yard.scene.json");
+    const std::size_t steps_before = run.session->undo_labels().size();
+    const std::size_t entries_before = run.entries().size();
+
+    const command::Reply restored = run.call("history.restore", R"({"snapshot": "before"})");
+    REQUIRE_MESSAGE(restored.ok, restored.message);
+    CHECK(json::string_at(restored.value, "snapshot") == before_id);
+    CHECK(json::string_at(restored.value, "label") == "before");
+    const json::Value& files = files_of(restored.value);
+    CHECK(files.find("written")->as_int() == 2);
+    CHECK(files.find("removed")->as_int() == 1);
+    CHECK(files.find("paths")->as_array().size() == 3);
+    const json::Value* world = restored.value.find("world");
+    REQUIRE(world != nullptr);
+    REQUIRE(world->is_object());
+    CHECK(json::string_at(*world, "scene") == "yard.scene.json");
+    CHECK_FALSE(world->find("unsaved")->as_bool());
+
+    CHECK(world_position(run, "crate") == parse("[10, 20]"));
+    CHECK(file_text(run, "notes.txt") == "first");
+    CHECK_FALSE(file_exists(run, "extra.txt"));
+    CHECK(file_text(run, "yard.scene.json") != moved_yard);
+    CHECK(run.session->scene_path() == "yard.scene.json");
+    CHECK_FALSE(run.session->unsaved());
+
+    // One entry that names the snapshot, and one undo step.
+    const std::vector<json::Value> entries = run.entries();
+    REQUIRE(entries.size() == entries_before + 1);
+    CHECK(entries.back().find("command")->as_string() == "history.restore");
+    CHECK(listed(entries.back(), "restores") ==
+          std::vector<std::string>{full_snapshot_id(run, before_id)});
+    CHECK(run.session->undo_labels().size() == steps_before + 1);
+
+    const command::Reply shown = run.session->call(
+        "history.show", json::Object{{"id", entries.back().find("id")->as_string()}});
+    REQUIRE_MESSAGE(shown.ok, shown.message);
+    const json::Value& shown_entry = shown.value.find("entries")->as_array().back();
+    REQUIRE(shown_entry.find("restores") != nullptr);
+    CHECK(shown_entry.find("restores")->as_array().size() == 1);
+
+    // Undo puts all three back as they were before the restore.
+    REQUIRE(run.call("undo").ok);
+    CHECK(world_position(run, "crate") == parse("[30, 40]"));
+    CHECK(file_text(run, "notes.txt") == "second");
+    CHECK(file_text(run, "extra.txt") == "outside");
+    CHECK(file_text(run, "yard.scene.json") == moved_yard);
+    CHECK(run.session->scene_path() == "yard.scene.json");
+    CHECK_FALSE(run.session->unsaved());
+    REQUIRE(run.call("redo").ok);
+    CHECK(world_position(run, "crate") == parse("[10, 20]"));
+    CHECK(file_text(run, "notes.txt") == "first");
+    CHECK_FALSE(file_exists(run, "extra.txt"));
+}
+
+TEST_CASE("a restore that writes the open scene's file reloads the world") {
+    SUBCASE("with paths, while the world is moved") {
+        HistorySession run("restore_reload_paths");
+        setup_yard_snapshot(run);
+        REQUIRE(
+            run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [30, 40]}}})")
+                .ok);
+        REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+        *run.now += 5000;
+
+        const command::Reply restored =
+            run.call("history.restore", R"({"snapshot": "before", "paths": ["yard.scene.json"]})");
+        REQUIRE_MESSAGE(restored.ok, restored.message);
+        CHECK(files_of(restored.value).find("written")->as_int() == 1);
+        CHECK(restored.value.find("world")->find("reopened")->as_bool());
+        CHECK(world_position(run, "crate") == parse("[10, 20]"));
+        CHECK_FALSE(run.session->unsaved());
+        // The next save writes the restored world, not the old one over it.
+        REQUIRE(run.call("scene.save").ok);
+        const json::Value saved = parse(file_text(run, "yard.scene.json"));
+        CHECK(*saved.find("entities")
+                   ->find("crate")
+                   ->find("components")
+                   ->find("Transform2D")
+                   ->find("position") == parse("[10, 20]"));
+    }
+    SUBCASE("with a snapshot that holds no world") {
+        HistorySession run("restore_reload_files_only");
+        REQUIRE(
+            run.call("entity.create",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [10, 20]}}})")
+                .ok);
+        REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+        *run.now += 2000;
+        history::SnapshotInput input;
+        input.label = "files only";
+        input.client = "test";
+        auto taken = run.recorder->snapshot(input);
+        REQUIRE(taken.ok());
+        *run.now += 5000;
+        REQUIRE(
+            run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [30, 40]}}})")
+                .ok);
+        REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+        *run.now += 5000;
+
+        const command::Reply restored =
+            run.call("history.restore", R"({"snapshot": "files only"})");
+        REQUIRE_MESSAGE(restored.ok, restored.message);
+        CHECK(world_position(run, "crate") == parse("[10, 20]"));
+        CHECK_FALSE(run.session->unsaved());
+        REQUIRE(run.call("scene.save").ok);
+        const json::Value saved = parse(file_text(run, "yard.scene.json"));
+        CHECK(*saved.find("entities")
+                   ->find("crate")
+                   ->find("components")
+                   ->find("Transform2D")
+                   ->find("position") == parse("[10, 20]"));
+    }
+}
+
+TEST_CASE("undo puts back the world, scene and unsaved flag a restore replaced") {
+    HistorySession run("restore_undo_scene");
+    setup_yard_snapshot(run);
+    REQUIRE(run.call("scene.new").ok);
+    REQUIRE(run.call("entity.create", R"({"id": "barrel"})").ok);
+    CHECK(run.session->scene_path().empty());
+    CHECK(run.session->unsaved());
+    *run.now += 5000;
+
+    const command::Reply restored = run.call("history.restore", R"({"snapshot": "before"})");
+    REQUIRE_MESSAGE(restored.ok, restored.message);
+    CHECK(run.session->scene_path() == "yard.scene.json");
+    CHECK_FALSE(run.session->unsaved());
+    CHECK(world_has(run, "crate"));
+    CHECK_FALSE(world_has(run, "barrel"));
+    std::size_t dropped = 0;
+    for (const json::Value& line : run.lines()) {
+        if (line.find("dropped") != nullptr) {
+            ++dropped;
+        }
+    }
+    CHECK(dropped == 1);
+
+    REQUIRE(run.call("undo").ok);
+    CHECK(run.session->scene_path().empty());
+    CHECK(run.session->unsaved());
+    CHECK(world_has(run, "barrel"));
+    CHECK_FALSE(world_has(run, "crate"));
+
+    REQUIRE(run.call("redo").ok);
+    CHECK(run.session->scene_path() == "yard.scene.json");
+    CHECK_FALSE(run.session->unsaved());
+    CHECK(world_has(run, "crate"));
+    CHECK_FALSE(world_has(run, "barrel"));
+
+    // The dropped world opens again, unsaved, and changes no file.
+    const std::string notes = file_text(run, "notes.txt");
+    const std::string yard = file_text(run, "yard.scene.json");
+    *run.now += 5000;
+    const command::Reply reopened = run.session->call(
+        "history.restore",
+        json::Object{{"snapshot", snapshot_named(run, "dropped: unsaved world")}});
+    REQUIRE_MESSAGE(reopened.ok, reopened.message);
+    const json::Value* world = reopened.value.find("world");
+    REQUIRE(world != nullptr);
+    CHECK(world->find("unsaved")->as_bool());
+    CHECK(files_of(reopened.value).find("written")->as_int() == 0);
+    CHECK(files_of(reopened.value).find("removed")->as_int() == 0);
+    CHECK(run.session->scene_path().empty());
+    CHECK(run.session->unsaved());
+    CHECK(world_has(run, "barrel"));
+    CHECK(file_text(run, "notes.txt") == notes);
+    CHECK(file_text(run, "yard.scene.json") == yard);
+}
+
+TEST_CASE("a restored world reads the prefabs the same restore writes") {
+    HistorySession run("restore_prefab");
+    REQUIRE(run.call("entity.create",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [10, 20]}}})")
+                .ok);
+    REQUIRE(run.call("prefab.save", R"({"id": "crate", "path": "crate.prefab.json"})").ok);
+    REQUIRE(run.call("entity.create", R"({"id": "b", "extends": "crate.prefab.json"})").ok);
+    REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+    CHECK(entity_position(run, "b") == parse("[10, 20]"));
+    *run.now += 2000;
+    REQUIRE(run.call("history.snapshot", R"({"label": "with prefab", "frame": false})").ok);
+    *run.now += 5000;
+
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [99, 99]}}})")
+                .ok);
+    REQUIRE(run.call("prefab.save", R"({"id": "crate", "path": "crate.prefab.json"})").ok);
+    REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+    CHECK(entity_position(run, "b") == parse("[99, 99]"));
+    *run.now += 5000;
+
+    const command::Reply restored = run.call("history.restore", R"({"snapshot": "with prefab"})");
+    REQUIRE_MESSAGE(restored.ok, restored.message);
+    CHECK(entity_position(run, "b") == parse("[10, 20]"));
+    CHECK(world_position(run, "crate") == parse("[10, 20]"));
+}
+
+TEST_CASE("a restore's writes are no outside edit to another session") {
+    HistorySession run("restore_no_outside");
+    add_write_command(run);
+    setup_yard_snapshot(run);
+    OtherSession other(run, {"m1", "s2"});
+    REQUIRE(other.session->call("history.status", json::Object{}).ok);
+    REQUIRE(run.call("test.write", R"({"path": "notes.txt", "text": "second"})").ok);
+    REQUIRE(run.call("test.write", R"({"path": "extra.txt", "text": "outside"})").ok);
+    *run.now += 5000;
+    REQUIRE(other.session->call("history.status", json::Object{}).ok);
+    const std::size_t outside_before = outside_lines(*other.recorder, {"m1", "s2"});
+    const std::size_t own_outside_before = outside_lines(*run.recorder, run.writer);
+    *run.now += 5000;
+
+    const command::Reply restored = run.call("history.restore", R"({"snapshot": "before"})");
+    REQUIRE_MESSAGE(restored.ok, restored.message);
+    *run.now += 5000;
+    REQUIRE(other.session->call("history.status", json::Object{}).ok);
+    CHECK(outside_lines(*other.recorder, {"m1", "s2"}) == outside_before);
+    CHECK(outside_lines(*run.recorder, run.writer) == own_outside_before);
+}
+
+TEST_CASE("history.restore refuses bad paths and scenes open in other sessions") {
+    HistorySession run("restore_refused");
+    add_write_command(run);
+    setup_yard_snapshot(run);
+
+    for (const char* bad : {".slash/x", "../x", "/abs", ".slash"}) {
+        const command::Reply refused = run.session->call(
+            "history.restore", json::Object{{"snapshot", "before"}, {"paths", json::Array{bad}}});
+        INFO(bad);
+        CHECK_FALSE(refused.ok);
+        CHECK(refused.code == command::code::kInvalidArgument);
+        const json::Value* pointer = refused.data.find("path");
+        REQUIRE(pointer != nullptr);
+        CHECK(pointer->as_string() == "/paths/0");
+    }
+
+    const command::Reply unknown = run.call("history.restore", R"({"snapshot": "befor"})");
+    CHECK_FALSE(unknown.ok);
+    CHECK(unknown.code == command::code::kNotFound);
+    CHECK(unknown.message.find("did you mean") != std::string::npos);
+
+    // Another session with yard open blocks a restore that writes it.
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [30, 40]}}})")
+                .ok);
+    REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+    REQUIRE(run.call("test.write", R"({"path": "notes.txt", "text": "second"})").ok);
+    *run.now += 5000;
+    OtherSession other(run, {"m1", "s2"});
+    other.session->set_client("other-client");
+    REQUIRE(other.session->call("scene.open", json::Object{{"path", "yard.scene.json"}}).ok);
+    const std::string yard = file_text(run, "yard.scene.json");
+    const std::size_t entries = run.entries().size();
+    const std::size_t steps = run.session->undo_labels().size();
+
+    for (const char* params :
+         {R"({"snapshot": "before"})", R"({"snapshot": "before", "dry_run": true})"}) {
+        const command::Reply blocked = run.call("history.restore", params);
+        INFO(params);
+        CHECK_FALSE(blocked.ok);
+        CHECK(blocked.code == command::code::kConflict);
+        CHECK(blocked.data.find("session")->as_string() == "s2");
+        CHECK(blocked.data.find("client")->as_string() == "other-client");
+        CHECK(blocked.data.find("scene")->as_string() == "yard.scene.json");
+        CHECK(file_text(run, "yard.scene.json") == yard);
+        CHECK(file_text(run, "notes.txt") == "second");
+        CHECK(run.entries().size() == entries);
+        CHECK(run.session->undo_labels().size() == steps);
+    }
+
+    // A restore that leaves yard alone is fine.
+    const command::Reply allowed =
+        run.call("history.restore", R"({"snapshot": "before", "paths": ["notes.txt"]})");
+    REQUIRE_MESSAGE(allowed.ok, allowed.message);
+    CHECK(file_text(run, "notes.txt") == "first");
+    CHECK(file_text(run, "yard.scene.json") == yard);
+}
+
+TEST_CASE("a dry run of history.restore changes nothing") {
+    HistorySession run("restore_dry_run");
+    add_write_command(run);
+    setup_yard_snapshot(run);
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [30, 40]}}})")
+                .ok);
+    REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+    REQUIRE(run.call("test.write", R"({"path": "notes.txt", "text": "second"})").ok);
+    REQUIRE(run.call("test.write", R"({"path": "extra.txt", "text": "outside"})").ok);
+    *run.now += 5000;
+    const std::string yard = file_text(run, "yard.scene.json");
+    const std::size_t entries = run.entries().size();
+    const std::size_t steps = run.session->undo_labels().size();
+    const std::size_t lines = run.lines().size();
+    const std::uint64_t bytes = run.recorder->store().bytes();
+    auto snapshots_before = history::list_snapshots(run.recorder->store());
+    REQUIRE(snapshots_before.ok());
+
+    const command::Reply dry =
+        run.call("history.restore", R"({"snapshot": "before", "dry_run": true})");
+    REQUIRE_MESSAGE(dry.ok, dry.message);
+    CHECK(dry.value.find("dry_run")->as_bool());
+    const json::Value* result = dry.value.find("result");
+    REQUIRE(result != nullptr);
+    CHECK(files_of(*result).find("written")->as_int() == 2);
+    CHECK(files_of(*result).find("removed")->as_int() == 1);
+    CHECK(json::string_at(*result, "label") == "before");
+    REQUIRE(dry.value.find("changes") != nullptr);
+
+    CHECK(world_position(run, "crate") == parse("[30, 40]"));
+    CHECK(file_text(run, "notes.txt") == "second");
+    CHECK(file_text(run, "extra.txt") == "outside");
+    CHECK(file_text(run, "yard.scene.json") == yard);
+    CHECK(run.session->scene_path() == "yard.scene.json");
+    CHECK_FALSE(run.session->unsaved());
+    CHECK(run.entries().size() == entries);
+    CHECK(run.lines().size() == lines);
+    CHECK(run.session->undo_labels().size() == steps);
+    CHECK(run.recorder->store().bytes() == bytes);
+    auto snapshots_after = history::list_snapshots(run.recorder->store());
+    REQUIRE(snapshots_after.ok());
+    CHECK(snapshots_after.value().size() == snapshots_before.value().size());
+}
+
+TEST_CASE("reverting a restore puts the later state back") {
+    HistorySession run("restore_revert");
+    add_write_command(run);
+    setup_yard_snapshot(run);
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [30, 40]}}})")
+                .ok);
+    REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+    REQUIRE(run.call("test.write", R"({"path": "notes.txt", "text": "second"})").ok);
+    REQUIRE(run.call("test.write", R"({"path": "extra.txt", "text": "outside"})").ok);
+    *run.now += 5000;
+    const std::string yard = file_text(run, "yard.scene.json");
+
+    REQUIRE(run.call("history.restore", R"({"snapshot": "before"})").ok);
+    const std::string restore_entry = run.entries().back().find("id")->as_string();
+    *run.now += 5000;
+    CHECK(world_position(run, "crate") == parse("[10, 20]"));
+
+    const command::Reply reverted =
+        run.session->call("history.revert", json::Object{{"id", restore_entry}, {"entry", true}});
+    REQUIRE_MESSAGE(reverted.ok, reverted.message);
+    CHECK(world_position(run, "crate") == parse("[30, 40]"));
+    CHECK(file_text(run, "notes.txt") == "second");
+    CHECK(file_text(run, "extra.txt") == "outside");
+    CHECK(file_text(run, "yard.scene.json") == yard);
 }

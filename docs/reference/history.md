@@ -36,7 +36,7 @@ An entry's ID is the first 8 hex digits of the SHA-256 of its line, longer when 
 it. Read-only commands, failed commands, dry runs, the editor's Play and Stop and commands while
 the game plays write nothing, and neither do the sessions a command runs on its own (`test.run`'s
 tests, previews, playtests, `style.mark`'s captures, the library's reviews). `undo` and `redo` are
-entries carrying `reverts` or `reapplies`, arrays naming the entry each reverts or reapplies. When `scene.open`, `scene.new` or `world.restore` throws away unsaved edits, a `dropped` line keeps the
+entries carrying `reverts` or `reapplies`, arrays naming the entry each reverts or reapplies; a `history.restore` entry carries `restores`, naming the snapshot it put back. When `scene.open`, `scene.new` or `world.restore` throws away unsaved edits, a `dropped` line keeps the
 world as an object. A batch with one of them records the files it writes (a `scene.save`, a
 `storyboard.edit`) as its entry, without the world.
 
@@ -193,7 +193,7 @@ that don't parse or whose process is gone.
 
 ## Commands
 
-The six commands are served like every other command; full params and examples are in
+The seven commands are served like every other command; full params and examples are in
 [commands.md](commands.md#history). Every one calls `maybe_scan()` first and fails with "history is
 off for this session" when the session has no recorder.
 
@@ -204,6 +204,7 @@ off for this session" when the session has no recorder.
 | [`history.status`](commands.md#historystatus) | Mode, folder, writers, changes, entries, snapshots, bytes and the open change (`id`, `label`, `entries`) or null | `read` |
 | [`history.label`](commands.md#historylabel) | Names the calling client's latest change in this session (1 to 200 characters); fails when the client has recorded nothing in this session | `edit` |
 | [`history.snapshot`](commands.md#historysnapshot) | Keeps the project (tracked files, the open world even when unsaved, and a frame fitting 480x480 px unless `frame` is false) under a 1 to 200 character `label`; refused inside a batch | `edit` |
+| [`history.restore`](commands.md#historyrestore) | Puts a snapshot (or a dropped world) back, its files and its world, as one entry and one undo step; `paths` limits it to some files; refused while another session has open a scene it would write | `edit`, `filesystem` |
 | [`history.revert`](commands.md#historyrevert) | Reverses a change or entry on the project as it is now, as one undo step; refuses with conflicts and the later entries that block them (`include_later` reverts those first); `dry_run` reports what it would do | `edit`, `filesystem` |
 
 `history.show`'s `diff` is a unified diff with 3 lines of context over text, else `"binary"`
@@ -237,6 +238,44 @@ inside a `batch`, while the editor plays and when history is off.
 in place of changes; a dropped world is listed as `dropped: <scene>` with `dropped: true`. It pages
 as changes do: `limit` and `since` narrow it, and when `more` is true, `next` is the short ID of the
 last snapshot listed, to pass as `before`.
+
+## Restore
+
+`history.restore` puts a snapshot back (`snapshot`: its full ID, a unique hex prefix of 4 or more
+digits, `start`, or an exact label, where the newest snapshot with that label wins; a dropped
+world, listed by `history.log` with `snapshots`, is named the same way). It is an `edit` command
+that needs `filesystem`, runs only as the outermost command (not inside a `batch`) and is refused
+while the editor plays. A restore is one history entry with `restores` (the snapshot's full ID)
+and one undo step, so `history.revert` of the entry or `undo` puts the project back.
+
+- **Files.** Every tracked file that differs from the snapshot is written back, added again or
+  removed, as the snapshot had it, byte for byte; paths the history leaves out (its `ignore`
+  folders and the store's own) are left alone. `paths` (up to 1,000 files or folders) limits it;
+  a path that is absolute, has a `..` segment, sits under `.slash/` or is not a project path fails
+  with `-32002` at `/paths/<i>`. The writes are staged like any command's, so the recorder
+  already knows them: another session's next look finds no outside edit.
+- **World.** Without `paths`, a snapshot that holds a world opens it: the scene path and the
+  unsaved flag come back with the entities, loaded on a scratch world that reads prefabs through
+  the staged files, so a prefab the same restore writes is the one the world uses. With `paths`,
+  or with a files-only snapshot, the world is reloaded from the restored file only when the
+  restore writes the open scene's file; a restore that removes it leaves the world and marks it
+  unsaved; any other restore leaves the world alone. A dropped world opens unsaved under the
+  scene it was dropped from and writes no file (`paths` fails with `-32002` at `/paths`).
+- **Undo.** The step puts back the world, the scene path and the unsaved flag, and redo makes
+  them again. When the restore switches scenes, an unsaved world it replaces is written as a
+  `dropped` line, so `history.restore` can reopen it, and its entry's world diff starts from the
+  scene file as it was before.
+- **Other sessions.** Hot reload reloads prefabs, not an open scene, so a session with a restored
+  scene open would keep its old world, and its next `scene.save` would write over the restore. A
+  restore therefore refuses, a dry run too, with `-32005` and `{"scene", "session", "client"}` in
+  `data` when another live session has open a scene file the restore writes or removes: close it
+  there before restoring it. Scenes the restore leaves alone never block it.
+
+The reply is `{"snapshot", "label", "files": {"written", "removed", "paths"}, "world"}`, with
+`paths` cut to the first 50 and `world` null when the world is left alone, else `{"scene",
+"unsaved", "reopened"}`. A dry run returns the same reply and changes nothing. An unknown name
+fails with `-32001` and a "did you mean" over the labels, and a prefix several snapshots share
+with `-32002`, listing up to 5 of them.
 
 ## Revert
 
@@ -321,4 +360,5 @@ changed on the other is a whole-file conflict.
 crate and moves and turns it, then an outside edit changes a text file, and prints `history.log`,
 `history.show` of the newest change (the outside edit) and `history.status`. It then moves the
 crate twice in separate changes: reverting the first move fails with a conflict naming the second,
-`include_later` reverts both moves, and reverting that revert puts both back.
+`include_later` reverts both moves, and reverting that revert puts both back. It then keeps a snapshot, makes a bad
+edit of the crate and of a text file, and restores the snapshot as one undo step, which `undo` takes back.

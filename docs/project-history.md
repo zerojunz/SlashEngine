@@ -275,8 +275,11 @@ Binary files merge whole: any change on both sides is one whole-file conflict.
 - `history.restore {"snapshot"}` writes every tracked file back as it was (adding, changing and
   removing), and opens the snapshot's world. It is one entry and one undo step, so it can be
   reverted. `paths` limits it to some files; `dry_run` lists what would change.
-- Other sessions in the project see the restored files as outside changes, through their hot
-  reload.
+- Hot reload reloads prefabs but not an open scene, so a session with a restored scene open would
+  keep its old world and its next `scene.save` would write over the restore. A restore, a dry
+  run included, therefore refuses (`-32005`, naming the session and its client) when another
+  session has open a scene file it would write or remove: "close it there before restoring it".
+  Scenes it leaves alone never block it.
 - Checkpoints become snapshots. `work.checkpoint`, the automatic ones at `scene.save` and at a
   passing `test.run`, `work.checkpoints`, `work.compare` and `slash-cli work restore` keep
   working, reading the store. `work.max_mb` stops covering them.

@@ -269,6 +269,14 @@ public:
     // Replaces the world's entities with a saved copy. Entity events are not queued; the
     // command's own event says what changed.
     void restore(const SavedWorld& saved);
+    // Replaces the world with `saved` as scene `scene` ("" for an unsaved world), marked unsaved
+    // or saved, inside an Edit command: undo puts back the world, the scene path and the unsaved
+    // flag, and redo makes them again. When `scene` differs from the scene open before, the
+    // command's history entry diffs the world from `base` (the scene file's content before; null
+    // for none) under `scene`, and an unsaved world it replaces is written as a dropped line.
+    // Fails outside a command or while undo or redo runs.
+    Result<void> open_world(const SavedWorld& saved, std::string scene, bool unsaved,
+                            const json::Value& base);
 
     // Undo history. Each entry is labelled with the command that made it. Undo restores the
     // entities and their components; the tick counter keeps counting.
@@ -349,6 +357,12 @@ private:
         std::optional<std::string> after;
     };
 
+    // The scene path and unsaved flag a step's undo or redo puts back with its world.
+    struct WorldPlace {
+        std::string scene;
+        bool unsaved = false;
+    };
+
     struct Snapshot {
         std::string label;
         SavedWorld saved;
@@ -356,6 +370,16 @@ private:
         bool restores_world = true; // false when the step changed only files
         std::vector<UndoFile> files;
         std::string history_id; // the history entry the step's command wrote, or ""
+        // Set by steps that opened a world (open_world): where undo or redo goes back to. Other
+        // steps leave the scene path and mark the world unsaved.
+        std::optional<WorldPlace> place;
+    };
+
+    // What the running outermost command did with open_world.
+    struct OpenedWorld {
+        std::string scene;
+        bool unsaved = false;
+        json::Value base;
     };
 
     struct StagedFile {
@@ -427,6 +451,8 @@ private:
     // The world as it was when the outermost command running last set the scene's path (opened,
     // made or saved it); the world is unsaved after the command if it differs from this.
     std::optional<json::Value> saved_in_call_;
+    // Set by open_world in the outermost command running now.
+    std::optional<OpenedWorld> opened_;
     std::map<std::string, Subscription, std::less<>> subscriptions_;
     std::uint64_t next_subscription_ = 1;
     std::uint64_t next_event_ = 1;

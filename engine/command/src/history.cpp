@@ -80,6 +80,7 @@ struct Summary {
     std::set<std::string, std::less<>> removed;
     std::set<std::string, std::less<>> changed;
     std::set<std::string, std::less<>> files;
+    std::set<std::string, std::less<>> restores;
 
     [[nodiscard]] bool touches_entity(std::string_view entity) const {
         return added.contains(entity) || removed.contains(entity) || changed.contains(entity);
@@ -116,6 +117,13 @@ struct Summary {
             paths.emplace_back(path);
         }
         out["files"] = std::move(paths);
+        if (!restores.empty()) {
+            json::Array snapshots;
+            for (const std::string& restored : restores) {
+                snapshots.emplace_back(restored);
+            }
+            out["restores"] = std::move(snapshots);
+        }
         return {std::move(out)};
     }
 };
@@ -154,6 +162,14 @@ Summary summarize(const history::Change& change, const history::ShortIds& ids) {
             for (const auto& [path, pair] : files->as_object()) {
                 (void)pair;
                 summary.files.insert(path);
+            }
+        }
+        if (const json::Value* restores = line.find("restores");
+            restores != nullptr && restores->is_array()) {
+            for (const json::Value& restored : restores->as_array()) {
+                if (restored.is_string()) {
+                    summary.restores.insert(restored.as_string().substr(0, 8));
+                }
             }
         }
     }
@@ -318,6 +334,17 @@ json::Value side_bytes(const FileSide& side) {
                : json::Value();
 }
 
+// The first 8 hex digits of each snapshot ID an entry's restores names.
+json::Array short_snapshot_ids(const json::Value& restores) {
+    json::Array out;
+    for (const json::Value& item : restores.as_array()) {
+        if (item.is_string()) {
+            out.emplace_back(item.as_string().substr(0, 8));
+        }
+    }
+    return out;
+}
+
 Result<json::Value> entry_json(const history::Store& store, const history::Entry& entry,
                                const history::ShortIds& ids, bool values, bool full) {
     json::Object out;
@@ -334,6 +361,10 @@ Result<json::Value> entry_json(const history::Store& store, const history::Entry
         out["params"] = *params;
     } else {
         out["params"] = json::Object{};
+    }
+    if (const json::Value* restores = line.find("restores");
+        restores != nullptr && restores->is_array()) {
+        out["restores"] = short_snapshot_ids(*restores);
     }
     if (const json::Value* world = line.find("world"); world != nullptr) {
         if (values) {
@@ -1282,6 +1313,276 @@ Reply history_revert(Session& session, const json::Value& params) {
     return Reply::success(json::Value(std::move(result)));
 }
 
+// Resolves the name a restore was given to a snapshot or dropped world, or says why not.
+struct SnapshotResolution {
+    bool ok = false;
+    Reply failure;
+    history::SnapshotInfo info;
+};
+
+SnapshotResolution resolve_snapshot(const std::vector<history::SnapshotInfo>& snapshots,
+                                    const history::ShortIds& ids, std::string_view name) {
+    SnapshotResolution result;
+    const history::SnapshotMatch match = history::find_snapshot(snapshots, name);
+    if (match.found != nullptr) {
+        result.ok = true;
+        result.info = *match.found;
+        return result;
+    }
+    if (!match.candidates.empty()) {
+        std::string message = "\"" + std::string(name) + "\" matches several snapshots: ";
+        for (std::size_t i = 0; i < match.candidates.size(); ++i) {
+            if (i > 0) {
+                message += ", ";
+            }
+            message += ids.of(match.candidates[i]->id) + " (" + match.candidates[i]->label + ")";
+        }
+        result.failure = param_error(code::kInvalidArgument, "/snapshot", message);
+        return result;
+    }
+    std::string message = "no snapshot is named or numbered \"" + std::string(name) + "\"";
+    if (!match.suggestion.empty()) {
+        message += "; did you mean \"" + match.suggestion + "\"?";
+    }
+    result.failure = param_error(code::kNotFound, "/snapshot", message);
+    return result;
+}
+
+Reply history_restore(Session& session, const json::Value& params) {
+    if (session.depth() > 1) {
+        return Reply::failure(code::kInvalidArgument, "history.restore can't run inside a batch");
+    }
+    Reply failure;
+    history::Recorder* recorder = require_recorder(session, failure);
+    if (recorder == nullptr) {
+        return failure;
+    }
+    if (recorder->paused()) {
+        return Reply::failure(code::kInvalidArgument, "restores wait until the game stops playing");
+    }
+    const history::Store& store = recorder->store();
+
+    // Which snapshot (Decision 5), and which paths.
+    const auto listed = history::list_snapshots(store);
+    if (!listed) {
+        return Reply::failure(listed.error());
+    }
+    std::vector<std::string> all_ids;
+    all_ids.reserve(listed.value().size());
+    for (const history::SnapshotInfo& item : listed.value()) {
+        all_ids.push_back(item.id);
+    }
+    const history::ShortIds ids(std::move(all_ids));
+    const json::Value* name = params.find("snapshot");
+    const SnapshotResolution resolved = resolve_snapshot(
+        listed.value(), ids, name != nullptr && name->is_string() ? name->as_string() : "");
+    if (!resolved.ok) {
+        return resolved.failure;
+    }
+    const history::SnapshotInfo& info = resolved.info;
+    std::vector<std::string> paths;
+    if (const json::Value* given = params.find("paths"); given != nullptr && given->is_array()) {
+        for (std::size_t i = 0; i < given->as_array().size(); ++i) {
+            const json::Value& item = given->as_array()[i];
+            const std::string path = item.is_string() ? item.as_string() : std::string();
+            if (const std::string problem = history::restore_path_problem(path); !problem.empty()) {
+                return param_error(code::kInvalidArgument, "/paths/" + std::to_string(i), problem);
+            }
+            paths.push_back(path);
+        }
+    }
+    if (info.dropped && !paths.empty()) {
+        return param_error(code::kInvalidArgument, "/paths",
+                           "a dropped world has no files; restore it without paths");
+    }
+    const auto loaded_manifest = history::load_snapshot(store, info);
+    if (!loaded_manifest) {
+        return Reply::failure(loaded_manifest.error());
+    }
+    const json::Value& manifest = loaded_manifest.value();
+
+    // The files to put back. A dropped world has none, and its empty file list is no snapshot
+    // of the project.
+    history::RestorePlan plan;
+    if (!info.dropped) {
+        const auto now_hashes = recorder->tracked_hashes(false);
+        if (!now_hashes) {
+            return Reply::failure(now_hashes.error());
+        }
+        auto planned = history::plan_restore(
+            store, manifest, now_hashes.value(), paths,
+            [&session](const std::string& path) { return session.read_project_file(path); },
+            [recorder](std::string_view path) { return recorder->ignored(path); });
+        if (!planned) {
+            return Reply::failure(planned.error());
+        }
+        plan = std::move(planned).value();
+    }
+
+    // Hot reload doesn't reload an open scene, so another session with a scene open that this
+    // restore writes would save its old world over it: refuse, naming the session.
+    const history::Writer self = recorder->writer();
+    for (const history::OpenScene& open : history::open_scenes(recorder->options().project_root)) {
+        if (open.scene.empty() || open.session == self.session) {
+            continue;
+        }
+        const bool written = std::ranges::any_of(
+            plan.files, [&](const history::FileEdit& edit) { return edit.path == open.scene; });
+        if (written) {
+            json::Object data;
+            data["scene"] = open.scene;
+            data["session"] = open.session;
+            data["client"] = open.client;
+            return Reply::failure(code::kConflict,
+                                  "\"" + open.scene + "\" is open in session " + open.session +
+                                      " (" + open.client + "); close it there before restoring it",
+                                  json::Value(std::move(data)));
+        }
+    }
+
+    // What the world becomes (Decisions 13 and 14), settled before anything is staged: the scene
+    // file the opened scene had before is the base its entry's diff starts from.
+    const json::Value* world_entry = manifest.find("world");
+    const bool has_world = world_entry != nullptr && world_entry->is_object();
+    const std::string open_scene = session.scene_path();
+    std::string target_scene;
+    bool target_unsaved = false;
+    const auto read_base = [&](const std::string& scene) -> Result<json::Value> {
+        if (scene.empty()) {
+            return json::Value();
+        }
+        auto text = session.read_project_file(scene);
+        if (!text) {
+            return text.error();
+        }
+        if (!text.value().has_value()) {
+            return json::Value();
+        }
+        auto parsed = json::parse(*text.value());
+        if (!parsed) {
+            return json::Value();
+        }
+        return std::move(parsed).value();
+    };
+    enum class WorldAction : std::uint8_t { Keep, Open, Reload, MarkUnsaved };
+    WorldAction action = WorldAction::Keep;
+    std::string reload_text; // the open scene's file as this restore writes it
+    if (has_world && paths.empty()) {
+        action = WorldAction::Open;
+        target_scene = json::string_at(*world_entry, "scene");
+        const json::Value* unsaved = world_entry->find("unsaved");
+        target_unsaved = unsaved != nullptr && unsaved->is_bool() && unsaved->as_bool();
+    } else if (!open_scene.empty()) {
+        const auto written = std::ranges::find(plan.files, open_scene, &history::FileEdit::path);
+        if (written != plan.files.end()) {
+            const std::optional<std::string>& text = written->after;
+            if (text.has_value()) {
+                action = WorldAction::Reload;
+                reload_text = *text;
+            } else {
+                action = WorldAction::MarkUnsaved;
+                target_unsaved = true;
+            }
+            target_scene = open_scene;
+        }
+    }
+    const auto base = read_base(target_scene);
+    if (!base) {
+        return Reply::failure(base.error());
+    }
+
+    for (const history::FileEdit& edit : plan.files) {
+        if (edit.after.has_value()) {
+            if (auto staged = session.stage_file(edit.path, *edit.after); !staged) {
+                return Reply::failure(staged.error());
+            }
+        } else if (auto removed = session.stage_remove(edit.path); !removed) {
+            return Reply::failure(removed.error());
+        }
+        session.add_undo_file(edit.path, edit.before, edit.after);
+    }
+
+    // The world is loaded on a scratch world that reads through the staged files, so a prefab
+    // this restore writes is the one the world uses.
+    const auto load = [&](const json::Value& scene) -> Result<Session::SavedWorld> {
+        world::World scratch(session.components());
+        scratch.set_file_reader(project_reader(session));
+        if (auto loaded = world::load_scene(scratch, scene); !loaded) {
+            return loaded.error();
+        }
+        return Session::SavedWorld{world::save_scene(scratch), scratch.prefab_links()};
+    };
+    json::Value world_reply;
+    if (action == WorldAction::Open || action == WorldAction::Reload) {
+        json::Value content;
+        if (action == WorldAction::Open) {
+            auto object = store.get(json::string_at(*world_entry, "object"));
+            if (!object) {
+                return Reply::failure(object.error());
+            }
+            auto parsed = json::parse(object.value());
+            if (!parsed) {
+                return Reply::failure(parsed.error());
+            }
+            content = std::move(parsed).value();
+        } else {
+            auto parsed = json::parse(reload_text);
+            if (!parsed) {
+                return Reply::failure(parsed.error());
+            }
+            content = std::move(parsed).value();
+        }
+        const auto saved = load(content);
+        if (!saved) {
+            return Reply::failure(code::kConflict,
+                                  "the world to restore would not load: " + saved.error().message);
+        }
+        if (auto opened =
+                session.open_world(saved.value(), target_scene, target_unsaved, base.value());
+            !opened) {
+            return Reply::failure(opened.error());
+        }
+        if (!target_unsaved) {
+            session.set_scene_path(target_scene);
+        }
+    } else if (action == WorldAction::MarkUnsaved) {
+        if (auto opened = session.open_world(session.save(), target_scene, true, base.value());
+            !opened) {
+            return Reply::failure(opened.error());
+        }
+    }
+    if (action != WorldAction::Keep) {
+        world_reply["scene"] = target_scene;
+        world_reply["unsaved"] = target_unsaved;
+        world_reply["reopened"] = action == WorldAction::Open || action == WorldAction::Reload;
+    }
+    session.set_history_extra(json::Object{{"restores", json::Array{info.id}}});
+
+    std::int64_t written_count = 0;
+    std::int64_t removed_count = 0;
+    json::Array shown;
+    for (const history::FileEdit& edit : plan.files) {
+        if (edit.after.has_value()) {
+            ++written_count;
+        } else {
+            ++removed_count;
+        }
+        if (shown.size() < 50) {
+            shown.emplace_back(edit.path);
+        }
+    }
+    json::Object files;
+    files["written"] = written_count;
+    files["removed"] = removed_count;
+    files["paths"] = std::move(shown);
+    json::Object result;
+    result["snapshot"] = ids.of(info.id);
+    result["label"] = info.label;
+    result["files"] = std::move(files);
+    result["world"] = std::move(world_reply);
+    return Reply::success(json::Value(std::move(result)));
+}
+
 } // namespace
 
 void register_history_commands(Registry& registry) {
@@ -1421,6 +1722,35 @@ void register_history_commands(Registry& registry) {
                 return schema;
             }(),
         .handler = history_snapshot,
+    });
+
+    json::Value restore_snapshot = string_param(
+        "A snapshot's ID or unique prefix (4 or more hex digits), start, or its exact label (the "
+        "newest wins); history.log with snapshots lists them, dropped worlds included.");
+    restore_snapshot["minLength"] = 1;
+    restore_snapshot["maxLength"] = 200;
+    json::Value restore_paths;
+    restore_paths["type"] = "array";
+    restore_paths["maxItems"] = 1000;
+    restore_paths["items"] = string_param("A project file or folder, relative to the project.");
+    restore_paths["description"] =
+        "Put back only these files and folders; the open world is reloaded only if one writes its "
+        "scene file. Not for a dropped world.";
+    registry.add({
+        .name = "history.restore",
+        .description = "Puts a history snapshot back (files and its world) as one undo step; paths "
+                       "limits it to some files.",
+        .capabilities = {Capability::Edit, Capability::Filesystem},
+        .effect = Effect::Edit,
+        .params =
+            [&] {
+                json::Value schema = no_params_schema();
+                schema["properties"]["snapshot"] = std::move(restore_snapshot);
+                schema["properties"]["paths"] = std::move(restore_paths);
+                schema["required"] = json::Array{"snapshot"};
+                return schema;
+            }(),
+        .handler = history_restore,
     });
 
     json::Value include_later;

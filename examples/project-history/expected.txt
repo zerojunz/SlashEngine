@@ -15,3 +15,10 @@ history.snapshot {"label": "before cleanup"}
 {"files":3,"frame":{"height":270,"width":480},"id":"75ec0b49","scene":"main.scene.json","stored":2,"unsaved":true}
 history.log {"snapshots": true}
 ["before cleanup","start"]
+history.restore {"snapshot": "before cleanup"}
+{"files":{"paths":["notes.txt"],"removed":0,"written":1},"label":"before cleanup","snapshot":"75ec0b49","world":{"reopened":true,"scene":"main.scene.json","unsaved":true}}
+crate at [128.0,180.0], notes.txt first line
+second line edited
+undo {}
+{"can_redo":1,"can_undo":8,"undone":"history.restore"}
+crate at [0.0,0.0], notes.txt oops

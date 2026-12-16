@@ -7,7 +7,9 @@
 // separate changes; reverting the first move conflicts with the second and names it, reverting
 // with include_later undoes both, and reverting that revert puts both moves back. Last, the
 // history.snapshot keeps the project (files, the open world and a frame) under a label, and
-// history.log lists the snapshots. The clock and writer are fixed so the output repeats.
+// history.log lists the snapshots. After a bad edit of the crate and of the text file,
+// history.restore puts the snapshot back as one undo step, and undo makes the bad edit again.
+// The clock and writer are fixed so the output repeats.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -36,6 +38,11 @@ void write(const std::string& root, std::string_view path, std::string_view text
     const std::size_t separator = full.find_last_of('/');
     (void)platform::create_directories(full.substr(0, separator));
     (void)platform::write_file(full, text);
+}
+
+std::string read_text(const std::string& root, std::string_view path) {
+    auto text = platform::read_file(root + "/" + std::string(path));
+    return text ? text.value() : std::string("?\n");
 }
 
 void print(const json::Value& value) {
@@ -190,6 +197,29 @@ int main() {
         print(json::Value(std::move(labels)));
     }
 
+    // A bad edit of the world and of a file, then history.restore puts the snapshot back (files and
+    // world) as one undo step, and undo brings the bad edit back.
+    now = kStart + 31000;
+    (void)invoke(session, "component.set",
+                 R"({"id": "crate", "components": {"Transform2D": {"position": [0, 0]}}})");
+    write(root, "notes.txt", "oops\n");
+    now = kStart + 36000;
+    const auto crate_position = [&]() {
+        const command::Reply got = invoke(session, "entity.get", R"({"id": "crate"})");
+        const json::Value* components = got.ok ? got.value.find("components") : nullptr;
+        const json::Value* transform =
+            components != nullptr ? components->find("Transform2D") : nullptr;
+        const json::Value* position = transform != nullptr ? transform->find("position") : nullptr;
+        return position != nullptr ? json::write(*position, json::Style::Compact) : std::string();
+    };
+    const command::Reply restored =
+        report(session, "history.restore", R"({"snapshot": "before cleanup"})");
+    std::printf("crate at %s, notes.txt %s", crate_position().c_str(),
+                read_text(root, "notes.txt").c_str());
+    const command::Reply undone = report(session, "undo");
+    std::printf("crate at %s, notes.txt %s", crate_position().c_str(),
+                read_text(root, "notes.txt").c_str());
+
     std::filesystem::remove_all(root);
-    return back.ok && snapshots_ok ? 0 : 1;
+    return back.ok && snapshots_ok && restored.ok && undone.ok ? 0 : 1;
 }
