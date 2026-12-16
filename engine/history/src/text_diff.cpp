@@ -114,15 +114,17 @@ std::vector<Op> myers(const std::vector<Line>& a, std::size_t a0, std::size_t a1
     }
     const int max = n + m;
     const int base = max + 1;
-    std::vector<int> v(static_cast<std::size_t>(2 * max + 3), 0);
+    std::vector<int> v((2 * static_cast<std::size_t>(max)) + 3, 0);
     std::vector<std::vector<int>> trace;
     const int cap = std::min(max, kMaxEditDistance);
     bool found = false;
     int total = 0;
     for (int d = 0; d <= cap; ++d) {
-        std::vector<int> slice(static_cast<std::size_t>(2 * d + 1), 0);
+        std::vector<int> slice((2 * static_cast<std::size_t>(d)) + 1, 0);
         for (int k = -d; k <= d; k += 2) {
-            const auto index = [&](int offset) { return static_cast<std::size_t>(base + offset); };
+            const auto index = [&](int offset) {
+                return static_cast<std::size_t>(static_cast<std::ptrdiff_t>(base) + offset);
+            };
             int x = 0;
             if (k == -d || (k != d && v[index(k - 1)] < v[index(k + 1)])) {
                 x = v[index(k + 1)];
@@ -136,7 +138,7 @@ std::vector<Op> myers(const std::vector<Line>& a, std::size_t a0, std::size_t a1
                 ++y;
             }
             v[index(k)] = x;
-            slice[static_cast<std::size_t>(k + d)] = x;
+            slice[static_cast<std::size_t>(static_cast<std::ptrdiff_t>(k) + d)] = x;
             if (x >= n && y >= m) {
                 total = d;
                 found = true;
@@ -168,7 +170,7 @@ std::vector<Op> myers(const std::vector<Line>& a, std::size_t a0, std::size_t a1
             if (k < -previous_d || k > previous_d) {
                 return 0;
             }
-            return previous[static_cast<std::size_t>(k + previous_d)];
+            return previous[static_cast<std::size_t>(static_cast<std::ptrdiff_t>(k) + previous_d)];
         };
         const int k = x - y;
         int previous_k = 0;

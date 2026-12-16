@@ -274,7 +274,7 @@ Result<json::Value> Recorder::take_seen() {
             continue;
         }
         if (auto cached = seen_cache_.find(key); cached != seen_cache_.end()) {
-            listed.emplace(key, std::move(cached->second));
+            listed.emplace(key, cached->second);
         }
         const std::string path =
             join_path(join_path(store_.dir(), "logs/" + writer.machine), writer.session + ".jsonl");
@@ -474,7 +474,7 @@ Result<std::string> Recorder::record_entry(const EntryInput& input,
     return digest;
 }
 
-Result<std::string> Recorder::record(EntryInput input) {
+Result<std::string> Recorder::record(const EntryInput& input) {
     if (paused_) {
         return std::string{};
     }
@@ -691,12 +691,12 @@ json::Value label_line(std::int64_t change, const std::string& text, std::int64_
     line["label"] = json::Value(std::move(label_object));
     line["time"] = slash::format_utc_time(now_ms);
     line["client"] = client;
-    return json::Value(std::move(line));
+    return {std::move(line)};
 }
 
 } // namespace
 
-Result<std::int64_t> Recorder::label_client(std::string text, std::string_view client) {
+Result<std::int64_t> Recorder::label_client(const std::string& text, std::string_view client) {
     const auto found = client_latest_.find(client);
     if (found == client_latest_.end()) {
         return make_error(ErrorCode::InvalidArgument,
@@ -737,7 +737,8 @@ void Recorder::resume() noexcept {
     paused_ = false;
 }
 
-Result<void> Recorder::dropped(std::string scene, const json::Value& world, std::string client) {
+Result<void> Recorder::dropped(const std::string& scene, const json::Value& world,
+                               const std::string& client) {
     if (paused_) {
         return {};
     }

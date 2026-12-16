@@ -52,12 +52,13 @@ class Recorder {
 public:
     [[nodiscard]] static Result<std::unique_ptr<Recorder>> open(RecorderOptions options);
     // Writes one entry line; returns its 64-hex ID, or "" while paused.
-    [[nodiscard]] Result<std::string> record(EntryInput input);
+    [[nodiscard]] Result<std::string> record(const EntryInput& input);
     void close_change() noexcept;
     // Appends the same label line for `client`'s latest change in this writer's log, open or
     // closed, and returns its number; fails when the client has recorded nothing in this writer.
     // While paused it writes nothing and returns the number.
-    [[nodiscard]] Result<std::int64_t> label_client(std::string text, std::string_view client);
+    [[nodiscard]] Result<std::int64_t> label_client(const std::string& text,
+                                                    std::string_view client);
     // Holds a change open for `client`, as the editor does while a prompt runs: the client's
     // next entry starts a change and its later ones join it, however long the quiet between them
     // and whatever other clients record in between (each in a change of its own), until
@@ -73,8 +74,8 @@ public:
     void resume() noexcept;
     [[nodiscard]] bool paused() const noexcept { return paused_; }
     // Appends {"dropped": {"scene", "world": {"$object": hash}}, "time", "client"}.
-    [[nodiscard]] Result<void> dropped(std::string scene, const json::Value& world,
-                                       std::string client);
+    [[nodiscard]] Result<void> dropped(const std::string& scene, const json::Value& world,
+                                       const std::string& client);
     // Looks for tracked files changed outside the engine (an editor, git, another tool) and
     // records ONE entry under the client "outside", command "outside", holding each file whose
     // bytes differ from the machine's index; returns their paths. Runs under the machine's index
@@ -93,7 +94,7 @@ private:
     explicit Recorder(RecorderOptions options, Store store)
         : options_(std::move(options)), store_(std::move(store)) {}
 
-    std::int64_t now() const;
+    [[nodiscard]] std::int64_t now() const;
     // record() without the index: writes the entry line. `after_hashes`, when given, receives the
     // hash of each file edit's after.
     [[nodiscard]] Result<std::string>

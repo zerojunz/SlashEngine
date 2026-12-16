@@ -96,7 +96,7 @@ void diff_entity(const json::Value& before_entity, const json::Value& after_enti
                 slot = json::Object{};
             }
             for (auto& [pointer, value] : fields) {
-                slot.as_object()[std::move(pointer)] = std::move(value);
+                slot.as_object()[pointer] = std::move(value);
             }
         }
     }
@@ -122,7 +122,7 @@ void diff_entity(const json::Value& before_entity, const json::Value& after_enti
             slot = json::Object{};
         }
         for (auto& [pointer, value] : other_fields) {
-            slot.as_object()[std::move(pointer)] = std::move(value);
+            slot.as_object()[pointer] = std::move(value);
         }
     }
 }
@@ -157,7 +157,7 @@ json::Value WorldChange::to_json() const {
     if (removed.size() != 0) {
         out["removed"] = removed;
     }
-    return json::Value(std::move(out));
+    return {std::move(out)};
 }
 
 WorldChange diff_worlds(const json::Value& before, const json::Value& after,

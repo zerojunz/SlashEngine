@@ -110,7 +110,7 @@ struct Summary {
             paths.emplace_back(path);
         }
         out["files"] = std::move(paths);
-        return json::Value(std::move(out));
+        return {std::move(out)};
     }
 };
 
@@ -285,7 +285,7 @@ Result<json::Value> resolve_object_refs(const history::Store& store, const json:
 
 // One side of a file edit: the bytes, or why there are none.
 struct FileSide {
-    enum class State { Absent, Missing, Present };
+    enum class State : std::uint8_t { Absent, Missing, Present };
     State state = State::Absent;
     std::string bytes;
 };

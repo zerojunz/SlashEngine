@@ -91,10 +91,11 @@ Result<std::optional<CallWriter>> take_call_writer(std::string_view project_root
     if (!lock) {
         return lock.error();
     }
-    if (!lock.value().has_value()) {
+    std::optional<platform::FileLock>& held = lock.value();
+    if (!held.has_value()) {
         return std::optional<CallWriter>{};
     }
-    CallWriter writer{.session = {}, .lock = std::move(*lock.value())};
+    CallWriter writer{.session = {}, .lock = std::move(*held)};
     const std::string kept = state + "/call-writer.json";
     if (auto text = platform::read_file(kept)) {
         if (auto parsed = json::parse(text.value()); parsed && parsed.value().is_object()) {

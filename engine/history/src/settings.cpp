@@ -67,7 +67,7 @@ Result<Settings> read_settings(std::string_view project_root) {
 
     if (const json::Value* mode = history->find("mode"); mode != nullptr) {
         if (!mode->is_string()) {
-            return setting_error("/history/mode", "must be \"local\", \"shared\" or \"off\"");
+            return setting_error("/history/mode", R"(must be "local", "shared" or "off")");
         }
         const std::string& name = mode->as_string();
         if (name == "local") {
@@ -77,7 +77,7 @@ Result<Settings> read_settings(std::string_view project_root) {
         } else if (name == "off") {
             settings.mode = Settings::Mode::Off;
         } else {
-            return setting_error("/history/mode", "must be \"local\", \"shared\" or \"off\"");
+            return setting_error("/history/mode", R"(must be "local", "shared" or "off")");
         }
     }
     settings.dir = settings.mode == Settings::Mode::Shared ? "history" : ".slash/history";

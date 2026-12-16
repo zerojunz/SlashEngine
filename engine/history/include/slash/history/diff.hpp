@@ -9,7 +9,7 @@
 namespace slash::history {
 
 struct WorldChange {
-    std::string scene = "";               // the scene file's project path, "" if unsaved
+    std::string scene;                    // the scene file's project path, "" if unsaved
     json::Value changed = json::Object{}; // id -> component -> JSON Pointer -> {"before", "after"}
     json::Value added = json::Object{};   // id -> the entity's whole scene form
     json::Value removed = json::Object{}; // id -> the entity's whole scene form before
