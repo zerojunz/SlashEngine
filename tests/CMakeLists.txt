@@ -133,6 +133,7 @@ add_executable(slash_tests
     test_http.cpp
     test_history_commands.cpp
     test_history_diff.cpp
+    test_history_merge.cpp
     test_history_outside.cpp
     test_history_recorder.cpp
     test_history_session.cpp
