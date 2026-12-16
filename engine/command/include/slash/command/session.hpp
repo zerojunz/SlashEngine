@@ -177,7 +177,8 @@ public:
     Result<void> stage_file(std::string_view path, std::string text);
     // Appends text to an append-only log, such as the storyboard journal. Undo leaves logs alone.
     Result<void> stage_append(std::string_view path, std::string_view text);
-    // Removes a project file when the outermost command succeeds; Edit and Compound commands only.
+    // Removes a project file when the outermost command succeeds; only while a command that stages
+    // files runs, as stage_file. Removing a file that isn't there changes nothing.
     Result<void> stage_remove(std::string_view path);
 
     // Undo for changes outside the world: a command that changes files records the call that
@@ -199,9 +200,10 @@ public:
     // Says the command running now found nothing to change, as a bake that comes out the same,
     // so no undo step is recorded for it.
     void mark_unchanged() noexcept { unchanged_ = true; }
-    // Adds fields to the history entry the running outermost command records; the keys of `extra`
-    // win over any the entry already has. Cleared when the next outermost command starts. Does
-    // nothing when the session has no history recorder.
+    // Adds fields to the history entry the running outermost command records: a key's array joins
+    // the array already there (each item once), and any other value replaces it. Cleared when the
+    // next outermost command starts. Does nothing when the session has no history recorder, or for
+    // a command undo or redo runs.
     void set_history_extra(json::Value extra);
 
     // Who is calling, for records such as the storyboard journal: the MCP client's name, or "".
@@ -211,9 +213,15 @@ public:
     [[nodiscard]] std::string history_client() const {
         return client_.empty() ? std::string("agent") : client_;
     }
+    // Names who is calling; the history's record of the scene this session has open follows,
+    // except while the editor borrows the session.
     void set_client(std::string client) {
         if (!watching_) {
             client_ = std::move(client);
+            if (client_ != kEditorClient) {
+                own_client_ = client_;
+            }
+            publish_open_scene();
         }
     }
 
@@ -433,6 +441,8 @@ private:
     std::string client_;
     // What the outermost command running now changed, for the journal.
     json::Value journal_changes_;
+    // The last client other than the editor's to name itself, for the open-scene record.
+    std::string own_client_;
     // Fields the running outermost command added to its history entry.
     json::Value history_extra_ = json::Object{};
     mutable std::vector<std::string> journal_files_;

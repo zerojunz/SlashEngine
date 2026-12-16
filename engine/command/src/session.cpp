@@ -435,8 +435,10 @@ void Session::publish_open_scene() const {
     if (options_.history == nullptr) {
         return;
     }
-    if (auto published = options_.history->set_open_scene(scene_path_, history_client());
-        !published) {
+    // An editor borrowing the session doesn't change whose it is.
+    const std::string client =
+        client_ == kEditorClient && !own_client_.empty() ? own_client_ : history_client();
+    if (auto published = options_.history->set_open_scene(scene_path_, client); !published) {
         log::warn("the session could not publish the scene it has open",
                   {{"detail", published.error().message}});
     }
@@ -446,7 +448,10 @@ void Session::set_scene_path(std::string path) {
     scene_path_ = std::move(path);
     unsaved_ = false;
     saved_in_call_ = true;
-    publish_open_scene();
+    if (depth_ == 0) {
+        // Inside a command, call() publishes once the command has settled.
+        publish_open_scene();
+    }
 }
 
 Session::~Session() {
@@ -483,6 +488,11 @@ Reply Session::call(std::string_view name, const json::Value& params) {
     }
     const std::uint64_t tick = world_.tick();
     Reply reply = call_command(name, params);
+    if (outermost) {
+        // Once the command has settled, so a dry run or a failed command that opened another
+        // scene never shows it; this also retries a publish that failed before.
+        publish_open_scene();
+    }
     // Notes from the people watching ride on the agent's next reply, not on the editor's.
     if (outermost && !watching_ && client_ != kEditorClient && !steering_.notes.empty()) {
         json::Value& target = reply.ok ? reply.value : reply.data;
@@ -739,7 +749,6 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
         ai::restore(world_, ai_before);
         navigation::restore(world_, navigation_before);
         scene_path_ = path_before;
-        publish_open_scene();
         unsaved_ = unsaved_before;
         world_.set_counters(counters_before);
         world_.set_event_queues(std::move(events_before));
@@ -1308,14 +1317,26 @@ Result<void> Session::stage_append(std::string_view path, std::string_view text)
 }
 
 void Session::set_history_extra(json::Value extra) {
-    if (options_.history == nullptr || !extra.is_object()) {
+    // A command undo or redo runs adds nothing: their entries name the step they replay.
+    if (options_.history == nullptr || replaying_ || !extra.is_object()) {
         return;
     }
     if (!history_extra_.is_object()) {
         history_extra_ = json::Object{};
     }
     for (auto& [key, value] : extra.as_object()) {
-        history_extra_[key] = std::move(value);
+        json::Value* held = history_extra_.find(key);
+        if (held == nullptr || !held->is_array() || !value.is_array()) {
+            history_extra_[key] = std::move(value);
+            continue;
+        }
+        // Lists join, so a batch of two reverts names both entries, each once.
+        for (json::Value& item : value.as_array()) {
+            if (std::find(held->as_array().begin(), held->as_array().end(), item) ==
+                held->as_array().end()) {
+                held->as_array().push_back(std::move(item));
+            }
+        }
     }
 }
 

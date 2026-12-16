@@ -167,6 +167,66 @@ TEST_CASE("a session publishes the scene it has open") {
     scenes = history::open_scenes(run.root);
     REQUIRE(scenes.size() == 1);
     CHECK(scenes[0].scene == "main.scene.json");
+
+    // An MCP client naming itself after the session started is published too, and an editor
+    // borrowing the session leaves it named.
+    run.session->set_client("claude-code");
+    scenes = history::open_scenes(run.root);
+    REQUIRE(scenes.size() == 1);
+    CHECK(scenes[0].client == "claude-code");
+    run.session->set_client(std::string(command::kEditorClient));
+    REQUIRE(run.call("scene.new", R"({"path": "drawn.scene.json"})").ok);
+    scenes = history::open_scenes(run.root);
+    REQUIRE(scenes.size() == 1);
+    CHECK(scenes[0].scene == "drawn.scene.json");
+    CHECK(scenes[0].client == "claude-code");
+    run.session->set_client("claude-code");
+}
+
+TEST_CASE("a command that opens another scene publishes it only once it has settled") {
+    HistorySession run("open_scene_settled");
+    REQUIRE(run.call("scene.save", R"({"path": "main.scene.json"})").ok);
+    std::string seen;
+    run.commands.add({
+        .name = "test.peek",
+        .description = "Makes other.scene.json, notes the published scene, and fails when asked.",
+        .capabilities = {command::Capability::Edit},
+        .effect = command::Effect::Edit,
+        .params = parse(R"({"type": "object", "additionalProperties": false, "properties": {
+            "fail": {"type": "boolean"}}})"),
+        .handler =
+            [&seen, root = run.root](command::Session& session, const json::Value& params) {
+                command::Reply made =
+                    session.call("scene.new", json::Object{{"path", "other.scene.json"}});
+                if (!made.ok) {
+                    return made;
+                }
+                const std::vector<history::OpenScene> now = history::open_scenes(root);
+                seen = now.size() == 1 ? now[0].scene : std::string("?");
+                const json::Value* fail = params.find("fail");
+                if (fail != nullptr && fail->as_bool()) {
+                    return command::Reply::failure(
+                        slash::make_error(slash::ErrorCode::InvalidArgument, "asked to fail"));
+                }
+                return command::Reply::success(json::Object{});
+            },
+    });
+    const auto published = [&] {
+        const std::vector<history::OpenScene> now = history::open_scenes(run.root);
+        return now.size() == 1 ? now[0].scene : std::string("?");
+    };
+
+    CHECK_FALSE(run.call("test.peek", R"({"fail": true})").ok);
+    CHECK(seen == "main.scene.json");
+    CHECK(published() == "main.scene.json");
+
+    REQUIRE(run.call("test.peek", R"({"dry_run": true})").ok);
+    CHECK(seen == "main.scene.json");
+    CHECK(published() == "main.scene.json");
+
+    REQUIRE(run.call("test.peek").ok);
+    CHECK(seen == "main.scene.json");
+    CHECK(published() == "other.scene.json");
 }
 
 TEST_CASE("component.set records one entry with each field's before and after") {
@@ -454,6 +514,29 @@ TEST_CASE("undoing a file edit reverses its file pair") {
     CHECK(redone->as_array()[1] == first_after);
 }
 
+namespace {
+
+// Adds test.remove, which removes notes.txt (holding "hi") with undo.
+void add_remove_notes(command::Registry& commands) {
+    commands.add({
+        .name = "test.remove",
+        .description = "Removes notes.txt and records how to undo it.",
+        .capabilities = {command::Capability::Edit, command::Capability::Filesystem},
+        .effect = command::Effect::Edit,
+        .params = parse(R"({"type": "object", "additionalProperties": false})"),
+        .handler =
+            [](command::Session& session, const json::Value& /*params*/) {
+                if (auto removed = session.stage_remove("notes.txt"); !removed) {
+                    return command::Reply::failure(removed.error());
+                }
+                session.add_undo_file("notes.txt", "hi", std::nullopt);
+                return command::Reply::success(json::Object{});
+            },
+    });
+}
+
+} // namespace
+
 TEST_CASE("a command's history extra rides on its entry") {
     HistorySession run("history_extra");
     run.commands.add({
@@ -501,21 +584,7 @@ TEST_CASE("a command's history extra rides on its entry") {
 TEST_CASE("a removed file's undo puts it back and redo removes it") {
     HistorySession run("remove_file");
     REQUIRE(platform::write_file(run.root + "/notes.txt", "hi").ok());
-    run.commands.add({
-        .name = "test.remove",
-        .description = "Removes notes.txt and records how to undo it.",
-        .capabilities = {command::Capability::Edit, command::Capability::Filesystem},
-        .effect = command::Effect::Edit,
-        .params = parse(R"({"type": "object", "additionalProperties": false})"),
-        .handler =
-            [](command::Session& session, const json::Value& /*params*/) {
-                if (auto removed = session.stage_remove("notes.txt"); !removed) {
-                    return command::Reply::failure(removed.error());
-                }
-                session.add_undo_file("notes.txt", "hi", std::nullopt);
-                return command::Reply::success(json::Object{});
-            },
-    });
+    add_remove_notes(run.commands);
 
     REQUIRE(run.call("test.remove").ok);
     CHECK_FALSE(platform::exists(run.root + "/notes.txt"));
@@ -545,6 +614,77 @@ TEST_CASE("a removed file's undo puts it back and redo removes it") {
     const json::Value* redo_removed = entries[2].find("files")->find("notes.txt");
     REQUIRE(redo_removed != nullptr);
     CHECK(*redo_removed == json::Array{slash::sha256_hex("hi"), nullptr});
+}
+
+TEST_CASE("a removed file's undo and redo refuse when the file changed since") {
+    HistorySession run("remove_file_changed");
+    REQUIRE(platform::write_file(run.root + "/notes.txt", "hi").ok());
+    add_remove_notes(run.commands);
+    REQUIRE(run.call("test.remove").ok);
+
+    REQUIRE(platform::write_file(run.root + "/notes.txt", "mine").ok());
+    CHECK_FALSE(run.call("undo").ok);
+    CHECK(platform::read_file(run.root + "/notes.txt").value() == "mine");
+
+    REQUIRE(platform::remove_file(run.root + "/notes.txt").ok());
+    REQUIRE(run.call("undo").ok);
+    CHECK(platform::read_file(run.root + "/notes.txt").value() == "hi");
+
+    REQUIRE(platform::write_file(run.root + "/notes.txt", "edited").ok());
+    CHECK_FALSE(run.call("redo").ok);
+    CHECK(platform::read_file(run.root + "/notes.txt").value() == "edited");
+}
+
+TEST_CASE("a history extra rides on a files-only entry, joins a batch's, and leaves failed calls "
+          "behind") {
+    HistorySession run("history_extra_files");
+    run.commands.add({
+        .name = "test.note",
+        .description = "Writes notes.txt and names an entry it reverts; fails when asked.",
+        .capabilities = {command::Capability::Edit, command::Capability::Filesystem},
+        .effect = command::Effect::Edit,
+        .params = parse(R"({"type": "object", "additionalProperties": false, "properties": {
+            "text": {"type": "string"}, "id": {"type": "string"}, "fail": {"type": "boolean"}}})"),
+        .handler =
+            [](command::Session& session, const json::Value& params) {
+                if (auto staged = session.stage_file("notes.txt", json::string_at(params, "text"));
+                    !staged) {
+                    return command::Reply::failure(staged.error());
+                }
+                session.set_history_extra(
+                    json::Object{{"reverts", json::Array{json::string_at(params, "id")}}});
+                const json::Value* fail = params.find("fail");
+                if (fail != nullptr && fail->as_bool()) {
+                    return command::Reply::failure(
+                        slash::make_error(slash::ErrorCode::InvalidArgument, "asked to fail"));
+                }
+                return command::Reply::success(json::Object{});
+            },
+    });
+
+    REQUIRE(run.call("test.note", R"({"text": "a", "id": "e1"})").ok);
+    std::vector<json::Value> entries = run.entries();
+    REQUIRE(entries.size() == 1);
+    CHECK(entries[0].find("world") == nullptr);
+    CHECK(entries[0].find("files")->find("notes.txt") != nullptr);
+    CHECK(listed(entries[0], "reverts") == std::vector<std::string>{"e1"});
+
+    CHECK_FALSE(run.call("test.note", R"({"text": "b", "id": "e2", "fail": true})").ok);
+    REQUIRE(run.call("test.note", R"({"text": "c", "id": "e3", "dry_run": true})").ok);
+    REQUIRE(run.call("entity.create", R"({"id": "lid"})").ok);
+    entries = run.entries();
+    REQUIRE(entries.size() == 2);
+    CHECK(entries[1].find("reverts") == nullptr);
+
+    // Two calls in a batch name both entries, each once.
+    REQUIRE(run.call("batch", R"({"commands": [
+        {"command": "test.note", "params": {"text": "d", "id": "e4"}},
+        {"command": "test.note", "params": {"text": "e", "id": "e5"}},
+        {"command": "test.note", "params": {"text": "f", "id": "e4"}}]})")
+                .ok);
+    entries = run.entries();
+    REQUIRE(entries.size() == 3);
+    CHECK(listed(entries[2], "reverts") == std::vector<std::string>{"e4", "e5"});
 }
 
 TEST_CASE("commands while the editor plays record nothing") {

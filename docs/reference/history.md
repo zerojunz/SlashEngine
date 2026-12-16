@@ -126,9 +126,11 @@ tree, so they never write the person's own `~/.slash`.
 
 Each session with a recorder publishes the scene it has open in
 `.slash/history-state/open/<session>.json`, holding its client, process ID and the scene's project
-path, or an empty scene for an unsaved world. It is written atomically whenever the open scene
-changes and removed when the session closes; readers skip files that don't parse or whose process
-is gone.
+path, or an empty scene for an unsaved world. It is written atomically when the session starts,
+when its client names itself, and after each command that leaves another scene open (a dry run or
+a failed command never shows the scene it tried), and removed when the history recorder closes.
+An editor working through the session doesn't change the client it names. Readers skip files
+that don't parse or whose process is gone.
 
 ## Commands
 
