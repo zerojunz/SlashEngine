@@ -798,7 +798,7 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
                 input.command = std::string(command->name);
                 input.params = work::short_params(args);
                 input.files = std::move(file_edits);
-                if (auto recorded = options_.history->record(std::move(input)); !recorded) {
+                if (auto recorded = options_.history->record(input); !recorded) {
                     log::warn("the project history could not record a command's files",
                               {{"command", std::string(command->name)},
                                {"detail", recorded.error().message}});
@@ -823,7 +823,7 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
                 input.world = std::move(change);
                 input.files = std::move(file_edits);
                 input.draft = next_unsaved;
-                if (auto recorded = options_.history->record(std::move(input)); !recorded) {
+                if (auto recorded = options_.history->record(input); !recorded) {
                     log::warn("the project history could not record a command",
                               {{"command", std::string(command->name)},
                                {"detail", recorded.error().message}});
@@ -869,7 +869,7 @@ void Session::record_loose_writes(std::string_view command, const json::Value& a
     input.command = std::string(command);
     input.params = work::short_params(args);
     input.draft = draft;
-    if (auto recorded = options_.history->record(std::move(input)); !recorded) {
+    if (auto recorded = options_.history->record(input); !recorded) {
         log::warn("the project history could not record a command's files",
                   {{"command", std::string(command)}, {"detail", recorded.error().message}});
     }
@@ -1079,7 +1079,7 @@ Reply Session::undo() {
             extra["reverts"] = target.history_id;
         }
         input.extra = std::move(extra);
-        if (auto recorded = options_.history->record(std::move(input)); !recorded) {
+        if (auto recorded = options_.history->record(input); !recorded) {
             log::warn("the project history could not record an undo",
                       {{"detail", recorded.error().message}});
         }
@@ -1149,7 +1149,7 @@ Reply Session::redo() {
             extra["reapplies"] = target.history_id;
         }
         input.extra = std::move(extra);
-        if (auto recorded = options_.history->record(std::move(input)); !recorded) {
+        if (auto recorded = options_.history->record(input); !recorded) {
             log::warn("the project history could not record a redo",
                       {{"detail", recorded.error().message}});
         }

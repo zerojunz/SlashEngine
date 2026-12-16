@@ -588,4 +588,18 @@ TEST_CASE("the first open of a large project says it is storing files") {
         }
     }
     CHECK(said);
+
+    // A store with its start snapshot but no index of this machine's makes no snapshot: it
+    // indexes the files without saying it is storing them for one.
+    std::filesystem::remove(std::filesystem::path(dir.path) / ".slash/history-state/index.json");
+    lines.clear();
+    slash::log::set_sink(
+        [&lines](slash::log::Level /*level*/, std::string_view line) { lines.emplace_back(line); });
+    { auto recorder = open_recorder(dir.path); }
+    slash::log::set_sink(previous);
+    CHECK(std::filesystem::exists(std::filesystem::path(dir.path) /
+                                  ".slash/history-state/index.json"));
+    for (const std::string& line : lines) {
+        CHECK(line.find("storing files for the start snapshot") == std::string::npos);
+    }
 }

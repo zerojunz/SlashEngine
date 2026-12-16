@@ -252,6 +252,29 @@ TEST_CASE("a hold whose change isn't the last written leaves no change open") {
     CHECK(lines.value()[2].find("change")->as_int() == 3);
 }
 
+TEST_CASE("a writer reopened on a held change that isn't the last written opens no change") {
+    const TempDir root("history_recorder_reopen_held");
+    auto now = std::make_shared<std::int64_t>(0);
+    {
+        auto first = open_recorder(root.path, [now] { return *now; });
+        first->hold("editor");
+        REQUIRE(first->record(entry("editor", "entity.create")).ok());
+        REQUIRE(first->record(entry("outside", "outside")).ok());
+        REQUIRE(first->record(entry("editor", "component.set")).ok());
+    }
+    *now = 100;
+    auto second = open_recorder(root.path, [now] { return *now; });
+    CHECK_FALSE(second->open_change().has_value());
+    REQUIRE(second->record(entry("editor", "component.set")).ok());
+    auto lines = second->store().read_log({"m1", "s1"});
+    REQUIRE(lines.ok());
+    REQUIRE(lines.value().size() == 4);
+    CHECK(lines.value()[1].find("change")->as_int() == 2);
+    CHECK(lines.value()[2].find("change")->as_int() == 1);
+    // Not the outside change 2 the log's numbers end on: a change of its own.
+    CHECK(lines.value()[3].find("change")->as_int() == 3);
+}
+
 TEST_CASE("a paused recorder records nothing") {
     const TempDir root("history_recorder_paused");
     auto now = std::make_shared<std::int64_t>(0);

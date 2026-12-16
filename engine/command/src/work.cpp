@@ -376,8 +376,8 @@ std::string result_gist(const json::Value& line) {
 
 } // namespace
 
-std::string make_session_id(std::int64_t now) {
-    const std::int64_t seconds = now / 1000;
+std::string make_session_id(std::int64_t unix_milliseconds) {
+    const std::int64_t seconds = unix_milliseconds / 1000;
     const Civil date = civil_from_days(seconds / 86400);
     const std::int64_t of_day = seconds % 86400;
     std::random_device device;

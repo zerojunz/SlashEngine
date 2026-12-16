@@ -1122,6 +1122,40 @@ TEST_CASE("a prompt's rounds are one history change, however long the model take
     std::filesystem::remove_all(root);
 }
 
+TEST_CASE("an editor closed mid-prompt lets go of the history change") {
+    const std::string root = "editor_prompt_history_closed";
+    std::filesystem::remove_all(root);
+    REQUIRE(slash::platform::create_directories(root).ok());
+    std::unique_ptr<slash::history::Recorder> recorder;
+    {
+        // Every look at the clock is four seconds on: past the quiet time that ends a change.
+        auto now = std::make_shared<std::int64_t>(1795352703120);
+        slash::history::RecorderOptions options;
+        options.project_root = root;
+        options.writer = {"m1", "s1"};
+        options.clock = [now] { return *now += 4000; };
+        auto opened = slash::history::Recorder::open(std::move(options));
+        REQUIRE_MESSAGE(opened.ok(), (opened.ok() ? std::string() : opened.error().message));
+        recorder = std::move(opened).value();
+    }
+    {
+        Editing editing(root, recorder.get());
+        auto model = std::make_shared<Scripted>(std::vector<slash::ai::Message>{says("Later.")});
+        editing.panels->set_assistant(model, "scripted");
+        REQUIRE(editing.panels->prompt("add a lamp").ok());
+        REQUIRE(editing.panels->prompting());
+        editing.panels.reset();
+        // With the prompt's hold gone, the quiet time between these ends a change again.
+        editing.ok("entity.create", R"({"id": "lamp"})");
+        editing.ok("entity.create", R"({"id": "post"})");
+    }
+    auto changes = slash::history::read_changes(recorder->store());
+    REQUIRE(changes.ok());
+    CHECK(changes.value().size() == 2);
+    recorder.reset();
+    std::filesystem::remove_all(root);
+}
+
 TEST_CASE("prompts send images and the view, and hold undo while they run") {
     Editing editing;
     auto model = std::make_shared<Scripted>(

@@ -88,6 +88,7 @@ Result<std::unique_ptr<Recorder>> Recorder::open(RecorderOptions options) {
     }
     bool has_entry = false;
     std::int64_t last_change = 0;
+    std::int64_t last_entry_change = 0;
     std::string last_client;
     std::int64_t last_ms = 0;
     bool parsed_time = false;
@@ -101,13 +102,12 @@ Result<std::unique_ptr<Recorder>> Recorder::open(RecorderOptions options) {
         const json::Value* id = line.find("id");
         if (id != nullptr && id->is_string() && !id->as_string().empty()) {
             has_entry = true;
+            last_client = json::string_at(line, "client");
+            last_entry_change = 0;
             if (const json::Value* change = line.find("change");
                 change != nullptr && change->is_int()) {
                 last_change = std::max(last_change, change->as_int());
-            }
-            last_client = json::string_at(line, "client");
-            if (const json::Value* change = line.find("change");
-                change != nullptr && change->is_int()) {
+                last_entry_change = change->as_int();
                 recorder->client_latest_[last_client] = change->as_int();
             }
             if (const auto parsed = parse_utc_time(json::string_at(line, "time"))) {
@@ -121,8 +121,10 @@ Result<std::unique_ptr<Recorder>> Recorder::open(RecorderOptions options) {
     recorder->last_change_ = last_change;
     // The last change stays open only while it would for a session that never closed (a burst of
     // `slash-cli call`s from one agent is one change); after the idle time the next entry starts
-    // a new one.
-    if (has_entry && parsed_time && recorder->now() - last_ms <= kChangeIdleMs) {
+    // a new one. A log ending on a held change that isn't the last written (a prompt's, after an
+    // outside edit) leaves none open, as release() does.
+    if (has_entry && parsed_time && recorder->now() - last_ms <= kChangeIdleMs &&
+        last_entry_change == last_change && last_change > 0) {
         recorder->open_change_ = last_change;
         recorder->open_client_ = std::move(last_client);
         recorder->last_entry_ms_ = last_ms;
@@ -134,9 +136,10 @@ Result<std::unique_ptr<Recorder>> Recorder::open(RecorderOptions options) {
     // written whole, so two sessions storing one at once is harmless); the manifest and index are
     // written under it, each only if no other session wrote one meanwhile.
     const std::string index_file = join_path(recorder->state_dir(), "index.json");
-    if (!recorder->store_.has_snapshot("start") || !platform::exists(index_file)) {
+    const bool has_start = recorder->store_.has_snapshot("start");
+    if (!has_start || !platform::exists(index_file)) {
         FileIndex index(recorder->state_dir());
-        auto hashes = recorder->index_all(index, true);
+        auto hashes = recorder->index_all(index, !has_start);
         if (!hashes) {
             return hashes.error();
         }

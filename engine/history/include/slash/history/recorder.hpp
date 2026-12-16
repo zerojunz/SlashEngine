@@ -51,7 +51,8 @@ struct RecorderOptions {
 class Recorder {
 public:
     [[nodiscard]] static Result<std::unique_ptr<Recorder>> open(RecorderOptions options);
-    // Writes one entry line; returns its 64-hex ID, or "" while paused.
+    // Writes one entry line; returns its 64-hex ID, or "" when it writes nothing: while paused,
+    // or when every file edit is to an ignored path and the world didn't change.
     [[nodiscard]] Result<std::string> record(const EntryInput& input);
     void close_change() noexcept;
     // Appends the same label line for `client`'s latest change in this writer's log, open or

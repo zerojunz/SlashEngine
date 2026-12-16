@@ -124,7 +124,15 @@ void trim_conversation(std::vector<ai::Message>& messages) {
 
 } // namespace
 
-Editor::~Editor() = default;
+Editor::~Editor() {
+    // A prompt still running holds its history change open; closing the editor lets go of it, so
+    // the session's later edits make changes of their own.
+    if (prompting()) {
+        if (history::Recorder* recorder = session_->options().history; recorder != nullptr) {
+            recorder->release();
+        }
+    }
+}
 
 void Editor::prompt_note(PromptLine::Kind kind, std::string text) {
     prompt_log_.push_back({.kind = kind, .text = std::move(text)});

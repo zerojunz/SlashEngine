@@ -257,12 +257,13 @@ project moves it. Project files stay a working copy; the history carries what ch
 
 1. A session appends only to its own log, so syncing the store never conflicts.
 2. On start and on each poll, the session reads other writers' new lines, in the order their
-   `seen` gives, and applies each to this machine's files and open world with the merge module.
+   views give (each entry's `seen` carried forward along its log, as above), and applies each
+   to this machine's files and open world with the merge module.
 3. An edit already present (the file or field equals its after) is marked applied.
-4. Order decides, not values (my call). An entry whose `seen` covers the entry that last set a
-   field or file applies over it, whatever the value now. Two entries that haven't seen each
-   other and change the same thing conflict: each machine keeps its own value, and
-   `history.conflicts` lists it.
+4. Order decides, not values (my call). An entry whose view (its `seen` carried forward)
+   covers the entry that last set a field or file applies over it, whatever the value now. Two
+   entries that haven't seen each other and change the same thing conflict: each machine keeps
+   its own value, and `history.conflicts` lists it.
 5. `history.resolve {"conflict", "take": "mine" | "theirs" | <value>}` settles it, as an entry
    that has seen both sides, so it applies on every machine. Two resolutions made without seeing
    each other: the later by time, then by writer ID, wins everywhere, and the other is listed as
