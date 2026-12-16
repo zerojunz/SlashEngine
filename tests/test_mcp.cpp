@@ -1,3 +1,5 @@
+#include "history_fixture.hpp"
+
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
 #include "slash/command/mcp.hpp"
@@ -263,6 +265,32 @@ TEST_CASE("a frame.capture image goes to the model as an image block") {
     CHECK(content[1].find("mimeType")->as_string() == "image/png");
     CHECK(content[1].find("data")->as_string().starts_with("iVBORw0KGgo"));
     CHECK(*captured.find("structuredContent") == text);
+}
+
+TEST_CASE("MCP sends a snapshot's frame as an image") {
+    history_fixture::HistorySession run("mcp_snapshot_frame");
+    REQUIRE(run.call("entity.create", R"({"id": "crate"})").ok);
+    *run.now += 1000;
+    REQUIRE(run.call("history.snapshot", R"({"label": "one"})").ok);
+    mcp::Server server(*run.session, mcp::Tools::All);
+    json::Value message;
+    message["jsonrpc"] = "2.0";
+    message["id"] = 1;
+    message["method"] = "tools/call";
+    message["params"] =
+        parse(R"({"name": "history_show", "arguments": {"snapshot": "one", "frame": true}})");
+    const json::Value response = parse(server.handle(json::write(message, json::Style::Compact)));
+    const json::Value* result = response.find("result");
+    REQUIRE_MESSAGE(result != nullptr, json::write(response, json::Style::Compact));
+    CHECK_FALSE(result->find("isError")->as_bool());
+    const json::Array& content = result->find("content")->as_array();
+    REQUIRE(content.size() == 2);
+    const json::Value text = parse(content[0].find("text")->as_string());
+    CHECK(text.find("png") == nullptr);
+    CHECK(text.find("frame")->find("width")->as_int() == 480);
+    CHECK(content[1].find("type")->as_string() == "image");
+    CHECK(content[1].find("mimeType")->as_string() == "image/png");
+    CHECK(content[1].find("data")->as_string().starts_with("iVBORw0KGgo"));
 }
 
 TEST_CASE("tool failures are results the model can read") {

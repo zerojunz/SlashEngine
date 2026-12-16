@@ -241,6 +241,12 @@ in place of changes; a dropped world is listed as `dropped: <scene>` with `dropp
 as changes do: `limit` and `since` narrow it, and when `more` is true, `next` is the short ID of the
 last snapshot listed, to pass as `before`.
 
+`history.show` with `snapshot` (named as `history.restore` names it) gives one of them: its
+`history.log` item, its first 100 file paths and their count, and with `frame: true` its picture as
+a base64 PNG `png` with `frame.width` and `frame.height`, so an agent or the editor sees what a
+snapshot held before restoring it. A frame whose object is gone from the store reports
+`frame: {"missing": "<hash>"}`; files-only snapshots and dropped worlds report no frame.
+
 ## Checkpoints
 
 A journaled session's [checkpoints](watching-agents.md#checkpoints) are snapshots. Its

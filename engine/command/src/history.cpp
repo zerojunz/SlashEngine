@@ -373,6 +373,35 @@ SnapshotStart snapshot_page_start(const std::vector<history::SnapshotInfo>& snap
     return result;
 }
 
+// A snapshot or dropped world as history.log lists it and history.show names it.
+json::Object snapshot_item(const history::SnapshotInfo& info, const history::ShortIds& ids) {
+    json::Object item;
+    item["id"] = ids.of(info.id);
+    item["label"] = info.label;
+    item["time"] = info.time;
+    if (!info.client.empty()) {
+        item["client"] = info.client;
+    }
+    item["files"] = static_cast<std::int64_t>(info.files);
+    if (info.scene.has_value()) {
+        item["scene"] = *info.scene;
+        item["unsaved"] = info.unsaved;
+    }
+    item["frame"] = info.frame;
+    if (info.dropped) {
+        item["dropped"] = true;
+    }
+    if (info.checkpoint.is_object()) {
+        json::Object checkpoint;
+        checkpoint["session"] = json::string_at(info.checkpoint, "session");
+        if (const json::Value* n = info.checkpoint.find("n"); n != nullptr) {
+            checkpoint["n"] = *n;
+        }
+        item["checkpoint"] = std::move(checkpoint);
+    }
+    return item;
+}
+
 // history.log with snapshots: the snapshots and dropped worlds, newest first. limit, since and
 // before page them; client, entity and path, which filter changes, don't apply.
 Reply list_snapshot_infos(history::Recorder& recorder, const json::Value& params) {
@@ -432,31 +461,8 @@ Reply list_snapshot_infos(history::Recorder& recorder, const json::Value& params
             more = true;
             break;
         }
-        json::Object item;
         last_id = ids.of(info.id);
-        item["id"] = last_id;
-        item["label"] = info.label;
-        item["time"] = info.time;
-        if (!info.client.empty()) {
-            item["client"] = info.client;
-        }
-        item["files"] = static_cast<std::int64_t>(info.files);
-        if (info.scene.has_value()) {
-            item["scene"] = *info.scene;
-            item["unsaved"] = info.unsaved;
-        }
-        item["frame"] = info.frame;
-        if (info.dropped) {
-            item["dropped"] = true;
-        }
-        if (info.checkpoint.is_object()) {
-            json::Object checkpoint;
-            checkpoint["session"] = json::string_at(info.checkpoint, "session");
-            if (const json::Value* n = info.checkpoint.find("n"); n != nullptr) {
-                checkpoint["n"] = *n;
-            }
-            item["checkpoint"] = std::move(checkpoint);
-        }
+        json::Object item = snapshot_item(info, ids);
         items.emplace_back(std::move(item));
     }
     json::Object result;
@@ -553,6 +559,8 @@ Reply history_log(Session& session, const json::Value& params) {
     return Reply::success(json::Value(std::move(result)));
 }
 
+Reply show_snapshot(history::Recorder& recorder, const json::Value& params);
+
 Reply history_show(Session& session, const json::Value& params) {
     Reply failure;
     history::Recorder* recorder = require_recorder(session, failure);
@@ -560,6 +568,23 @@ Reply history_show(Session& session, const json::Value& params) {
         return failure;
     }
     const json::Value* id_value = params.find("id");
+    const json::Value* snapshot_value = params.find("snapshot");
+    if (id_value != nullptr && snapshot_value != nullptr) {
+        return param_error(code::kInvalidArgument, "/snapshot",
+                           "give id (a change or entry) or snapshot, not both");
+    }
+    if (snapshot_value != nullptr) {
+        return show_snapshot(*recorder, params);
+    }
+    if (id_value == nullptr) {
+        return param_error(code::kInvalidArgument, "/id",
+                           "history.show needs an id (a change or entry) or a snapshot");
+    }
+    if (const json::Value* frame = params.find("frame");
+        frame != nullptr && frame->is_bool() && frame->as_bool()) {
+        return param_error(code::kInvalidArgument, "/frame",
+                           "frame is a snapshot's picture; use it with snapshot, not id");
+    }
     const std::string raw =
         id_value != nullptr && id_value->is_string() ? id_value->as_string() : std::string();
     auto changes = history::read_changes(recorder->store());
@@ -1260,6 +1285,74 @@ history::ShortIds snapshot_short_ids(const std::vector<history::SnapshotInfo>& s
     return history::ShortIds(std::move(all_ids));
 }
 
+// The most files history.show lists for a snapshot; file_count says how many it holds.
+constexpr std::size_t kShownSnapshotFiles = 100;
+
+// history.show with a snapshot: the history.log item, its first files and, with frame, the
+// picture (history.restore's naming: ID, prefix, start, exact label, dropped worlds too).
+Reply show_snapshot(history::Recorder& recorder, const json::Value& params) {
+    const history::Store& store = recorder.store();
+    const auto listed = history::list_snapshots(store);
+    if (!listed) {
+        return Reply::failure(listed.error());
+    }
+    const history::ShortIds ids = snapshot_short_ids(listed.value());
+    const json::Value* name = params.find("snapshot");
+    const SnapshotResolution resolved = resolve_snapshot(
+        listed.value(), ids, name != nullptr && name->is_string() ? name->as_string() : "",
+        "/snapshot");
+    if (!resolved.ok) {
+        return resolved.failure;
+    }
+    const history::SnapshotInfo& info = resolved.info;
+    const auto loaded = history::load_snapshot(store, info);
+    if (!loaded) {
+        return Reply::failure(loaded.error());
+    }
+    const json::Value& manifest = loaded.value();
+
+    std::vector<std::string> paths;
+    if (const json::Value* files = manifest.find("files"); files != nullptr && files->is_object()) {
+        for (const auto& [path, unused] : files->as_object()) {
+            paths.push_back(path);
+        }
+    }
+    std::ranges::sort(paths);
+    json::Array listed_paths;
+    for (std::size_t i = 0; i < paths.size() && i < kShownSnapshotFiles; ++i) {
+        listed_paths.emplace_back(paths[i]);
+    }
+
+    json::Object result;
+    result["snapshot"] = json::Value(snapshot_item(info, ids));
+    result["files"] = std::move(listed_paths);
+    result["file_count"] = static_cast<std::int64_t>(paths.size());
+
+    const json::Value* want_frame = params.find("frame");
+    const json::Value* frame = manifest.find("frame");
+    if (want_frame != nullptr && want_frame->is_bool() && want_frame->as_bool() &&
+        frame != nullptr && frame->is_object()) {
+        const std::string object = json::string_at(*frame, "object");
+        json::Object picture;
+        if (!store.has(object)) {
+            picture["missing"] = object;
+        } else {
+            const auto png = store.get(object);
+            if (!png) {
+                return Reply::failure(png.error());
+            }
+            result["png"] = base64_encode(png.value());
+            for (const char* key : {"width", "height"}) {
+                if (const json::Value* size = frame->find(key); size != nullptr) {
+                    picture[key] = *size;
+                }
+            }
+        }
+        result["frame"] = json::Value(std::move(picture));
+    }
+    return Reply::success(json::Value(std::move(result)));
+}
+
 Reply history_restore(Session& session, const json::Value& params) {
     if (session.depth() > 1) {
         return Reply::failure(code::kInvalidArgument, "history.restore can't run inside a batch");
@@ -1847,22 +1940,33 @@ void register_history_commands(Registry& registry) {
         .handler = history_log,
     });
 
+    json::Value show_snapshot_param = string_param(
+        "Instead of id: a snapshot's ID, prefix, start or exact label; gives its history.log item, "
+        "its first 100 files and their count.");
+    show_snapshot_param["minLength"] = 1;
+    show_snapshot_param["maxLength"] = 200;
+    json::Value show_frame_param;
+    show_frame_param["type"] = "boolean";
+    show_frame_param["default"] = false;
+    show_frame_param["description"] =
+        "With snapshot: also its picture as a base64 PNG, \"png\", with its size as frame.";
     registry.add({
         .name = "history.show",
         .description =
             "One change, with all its entries, or one entry: the change's summary as history.log "
             "gives it, and each entry's command, params, world changes and each file's unified "
             "line diff (3 lines of context; binary, too_large or missing when not diffable) with "
-            "before/after sizes.",
+            "before/after sizes. Give id or snapshot, not both.",
         .capabilities = {Capability::Read},
         .effect = Effect::Read,
         .params =
             [&] {
                 json::Value schema = no_params_schema();
                 schema["properties"]["id"] = id_param;
+                schema["properties"]["snapshot"] = std::move(show_snapshot_param);
+                schema["properties"]["frame"] = std::move(show_frame_param);
                 schema["properties"]["values"] = std::move(values_param);
                 schema["properties"]["full"] = std::move(full_param);
-                schema["required"] = json::Array{"id"};
                 return schema;
             }(),
         .handler = history_show,

@@ -7331,7 +7331,9 @@ fill the reply with bytes. Needs: `read`.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `id` | string, required | | A change's or entry's ID, or any unique prefix of 4 or more hex digits |
+| `id` | string | | A change's or entry's ID, or any unique prefix of 4 or more hex digits; exactly one of `id` and `snapshot` |
+| `snapshot` | string | | A snapshot's ID, unique prefix, `start` or exact label, named as `history.restore` names it (a dropped world too); gives the snapshot instead of a change |
+| `frame` | boolean | `false` | With `snapshot`: also its picture as a base64 PNG `png` (MCP sends it as an image), with `frame.width` and `frame.height`; with `id` it fails with `-32002` at `/frame` |
 | `values` | boolean | `true` | Read large values back and give each file's diff and sizes; `false` leaves `$object` references and makes `files` a sorted array of paths |
 | `full` | boolean | `false` | Also give each file's `before` and `after` text, only for a side that is UTF-8 with no NUL and at most 256 KiB; any other side stays out (its `*_bytes` says how big it is) |
 
@@ -7342,6 +7344,19 @@ fill the reply with bytes. Needs: `read`.
 An unknown or ambiguous ID fails with `-32002`, listing up to 5 matching IDs. Showing an entry
 returns the same change summary and only that entry; showing the change's ID returns all its
 entries.
+
+With `snapshot`, the reply is the snapshot instead of a change: `snapshot` is its `history.log`
+item (with `snapshots: true`), `files` its first 100 paths sorted and `file_count` how many it
+holds (0 for a dropped world, which keeps no files). With `frame: true` and a frame kept, `png` is
+the picture and `frame` its `width` and `height`; when the frame's object is gone from the store,
+`frame` is `{"missing": "<hash>"}` and there is no `png`. A snapshot with no frame (files only, or
+a dropped world) gives neither. `id` and `snapshot` together, or neither, fail with `-32002` at
+`/snapshot` or `/id`; an unknown snapshot fails with `-32001` at `/snapshot` with "did you mean"
+over the labels, an ambiguous prefix with `-32002`. `values` and `full` apply to a change only.
+
+```json
+{"snapshot":{"client":"claude-code","files":14,"frame":true,"id":"c1f0a3d2","label":"before cleanup","scene":"main.scene.json","time":"2026-11-22T13:05:06.000Z","unsaved":false},"files":["main.scene.json","notes.txt","project.json"],"file_count":14,"frame":{"width":480,"height":270},"png":"iVBORw0KGgo…"}
+```
 
 ### history.diff
 
