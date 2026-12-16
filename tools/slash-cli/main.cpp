@@ -41,6 +41,7 @@
 #include "slash/exporter/sdk.hpp"
 #include "slash/exporter/toolchains.hpp"
 #include "slash/gameplay/host.hpp"
+#include "slash/history/recorder.hpp"
 #include "slash/importer/commands.hpp"
 #include "slash/importer/import.hpp"
 #include "slash/input/sdl.hpp"
@@ -893,6 +894,7 @@ int cmd_run(const std::vector<std::string>& args) {
     // The work journal; a served game also lets watchers read it (slash-cli watch).
     slash::server::Work work(session_options.project_root, "slash-cli run");
     session_options.journal = work.journal();
+    session_options.history = work.history();
     Engine engine(session_options, /*running=*/true);
     if (serve) {
         work.watch(*engine.session);
@@ -2460,6 +2462,14 @@ int cmd_call(const std::vector<std::string>& args) {
         params = std::move(parsed).value();
     }
 
+    std::unique_ptr<slash::history::Recorder> history;
+    if (auto opened = slash::server::open_history_recorder(session_args.options.project_root);
+        !opened) {
+        slash::log::warn("no project history for this call", {{"detail", opened.error().message}});
+    } else {
+        history = std::move(opened).value();
+    }
+    session_args.options.history = history.get();
     Engine engine(session_args.options);
     command::Session& session = *engine.session;
     if (!session_args.scene.empty()) {
@@ -2547,6 +2557,7 @@ int cmd_rpc(const std::vector<std::string>& args) {
     // The work journal, and the read-only server watchers attach to (slash-cli watch).
     slash::server::Work work(session_args.options.project_root, "slash-cli rpc");
     session_args.options.journal = work.journal();
+    session_args.options.history = work.history();
     Engine engine(session_args.options);
     command::Session& session = *engine.session;
     work.watch(session);
@@ -2590,6 +2601,7 @@ int cmd_serve(const std::vector<std::string>& args) {
     }
     slash::server::Work work(session_args.options.project_root, "slash-cli serve");
     session_args.options.journal = work.journal();
+    session_args.options.history = work.history();
     Engine engine(session_args.options);
     command::Session& session = *engine.session;
     work.watch(session);

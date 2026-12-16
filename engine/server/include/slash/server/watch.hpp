@@ -22,6 +22,10 @@ namespace slash::command {
 class Session;
 } // namespace slash::command
 
+namespace slash::history {
+class Recorder;
+} // namespace slash::history
+
 // Sessions that serve themselves to watchers: a read-only server over the session on the loopback
 // interface, listed in .slash/work/sessions.json with its URL and token until it ends, so
 // "slash-cli watch" and other tools on the machine can see the agent's world and journal as it
@@ -76,6 +80,12 @@ private:
 // work.resume and work.view with "session", and slash-mcp --watch (command::work::set_forwarder).
 void install_work_forwarder();
 
+// Opens a project history recorder for a host's session by project.json's history settings:
+// null when history is off. session names the writer's session; empty makes a new one in the
+// journal's format.
+[[nodiscard]] Result<std::unique_ptr<history::Recorder>>
+open_history_recorder(std::string_view project_root, std::string_view session = {});
+
 // What a host keeps for its session's watchers, by project.json's "work" block: the journal the
 // session writes (made before the session, which takes it in SessionOptions::journal) and,
 // once the session is made, its watch server. Either can be off, and one that can't start is
@@ -91,6 +101,8 @@ public:
 
     // For SessionOptions::journal; null when there is none.
     [[nodiscard]] command::work::Journal* journal() const noexcept { return journal_.get(); }
+    // For SessionOptions::history; null when history is off or its store can't open.
+    [[nodiscard]] history::Recorder* history() const noexcept;
     // Serves the session to watchers, if the settings say so.
     void watch(command::Session& session);
     // Runs watchers' requests and writes the journal's waiting reads; hosts call it while they
@@ -109,6 +121,7 @@ private:
     std::int64_t editor_ = 0; // the editor's process, once opened
     command::work::Settings settings_;
     std::unique_ptr<command::work::Journal> journal_;
+    std::unique_ptr<history::Recorder> history_;
     std::unique_ptr<Watched> watched_;
 };
 

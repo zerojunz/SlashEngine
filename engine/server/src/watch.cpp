@@ -2,12 +2,21 @@
 
 #include "slash/command/session.hpp"
 #include "slash/core/log.hpp"
+#include "slash/core/time.hpp"
+#include "slash/history/recorder.hpp"
+#include "slash/history/settings.hpp"
+#include "slash/history/store.hpp"
+#include "slash/platform/file.hpp"
 #include "slash/platform/process.hpp"
 #include "slash/server/client.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <cstdint>
 #include <iostream>
+#include <random>
+#include <string_view>
 #include <utility>
 
 namespace slash::server {
@@ -56,29 +65,91 @@ void Watched::poll(std::chrono::milliseconds wait) {
     server_->poll(wait);
 }
 
+Result<std::unique_ptr<history::Recorder>> open_history_recorder(std::string_view project_root,
+                                                                 std::string_view session) {
+    auto settings = history::read_settings(project_root);
+    if (!settings) {
+        return settings.error();
+    }
+    if (settings.value().mode == history::Settings::Mode::Off) {
+        return std::unique_ptr<history::Recorder>{};
+    }
+#ifdef _WIN32
+    std::string home = platform::environment_variable("USERPROFILE");
+#else
+    std::string home = platform::environment_variable("HOME");
+#endif
+    if (home.empty()) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "no home folder for the history machine ID (set HOME)");
+    }
+    std::ranges::replace(home, '\\', '/');
+    if (home.back() != '/') {
+        home += '/';
+    }
+    auto machine = history::machine_id(home + ".slash");
+    if (!machine) {
+        return machine.error();
+    }
+    history::RecorderOptions options;
+    options.project_root = std::string(project_root);
+    options.settings = std::move(settings).value();
+    options.writer.machine = machine.value();
+    if (session.empty()) {
+        const std::int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     std::chrono::system_clock::now().time_since_epoch())
+                                     .count();
+        const std::string time = slash::format_utc_time(now);
+        std::random_device device;
+        static constexpr std::string_view kHex = "0123456789abcdef";
+        const unsigned value = device() & 0xFFFFU;
+        std::string suffix;
+        for (int shift = 12; shift >= 0; shift -= 4) {
+            suffix += kHex[(value >> static_cast<unsigned>(shift)) & 0xFU];
+        }
+        options.writer.session = time.substr(0, 4) + time.substr(5, 2) + time.substr(8, 2) + "-" +
+                                 time.substr(11, 2) + time.substr(14, 2) + time.substr(17, 2) +
+                                 "-" + suffix;
+    } else {
+        options.writer.session = std::string(session);
+    }
+    return history::Recorder::open(std::move(options));
+}
+
 Work::Work(std::string project_root, std::string host)
     : project_root_(std::move(project_root)), host_(std::move(host)),
       settings_(command::work::read_settings(project_root_)) {
-    if (!settings_.journal) {
-        return;
+    if (settings_.journal) {
+        command::work::JournalOptions options;
+        options.project_root = project_root_;
+        options.host = host_;
+        options.max_bytes = settings_.max_bytes;
+        options.checkpoints = settings_.checkpoints;
+        auto opened = command::work::Journal::open(std::move(options));
+        if (!opened) {
+            log::warn("no work journal for this session", {{"detail", opened.error().message}});
+        } else {
+            journal_ = std::move(opened).value();
+        }
     }
-    command::work::JournalOptions options;
-    options.project_root = project_root_;
-    options.host = host_;
-    options.max_bytes = settings_.max_bytes;
-    options.checkpoints = settings_.checkpoints;
-    auto opened = command::work::Journal::open(std::move(options));
+    auto opened =
+        open_history_recorder(project_root_, journal_ != nullptr ? journal_->id() : std::string());
     if (!opened) {
-        log::warn("no work journal for this session", {{"detail", opened.error().message}});
-        return;
+        log::warn("no project history for this session", {{"detail", opened.error().message}});
+    } else if (opened.value() != nullptr) {
+        history_ = std::move(opened).value();
     }
-    journal_ = std::move(opened).value();
 }
 
 Work::~Work() {
     // The server first, as it runs requests on the session the journal belongs to.
     watched_.reset();
     journal_.reset();
+    history_.reset();
+}
+
+history::Recorder* Work::history() const noexcept {
+    return history_.get();
 }
 
 void Work::watch(command::Session& session) {

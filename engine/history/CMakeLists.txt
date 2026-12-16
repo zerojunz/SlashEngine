@@ -4,7 +4,8 @@ add_library(slash_history
     src/log.cpp
     src/recorder.cpp
     src/settings.cpp
-    src/store.cpp)
+    src/store.cpp
+    src/text_diff.cpp)
 add_library(slash::history ALIAS slash_history)
 
 target_include_directories(slash_history PUBLIC include)
