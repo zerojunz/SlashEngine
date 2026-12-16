@@ -1790,7 +1790,7 @@ Reply history_diff(Session& session, const json::Value& params) {
         return Reply::failure(code::kNotFound, "the entry could not be read back");
     }
     if (to_pos.value < from_pos.value) {
-        return param_error(code::kInvalidArgument, "/to", "\"to\" is older than \"from\"");
+        return param_error(code::kInvalidArgument, "/to", R"("to" is older than "from")");
     }
 
     std::map<DiffFieldKey, DiffFieldPair> field_pairs;

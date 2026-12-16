@@ -204,19 +204,19 @@ json::Value files_diff_json(const std::vector<std::string>& added,
     files["removed"] = std::move(removed_out);
     files["changed"] = std::move(changed_out);
     files["counts"] = std::move(counts);
-    return json::Value(std::move(files));
+    return files;
 }
 
 namespace {
 
 json::Value side_world_json(const std::optional<history::SnapshotWorld>& world) {
     if (!world.has_value()) {
-        return json::Value();
+        return nullptr;
     }
     json::Object out;
     out["scene"] = world->scene;
     out["unsaved"] = world->unsaved;
-    return json::Value(std::move(out));
+    return out;
 }
 
 Result<std::string> read_side_text(const SnapshotSide& side, const std::string& path) {
@@ -328,7 +328,7 @@ Result<json::Value> diff_sides(const SnapshotSide& from, const SnapshotSide& to,
     if (from_snapshot.has_value() && to_snapshot.has_value()) {
         json::Value entities =
             world::diff_scenes(components, from_snapshot->content, to_snapshot->content);
-        if (entities.is_object() && entities.as_object().size() != 0) {
+        if (entities.is_object() && !entities.as_object().empty()) {
             world["entities"] = std::move(entities);
         }
     }
