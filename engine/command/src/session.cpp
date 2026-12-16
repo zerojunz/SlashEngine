@@ -452,7 +452,7 @@ void Session::publish_open_scene() const {
 void Session::set_scene_path(std::string path) {
     scene_path_ = std::move(path);
     unsaved_ = false;
-    saved_in_call_ = true;
+    saved_in_call_ = world::save_scene(world_);
     if (depth_ == 0) {
         // Inside a command, call() publishes once the command has settled.
         publish_open_scene();
@@ -712,7 +712,7 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
     edited_ = false;
     replaced_ = false;
     history_returned_ = false;
-    saved_in_call_ = false;
+    saved_in_call_.reset();
     pending_events_.clear();
     buffering_events_ = true;
     dry_running_ = dry_run;
@@ -846,8 +846,15 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
         if (options_.history != nullptr) {
             unsaved_world_from_ = options_.history->last_number();
         }
+        // A batch that opens a scene and then edits it leaves those edits unsaved.
+        if (saved_in_call_) {
+            unsaved_ = world::save_scene(world_) != *saved_in_call_;
+        }
     } else if (edited_) {
-        const bool next_unsaved = (unsaved_ || world_changed) && !saved_in_call_;
+        // Edits before a save in the same call are saved; edits after it are not.
+        const bool next_unsaved =
+            saved_in_call_ ? (after ? after->scene : world::save_scene(world_)) != *saved_in_call_
+                           : (unsaved_ || world_changed);
         std::string history_id;
         if (outer_history) {
             std::vector<history::FileEdit> file_edits = take_file_edits();

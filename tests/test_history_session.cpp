@@ -721,6 +721,59 @@ TEST_CASE("nothing is written while the editor plays, not even a dropped world")
     run.session->bring_back_history();
 }
 
+TEST_CASE("a batch's edits after it saves or opens a scene stay unsaved") {
+    HistorySession run("saved_in_batch");
+    REQUIRE(run.call("entity.create",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [5, 5]}}})")
+                .ok);
+    REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+    REQUIRE_FALSE(run.session->unsaved());
+
+    // Edit, then save: nothing is left unsaved.
+    REQUIRE(run.call("batch", R"({"commands": [
+        {"command": "component.set", "params": {"id": "crate",
+            "components": {"Transform2D": {"position": [6, 6]}}}},
+        {"command": "scene.save", "params": {"path": "yard.scene.json"}}]})")
+                .ok);
+    CHECK_FALSE(run.session->unsaved());
+
+    // Save, then edit: the edit is unsaved, and its entry is a draft.
+    REQUIRE(run.call("batch", R"({"commands": [
+        {"command": "scene.save", "params": {"path": "yard.scene.json"}},
+        {"command": "component.set", "params": {"id": "crate",
+            "components": {"Transform2D": {"position": [7, 7]}}}}]})")
+                .ok);
+    CHECK(run.session->unsaved());
+    const std::vector<json::Value> entries = run.entries();
+    const json::Value* draft = entries.back().find("draft");
+    REQUIRE(draft != nullptr);
+    CHECK(draft->as_bool());
+
+    // Open, then edit: the edit is unsaved, so opening another scene keeps it as a dropped line.
+    REQUIRE(run.call("batch", R"({"commands": [
+        {"command": "scene.open", "params": {"path": "yard.scene.json"}},
+        {"command": "component.set", "params": {"id": "crate",
+            "components": {"Transform2D": {"position": [8, 8]}}}}]})")
+                .ok);
+    CHECK(run.session->unsaved());
+    const auto dropped_lines = [&run] {
+        std::size_t count = 0;
+        for (const json::Value& line : run.lines()) {
+            if (line.find("dropped") != nullptr) {
+                ++count;
+            }
+        }
+        return count;
+    };
+    const std::size_t dropped_before = dropped_lines();
+    REQUIRE(run.call("scene.new", "{}").ok);
+    CHECK(dropped_lines() == dropped_before + 1);
+
+    // Open alone leaves nothing unsaved.
+    REQUIRE(run.call("scene.open", R"({"path": "yard.scene.json"})").ok);
+    CHECK_FALSE(run.session->unsaved());
+}
+
 TEST_CASE("opening a scene over unsaved edits keeps a dropped line") {
     HistorySession run("dropped");
     REQUIRE(run.call("entity.create",

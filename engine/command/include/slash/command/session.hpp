@@ -424,7 +424,9 @@ private:
     bool unsaved_ = false;
     std::int64_t unsaved_world_from_ = 0;
     bool unsaved_aside_ = false; // unsaved_ when Play set the history aside
-    bool saved_in_call_ = false; // the outermost command running set the scene's path
+    // The world as it was when the outermost command running last set the scene's path (opened,
+    // made or saved it); the world is unsaved after the command if it differs from this.
+    std::optional<json::Value> saved_in_call_;
     std::map<std::string, Subscription, std::less<>> subscriptions_;
     std::uint64_t next_subscription_ = 1;
     std::uint64_t next_event_ = 1;
