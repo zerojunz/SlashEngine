@@ -240,6 +240,19 @@ in place of changes; a dropped world is listed as `dropped: <scene>` with `dropp
 as changes do: `limit` and `since` narrow it, and when `more` is true, `next` is the short ID of the
 last snapshot listed, to pass as `before`.
 
+## Checkpoints
+
+A journaled session's [checkpoints](watching-agents.md#checkpoints) are snapshots. Its
+`scene.save`s, passing `test.run`s and `work.checkpoint` calls take one through
+`Recorder::snapshot`, whose manifest gets a `checkpoint` block: `{"session", "n", "reason",
+"label", "line", "files", "removed", "entry"}`. `n` is one more than the highest `n` among the
+session's checkpoints; `files` and `removed` are the paths this writer's entries wrote since its
+previous checkpoint; `line` is the work journal's line; `entry` is the writer's last log line
+then, where the next "since" starts. The snapshot's label is the checkpoint's, else
+`checkpoint <n>: <reason>`. With history off or no recorder none is taken. `work.compare` is
+`history.diff` of two of them, and `slash-cli work restore` keeps a files-only `restore`
+checkpoint, then calls `history.restore` with the session's paths.
+
 ## Restore
 
 `history.restore` puts a snapshot back (`snapshot`: its full ID, a unique hex prefix of 4 or more

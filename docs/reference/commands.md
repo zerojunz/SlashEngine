@@ -7551,26 +7551,29 @@ earlier in the stretch), with the same in a dozen plain `lines`. Needs: `read`.
 ### work.checkpoint
 
 Marks a checkpoint in the calling session's work, as `scene.save` and a `test.run` with no
-failures do by themselves: the files the session wrote since the last checkpoint, the world and
-a frame drawn on the CPU, so a person can [compare](#workcompare) it and go back to it
-([checkpoints](watching-agents.md#checkpoints)). Needs: `read`.
+failures do by themselves: a [project history](history.md) snapshot of the files, the world and a
+frame drawn on the CPU, so a person can [compare](#workcompare) it and go back to it
+([checkpoints](watching-agents.md#checkpoints)). `files` and `removed` are the paths the session
+wrote and deleted since its previous checkpoint; `snapshot` is the snapshot's full ID. Needs: `read`.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `label` | string, at most 200 characters | | What the work has reached, in a few words |
 
 ```json
-{"files":[],"frame":true,"label":"crate placed","line":5,"n":2,"reason":"work.checkpoint","session":"20261122-150646-d839","time":"2026-11-22T15:06:47.358Z"}
+{"files":[],"frame":true,"label":"crate placed","line":5,"n":2,"reason":"work.checkpoint","session":"20261122-150646-d839","snapshot":"3f1c9a52e07b84d6a1c3f5e8b920d47c6a1e3b5f7d9024c8e6a4b2f0d8c6e4a2","time":"2026-11-22T15:06:47.358Z"}
 ```
 
 It fails in a session that keeps no checkpoints (no journal, or `project.json`'s
-`work.checkpoints` off) and for watchers.
+`work.checkpoints` off), for watchers and, with `project history is off; checkpoints are kept in
+it`, when the session has no history recorder.
 
 ### work.checkpoints
 
 A session's checkpoints, oldest first: each one's number, time, reason (the command that took
-it), label, journal line, the files it holds and removed and whether it has a frame. Needs:
-`read`.
+it), label, journal line, the files it holds and removed, the snapshot ID that keeps it and
+whether it has a frame. Checkpoints come from the history store: with history off the list is
+empty. Needs: `read`.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -7579,14 +7582,15 @@ it), label, journal line, the files it holds and removed and whether it has a fr
 | `image` | boolean | `false` | Each one's frame as a base64 PNG, as `png` |
 
 ```json
-{"checkpoints":[{"files":["main.scene.json"],"frame":true,"line":8,"n":3,"reason":"scene.save","time":"2026-11-22T15:06:47.360Z"}],"session":"20261122-150646-d839"}
+{"checkpoints":[{"files":["main.scene.json"],"frame":true,"line":8,"n":3,"reason":"scene.save","snapshot":"b7d2e9014a6c3f58d1e0a92b4c7f6385e1d0a9b8c7f6e5d4a3b2c1d0e9f8a7b6","time":"2026-11-22T15:06:47.360Z"}],"session":"20261122-150646-d839"}
 ```
 
 ### work.compare
 
-What changed between two of a session's checkpoints: the files added, removed and changed (with
-the lines added and removed), and the entities as [`world.diff`](#worlddiff) gives them when
-both checkpoints hold a world. Needs: `read`.
+What changed between two of a session's checkpoints, as the two snapshots differ
+([`history.diff`](#historydiff)): the files added, removed and changed (with the lines added and
+removed), and the entities as [`world.diff`](#worlddiff) gives them when both checkpoints hold a
+world. Needs: `read`.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -7596,7 +7600,7 @@ both checkpoints hold a world. Needs: `read`.
 | `image` | boolean | `false` | Both frames as base64 PNGs, as `from.png` and `to.png`, to set side by side |
 
 ```json
-{"entities":{"changed":{"crate":{"Transform2D":{"position":[420.0,200.0]}}}},"files":{"changed":[{"lines":"+1 -1","path":"main.scene.json"}]},"from":{"frame":true,"line":8,"n":3,"reason":"scene.save","time":"2026-11-22T15:06:47.360Z"},"session":"20261122-150646-d839","to":{"frame":true,"line":11,"n":4,"reason":"scene.save","time":"2026-11-22T15:06:47.362Z"}}
+{"entities":{"changed":{"crate":{"Transform2D":["/position"]}},"counts":{"added":0,"changed":1,"removed":0}},"files":{"added":[],"changed":[{"lines":"+1 -1","path":"main.scene.json"}],"counts":{"added":0,"changed":1,"removed":0},"removed":[]},"from":{"frame":true,"line":8,"n":3,"reason":"scene.save","time":"2026-11-22T15:06:47.360Z"},"session":"20261122-150646-d839","to":{"frame":true,"line":11,"n":4,"reason":"scene.save","time":"2026-11-22T15:06:47.362Z"}}
 ```
 
 A checkpoint the session doesn't have fails with `-32001` and the path of the param that named

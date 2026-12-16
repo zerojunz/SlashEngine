@@ -14,7 +14,7 @@ its own commands, and comes back with its world drawn as it is now, its plan and
 helper: work.view
   live: yes, frame: 320 x 180
   plan: {"status":"working","steps":[{"done":true,"text":"Lay the floor"},{"done":false,"text":"Stack the crates"}],"task":"Build the yard"}
-  14:00:11  checkpoint 2: first crate
+  14:00:31  checkpoint 2: first crate
 helper: work.pause
 worker: entity.create
   failed: a person watching paused this session's edits: "Crates go by the gate"; ...

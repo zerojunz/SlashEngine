@@ -15,6 +15,7 @@
 #include "slash/command/work.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/text.hpp"
+#include "slash/history/recorder.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/render/image.hpp"
 #include "slash/server/watch.hpp"
@@ -41,12 +42,13 @@ namespace work = slash::command::work;
 constexpr std::string_view kWorker = "20261122-140000-y4rd";
 constexpr std::int64_t kStart = 1795356000000; // 2026-11-22T14:00:00Z
 
-// A session as a host makes one, journaled on a clock that starts at `start` and moves a second
-// each time it is read.
+// A session as a host makes one: journaled, with a history recorder (checkpoints are kept in the
+// project history), on a clock that starts at `start` and moves a second each time it is read.
 struct Host {
     slash::world::ComponentRegistry components;
     command::Registry commands;
     std::unique_ptr<work::Journal> journal;
+    std::unique_ptr<slash::history::Recorder> recorder;
     std::unique_ptr<command::Session> session;
 
     Host(std::string id, std::int64_t start) {
@@ -56,11 +58,17 @@ struct Host {
         options.host = "slash-mcp";
         options.id = std::move(id);
         auto time = std::make_shared<std::int64_t>(start);
-        options.clock = [time] { return *time += 1000; };
+        const work::Clock clock = [time] { return *time += 1000; };
+        options.clock = clock;
         journal = work::Journal::open(std::move(options)).value();
+        slash::history::RecorderOptions history_options;
+        history_options.writer = {"m1", journal->id()};
+        history_options.clock = clock;
+        recorder = slash::history::Recorder::open(std::move(history_options)).value();
         command::SessionOptions session_options;
         session_options.capture_logs = false;
         session_options.journal = journal.get();
+        session_options.history = recorder.get();
         session = std::make_unique<command::Session>(components, commands, session_options);
     }
 };

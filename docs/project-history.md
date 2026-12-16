@@ -15,7 +15,7 @@ without losing what came after. Today:
 | --- | --- | --- |
 | Undo and redo (`Session::undo_`) | A `SavedWorld` and the file and undo calls of each command, in memory | Only the last step goes back; it is gone when the session ends |
 | `world.snapshot` | Up to 100 copies of the entities, in memory | No files; gone with the session |
-| Checkpoints (`engine/command/src/checkpoints.cpp`) | Files, the world and a frame, in `.slash/work/checkpoints/` | Pruned at `work.max_mb`; `slash-cli work restore` runs only while no session does |
+| Checkpoints (`engine/command/src/checkpoints.cpp`) | Snapshots in the history store with a `checkpoint` block (files, world, frame) | Need history on; `slash-cli work restore` runs only while no session does |
 
 Decisions (owner, 16 Dec 2026):
 

@@ -139,8 +139,8 @@ Status: current · Updated: 2026-12-16
 | `threading.max_threads` | No | `-1` | Worker threads the [job system](../concepts.md#world-entities-and-components) runs threaded systems, particles and physics on beside the main thread, 0 to 63. `-1` is one per CPU core; `0` runs everything on the main thread, as the web does. Every count gives the same results |
 | `work.journal` | No | `true` | Whether agents' sessions write a [work journal](watching-agents.md) in `.slash/work/` |
 | `work.serve` | No | `true` | Whether sessions serve themselves read-only on the loopback interface for [watchers](watching-agents.md#watch-servers) |
-| `work.checkpoints` | No | `true` | Whether journaled sessions keep [checkpoints](watching-agents.md#checkpoints) of the files they write, the world and a frame |
-| `work.max_mb` | No | `64` | The most the project's work journals and checkpoints hold together, in MiB, at least 1; the oldest sessions' go first |
+| `work.checkpoints` | No | `true` | Whether journaled sessions keep [checkpoints](watching-agents.md#checkpoints) as history snapshots (files, world and a frame); needs `history` on |
+| `work.max_mb` | No | `64` | The most the project's work journals hold together, in MiB, at least 1; the oldest sessions' go first (checkpoints are in the history store, under `history.max_mb`) |
 | `history.mode` | No | `"local"` | Where [project history](history.md) is kept: `"local"` in this project's `.slash/history`, `"shared"` in the shared folder or server, or `"off"` to record none |
 | `history.dir` | No | `.slash/history` local, `history` shared | Folder the history store is kept in, relative to the project |
 | `history.ignore` | No | `[".slash/", "build/", ".git/", "node_modules/"]` | Path prefixes whose files history does not track, plus the store's own folder |

@@ -543,8 +543,10 @@ Reply Session::call(std::string_view name, const json::Value& params) {
         });
         journal_changes_ = {};
         journal_files_.clear();
-        // A saved scene and tests that pass are moments to go back to.
-        if (reply.ok && options_.journal->keeps_checkpoints() && passed_checkpoint(name, reply)) {
+        // A saved scene and tests that pass are moments to go back to. They are kept in the project
+        // history, so a session without one takes none, and says nothing.
+        if (reply.ok && options_.journal->keeps_checkpoints() && options_.history != nullptr &&
+            !options_.history->paused() && passed_checkpoint(name, reply)) {
             if (auto taken = work::take_checkpoint(*this, name, ""); !taken) {
                 log::warn("no checkpoint was taken",
                           {{"command", std::string(name)}, {"detail", taken.error().message}});
@@ -1093,7 +1095,6 @@ Result<void> Session::write_file(const std::string& full, std::string_view conte
         if (path.empty() || path.starts_with("..")) {
             path = full;
         }
-        options_.journal->before_write(path);
     }
     if (auto written = platform::write_file(full, contents); !written) {
         return written;
@@ -1555,9 +1556,6 @@ Result<void> Session::commit_files() {
         }
         // Assets reload what was written even when its stamp didn't change.
         assets_.mark_changed(path);
-        if (journaling_) {
-            options_.journal->before_write(path);
-        }
         std::optional<std::string> before = file.seen;
         std::optional<std::string> after;
         if (file.remove) {

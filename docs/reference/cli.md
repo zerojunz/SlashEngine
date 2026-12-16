@@ -672,10 +672,11 @@ session's unless `--session` names one:
 - `work compare [<a>] [<b>]` prints [`work.compare`](commands.md#workcompare)'s result from
   checkpoint `a` (default: the one before `b`) to `b` (default: the last).
 - `work restore <n>` puts the files the session wrote back as they were at checkpoint `n`,
-  removing those it made after, and first keeps them as they are now as a new checkpoint, so a
-  restore can be undone by restoring that one. It refuses while any session in the project runs.
-  It prints the files it changed, the checkpoint that kept them and, when `n` holds a world, its
-  path, which [`scene.open`](commands.md#sceneopen) can load.
+  removing those it made after, and first keeps them as they are now as a new files-only
+  checkpoint, so a restore can be undone by restoring that one. It restores through
+  [`history.restore`](commands.md#historyrestore), and refuses while any session in the project
+  runs. It prints the files it changed (the first 50) and the checkpoint that kept them; with
+  history off it prints `project history is off; there are no checkpoints` and exits 1.
 - `work video --out <file.ivf>` encodes the checkpoints' frames as an AV1 video with
   [`video.encode`](commands.md#videoencode), `--fps` of them a second.
 - `work timeline --out <file.png>` writes the checkpoints' frames in one picture and prints
@@ -703,7 +704,7 @@ Build the boss room, 2 of 3 steps done; next: Run the tests
 ```
 
 ```json
-{"files":["main.scene.json"],"kept":5,"restored":3,"session":"20261122-150646-d839","world":".slash/work/checkpoints/20261122-150646-d839/3/world.scene.json"}
+{"files":["main.scene.json"],"kept":5,"restored":3,"session":"20261122-150646-d839","snapshot":"b7d2e901"}
 ```
 
 | Flag | Meaning |

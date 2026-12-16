@@ -281,9 +281,9 @@ Usage:
       --json                         As JSON
   slash-cli work compare [<a>] <b>   What changed from checkpoint a (default: the one before b)
                                      to b (default: the last): files and entities, as JSON
-  slash-cli work restore <n>         Put the files the session changed back as they were at
-                                     checkpoint n, keeping them as they are now as a new one;
-                                     refuses while any session in the project runs
+  slash-cli work restore <n>         Put the files the session wrote back as they were at
+                                     checkpoint n, keeping the project as it is now as a new
+                                     checkpoint; refuses while any other session runs
   slash-cli work video --out <file>  The checkpoints' frames as an .ivf video
       --fps <n>                      Checkpoints a second (default 1)
   slash-cli work timeline --out <file.png>  The last 12 checkpoints' frames as one image
@@ -2984,6 +2984,22 @@ int cmd_work_checkpoints(const std::vector<std::string>& args) {
             return usage_error(message);
         }
     }
+    // Checkpoints are kept in the project history, which a restore writes through a session of its
+    // own, as `slash-cli call` does.
+    std::unique_ptr<slash::history::Recorder> history;
+    if (what == "restore") {
+        auto opened =
+            slash::server::open_history_recorder(project, {}, slash::server::HistoryWriter::Call);
+        if (!opened) {
+            return failure("restore failed", opened.error());
+        }
+        history = std::move(opened).value();
+        if (history == nullptr) {
+            return failure("restore failed",
+                           slash::Error{slash::ErrorCode::InvalidArgument,
+                                        "project history is off; there are no checkpoints"});
+        }
+    }
     const std::string id = command::work::pick_session(project, session);
     if (id.empty()) {
         return failure("no session",
@@ -3021,7 +3037,11 @@ int cmd_work_checkpoints(const std::vector<std::string>& args) {
         if (numbers.size() != 1) {
             return usage_error("work restore needs one checkpoint number");
         }
-        auto restored = command::work::restore_checkpoint(project, id, numbers[0]);
+        command::SessionOptions restore_options;
+        restore_options.project_root = project;
+        restore_options.history = history.get();
+        Engine restoring(restore_options);
+        auto restored = command::work::restore_checkpoint(*restoring.session, id, numbers[0]);
         if (!restored) {
             return failure("restore failed", restored.error());
         }
@@ -3089,20 +3109,14 @@ int cmd_work_checkpoints(const std::vector<std::string>& args) {
     }
     json::Array frames;
     std::pair<std::uint32_t, std::uint32_t> size{0, 0};
+    // The frames are in the history's store; video.encode reads project files, so they are put in
+    // a folder of their own while it runs.
+    const std::string frames_folder = ".slash/work/video/" + id;
     for (const auto& checkpoint : list) {
         if (!checkpoint.frame) {
             continue;
         }
-        std::string path(command::work::kCheckpointsFolder);
-        path += "/";
-        path += id;
-        path += "/";
-        path += std::to_string(checkpoint.n);
-        path += "/frame.png";
-        std::string full = project;
-        full += "/";
-        full += path;
-        auto png = slash::platform::read_file(full);
+        auto png = command::work::checkpoint_frame(project, id, checkpoint.n);
         if (!png) {
             continue;
         }
@@ -3110,9 +3124,18 @@ int cmd_work_checkpoints(const std::vector<std::string>& args) {
         if (size.first == 0) {
             size = here;
         }
-        if (here == size) {
-            frames.emplace_back(path);
+        if (here != size) {
+            continue;
         }
+        const std::string path = frames_folder + "/" + std::to_string(checkpoint.n) + ".png";
+        if (auto made = slash::platform::create_directories(project + "/" + frames_folder); !made) {
+            return failure("could not write the frames", made.error());
+        }
+        if (auto written = slash::platform::write_file(project + "/" + path, png.value());
+            !written) {
+            return failure("could not write the frames", written.error());
+        }
+        frames.emplace_back(path);
     }
     if (frames.empty()) {
         return failure("no video", slash::Error{slash::ErrorCode::NotFound,
@@ -3124,6 +3147,10 @@ int cmd_work_checkpoints(const std::vector<std::string>& args) {
     params["fps"] = static_cast<std::int64_t>(fps);
     params["kf_interval"] = 0;
     const command::Reply reply = engine.session->call("video.encode", params);
+    for (const json::Value& frame : params.find("frames")->as_array()) {
+        (void)slash::platform::remove_file(project + "/" + frame.as_string());
+    }
+    (void)slash::platform::remove_file(project + "/" + frames_folder);
     if (!reply.ok) {
         print(error_json(reply));
         return kExitFailure;

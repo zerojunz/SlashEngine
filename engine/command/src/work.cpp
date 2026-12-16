@@ -585,6 +585,25 @@ Journal::~Journal() {
     }
 }
 
+void Journal::note_checkpoint(const Checkpoint& checkpoint) {
+    json::Value line;
+    line["checkpoint"] = checkpoint.n;
+    line["reason"] = checkpoint.reason;
+    if (!checkpoint.label.empty()) {
+        line["label"] = checkpoint.label;
+    }
+    if (!checkpoint.files.empty() || !checkpoint.removed.empty()) {
+        json::Array paths(checkpoint.files.begin(), checkpoint.files.end());
+        paths.insert(paths.end(), checkpoint.removed.begin(), checkpoint.removed.end());
+        line["files"] = std::move(paths);
+    }
+    write(std::move(line));
+}
+
+std::int64_t Journal::line() const noexcept {
+    return static_cast<std::int64_t>(sequence_);
+}
+
 std::string Journal::path() const {
     return std::string(kFolder) + "/" + id_ + std::string(kJournalSuffix);
 }
@@ -756,7 +775,6 @@ std::vector<JournalFile> list_journals(std::string_view project_root) {
         }
     }
     for (auto& [id, file] : by_id) {
-        file.bytes += checkpoint_bytes(project_root, id);
         journals.push_back(std::move(file));
     }
     return journals;
