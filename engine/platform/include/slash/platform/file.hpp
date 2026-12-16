@@ -19,6 +19,11 @@ namespace slash::platform {
 // rest, as logs that only grow are read from their end.
 [[nodiscard]] Result<std::string> read_file_tail(std::string_view path, std::size_t max_bytes);
 
+// The bytes of the file from `offset` to its end, read without reading what comes before, as logs
+// that only grow are read on from where they were last read. Empty when the file is no longer
+// than offset.
+[[nodiscard]] Result<std::string> read_file_from(std::string_view path, std::uint64_t offset);
+
 // Reads path, relative to folder. If there is no such file, the error is NotFound "no such file"
 // with the closest file of the same type in folder (outside build/) as a "did you mean" hint, so
 // a misspelled path is easy to fix. A path with a reserved_device_name is refused unread.
@@ -66,6 +71,25 @@ struct FileStamp {
 
 // The file's stamp, or nullopt if there is no file at path.
 [[nodiscard]] std::optional<FileStamp> file_stamp(std::string_view path);
+
+// When a folder's contents last changed: a file or subfolder added, removed or renamed in it (not
+// a change inside one of its files), in nanoseconds since 1970. nullopt if there is no folder at
+// path. File systems keep this at their own resolution (down to 2 seconds on FAT), so a change
+// within that resolution of the last one can leave it as it was.
+[[nodiscard]] std::optional<std::int64_t> folder_modified(std::string_view path);
+
+// What one folder holds directly: its files with their sizes and the names of its subfolders,
+// each sorted, with the names that start with '.' left out as list_files leaves them out.
+struct FolderListing {
+    struct File {
+        std::string name;
+        std::uint64_t size = 0;
+    };
+    std::vector<File> files;
+    std::vector<std::string> folders;
+};
+
+[[nodiscard]] Result<FolderListing> list_folder(std::string_view folder);
 
 // An exclusive lock on a file other processes respect (flock on POSIX, LockFileEx on Windows;
 // always granted on the web). Released when destroyed.

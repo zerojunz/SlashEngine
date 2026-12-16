@@ -7,10 +7,14 @@
 #include "slash/platform/file.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <map>
+#include <mutex>
 #include <random>
+#include <set>
 #include <utility>
 
 namespace slash::history {
@@ -27,6 +31,69 @@ constexpr std::size_t kZlibHeader = 1 + 8;
 constexpr std::size_t kMaxCompressedObject = std::size_t{64} * 1024 * 1024;
 
 using detail::join_path;
+
+// How many bytes before where a log was read to are kept, to tell that the log is still the one
+// that was read when it has grown.
+constexpr std::size_t kAnchorBytes = 64;
+// A folder's modification time this close to when it was listed can't rule out a later change.
+constexpr std::int64_t kDefaultMarginMs = 2000;
+constexpr std::int64_t kNanosPerMilli = 1'000'000;
+
+// What was read of one writer's log.
+struct LogCache {
+    platform::FileStamp stamp; // as of the read
+    std::uint64_t offset = 0;  // after the last whole line
+    std::string anchor;        // the bytes before offset, at most kAnchorBytes
+    std::uint64_t epoch = 0;   // new whenever the log is read whole
+    std::shared_ptr<std::vector<json::Value>> lines;
+};
+
+// What was found in one folder of the store.
+struct FolderTotal {
+    std::int64_t modified = 0;
+    std::int64_t listed_at = 0;
+    std::uint64_t bytes = 0; // its files' sizes, but where files grow
+    std::vector<std::string> folders;
+    std::vector<std::string> files; // kept only where files grow, to stat them again
+};
+
+struct SnapshotCache {
+    platform::FileStamp stamp;
+    bool valid = false;
+    std::string time;
+    json::Value manifest;
+};
+
+std::int64_t now_nanos() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+// Parses the whole lines of data from `start` on into `lines`; returns where the first byte that
+// isn't in a whole line is. A line that isn't JSON is one cut off before the append that healed
+// it; skipped quietly, since every read meets it again.
+std::size_t parse_lines(std::string_view data, std::size_t start, std::vector<json::Value>& lines,
+                        std::uint64_t& parsed) {
+    while (start < data.size()) {
+        const std::size_t end = data.find('\n', start);
+        if (end == std::string_view::npos) {
+            break; // A last line still being written, without its newline.
+        }
+        ++parsed;
+        auto line = json::parse(data.substr(start, end - start));
+        if (line) {
+            lines.push_back(std::move(line).value());
+        }
+        start = end + 1;
+    }
+    return start;
+}
+
+std::string anchor_before(std::string_view data, std::size_t end) {
+    const std::size_t take = std::min(kAnchorBytes, end);
+    return std::string(data.substr(end - take, take));
+}
 
 // An object larger than this is compressed only if its first kCompressionProbe bytes are.
 constexpr std::size_t kCompressionProbe = std::size_t{64} * 1024;
@@ -96,6 +163,33 @@ Result<void> ensure_folder(const std::string& path) {
 std::string Writer::key() const {
     return machine + "/" + session;
 }
+
+struct Store::Cache {
+    std::mutex mutex;
+    std::map<std::string, LogCache> logs; // by writer key
+    std::uint64_t version = 0;            // up whenever a log's lines or the writers change
+    std::shared_ptr<ChangeLog> changes;
+    std::uint64_t changes_version = 0;          // the version `changes` was made from; 0 for none
+    std::map<std::string, FolderTotal> folders; // by path under the store, "" for it
+    std::map<std::string, SnapshotCache> snapshots; // by file name
+    Stats stats;
+    std::int64_t margin_ns = kDefaultMarginMs * kNanosPerMilli;
+};
+
+Store::Store(std::string dir) : dir_(std::move(dir)), cache_(std::make_unique<Cache>()) {}
+Store::Store(Store&& other) noexcept = default;
+Store& Store::operator=(Store&& other) noexcept = default;
+Store::Store(const Store& other)
+    : dir_(other.dir_), clean_logs_(other.clean_logs_), cache_(std::make_unique<Cache>()) {}
+Store& Store::operator=(const Store& other) {
+    if (this != &other) {
+        dir_ = other.dir_;
+        clean_logs_ = other.clean_logs_;
+        cache_ = std::make_unique<Cache>();
+    }
+    return *this;
+}
+Store::~Store() = default;
 
 Result<Store> Store::open(std::string dir) {
     auto made = platform::create_directories(dir);
@@ -291,34 +385,154 @@ Result<void> Store::append(const Writer& writer, const json::Value& line) {
     return appended;
 }
 
-Result<std::vector<json::Value>> Store::read_log(const Writer& writer) const {
-    const std::string path =
-        join_path(join_path(dir_, "logs/" + writer.machine), writer.session + ".jsonl");
-    if (!platform::exists(path)) {
-        return std::vector<json::Value>{};
+namespace {
+
+// Reads on from where `entry` ended, if the file is still the one it was read from. False when
+// it isn't (the bytes before the offset changed), so the caller reads it whole.
+Result<bool> extend_log(Store::Stats& stats, std::uint64_t& version, LogCache& entry,
+                        const std::string& path, const platform::FileStamp& stamp) {
+    const std::size_t kept = entry.anchor.size();
+    auto read = platform::read_file_from(path, entry.offset - kept);
+    if (!read) {
+        return read.error();
+    }
+    const std::string& bytes = read.value();
+    stats.bytes_read += bytes.size();
+    if (bytes.size() < kept || bytes.compare(0, kept, entry.anchor) != 0) {
+        return false;
+    }
+    std::vector<json::Value> added;
+    const std::size_t end = parse_lines(bytes, kept, added, stats.lines_parsed);
+    if (!added.empty()) {
+        if (entry.lines.use_count() > 1) {
+            // Someone still holds the lines handed out before, which must not change.
+            entry.lines = std::make_shared<std::vector<json::Value>>(*entry.lines);
+        }
+        for (json::Value& line : added) {
+            entry.lines->push_back(std::move(line));
+        }
+        ++version;
+    }
+    entry.offset += end - kept;
+    entry.anchor = anchor_before(bytes, end);
+    entry.stamp = stamp;
+    return true;
+}
+
+// Brings the cache of one log up to date with its file; null when there is no file.
+Result<const LogCache*> refresh_log(Store::Stats& stats, std::uint64_t& version,
+                                    std::map<std::string, LogCache>& logs, const std::string& path,
+                                    const std::string& key) {
+    const std::optional<platform::FileStamp> stamp = platform::file_stamp(path);
+    const auto found = logs.find(key);
+    if (!stamp) {
+        if (found != logs.end()) {
+            logs.erase(found);
+            ++version;
+        }
+        return static_cast<const LogCache*>(nullptr);
+    }
+    if (found != logs.end()) {
+        LogCache& entry = found->second;
+        if (entry.stamp == *stamp) {
+            return &entry;
+        }
+        // Logs only grow; one that did is read on from where it was. A log that shrank, or that
+        // has the size it had at another time, was rewritten.
+        if (stamp->size > entry.stamp.size) {
+            auto extended = extend_log(stats, version, entry, path, *stamp);
+            if (!extended) {
+                return extended.error();
+            }
+            if (extended.value()) {
+                return &entry;
+            }
+        }
     }
     auto text = platform::read_file(path);
     if (!text) {
         return text.error();
     }
     const std::string& data = text.value();
-    std::vector<json::Value> lines;
-    std::size_t start = 0;
-    while (start < data.size()) {
-        const std::size_t end = data.find('\n', start);
-        if (end == std::string::npos) {
-            break; // A last line still being written, without its newline.
-        }
-        const std::string_view line(data.data() + start, end - start);
-        auto parsed = json::parse(line);
-        // A line that isn't JSON is one cut off before the append that healed it; skipped quietly,
-        // since every read meets it again.
-        if (parsed) {
-            lines.push_back(std::move(parsed).value());
-        }
-        start = end + 1;
+    stats.bytes_read += data.size();
+    LogCache fresh;
+    fresh.lines = std::make_shared<std::vector<json::Value>>();
+    fresh.offset = parse_lines(data, 0, *fresh.lines, stats.lines_parsed);
+    fresh.anchor = anchor_before(data, static_cast<std::size_t>(fresh.offset));
+    fresh.stamp = *stamp;
+    fresh.epoch = ++version; // unique, as the version only goes up
+    const LogCache& kept = logs.insert_or_assign(key, std::move(fresh)).first->second;
+    return &kept;
+}
+
+std::string log_path(const std::string& dir, const Writer& writer) {
+    return join_path(join_path(dir, "logs/" + writer.machine), writer.session + ".jsonl");
+}
+
+} // namespace
+
+Result<std::vector<json::Value>> Store::read_log(const Writer& writer) const {
+    const std::lock_guard lock(cache_->mutex);
+    auto log = refresh_log(cache_->stats, cache_->version, cache_->logs, log_path(dir_, writer),
+                           writer.key());
+    if (!log) {
+        return log.error();
     }
-    return lines;
+    if (log.value() == nullptr) {
+        return std::vector<json::Value>{};
+    }
+    return *log.value()->lines;
+}
+
+Result<Store::Logs> Store::logs() const {
+    auto listed = writers();
+    if (!listed) {
+        return listed.error();
+    }
+    const std::lock_guard lock(cache_->mutex);
+    Cache& cache = *cache_;
+    Logs out;
+    std::set<std::string> live;
+    for (const Writer& writer : listed.value()) {
+        auto log = refresh_log(cache.stats, cache.version, cache.logs, log_path(dir_, writer),
+                               writer.key());
+        if (!log) {
+            return log.error();
+        }
+        if (log.value() != nullptr) {
+            out.writers.push_back(
+                {.writer = writer, .lines = log.value()->lines, .epoch = log.value()->epoch});
+            live.insert(writer.key());
+        }
+    }
+    // A log that was removed no longer counts.
+    for (auto it = cache.logs.begin(); it != cache.logs.end();) {
+        if (live.contains(it->first)) {
+            ++it;
+        } else {
+            it = cache.logs.erase(it);
+            ++cache.version;
+        }
+    }
+    out.version = cache.version;
+    return out;
+}
+
+std::shared_ptr<const ChangeLog> Store::cached_changes(std::uint64_t version) const {
+    const std::lock_guard lock(cache_->mutex);
+    return cache_->changes_version == version ? cache_->changes : nullptr;
+}
+
+std::shared_ptr<ChangeLog> Store::take_changes() const {
+    const std::lock_guard lock(cache_->mutex);
+    cache_->changes_version = 0;
+    return std::exchange(cache_->changes, nullptr);
+}
+
+void Store::keep_changes(std::uint64_t version, std::shared_ptr<ChangeLog> changes) const {
+    const std::lock_guard lock(cache_->mutex);
+    cache_->changes = std::move(changes);
+    cache_->changes_version = version;
 }
 
 Result<std::optional<std::int64_t>> Store::last_n(const Writer& writer) const {
@@ -411,68 +625,180 @@ Result<void> Store::put_snapshot(std::string_view id, const json::Value& manifes
                         json::write(manifest, json::Style::Compact));
 }
 
+namespace {
+
+// Brings the cache of the snapshot manifests up to date with the folder: a manifest is read and
+// parsed only when its file's stamp differs from the one it was read at.
+Result<void> refresh_snapshots(Store::Stats& stats, std::map<std::string, SnapshotCache>& cache,
+                               const std::string& folder) {
+    std::set<std::string> present;
+    if (platform::exists(folder)) {
+        auto files = platform::list_files(folder, [](std::string_view) { return false; });
+        if (!files) {
+            return files.error();
+        }
+        for (const std::string& file : files.value()) {
+            if (!file.ends_with(".json")) {
+                continue;
+            }
+            const std::string path = join_path(folder, file);
+            const std::optional<platform::FileStamp> stamp = platform::file_stamp(path);
+            if (!stamp) {
+                continue;
+            }
+            present.insert(file);
+            const auto found = cache.find(file);
+            if (found != cache.end() && found->second.stamp == *stamp) {
+                continue;
+            }
+            auto text = platform::read_file(path);
+            if (!text) {
+                return text.error();
+            }
+            ++stats.manifests_parsed;
+            SnapshotCache entry;
+            entry.stamp = *stamp;
+            auto parsed = json::parse(text.value());
+            // Manifests are written whole, so one that isn't JSON isn't a snapshot of ours.
+            if (parsed) {
+                entry.valid = true;
+                entry.time = json::string_at(parsed.value(), "time");
+                entry.manifest = std::move(parsed).value();
+            }
+            cache.insert_or_assign(file, std::move(entry));
+        }
+    }
+    for (auto it = cache.begin(); it != cache.end();) {
+        it = present.contains(it->first) ? std::next(it) : cache.erase(it);
+    }
+    return {};
+}
+
+} // namespace
+
 Result<std::vector<json::Value>> Store::snapshots() const {
-    const std::string folder = join_path(dir_, "snapshots");
-    if (!platform::exists(folder)) {
-        return std::vector<json::Value>{};
+    const std::lock_guard lock(cache_->mutex);
+    if (auto refreshed =
+            refresh_snapshots(cache_->stats, cache_->snapshots, join_path(dir_, "snapshots"));
+        !refreshed) {
+        return refreshed.error();
     }
-    auto files = platform::list_files(folder, [](std::string_view) { return false; });
-    if (!files) {
-        return files.error();
-    }
-    struct Snapshot {
-        std::string id;
-        std::string time;
-        json::Value manifest;
+    struct Found {
+        const std::string* file;
+        const SnapshotCache* snapshot;
     };
-    std::vector<Snapshot> found;
-    for (const std::string& file : files.value()) {
-        if (!file.ends_with(".json")) {
-            continue;
+    std::vector<Found> found;
+    for (const auto& [file, snapshot] : cache_->snapshots) {
+        if (snapshot.valid) {
+            found.push_back({.file = &file, .snapshot = &snapshot});
         }
-        auto text = platform::read_file(join_path(folder, file));
-        if (!text) {
-            return text.error();
-        }
-        auto parsed = json::parse(text.value());
-        if (!parsed) {
-            continue; // Manifests are written whole, so this one isn't a snapshot of ours.
-        }
-        Snapshot snapshot;
-        snapshot.id = file.substr(0, file.size() - 5);
-        snapshot.time = json::string_at(parsed.value(), "time");
-        snapshot.manifest = std::move(parsed).value();
-        found.push_back(std::move(snapshot));
     }
-    std::ranges::sort(found, [](const Snapshot& a, const Snapshot& b) {
-        if (a.time != b.time) {
-            return a.time < b.time;
+    std::ranges::sort(found, [](const Found& a, const Found& b) {
+        if (a.snapshot->time != b.snapshot->time) {
+            return a.snapshot->time < b.snapshot->time;
         }
-        return a.id < b.id;
+        return std::string_view(*a.file).substr(0, a.file->size() - 5) <
+               std::string_view(*b.file).substr(0, b.file->size() - 5); // the IDs
     });
     std::vector<json::Value> out;
     out.reserve(found.size());
-    for (Snapshot& snapshot : found) {
-        out.push_back(std::move(snapshot.manifest));
+    for (const Found& snapshot : found) {
+        out.push_back(snapshot.snapshot->manifest);
     }
     return out;
 }
 
-std::uint64_t Store::bytes() const {
-    if (!platform::exists(dir_)) {
+Result<std::size_t> Store::snapshot_count() const {
+    const std::lock_guard lock(cache_->mutex);
+    if (auto refreshed =
+            refresh_snapshots(cache_->stats, cache_->snapshots, join_path(dir_, "snapshots"));
+        !refreshed) {
+        return refreshed.error();
+    }
+    return static_cast<std::size_t>(std::ranges::count_if(
+        cache_->snapshots, [](const auto& entry) { return entry.second.valid; }));
+}
+
+namespace {
+
+// The size of one folder of the store and what is in it, listing it again only when its
+// modification time moved or is too near the last listing to be trusted. Logs are the one place
+// files grow without moving their folder's time, so the files there are stat'd every time.
+std::uint64_t measure_folder(Store::Stats& stats, std::map<std::string, FolderTotal>& known,
+                             std::map<std::string, FolderTotal>& next, const std::string& dir,
+                             const std::string& relative, bool growing, std::int64_t now,
+                             std::int64_t margin) {
+    const std::string path = relative.empty() ? dir : join_path(dir, relative);
+    const std::optional<std::int64_t> modified = platform::folder_modified(path);
+    if (!modified) {
         return 0;
     }
-    auto files = platform::list_files(dir_);
-    if (!files) {
-        return 0;
-    }
-    std::uint64_t total = 0;
-    for (const std::string& file : files.value()) {
-        if (const auto stamp = platform::file_stamp(join_path(dir_, file))) {
-            total += stamp->size;
+    FolderTotal total;
+    bool fresh = false;
+    if (auto old = known.extract(relative); !old.empty()) {
+        const FolderTotal& was = old.mapped();
+        fresh = was.modified == *modified && was.modified + margin <= was.listed_at;
+        if (fresh) {
+            total = std::move(old.mapped());
         }
     }
+    if (!fresh) {
+        auto listing = platform::list_folder(path);
+        if (!listing) {
+            return 0;
+        }
+        ++stats.folders_listed;
+        total = FolderTotal{};
+        total.modified = *modified;
+        total.listed_at = now;
+        total.folders = std::move(listing.value().folders);
+        for (const platform::FolderListing::File& file : listing.value().files) {
+            total.bytes += file.size;
+            if (growing) {
+                total.files.push_back(file.name);
+            }
+        }
+    } else if (growing) {
+        total.bytes = 0;
+        for (const std::string& file : total.files) {
+            if (const auto stamp = platform::file_stamp(join_path(path, file))) {
+                total.bytes += stamp->size;
+            }
+        }
+    }
+    std::uint64_t sum = total.bytes;
+    for (const std::string& folder : total.folders) {
+        std::string child = relative;
+        child += folder;
+        child += '/';
+        sum += measure_folder(stats, known, next, dir, child, growing || child == "logs/", now,
+                              margin);
+    }
+    next.emplace(relative, std::move(total));
+    return sum;
+}
+
+} // namespace
+
+std::uint64_t Store::bytes() const {
+    const std::lock_guard lock(cache_->mutex);
+    Cache& cache = *cache_;
+    std::map<std::string, FolderTotal> next;
+    // The time is taken before any listing, so a change after one is never taken for older.
+    const std::uint64_t total = measure_folder(cache.stats, cache.folders, next, dir_, "", false,
+                                               now_nanos(), cache.margin_ns);
+    cache.folders = std::move(next);
     return total;
+}
+
+Store::Stats Store::stats() const {
+    const std::lock_guard lock(cache_->mutex);
+    return cache_->stats;
+}
+
+void Store::set_cache_margin(std::int64_t milliseconds) {
+    const std::lock_guard lock(cache_->mutex);
+    cache_->margin_ns = milliseconds * kNanosPerMilli;
 }
 
 const std::string& Store::dir() const noexcept {

@@ -94,6 +94,45 @@ Result<std::string> read_file_tail(std::string_view path, std::size_t max_bytes)
     return tail;
 }
 
+Result<std::string> read_file_from(std::string_view path, std::uint64_t offset) {
+    const std::string name(path);
+    SDL_IOStream* stream = SDL_IOFromFile(name.c_str(), "rb");
+    if (stream == nullptr) {
+        return make_error(ErrorCode::NotFound,
+                          "could not read \"" + name + "\": " + SDL_GetError());
+    }
+    const Sint64 size = SDL_GetIOSize(stream);
+    if (size < 0) {
+        std::string message = "could not read \"" + name + "\": " + SDL_GetError();
+        SDL_CloseIO(stream);
+        return make_error(ErrorCode::PlatformFailure, std::move(message));
+    }
+    if (offset >= static_cast<std::uint64_t>(size)) {
+        SDL_CloseIO(stream);
+        return std::string();
+    }
+    const auto take = static_cast<std::size_t>(static_cast<std::uint64_t>(size) - offset);
+    std::string bytes(take, '\0');
+    std::size_t done = 0;
+    bool sought = SDL_SeekIO(stream, static_cast<Sint64>(offset), SDL_IO_SEEK_SET) >= 0;
+    while (sought && done < take) {
+        const std::size_t read = SDL_ReadIO(stream, bytes.data() + done, take - done);
+        if (read == 0) {
+            break;
+        }
+        done += read;
+    }
+    // A file that shrank while it was read ends early; what was read is what there was.
+    const bool failed = !sought || (done < take && SDL_GetIOStatus(stream) == SDL_IO_STATUS_ERROR);
+    std::string message = failed ? "could not read \"" + name + "\": " + SDL_GetError() : "";
+    SDL_CloseIO(stream);
+    if (failed) {
+        return make_error(ErrorCode::PlatformFailure, std::move(message));
+    }
+    bytes.resize(done);
+    return bytes;
+}
+
 Result<std::string> read_file_in(std::string_view folder, std::string_view path) {
     if (!reserved_device_name(path).empty()) {
         return reserved_device_error(path);
@@ -256,6 +295,45 @@ std::optional<FileStamp> file_stamp(std::string_view path) {
         return std::nullopt;
     }
     return FileStamp{.modified = info.modify_time, .size = info.size};
+}
+
+std::optional<std::int64_t> folder_modified(std::string_view path) {
+    const std::string name(path);
+    SDL_PathInfo info;
+    if (!SDL_GetPathInfo(name.c_str(), &info) || info.type != SDL_PATHTYPE_DIRECTORY) {
+        return std::nullopt;
+    }
+    return static_cast<std::int64_t>(info.modify_time);
+}
+
+Result<FolderListing> list_folder(std::string_view folder) {
+    std::string base(folder);
+    if (!base.empty() && base.back() != '/' && base.back() != '\\') {
+        base += '/';
+    }
+    std::vector<std::string> names;
+    if (!SDL_EnumerateDirectory(base.empty() ? "." : base.c_str(), collect_name, &names)) {
+        return make_error(ErrorCode::NotFound,
+                          "could not list \"" + base + "\": " + SDL_GetError());
+    }
+    FolderListing listing;
+    for (const std::string& name : names) {
+        if (name.starts_with('.')) {
+            continue;
+        }
+        SDL_PathInfo info;
+        if (!SDL_GetPathInfo((base + name).c_str(), &info)) {
+            continue;
+        }
+        if (info.type == SDL_PATHTYPE_DIRECTORY) {
+            listing.folders.push_back(name);
+        } else if (info.type == SDL_PATHTYPE_FILE) {
+            listing.files.push_back({.name = name, .size = info.size});
+        }
+    }
+    std::ranges::sort(listing.folders);
+    std::ranges::sort(listing.files, {}, &FolderListing::File::name);
+    return listing;
 }
 
 namespace {

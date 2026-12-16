@@ -1,15 +1,18 @@
 #include "slash/core/json.hpp"
 #include "slash/core/sha256.hpp"
+#include "slash/history/log.hpp"
 #include "slash/history/store.hpp"
 #include "slash/platform/file.hpp"
 
 #include <doctest/doctest.h>
 
 #include <cctype>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace json = slash::json;
@@ -71,6 +74,38 @@ json::Value parse(std::string_view text) {
     auto parsed = json::parse(text);
     REQUIRE_MESSAGE(parsed.ok(), (parsed.ok() ? std::string() : parsed.error().message));
     return std::move(parsed).value();
+}
+
+// Past the file system's clock, so a change after it never has the time of one before it.
+void tick() {
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+}
+
+// The store's size by walking every file.
+std::uint64_t walked_bytes(const std::string& dir) {
+    auto files = platform::list_files(dir);
+    REQUIRE(files.ok());
+    std::uint64_t total = 0;
+    for (const std::string& file : files.value()) {
+        if (const auto stamp = platform::file_stamp(dir + "/" + file)) {
+            total += stamp->size;
+        }
+    }
+    return total;
+}
+
+std::string log_file(const std::string& dir, const history::Writer& writer) {
+    return dir + "/logs/" + writer.machine + "/" + writer.session + ".jsonl";
+}
+
+std::vector<std::int64_t> numbers(const std::vector<json::Value>& lines) {
+    std::vector<std::int64_t> out;
+    for (const json::Value& line : lines) {
+        const json::Value* n = line.find("n");
+        REQUIRE(n != nullptr);
+        out.push_back(n->as_int());
+    }
+    return out;
 }
 
 } // namespace
@@ -518,4 +553,379 @@ TEST_CASE("snapshots come back oldest first and the store counts its bytes") {
     auto hash = store.put(data);
     REQUIRE(hash.ok());
     CHECK(store.bytes() > empty + 1000);
+}
+
+TEST_CASE("a log read twice with nothing new reads and parses nothing the second time") {
+    const TempDir root("history_store_cached_log");
+    history::Store store = open_store(root.path);
+    const history::Writer writer{"m1", "s1"};
+    for (int n = 1; n <= 5; ++n) {
+        REQUIRE(store.append(writer, parse("{\"n\":" + std::to_string(n) + "}")).ok());
+    }
+    auto first = store.read_log(writer);
+    REQUIRE(first.ok());
+    CHECK(numbers(first.value()) == std::vector<std::int64_t>{1, 2, 3, 4, 5});
+    const history::Store::Stats after_first = store.stats();
+    CHECK(after_first.lines_parsed == 5);
+    CHECK(after_first.bytes_read == 5 * 8); // {"n":1} and its newline, five times
+
+    auto second = store.read_log(writer);
+    REQUIRE(second.ok());
+    CHECK(numbers(second.value()) == numbers(first.value()));
+    auto logs = store.logs();
+    REQUIRE(logs.ok());
+    REQUIRE(logs.value().writers.size() == 1);
+    CHECK(logs.value().writers[0].lines->size() == 5);
+    const history::Store::Stats after_second = store.stats();
+    CHECK(after_second.lines_parsed == after_first.lines_parsed);
+    CHECK(after_second.bytes_read == after_first.bytes_read);
+}
+
+TEST_CASE("lines another store appends, and a new writer's log, show on the next read") {
+    const TempDir root("history_store_cached_appends");
+    history::Store reader = open_store(root.path);
+    history::Store other = open_store(root.path);
+    const history::Writer first{"m1", "s1"};
+    const history::Writer second{"m2", "s2"};
+    REQUIRE(other.append(first, parse(R"({"n":1})")).ok());
+
+    auto before = reader.logs();
+    REQUIRE(before.ok());
+    REQUIRE(before.value().writers.size() == 1);
+    const std::uint64_t version = before.value().version;
+    const std::shared_ptr<const std::vector<json::Value>> held = before.value().writers[0].lines;
+    CHECK(reader.stats().lines_parsed == 1);
+
+    // Nothing new: the same version, and no line parsed.
+    auto unchanged = reader.logs();
+    REQUIRE(unchanged.ok());
+    CHECK(unchanged.value().version == version);
+    CHECK(reader.stats().lines_parsed == 1);
+
+    REQUIRE(other.append(first, parse(R"({"n":2})")).ok());
+    REQUIRE(other.append(first, parse(R"({"n":3})")).ok());
+    auto grown = reader.read_log(first);
+    REQUIRE(grown.ok());
+    CHECK(numbers(grown.value()) == std::vector<std::int64_t>{1, 2, 3});
+    CHECK(reader.stats().lines_parsed == 3); // one per appended line
+    // What was handed out before the log grew is as it was.
+    CHECK(held->size() == 1);
+
+    REQUIRE(other.append(second, parse(R"({"n":10})")).ok());
+    auto both = reader.logs();
+    REQUIRE(both.ok());
+    CHECK(both.value().version > version);
+    REQUIRE(both.value().writers.size() == 2);
+    CHECK(both.value().writers[0].writer == first);
+    CHECK(both.value().writers[0].lines->size() == 3);
+    CHECK(both.value().writers[1].writer == second);
+    CHECK(numbers(*both.value().writers[1].lines) == std::vector<std::int64_t>{10});
+    CHECK(reader.stats().lines_parsed == 4);
+}
+
+TEST_CASE("a last log line without its newline shows once it is finished") {
+    const TempDir root("history_store_cached_partial");
+    history::Store store = open_store(root.path);
+    const history::Writer writer{"m1", "s1"};
+    const std::string path = log_file(root.path, writer);
+    REQUIRE(platform::create_directories(root.path + "/logs/m1").ok());
+    REQUIRE(platform::write_file(path, "{\"n\":1}\n{\"n\":2").ok());
+    CHECK(numbers(store.read_log(writer).value()) == std::vector<std::int64_t>{1});
+    CHECK(store.stats().lines_parsed == 1);
+
+    REQUIRE(platform::append_file(path, "2}").ok());
+    CHECK(numbers(store.read_log(writer).value()) == std::vector<std::int64_t>{1});
+    CHECK(store.stats().lines_parsed == 1); // still not whole
+
+    REQUIRE(platform::append_file(path, "\n{\"n\":3}\n").ok());
+    CHECK(numbers(store.read_log(writer).value()) == std::vector<std::int64_t>{1, 22, 3});
+    CHECK(store.stats().lines_parsed == 3);
+}
+
+TEST_CASE("a log that was rewritten is read whole again") {
+    const TempDir root("history_store_cached_rewrite");
+    history::Store store = open_store(root.path);
+    const history::Writer writer{"m1", "s1"};
+    const std::string path = log_file(root.path, writer);
+    REQUIRE(platform::create_directories(root.path + "/logs/m1").ok());
+    REQUIRE(platform::write_file(path, "{\"n\":1}\n{\"n\":2}\n{\"n\":3}\n").ok());
+    CHECK(numbers(store.read_log(writer).value()) == std::vector<std::int64_t>{1, 2, 3});
+    CHECK(store.stats().lines_parsed == 3);
+
+    // Shorter.
+    tick();
+    REQUIRE(platform::write_file(path, "{\"n\":7}\n").ok());
+    CHECK(numbers(store.read_log(writer).value()) == std::vector<std::int64_t>{7});
+    CHECK(store.stats().lines_parsed == 4);
+
+    // The same size with other bytes, at a later time.
+    tick();
+    REQUIRE(platform::write_file(path, "{\"n\":8}\n").ok());
+    CHECK(numbers(store.read_log(writer).value()) == std::vector<std::int64_t>{8});
+    CHECK(store.stats().lines_parsed == 5);
+
+    // Longer, but not what was read plus more.
+    tick();
+    REQUIRE(platform::write_file(path, "{\"n\":9}\n{\"n\":10}\n{\"n\":11}\n").ok());
+    CHECK(numbers(store.read_log(writer).value()) == std::vector<std::int64_t>{9, 10, 11});
+    CHECK(store.stats().lines_parsed == 8);
+
+    // Removed.
+    REQUIRE(platform::remove_file(path).ok());
+    CHECK(store.read_log(writer).value().empty());
+    auto logs = store.logs();
+    REQUIRE(logs.ok());
+    CHECK(logs.value().writers.empty());
+}
+
+TEST_CASE("read_change_log hands out the same changes until a log changes") {
+    const TempDir root("history_store_cached_changes");
+    history::Store store = open_store(root.path);
+    const history::Writer writer{"m1", "s1"};
+    const std::string id1 = slash::sha256_hex("one");
+    const std::string id2 = slash::sha256_hex("two");
+    REQUIRE(store
+                .append(writer,
+                        parse(R"({"id":")" + id1 + R"(","change":1,"time":"t1","command":"a"})"))
+                .ok());
+    auto first = history::read_change_log(store);
+    REQUIRE(first.ok());
+    CHECK(first.value()->changes.size() == 1);
+    CHECK(first.value()->entry_count == 1);
+    CHECK(first.value()->writers.size() == 1);
+    CHECK(first.value()->ids.of(id1) == id1.substr(0, 8));
+    const std::uint64_t parsed = store.stats().lines_parsed;
+
+    auto again = history::read_change_log(store);
+    REQUIRE(again.ok());
+    CHECK(again.value().get() == first.value().get());
+    CHECK(store.stats().lines_parsed == parsed);
+
+    REQUIRE(store
+                .append(writer,
+                        parse(R"({"id":")" + id2 + R"(","change":2,"time":"t2","command":"b"})"))
+                .ok());
+    auto grown = history::read_change_log(store);
+    REQUIRE(grown.ok());
+    CHECK(grown.value().get() != first.value().get());
+    CHECK(grown.value()->changes.size() == 2);
+    CHECK(store.stats().lines_parsed == parsed + 1);
+    // What the first call returned is as it was.
+    CHECK(first.value()->changes.size() == 1);
+    auto copy = history::read_changes(store);
+    REQUIRE(copy.ok());
+    CHECK(copy.value().size() == 2);
+}
+
+TEST_CASE("bytes lists only the folders whose time moved") {
+    const TempDir root("history_store_cached_bytes");
+    history::Store store = open_store(root.path);
+    history::Store other = open_store(root.path);
+    store.set_cache_margin(0);
+    const history::Writer writer{"m1", "s1"};
+
+    REQUIRE(store.put("first").ok());
+    REQUIRE(store.append(writer, parse(R"({"n":1})")).ok());
+    tick();
+    CHECK(store.bytes() == walked_bytes(root.path));
+    const std::uint64_t listed = store.stats().folders_listed;
+    CHECK(listed >= 4); // the store, objects, an object folder, logs, a machine's logs, snapshots
+
+    // Nothing written: no folder is listed again.
+    CHECK(store.bytes() == walked_bytes(root.path));
+    CHECK(store.stats().folders_listed == listed);
+
+    // This store's own write, in a new object folder.
+    REQUIRE(store.put("second").ok());
+    tick();
+    CHECK(store.bytes() == walked_bytes(root.path));
+    CHECK(store.stats().folders_listed > listed);
+    CHECK(store.stats().folders_listed <= listed + 2);
+
+    // Another store's object in a new folder, and in an existing one.
+    const std::string known = slash::sha256_hex("first").substr(0, 2);
+    std::string same_folder;
+    for (int i = 0; same_folder.empty(); ++i) {
+        const std::string candidate = "same folder " + std::to_string(i);
+        if (slash::sha256_hex(candidate).substr(0, 2) == known) {
+            same_folder = candidate;
+        }
+    }
+    for (const std::string& content : {std::string("third"), same_folder}) {
+        const std::uint64_t before = store.stats().folders_listed;
+        REQUIRE(other.put(content).ok());
+        tick();
+        CHECK(store.bytes() == walked_bytes(root.path));
+        CHECK(store.stats().folders_listed > before);
+        CHECK(store.stats().folders_listed <= before + 2);
+    }
+
+    // A snapshot, a log append (which moves no folder's time) and an object's removal.
+    REQUIRE(other.put_snapshot("snap", parse(R"({"id":"snap","time":"2026-12-17T10:00:00.000Z"})"))
+                .ok());
+    tick();
+    CHECK(store.bytes() == walked_bytes(root.path));
+    REQUIRE(
+        other.append(writer, parse(R"({"n":2,"padding":"xxxxxxxxxxxxxxxxxxxxxxxxxxxx"})")).ok());
+    tick();
+    const std::uint64_t before_append = store.stats().folders_listed;
+    CHECK(store.bytes() == walked_bytes(root.path));
+    CHECK(store.stats().folders_listed == before_append);
+    auto removed = platform::remove_file(store.dir() + "/objects/" + known + "/" +
+                                         slash::sha256_hex("first").substr(2));
+    REQUIRE(removed.ok());
+    tick();
+    CHECK(store.bytes() == walked_bytes(root.path));
+}
+
+TEST_CASE("bytes is right after writes made within the file system's clock") {
+    const TempDir root("history_store_racy_bytes");
+    history::Store store = open_store(root.path);
+    history::Store other = open_store(root.path);
+    const history::Writer writer{"m1", "s1"};
+    // No waiting between a listing and the change after it: a folder listed a moment ago is
+    // listed again, since its time may not tell.
+    for (int i = 0; i < 30; ++i) {
+        CHECK(store.bytes() == walked_bytes(root.path));
+        REQUIRE(other.put("object " + std::to_string(i)).ok());
+        CHECK(store.bytes() == walked_bytes(root.path));
+        REQUIRE(other.append(writer, parse("{\"n\":" + std::to_string(i) + "}")).ok());
+    }
+    CHECK(store.bytes() == walked_bytes(root.path));
+}
+
+TEST_CASE("snapshots are parsed again only when their file changed") {
+    const TempDir root("history_store_cached_snapshots");
+    history::Store store = open_store(root.path);
+    history::Store other = open_store(root.path);
+    REQUIRE(store.put_snapshot("a", parse(R"({"id":"a","time":"2026-12-17T10:00:00.000Z"})")).ok());
+    REQUIRE(store.put_snapshot("b", parse(R"({"id":"b","time":"2026-12-17T09:00:00.000Z"})")).ok());
+    REQUIRE(platform::write_file(root.path + "/snapshots/junk.json", "not json").ok());
+    auto listed = store.snapshots();
+    REQUIRE(listed.ok());
+    REQUIRE(listed.value().size() == 2);
+    CHECK(listed.value()[0]["id"] == "b");
+    CHECK(store.snapshot_count().value() == 2);
+    CHECK(store.stats().manifests_parsed == 3);
+
+    CHECK(store.snapshots().value().size() == 2);
+    CHECK(store.snapshot_count().value() == 2);
+    CHECK(store.stats().manifests_parsed == 3);
+
+    // Another store adds one and replaces another.
+    tick();
+    REQUIRE(other.put_snapshot("c", parse(R"({"id":"c","time":"2026-12-17T08:00:00.000Z"})")).ok());
+    REQUIRE(
+        other
+            .put_snapshot("a", parse(R"({"id":"a","time":"2026-12-17T07:00:00.000Z","more":true})"))
+            .ok());
+    auto changed = store.snapshots();
+    REQUIRE(changed.ok());
+    REQUIRE(changed.value().size() == 3);
+    CHECK(changed.value()[0]["id"] == "a");
+    CHECK(changed.value()[1]["id"] == "c");
+    CHECK(changed.value()[2]["id"] == "b");
+    CHECK(store.stats().manifests_parsed == 5);
+    REQUIRE(platform::remove_file(root.path + "/snapshots/c.json").ok());
+    CHECK(store.snapshot_count().value() == 2);
+}
+
+namespace {
+
+// Everything a ChangeLog says, as text, to compare two of them.
+std::string describe(const history::ChangeLog& log) {
+    std::string text;
+    for (const history::Change& change : log.changes) {
+        text += change.writer.key() + " #" + std::to_string(change.number) + " \"" + change.label +
+                "\"\n";
+        for (const history::Entry& entry : change.entries) {
+            text += "  " + entry.id + " " + entry.writer.key() + " " +
+                    json::write(entry.line, json::Style::Compact) + "\n";
+        }
+    }
+    for (const history::Writer& writer : log.writers) {
+        text += "writer " + writer.key() + "\n";
+    }
+    text += "entries " + std::to_string(log.entry_count) + "\n";
+    for (const history::Change& change : log.changes) {
+        for (const history::Entry& entry : change.entries) {
+            text += log.ids.of(entry.id) + "\n";
+        }
+    }
+    text += "ids " + std::to_string(log.ids.starting_with("").size()) + "\n";
+    return text;
+}
+
+} // namespace
+
+TEST_CASE("a change log gone on from the last one equals one made whole") {
+    const TempDir root("history_store_incremental_changes");
+    history::Store store = open_store(root.path);
+    history::Store appender = open_store(root.path);
+    const std::vector<history::Writer> writers = {{"m1", "s1"}, {"m1", "s2"}, {"m2", "s3"}};
+    std::uint64_t state = 12345;
+    const auto next = [&state](std::uint64_t below) {
+        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+        return (state >> 33) % below;
+    };
+    int counter = 0;
+    std::shared_ptr<const history::ChangeLog> held;
+    std::string held_text;
+    // With nobody holding the last changes, a call with new lines goes on in them.
+    const history::ChangeLog* last = nullptr;
+    std::string last_text;
+    int gone_on_in_place = 0;
+    for (int round = 0; round < 60; ++round) {
+        const std::uint64_t lines = next(5);
+        for (std::uint64_t k = 0; k < lines; ++k) {
+            const history::Writer& writer = writers[next(writers.size())];
+            json::Object line;
+            const std::uint64_t kind = next(8);
+            if (kind < 5) {
+                line["id"] = slash::sha256_hex("entry " + std::to_string(counter++));
+                line["change"] = static_cast<std::int64_t>(1 + next(6));
+                // Few times, so entries of different writers and changes tie.
+                line["time"] = "2026-12-17T10:00:0" + std::to_string(next(4)) + ".000Z";
+                line["command"] = "command " + std::to_string(next(3));
+            } else if (kind == 5 || kind == 6) {
+                line["label"] = json::Object{{"change", static_cast<std::int64_t>(1 + next(8))},
+                                             {"text", "label " + std::to_string(counter++)}};
+            } else {
+                line["note"] = "neither an entry nor a label"; // and an entry with no ID
+                line["change"] = 3;
+            }
+            REQUIRE(appender.append(writer, json::Value(std::move(line))).ok());
+        }
+        if (round == 25 || round == 45) {
+            // A log rewritten, so the changes are made again.
+            const std::string path = log_file(root.path, writers[1]);
+            auto text = platform::read_file(path);
+            REQUIRE(text.ok());
+            tick();
+            REQUIRE(
+                platform::write_file(path, text.value().substr(0, text.value().size() / 2)).ok());
+        }
+        auto gone_on = history::read_change_log(store);
+        REQUIRE(gone_on.ok());
+        history::Store fresh = open_store(root.path);
+        auto whole = history::read_change_log(fresh);
+        REQUIRE(whole.ok());
+        const std::string text = describe(*gone_on.value());
+        REQUIRE(text == describe(*whole.value()));
+        if (held != nullptr) {
+            CHECK(describe(*held) == held_text); // what was handed out earlier hasn't changed
+        }
+        if (gone_on.value().get() == last && text != last_text) {
+            ++gone_on_in_place;
+        }
+        last = gone_on.value().get();
+        last_text = text;
+        if (round % 3 == 0) {
+            held = gone_on.value();
+            held_text = text;
+        } else {
+            held = nullptr;
+        }
+    }
+    CHECK(gone_on_in_place >= 8);
 }

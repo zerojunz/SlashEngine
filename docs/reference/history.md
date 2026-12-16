@@ -104,6 +104,16 @@ One format for both modes, append-only so any file sync merges two copies by tak
                                   `Recorder::snapshot` the rest
 ```
 
+A `Store` reads on from where it was: per log it keeps the lines parsed, where the last whole line
+ended and the file's size and time, so `history.status` and `history.log` called again with nothing
+new written stat each log and read, parse and copy nothing, and after lines were appended they take
+in just those (a log that shrank, changed at the same size or no longer starts as it did is read
+whole again). `bytes` (`history.status`) lists a folder of the store again only when its
+modification time moved or is within two seconds of the listing, so it is never short of what a
+walk finds, except where a file system's clock is more than two seconds off the machine's; logs'
+sizes are stat'd every time, since an append moves no folder's time. Another process's writes show
+as soon as they reach the files.
+
 The first open stores every tracked file for the `start` snapshot (saying so in the log when there
 are over 1,000) before it takes the index lock, so other sessions keep recording meanwhile; it
 then writes the manifest and the machine's index only if no other session wrote them first.

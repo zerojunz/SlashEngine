@@ -5,6 +5,7 @@
 #include "slash/history/store.hpp"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -26,7 +27,8 @@ struct Change {
     [[nodiscard]] const std::string& id() const; // the first entry's ID
 };
 
-// Every writer's changes, oldest first by their first entry's time, then writer key.
+// Every writer's changes, oldest first by their first entry's time, then writer key. A copy: for
+// callers that read it once or change it, and the same cost as a copy of read_change_log's.
 [[nodiscard]] Result<std::vector<Change>> read_changes(const Store& store);
 // The shortest prefix of `id`, 8 digits or more, that no other ID in `all` starts with.
 [[nodiscard]] std::string short_id(std::string_view id, const std::vector<std::string>& all);
@@ -35,7 +37,10 @@ struct Change {
 // neighbours and a prefix finds its IDs by binary search.
 class ShortIds {
 public:
+    ShortIds() = default;
     explicit ShortIds(std::vector<std::string> ids);
+    // Adds an ID if it isn't there.
+    void add(std::string id);
     // short_id(id, ids) for the IDs given.
     [[nodiscard]] std::string of(std::string_view id) const;
     // The IDs starting with prefix, sorted.
@@ -44,5 +49,21 @@ public:
 private:
     std::vector<std::string> sorted_;
 };
+
+// read_changes with the short IDs of every entry's ID, kept by the store with the logs it was made
+// from, so a call with nothing new written is answered from it: one stat per log, no parsing and no
+// copy. Shared and never changed once handed out; a call after logs changed goes on from the last
+// one's changes with just the lines added (or builds them again when a log was rewritten), so it
+// costs what was written, not the whole history.
+struct ChangeLog {
+    std::vector<Change> changes;
+    std::vector<Writer> writers; // every writer with a log, sorted by key
+    std::int64_t entry_count = 0;
+    ShortIds ids; // of every entry's ID
+    struct Progress;
+    std::shared_ptr<Progress> progress; // how far into each log these changes go; for the store
+};
+
+[[nodiscard]] Result<std::shared_ptr<const ChangeLog>> read_change_log(const Store& store);
 
 } // namespace slash::history

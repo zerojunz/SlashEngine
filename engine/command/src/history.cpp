@@ -491,12 +491,12 @@ Reply history_log(Session& session, const json::Value& params) {
         snapshots != nullptr && snapshots->is_bool() && snapshots->as_bool()) {
         return list_snapshot_infos(*recorder, params);
     }
-    auto changes = history::read_changes(recorder->store());
-    if (!changes) {
-        return Reply::failure(changes.error());
+    auto change_log = history::read_change_log(recorder->store());
+    if (!change_log) {
+        return Reply::failure(change_log.error());
     }
-    const std::vector<history::Change>& all = changes.value();
-    const history::ShortIds ids(all_entry_ids(all));
+    const std::vector<history::Change>& all = change_log.value()->changes;
+    const history::ShortIds& ids = change_log.value()->ids;
     std::optional<std::int64_t> since_ms;
     if (const json::Value* since = params.find("since"); since != nullptr && since->is_string()) {
         auto parsed = work::parse_since(since->as_string());
@@ -607,12 +607,12 @@ Reply history_show(Session& session, const json::Value& params) {
                            "frame is a snapshot's picture; use it with snapshot, not id");
     }
     const std::string raw = id_value->is_string() ? id_value->as_string() : std::string();
-    auto changes = history::read_changes(recorder->store());
-    if (!changes) {
-        return Reply::failure(changes.error());
+    auto change_log = history::read_change_log(recorder->store());
+    if (!change_log) {
+        return Reply::failure(change_log.error());
     }
-    const std::vector<history::Change>& all = changes.value();
-    const history::ShortIds ids(all_entry_ids(all));
+    const std::vector<history::Change>& all = change_log.value()->changes;
+    const history::ShortIds& ids = change_log.value()->ids;
     const IdResolution resolved = resolve_id(all, ids, raw);
     if (!resolved.ok) {
         Reply failed = resolved.failure;
@@ -652,31 +652,23 @@ Reply history_status(Session& session, const json::Value& /*params*/) {
         return failure;
     }
     const history::Store& store = recorder->store();
-    auto changes = history::read_changes(store);
-    if (!changes) {
-        return Reply::failure(changes.error());
+    auto change_log = history::read_change_log(store);
+    if (!change_log) {
+        return Reply::failure(change_log.error());
     }
-    auto writers = store.writers();
-    if (!writers) {
-        return Reply::failure(writers.error());
-    }
-    auto snapshots = store.snapshots();
+    auto snapshots = store.snapshot_count();
     if (!snapshots) {
         return Reply::failure(snapshots.error());
     }
-    const std::vector<history::Change>& all = changes.value();
-    const history::ShortIds ids(all_entry_ids(all));
-    std::int64_t entry_count = 0;
-    for (const history::Change& change : all) {
-        entry_count += static_cast<std::int64_t>(change.entries.size());
-    }
+    const std::vector<history::Change>& all = change_log.value()->changes;
+    const history::ShortIds& ids = change_log.value()->ids;
     json::Object out;
     out["mode"] = mode_name(recorder->options().settings.mode);
     out["dir"] = recorder->options().settings.dir;
-    out["writers"] = static_cast<std::int64_t>(writers.value().size());
+    out["writers"] = static_cast<std::int64_t>(change_log.value()->writers.size());
     out["changes"] = static_cast<std::int64_t>(all.size());
-    out["entries"] = entry_count;
-    out["snapshots"] = static_cast<std::int64_t>(snapshots.value().size());
+    out["entries"] = change_log.value()->entry_count;
+    out["snapshots"] = static_cast<std::int64_t>(snapshots.value());
     out["bytes"] = static_cast<std::int64_t>(store.bytes());
     json::Value open;
     if (const std::optional<std::int64_t> number = recorder->open_change(); number.has_value()) {
@@ -714,12 +706,12 @@ Reply history_label(Session& session, const json::Value& params) {
         return Reply::failure(labeled.error());
     }
     const std::int64_t number = labeled.value();
-    auto changes = history::read_changes(recorder->store());
-    if (!changes) {
-        return Reply::failure(changes.error());
+    auto change_log = history::read_change_log(recorder->store());
+    if (!change_log) {
+        return Reply::failure(change_log.error());
     }
-    const std::vector<history::Change>& all = changes.value();
-    const history::ShortIds ids(all_entry_ids(all));
+    const std::vector<history::Change>& all = change_log.value()->changes;
+    const history::ShortIds& ids = change_log.value()->ids;
     for (const history::Change& change : all) {
         if (change.writer == recorder->writer() && change.number == number) {
             const Summary summary = summarize(change, ids);
@@ -947,12 +939,12 @@ Reply history_revert(Session& session, const json::Value& params) {
     const json::Value* id_value = params.find("id");
     const std::string raw =
         id_value != nullptr && id_value->is_string() ? id_value->as_string() : std::string();
-    auto read = history::read_changes(recorder->store());
-    if (!read) {
-        return Reply::failure(read.error());
+    auto change_log = history::read_change_log(recorder->store());
+    if (!change_log) {
+        return Reply::failure(change_log.error());
     }
-    const std::vector<history::Change>& all = read.value();
-    const history::ShortIds ids(all_entry_ids(all));
+    const std::vector<history::Change>& all = change_log.value()->changes;
+    const history::ShortIds& ids = change_log.value()->ids;
     const IdResolution resolved = resolve_id(all, ids, raw, one_entry);
     if (!resolved.ok) {
         return resolved.failure;
@@ -1772,12 +1764,12 @@ Reply history_diff(Session& session, const json::Value& params) {
         snapshot_full_ids.push_back(info.id);
     }
     const history::ShortIds snapshot_ids(std::move(snapshot_full_ids));
-    const auto changes_result = history::read_changes(store);
+    const auto changes_result = history::read_change_log(store);
     if (!changes_result) {
         return Reply::failure(changes_result.error());
     }
-    const std::vector<history::Change>& changes = changes_result.value();
-    const history::ShortIds entry_ids(all_entry_ids(changes));
+    const std::vector<history::Change>& changes = changes_result.value()->changes;
+    const history::ShortIds& entry_ids = changes_result.value()->ids;
 
     const json::Value* from_value = params.find("from");
     const std::string from_raw =
