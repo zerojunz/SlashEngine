@@ -1340,6 +1340,7 @@ drawn, but the sprites are still checked and counted, so a test can see that the
 | `AUTOPILOT_PLAYTEST_URL`, `AUTOPILOT_PLAYTEST_TOKEN` | [Autopilot](autopilot.md)'s agent service address and bearer token for `run --autopilot`, as its Godot plugin reads them |
 | `SLASH_ENGINE_DIR` | Engine sources `slash-cli export` and `slash-cli build` build against |
 | `EMSDK` | The Emscripten SDK, needed for web exports |
+| `SLASH_HOME` | The folder [project history](history.md#store) keeps the machine's ID in (default `~/.slash`); tests point it into the build tree |
 | `SLASH_TOOLCHAINS_DIR` | Where `slash-cli toolchain` installs cross toolchains (default `~/.slash/toolchains`) |
 | `SLASH_LIBRARY_DIR` | The [asset library](commands.md#asset-library) every project on the machine shares (default `~/.slash/library`) |
 | `SLASH_LIBRARY_TEAM` | The [team's library](providers.md#team-library), a folder or a library server's URL, in place of `providers.json`'s |

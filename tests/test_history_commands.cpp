@@ -11,10 +11,12 @@
 #include "slash/history/store.hpp"
 #include "slash/history/text_diff.hpp"
 #include "slash/platform/file.hpp"
+#include "slash/platform/process.hpp"
 #include "slash/server/watch.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
 
+#include <SDL3/SDL_stdinc.h>
 #include <doctest/doctest.h>
 
 #include <chrono>
@@ -93,6 +95,31 @@ struct HistoryRun {
 std::string utc(std::int64_t milliseconds) {
     return slash::format_utc_time(milliseconds);
 }
+
+// Sets an environment variable for one test and puts back what it was.
+struct SwappedVariable {
+    std::string name;
+    std::string old;
+    SwappedVariable(std::string variable, const char* value)
+        : name(std::move(variable)), old(platform::environment_variable(name)) {
+        if (value == nullptr) {
+            SDL_unsetenv_unsafe(name.c_str());
+        } else {
+            REQUIRE(SDL_setenv_unsafe(name.c_str(), value, 1) == 0);
+        }
+    }
+    SwappedVariable(const SwappedVariable&) = delete;
+    SwappedVariable& operator=(const SwappedVariable&) = delete;
+    SwappedVariable(SwappedVariable&&) = delete;
+    SwappedVariable& operator=(SwappedVariable&&) = delete;
+    ~SwappedVariable() {
+        if (old.empty()) {
+            SDL_unsetenv_unsafe(name.c_str());
+        } else {
+            SDL_setenv_unsafe(name.c_str(), old.c_str(), 1);
+        }
+    }
+};
 
 command::Reply session_call(HistoryRun& run, std::string_view name, const json::Value& params) {
     return run.session->call(name, params);
@@ -974,6 +1001,47 @@ TEST_CASE("test_history_commands a session ID has the work journal's format") {
     for (const char c : id.substr(16)) {
         CHECK(std::string("0123456789abcdef").find(c) != std::string::npos);
     }
+}
+
+TEST_CASE("test_history_commands a home folder that can't be written keeps the machine ID in the "
+          "project") {
+#if !defined(_WIN32)
+    const std::string root = "history_commands_no_home";
+    const std::filesystem::path home = std::filesystem::absolute("history_commands_no_home_folder");
+    std::filesystem::remove_all(root);
+    std::filesystem::remove_all(home);
+    REQUIRE(platform::create_directories(root).ok());
+    REQUIRE(platform::write_file(root + "/project.json", "{}").ok());
+    REQUIRE(platform::create_directories(home.string()).ok());
+    struct Cleanup {
+        std::string root;
+        std::filesystem::path home;
+        ~Cleanup() {
+            std::filesystem::permissions(home, std::filesystem::perms::owner_all,
+                                         std::filesystem::perm_options::replace);
+            std::filesystem::remove_all(home);
+            std::filesystem::remove_all(root);
+        }
+    } const cleanup{root, home};
+    std::filesystem::permissions(
+        home, std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec,
+        std::filesystem::perm_options::replace);
+    // Where permissions don't hold (a root user), there is nothing to test.
+    if (platform::write_file((home / "probe").string(), "x").ok()) {
+        return;
+    }
+    const SwappedVariable slash_home("SLASH_HOME", (home / ".slash").string().c_str());
+    const SwappedVariable home_variable("HOME", home.string().c_str());
+    auto opened = slash::server::open_history_recorder(root);
+    REQUIRE_MESSAGE(opened.ok(), (opened.ok() ? std::string() : opened.error().message));
+    REQUIRE(opened.value() != nullptr);
+    const std::string machine = opened.value()->writer().machine;
+    CHECK(machine.size() == 16);
+    auto kept = platform::read_file(root + "/.slash/history-state/machine.json");
+    REQUIRE(kept.ok());
+    CHECK(parse(kept.value())["machine"] == machine);
+    CHECK_FALSE(std::filesystem::exists(home / ".slash"));
+#endif
 }
 
 TEST_CASE("test_history_commands a host's Work opens a recorder unless history is off") {

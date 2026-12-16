@@ -87,8 +87,13 @@ declared size, so a damaged or hostile object can't grow past it, and every read
 hash to the object's name, failing when the file is damaged or its codec is unknown.
 
 A reader skips a last line without a newline or that isn't JSON. Each machine's ID (16 hex
-digits) lives in `~/.slash/machine.json`; a session ID is the work journal's or the UTC start time
-plus a random suffix (`20261122-130500-4f2a`).
+digits) lives in `machine.json` in `SLASH_HOME`, else `~/.slash` (`%USERPROFILE%\.slash` on
+Windows). It is made once under a lock file and read without one after, so a host whose sandbox
+lets it read but not write the home folder still finds it. Where the home folder can't be read or
+written at all, the project keeps its own ID in `.slash/history-state/machine.json`, with a log line
+saying so, and history still records. A session ID is the work journal's or the UTC start time
+plus a random suffix (`20261122-130500-4f2a`). Tests set `SLASH_HOME` to a folder in the build
+tree, so they never write the person's own `~/.slash`.
 
 ## Commands
 

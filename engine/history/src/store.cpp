@@ -415,35 +415,49 @@ const std::string& Store::dir() const noexcept {
     return dir_;
 }
 
-Result<std::string> machine_id(std::string_view slash_home) {
-    if (!slash_home.empty()) {
-        auto made = platform::create_directories(slash_home);
+namespace {
+
+// machine.json's ID, or why it can't be read.
+Result<std::string> read_machine_id(const std::string& path) {
+    auto text = platform::read_file(path);
+    if (!text) {
+        return text.error();
+    }
+    auto document = json::parse(text.value());
+    if (!document) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "machine.json is not valid JSON: " + document.error().message);
+    }
+    const json::Value* machine = document.value().find("machine");
+    if (machine == nullptr || !machine->is_string() || machine->as_string().empty()) {
+        return make_error(ErrorCode::InvalidArgument, "machine.json has no machine ID");
+    }
+    return machine->as_string();
+}
+
+} // namespace
+
+Result<std::string> machine_id(std::string_view folder) {
+    const std::string path = join_path(folder, "machine.json");
+    // Written whole and moved into place, so an ID once made is read without a lock, even from a
+    // folder this process may not write to (a sandbox).
+    if (platform::exists(path)) {
+        return read_machine_id(path);
+    }
+    if (!folder.empty()) {
+        auto made = platform::create_directories(folder);
         if (!made) {
             return made.error();
         }
     }
     // Two processes starting at once must agree on one ID: the first makes it under the lock and
     // the other reads it.
-    auto lock = platform::lock_file(join_path(slash_home, "machine.lock"));
+    auto lock = platform::lock_file(join_path(folder, "machine.lock"));
     if (!lock) {
         return lock.error();
     }
-    const std::string path = join_path(slash_home, "machine.json");
     if (platform::exists(path)) {
-        auto text = platform::read_file(path);
-        if (!text) {
-            return text.error();
-        }
-        auto document = json::parse(text.value());
-        if (!document) {
-            return make_error(ErrorCode::InvalidArgument,
-                              "machine.json is not valid JSON: " + document.error().message);
-        }
-        const json::Value* machine = document.value().find("machine");
-        if (machine == nullptr || !machine->is_string() || machine->as_string().empty()) {
-            return make_error(ErrorCode::InvalidArgument, "machine.json has no machine ID");
-        }
-        return machine->as_string();
+        return read_machine_id(path);
     }
     const std::string id = random_hex(16);
     auto written = write_atomic(

@@ -99,7 +99,8 @@ merges two copies by taking both.
   today; zstd or miniz, the builder's pick, with a `licenses` test entry).
 - **Logs:** one per writer, so two sessions never append to one file. A reader skips a last line
   with no newline or bad JSON (a sync still copying it). `<machine>` is a random ID kept in
-  `~/.slash/machine.json`; `<session>` is the work journal's session ID.
+  `~/.slash/machine.json` (`SLASH_HOME` moves the folder; a project whose host can't use it keeps
+  one in `.slash/history-state/`); `<session>` is the work journal's session ID.
 - **Snapshots:** a manifest names each tracked file's object, the open world's object, a frame's
   object, the label, the writer and the last entry it includes.
 - **Machine state** (never shared, in `.slash/history-state/`): the index of tracked files

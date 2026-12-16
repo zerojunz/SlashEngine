@@ -50,8 +50,9 @@ private:
     std::set<std::string> clean_logs_;
 };
 
-// ~/.slash/machine.json's "machine" (16 hex digits), made on first use. `slash_home` is the
-// ~/.slash folder (use the same resolution the asset library uses for ~/.slash/library).
-[[nodiscard]] Result<std::string> machine_id(std::string_view slash_home);
+// <folder>/machine.json's "machine" (16 hex digits), made on first use under
+// <folder>/machine.lock. `folder` is platform::slash_home() (~/.slash), or the project's
+// .slash/history-state where that can't be written. An existing ID is read without the lock.
+[[nodiscard]] Result<std::string> machine_id(std::string_view folder);
 
 } // namespace slash::history

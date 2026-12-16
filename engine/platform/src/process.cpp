@@ -226,6 +226,30 @@ std::string environment_variable(const std::string& name) {
     return value == nullptr ? std::string() : std::string(value);
 }
 
+std::string slash_home() {
+    // A folder as given, with '/' separators and no trailing one.
+    const auto tidy = [](std::string folder) {
+        std::ranges::replace(folder, '\\', '/');
+        while (folder.size() > 1 && folder.back() == '/') {
+            folder.pop_back();
+        }
+        return folder;
+    };
+    if (std::string folder = environment_variable("SLASH_HOME"); !folder.empty()) {
+        return tidy(std::move(folder));
+    }
+#if defined(_WIN32)
+    std::string home = environment_variable("USERPROFILE");
+#else
+    std::string home = environment_variable("HOME");
+#endif
+    if (home.empty()) {
+        return {};
+    }
+    home = tidy(std::move(home));
+    return home + (home.ends_with('/') ? ".slash" : "/.slash");
+}
+
 Result<ProcessResult> run_process(const std::vector<std::string>& args,
                                   const ProcessOptions& options) {
     auto created = create_process(args, options);

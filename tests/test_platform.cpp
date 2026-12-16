@@ -243,6 +243,62 @@ TEST_CASE("files round-trip through write_file and read_file") {
     CHECK(missing.error().code == slash::ErrorCode::NotFound);
 }
 
+namespace {
+
+// Sets an environment variable for one test and puts back what it was.
+struct SwappedVariable {
+    std::string name;
+    std::string old;
+    SwappedVariable(std::string variable, const char* value)
+        : name(std::move(variable)), old(slash::platform::environment_variable(name)) {
+        if (value == nullptr) {
+            SDL_unsetenv_unsafe(name.c_str());
+        } else {
+            REQUIRE(SDL_setenv_unsafe(name.c_str(), value, 1) == 0);
+        }
+    }
+    SwappedVariable(const SwappedVariable&) = delete;
+    SwappedVariable& operator=(const SwappedVariable&) = delete;
+    SwappedVariable(SwappedVariable&&) = delete;
+    SwappedVariable& operator=(SwappedVariable&&) = delete;
+    ~SwappedVariable() {
+        if (old.empty()) {
+            SDL_unsetenv_unsafe(name.c_str());
+        } else {
+            SDL_setenv_unsafe(name.c_str(), old.c_str(), 1);
+        }
+    }
+};
+
+} // namespace
+
+TEST_CASE("slash_home is SLASH_HOME, else .slash in the home folder") {
+#if defined(_WIN32)
+    const char* const home_variable = "USERPROFILE";
+#else
+    const char* const home_variable = "HOME";
+#endif
+    {
+        const SwappedVariable slash_home("SLASH_HOME", "/elsewhere/slash/");
+        CHECK(slash::platform::slash_home() == "/elsewhere/slash");
+    }
+    {
+        const SwappedVariable slash_home("SLASH_HOME", nullptr);
+        const SwappedVariable home(home_variable, "C:\\Users\\Player");
+        CHECK(slash::platform::slash_home() == "C:/Users/Player/.slash");
+    }
+    {
+        const SwappedVariable slash_home("SLASH_HOME", nullptr);
+        const SwappedVariable home(home_variable, "/home/player/");
+        CHECK(slash::platform::slash_home() == "/home/player/.slash");
+    }
+    {
+        const SwappedVariable slash_home("SLASH_HOME", nullptr);
+        const SwappedVariable home(home_variable, nullptr);
+        CHECK(slash::platform::slash_home().empty());
+    }
+}
+
 TEST_CASE("a file lock keeps a second holder out until released") {
     const std::filesystem::path folder = std::filesystem::absolute("slash_test_lock");
     std::filesystem::remove_all(folder);

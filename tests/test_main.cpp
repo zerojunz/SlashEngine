@@ -4,6 +4,10 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "slash/platform/process.hpp"
 #include "slash/shader_compiler/shader_compiler.hpp"
+
+#include <SDL3/SDL_stdinc.h>
+
+#include <filesystem>
 #endif
 
 #include <doctest/doctest.h>
@@ -25,6 +29,16 @@
 // The web build (tests/web) has only the drawing tests, and no threads.
 #ifndef __EMSCRIPTEN__
 namespace {
+
+// Tests never touch the person's own ~/.slash (the machine's history ID): SLASH_HOME, which ctest
+// sets too, defaults to a folder where the tests run.
+[[maybe_unused]] const bool kSlashHomeSet = [] {
+    if (slash::platform::environment_variable("SLASH_HOME").empty()) {
+        const std::string folder = (std::filesystem::current_path() / "slash-home").string();
+        SDL_setenv_unsafe("SLASH_HOME", folder.c_str(), 1);
+    }
+    return true;
+}();
 
 // The tests compile a game's shaders, as the tools do.
 [[maybe_unused]] const bool kShaderCompilerInstalled = [] {

@@ -79,22 +79,23 @@ Result<std::unique_ptr<history::Recorder>> open_history_recorder(std::string_vie
     if (settings.value().mode == history::Settings::Mode::Off) {
         return std::unique_ptr<history::Recorder>{};
     }
-#ifdef _WIN32
-    std::string home = platform::environment_variable("USERPROFILE");
-#else
-    std::string home = platform::environment_variable("HOME");
-#endif
-    if (home.empty()) {
-        return make_error(ErrorCode::PlatformFailure,
-                          "no home folder for the history machine ID (set HOME)");
+    // The machine's ID lives in ~/.slash (SLASH_HOME), shared by its projects. Where that can't
+    // be read or made (a sandbox that lets only the project be written), the project keeps one,
+    // so history still records.
+    const std::string home = platform::slash_home();
+    Result<std::string> machine =
+        make_error(ErrorCode::PlatformFailure, "no home folder (set HOME or SLASH_HOME)");
+    if (!home.empty()) {
+        machine = history::machine_id(home);
     }
-    std::ranges::replace(home, '\\', '/');
-    if (home.back() != '/') {
-        home += '/';
-    }
-    auto machine = history::machine_id(home + ".slash");
     if (!machine) {
-        return machine.error();
+        const std::string state = std::string(project_root) + "/.slash/history-state";
+        log::info("the history keeps this machine's ID in the project",
+                  {{"folder", state}, {"detail", machine.error().message}});
+        machine = history::machine_id(state);
+        if (!machine) {
+            return machine.error();
+        }
     }
     history::RecorderOptions options;
     options.project_root = std::string(project_root);

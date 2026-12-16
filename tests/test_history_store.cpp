@@ -392,6 +392,36 @@ TEST_CASE("the machine ID is made once and kept") {
     CHECK(document["machine"] == id);
 }
 
+TEST_CASE("an existing machine ID is read from a folder that can't be written") {
+#if !defined(_WIN32)
+    const TempDir root("history_store_machine_read_only");
+    auto made = history::machine_id(root.path);
+    REQUIRE(made.ok());
+    // Put back before the folder is removed, whatever the checks do.
+    struct Writable {
+        std::string path;
+        ~Writable() {
+            std::filesystem::permissions(path, std::filesystem::perms::owner_all,
+                                         std::filesystem::perm_options::replace);
+        }
+    } const writable{root.path};
+    // As a sandbox that lets nothing under the folder open for writing.
+    std::filesystem::remove(root.path + "/machine.lock");
+    std::filesystem::permissions(root.path + "/machine.json", std::filesystem::perms::owner_read,
+                                 std::filesystem::perm_options::replace);
+    std::filesystem::permissions(
+        root.path, std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec,
+        std::filesystem::perm_options::replace);
+    // Where permissions don't hold (a root user), there is nothing to test.
+    if (platform::write_file(root.path + "/probe", "x").ok()) {
+        return;
+    }
+    auto again = history::machine_id(root.path);
+    REQUIRE_MESSAGE(again.ok(), (again.ok() ? std::string() : again.error().message));
+    CHECK(again.value() == made.value());
+#endif
+}
+
 TEST_CASE("a store's log keeps whole lines across many appends") {
     const TempDir root("history_store_appends");
     const history::Writer writer{"m1", "s1"};

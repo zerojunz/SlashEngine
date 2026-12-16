@@ -824,9 +824,15 @@ if(SLASH_BUILD_TOOLS)
     set_tests_properties(cli_schema_storyboard PROPERTIES
         PASS_REGULAR_EXPRESSION "\"title\": \"SlashEngine storyboard file\"")
 
+    # On a copy: a call records the project's history, which must not land in the source tree.
+    set(storyboard_game ${CMAKE_CURRENT_BINARY_DIR}/storyboard_game)
+    add_test(NAME cli_storyboard_copy
+        COMMAND ${CMAKE_COMMAND} -E copy_directory ${scenes}/game ${storyboard_game})
+    set_tests_properties(cli_storyboard_copy PROPERTIES FIXTURES_SETUP storyboard_game)
     add_test(NAME cli_storyboard_query COMMAND slash-cli call storyboard.query
-        "{\"linked\": \"prefabs/marker.prefab.json\"}" --project ${scenes}/game)
+        "{\"linked\": \"prefabs/marker.prefab.json\"}" --project ${storyboard_game})
     set_tests_properties(cli_storyboard_query PROPERTIES
+        FIXTURES_REQUIRED storyboard_game
         PASS_REGULAR_EXPRESSION "\"id\":\"place/landing_pad\",\"version\":\"[0-9a-f]+\"")
 
     add_test(NAME cli_scene_validate_invalid
@@ -1121,4 +1127,12 @@ if(SLASH_BUILD_TOOLS)
     # reference slash-cli docs writes has no holes. It prints what lacks one.
     add_test(NAME cli_docs_strict
         COMMAND slash-cli docs --strict --out ${CMAKE_CURRENT_BINARY_DIR}/api-docs)
+endif()
+
+# No test writes the person's own ~/.slash (the machine's history ID): SLASH_HOME points into the
+# build tree for every test here.
+get_property(slash_home_tests DIRECTORY PROPERTY TESTS)
+if(slash_home_tests)
+    set_property(TEST ${slash_home_tests} APPEND PROPERTY ENVIRONMENT
+        "SLASH_HOME=${CMAKE_BINARY_DIR}/slash-home")
 endif()
