@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <ranges>
 #include <set>
 #include <utility>
 
@@ -585,8 +586,8 @@ Result<void> apply_view_event(const history::Store& store, const std::string& po
 Result<void> build_view(const history::Store& store, const std::vector<ComponentEvent>& events,
                         bool from, ComponentView& view, std::optional<std::string>& missing) {
     if (from) {
-        for (auto it = events.rbegin(); it != events.rend(); ++it) {
-            auto applied = apply_view_event(store, it->pointer, it->before, view, missing);
+        for (const ComponentEvent& event : std::views::reverse(events)) {
+            auto applied = apply_view_event(store, event.pointer, event.before, view, missing);
             if (!applied) {
                 return applied.error();
             }
