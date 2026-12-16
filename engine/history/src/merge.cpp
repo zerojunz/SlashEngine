@@ -218,7 +218,6 @@ MergeResult text_merge(std::string_view base, std::string_view mine, std::string
         if (cluster.base_start > base_cursor) {
             const std::size_t unchanged = cluster.base_start - base_cursor;
             append_lines(out, bl, base_cursor, cluster.base_start);
-            base_cursor = cluster.base_start;
             mine_cursor += unchanged;
             theirs_cursor += unchanged;
         }
@@ -236,9 +235,9 @@ MergeResult text_merge(std::string_view base, std::string_view mine, std::string
         if (lines_equal(ml, mine_cursor, mine_end, bl, cluster.base_start, cluster.base_end)) {
             append_lines(out, tl, theirs_cursor, theirs_end);
         } else if (lines_equal(tl, theirs_cursor, theirs_end, bl, cluster.base_start,
-                               cluster.base_end)) {
-            append_lines(out, ml, mine_cursor, mine_end);
-        } else if (lines_equal(ml, mine_cursor, mine_end, tl, theirs_cursor, theirs_end)) {
+                               cluster.base_end) ||
+                   lines_equal(ml, mine_cursor, mine_end, tl, theirs_cursor, theirs_end)) {
+            // Theirs left the region as it was, or both sides made the same change.
             append_lines(out, ml, mine_cursor, mine_end);
         } else {
             MergeConflict conflict;

@@ -24,7 +24,7 @@ inline std::optional<std::size_t> array_index(std::string_view text) {
         if (c < '0' || c > '9') {
             return std::nullopt;
         }
-        const std::size_t digit = static_cast<std::size_t>(c - '0');
+        const auto digit = static_cast<std::size_t>(c - '0');
         if (value > (std::numeric_limits<std::size_t>::max() - digit) / 10) {
             return std::nullopt;
         }

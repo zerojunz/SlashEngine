@@ -298,15 +298,14 @@ Result<json::Value> load_objects(const Store& store, const json::Value& value) {
     if (!loaded) {
         return loaded.error();
     }
-    if (loaded.value().missing.has_value()) {
-        return make_error(ErrorCode::NotFound,
-                          "history object " + *loaded.value().missing + " is missing");
+    if (const std::optional<std::string>& missing = loaded.value().missing; missing.has_value()) {
+        return make_error(ErrorCode::NotFound, "history object " + *missing + " is missing");
     }
     return std::move(loaded).value().value;
 }
 
 Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& changes,
-                               std::vector<std::string> targets, bool include_later,
+                               const std::vector<std::string>& targets, bool include_later,
                                const RevertSource& now) {
     const std::vector<const Entry*> order = ordered_entries(changes);
     std::map<std::string, std::string, std::less<>> labels;
@@ -520,8 +519,10 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
                                     if (component == "$entity") {
                                         target_pointer = entity_base + pointer;
                                     } else {
-                                        target_pointer = entity_base + "/components/" +
-                                                         json::pointer_escape(component) + pointer;
+                                        target_pointer = entity_base;
+                                        target_pointer += "/components/";
+                                        target_pointer += json::pointer_escape(component);
+                                        target_pointer += pointer;
                                     }
                                     const json::Value* current =
                                         detail::value_at(state.value, target_pointer);

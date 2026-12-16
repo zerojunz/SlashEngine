@@ -775,7 +775,7 @@ Reply history_revert(Session& session, const json::Value& params) {
     }
     const std::vector<history::Change>& all = read.value();
     const history::ShortIds ids(all_entry_ids(all));
-    IdResolution resolved = resolve_id(all, ids, raw, one_entry);
+    const IdResolution resolved = resolve_id(all, ids, raw, one_entry);
     if (!resolved.ok) {
         return resolved.failure;
     }

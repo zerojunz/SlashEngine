@@ -457,6 +457,7 @@ private:
     // The last client other than the editor's to name itself, for the open-scene record.
     std::string own_client_;
     // Fields the running outermost command added to its history entry.
+    // NOLINTNEXTLINE(readability-redundant-member-init): an object, not null
     json::Value history_extra_ = json::Object{};
     mutable std::vector<std::string> journal_files_;
     CallListener call_listener_;

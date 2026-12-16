@@ -75,8 +75,8 @@ struct RevertPlan {
 // include_later, the later entries that block a conflict are added to the targets until none
 // is left (at most kMaxRevertEntries entries, else an error).
 [[nodiscard]] Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& changes,
-                                             std::vector<std::string> targets, bool include_later,
-                                             const RevertSource& now);
+                                             const std::vector<std::string>& targets,
+                                             bool include_later, const RevertSource& now);
 
 // The most entries one revert may include, counting blockers added by include_later.
 inline constexpr std::size_t kMaxRevertEntries = 1000;
