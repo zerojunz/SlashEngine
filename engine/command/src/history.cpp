@@ -1106,6 +1106,9 @@ Reply history_revert(Session& session, const json::Value& params) {
         }
     }
     bool mirrors_open_scene = false;
+    // A restore's own edit of the open scene's file, next to its world edits: the world comes from
+    // them, the file is written, and the world is saved when it matches the file.
+    bool rewrites_open_scene = false;
     if (!open_scene.empty()) {
         for (const history::FileEdit& edit : plan.files) {
             if (edit.path != open_scene) {
@@ -1117,7 +1120,8 @@ Reply history_revert(Session& session, const json::Value& params) {
                     "the scene this session has open reverts through its world edits; revert "
                     "the change that made them");
             }
-            if (session.unsaved()) {
+            const bool with_world = plan.scenes.contains(open_scene);
+            if (session.unsaved() && !with_world) {
                 return Reply::failure(code::kConflict,
                                       "this session has unsaved edits to " + open_scene +
                                           ", which this revert rewrites; save or reopen it first");
@@ -1132,7 +1136,8 @@ Reply history_revert(Session& session, const json::Value& params) {
             if (std::optional<Reply> refused = refuse_if_open_elsewhere(open_scene)) {
                 return *refused;
             }
-            mirrors_open_scene = true;
+            mirrors_open_scene = !with_world;
+            rewrites_open_scene = with_world;
         }
     }
     for (const auto& [scene, value] : plan.scenes) {
@@ -1199,6 +1204,7 @@ Reply history_revert(Session& session, const json::Value& params) {
     };
     std::vector<PendingFile> writes;
     std::optional<json::Value> mirror_scene;
+    std::optional<json::Value> rewritten_scene;
     for (const auto& [scene, value] : plan.scenes) {
         if (scene == open_scene) {
             continue;
@@ -1243,6 +1249,12 @@ Reply history_revert(Session& session, const json::Value& params) {
                 return Reply::failure(parsed.error());
             }
             mirror_scene = std::move(parsed).value();
+        } else if (rewrites_open_scene && edit.path == open_scene) {
+            auto parsed = json::parse(text);
+            if (!parsed) {
+                return Reply::failure(parsed.error());
+            }
+            rewritten_scene = std::move(parsed).value();
         }
         writes.push_back(PendingFile{edit.path, edit.before, std::move(text)});
     }
@@ -1270,6 +1282,19 @@ Reply history_revert(Session& session, const json::Value& params) {
             return would_not_load(loaded.error().message);
         }
         session.restore(Session::SavedWorld{world::save_scene(scratch), scratch.prefab_links()});
+    }
+    if (rewritten_scene.has_value()) {
+        // The world is the file's when they match, as after a save; else edits made since stay
+        // unsaved.
+        world::World scratch(session.components());
+        scratch.set_file_reader(project_reader(session));
+        auto loaded = world::load_scene(scratch, *rewritten_scene);
+        if (!loaded) {
+            return would_not_load(loaded.error().message);
+        }
+        if (world::save_scene(scratch) == session.save().scene) {
+            session.set_scene_path(open_scene);
+        }
     }
     if (mirror_scene.has_value()) {
         world::World scratch(session.components());
@@ -1472,6 +1497,19 @@ Reply history_restore(Session& session, const json::Value& params) {
         target_scene = json::string_at(*world_entry, "scene");
         const json::Value* unsaved = world_entry->find("unsaved");
         target_unsaved = unsaved != nullptr && unsaved->is_bool() && unsaved->as_bool();
+        // A manifest from a teammate or by hand could name any path as the world's scene, and the
+        // next scene.save would write there.
+        if (!target_scene.empty()) {
+            std::string problem = history::restore_path_problem(target_scene);
+            if (problem.empty() && !target_scene.ends_with(".scene.json")) {
+                problem = "the path is not a .scene.json file";
+            }
+            if (!problem.empty()) {
+                return param_error(code::kInvalidArgument, "/snapshot",
+                                   "the snapshot's world names the scene \"" + target_scene +
+                                       "\", which can't be opened: " + problem);
+            }
+        }
     } else if (!open_scene.empty()) {
         const auto written = std::ranges::find(plan.files, open_scene, &history::FileEdit::path);
         if (written != plan.files.end()) {
@@ -1731,6 +1769,7 @@ void register_history_commands(Registry& registry) {
     restore_snapshot["maxLength"] = 200;
     json::Value restore_paths;
     restore_paths["type"] = "array";
+    restore_paths["minItems"] = 1;
     restore_paths["maxItems"] = 1000;
     restore_paths["items"] = string_param("A project file or folder, relative to the project.");
     restore_paths["description"] =

@@ -88,6 +88,7 @@ struct ParsedEntry {
     const json::Value* added = nullptr;
     const json::Value* removed = nullptr;
     const json::Value* files = nullptr;
+    bool restores = false; // a history.restore: its scene file edits are no saves of its world
 };
 
 const json::Value* object_member(const json::Value* object, std::string_view key) {
@@ -112,6 +113,7 @@ ParsedEntry parse_entry(const Entry& entry, std::string label) {
         parsed.removed = object_member(world, "removed");
     }
     parsed.files = object_member(&entry.line, "files");
+    parsed.restores = entry.line.find("restores") != nullptr;
     return parsed;
 }
 
@@ -639,9 +641,11 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
 
             if (entry.files != nullptr) {
                 for (const auto& [path, pair] : entry.files->as_object()) {
-                    if (world_edited_scenes.contains(path)) {
+                    if (world_edited_scenes.contains(path) && !entry.restores) {
                         // A session's write of the scene is a save of its world, which the world
-                        // edits revert; an outside edit of it can't be reverted with them.
+                        // edits revert; an outside edit of it can't be reverted with them. A
+                        // restore's is not: it put the file back apart from the world, so
+                        // reverting it puts back both.
                         if (entry.client == "outside") {
                             RevertConflict conflict;
                             conflict.kind = "scene";

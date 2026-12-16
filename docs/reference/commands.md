@@ -7407,14 +7407,16 @@ is written back, added again or removed; the snapshot's world is opened unless `
 restore, when the open world is reloaded only if the restore writes its scene file. Undo puts back
 the world, the scene path and the unsaved flag. It fails with `-32001` and "did you mean" for an
 unknown name, `-32002` for an ambiguous prefix, a bad path (at `/paths/<i>`), `paths` with a
-dropped world or a call inside a `batch`, and `-32005` with `{"scene", "session", "client"}` when
+dropped world, an empty `paths` list (`-32602`), a call inside a `batch`, a snapshot whose world
+names a scene path that isn't a restorable `.scene.json` file (at `/snapshot`) and a call while the
+game plays (restores wait until it stops), and `-32005` with `{"scene", "session", "client"}` when
 another live session has open a scene file it would write or remove (a dry run too). A dry run
 returns the same reply and changes nothing. Needs: `edit`, `filesystem`.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `snapshot` | string, required | | A snapshot's ID or unique prefix, `start`, or its exact label |
-| `paths` | array of strings, up to 1,000 | all files | Put back only these files and folders |
+| `paths` | array of strings, 1 to 1,000 | all files | Put back only these files and folders |
 
 ```json
 {"files":{"paths":["notes.txt"],"removed":0,"written":1},"label":"before cleanup","snapshot":"75ec0b49","world":{"reopened":true,"scene":"main.scene.json","unsaved":true}}

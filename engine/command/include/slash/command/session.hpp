@@ -370,9 +370,14 @@ private:
         bool restores_world = true; // false when the step changed only files
         std::vector<UndoFile> files;
         std::string history_id; // the history entry the step's command wrote, or ""
-        // Set by steps that opened a world (open_world): where undo or redo goes back to. Other
-        // steps leave the scene path and mark the world unsaved.
-        std::optional<WorldPlace> place;
+        // Where the session was before the step (after it, on a redo step). A step that opened a
+        // world (open_world) goes back there exactly; other steps leave the scene path and mark
+        // the world unsaved. A merged step takes it from its first step.
+        WorldPlace place{};
+        bool opened = false; // the step, or one merged into it, opened a world
+        // unsaved_world_from_ before the step (after it, on a redo step): an undo or redo that
+        // goes back to an unsaved world puts it back, so that world's drafts revert again.
+        std::int64_t world_from = 0;
     };
 
     // What the running outermost command did with open_world.
@@ -418,6 +423,12 @@ private:
     [[nodiscard]] Result<std::optional<std::string>> read_disk(std::string_view path) const;
     // Runs a step's undo calls (or its redo calls) as one staged change.
     Reply replay(const Snapshot& step, bool undo);
+    // An undo or redo that goes to another scene, before it changes the world: keeps the unsaved
+    // world it leaves (`leaving`) as a dropped line, moves unsaved_world_from_ as a restore does
+    // and returns the scene file the world entered is diffed from (null for none), as
+    // open_world's `base` is.
+    json::Value enter_scene(const WorldPlace& place, const json::Value& leaving,
+                            std::int64_t world_from);
 
     // Applies project.json's settings to the world if the file changed since they last were.
     void poll_project();

@@ -250,9 +250,10 @@ and one undo step, so `history.revert` of the entry or `undo` puts the project b
 
 - **Files.** Every tracked file that differs from the snapshot is written back, added again or
   removed, as the snapshot had it, byte for byte; paths the history leaves out (its `ignore`
-  folders and the store's own) are left alone. `paths` (up to 1,000 files or folders) limits it;
-  a path that is absolute, has a `..` segment, sits under `.slash/` or is not a project path fails
-  with `-32002` at `/paths/<i>`. The writes are staged like any command's, so the recorder
+  folders and the store's own) are left alone. `paths` (1 to 1,000 files or folders; an empty
+  list fails, as it would otherwise mean everything) limits it; a path that is absolute, has a
+  `..` segment, sits under `.slash/` or is not a project path fails with `-32002` at
+  `/paths/<i>`. The writes are staged like any command's, so the recorder
   already knows them: another session's next look finds no outside edit.
 - **World.** Without `paths`, a snapshot that holds a world opens it: the scene path and the
   unsaved flag come back with the entities, loaded on a scratch world that reads prefabs through
@@ -260,11 +261,26 @@ and one undo step, so `history.revert` of the entry or `undo` puts the project b
   or with a files-only snapshot, the world is reloaded from the restored file only when the
   restore writes the open scene's file; a restore that removes it leaves the world and marks it
   unsaved; any other restore leaves the world alone. A dropped world opens unsaved under the
-  scene it was dropped from and writes no file (`paths` fails with `-32002` at `/paths`).
-- **Undo.** The step puts back the world, the scene path and the unsaved flag, and redo makes
-  them again. When the restore switches scenes, an unsaved world it replaces is written as a
-  `dropped` line, so `history.restore` can reopen it, and its entry's world diff starts from the
-  scene file as it was before.
+  scene it was dropped from and writes no file (`paths` fails with `-32002` at `/paths`). The
+  scene path a snapshot's world names (a manifest from a teammate or written by hand) must be a
+  `.scene.json` file the history can restore, not one under `.slash/`: otherwise the restore
+  fails with `-32002` at `/snapshot`, so the next `scene.save` can't write somewhere else.
+- **Undo.** Every undo step knows where the session was before it: its scene path and unsaved
+  flag. Undoing a step that opened a world (a restore) goes back there exactly, and redo goes
+  back to where the session was when the undo ran; a merged step (the editor merges a prompt's
+  steps) takes the place from its first step, so undoing a prompt that edited a new world and then
+  restored a scene returns to the world before the prompt, not to a world that believes it is the
+  restored scene (whose file the next `scene.save` would overwrite). A
+  step that opened no world keeps the scene path and marks the world unsaved. When the step goes
+  to another scene, undo and redo record their entry as the restore does: under the scene
+  entered, its diff starting from that scene's file (nothing for an unsaved world), with the
+  unsaved world they leave as a `dropped` line, and the unsaved world's own drafts can be
+  reverted again once undo brings it back.
+- **Dropped worlds.** The unsaved world a restore replaces is written as a `dropped` line when
+  the restore switches scenes, and also when it opens a saved world together with that scene's
+  file (the entry then records only the file, not a world diff from the edits), so `history.restore`
+  can reopen it either way. A restore that opens an unsaved world over the same scene records the
+  world diff from the world it replaces, which keeps the edits.
 - **Other sessions.** Hot reload reloads prefabs, not an open scene, so a session with a restored
   scene open would keep its old world, and its next `scene.save` would write over the restore. A
   restore therefore refuses, a dry run too, with `-32005` and `{"scene", "session", "client"}` in
@@ -297,7 +313,9 @@ A field's or entity's world edit goes to this session's open world when the entr
 scene this session has open (`""` for an unsaved world), restored in memory with its links and
 undoable; it goes to the scene file otherwise, read from disk and written in canonical form
 (`world::format_scene`, so CRLF line endings and non-canonical layout are normalized). A revert
-that changes a scene's world skips the file edits of that scene file (its saves). File edits are
+that changes a scene's world skips the file edits of that scene file (its saves), except those of
+a restore entry: a restore wrote the file apart from the world, so reverting it puts back both,
+and the open world is saved again when it then matches the file, unsaved otherwise. File edits are
 staged through the session and recorded for undo, and a merged `.scene.json` or `.prefab.json`
 is formatted canonically too.
 
