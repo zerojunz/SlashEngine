@@ -142,6 +142,9 @@ std::vector<Change> side_changes(const std::vector<Line>& base, const std::vecto
     return changes;
 }
 
+// Whether a change and a region of base lines [start, end) touch the same lines, so they merge
+// as one: two insertions at one place do, an insertion inside a range does, and an insertion at
+// either edge of a range doesn't, any more than ranges that only meet.
 bool overlaps(const Change& change, std::size_t start, std::size_t end) {
     const bool change_inserts = change.base_start == change.base_end;
     const bool region_inserts = start == end;
@@ -149,10 +152,10 @@ bool overlaps(const Change& change, std::size_t start, std::size_t end) {
         return change.base_start == start;
     }
     if (change_inserts) {
-        return start <= change.base_start && change.base_start < end;
+        return start < change.base_start && change.base_start < end;
     }
     if (region_inserts) {
-        return change.base_start <= start && start < change.base_end;
+        return change.base_start < start && start < change.base_end;
     }
     return change.base_start < end && start < change.base_end;
 }
@@ -310,12 +313,11 @@ MergeResult merge_files(std::string_view path, const std::optional<std::string>&
         }
     }
 
-    const bool diffable = (!base || is_diffable_text(*base)) &&
-                          (!mine || is_diffable_text(*mine)) &&
-                          (!theirs || is_diffable_text(*theirs));
-    if (diffable && base) {
-        return text_merge(*base, mine ? std::string_view(*mine) : std::string_view(),
-                          theirs ? std::string_view(*theirs) : std::string_view());
+    // A file one side removed and the other changed, or both made differently, is a conflict
+    // of the whole file; lines merge only where all three versions exist.
+    if (base && mine && theirs && is_diffable_text(*base) && is_diffable_text(*mine) &&
+        is_diffable_text(*theirs)) {
+        return text_merge(*base, *mine, *theirs);
     }
     return whole_conflict(base, mine, theirs);
 }

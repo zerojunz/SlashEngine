@@ -20,12 +20,17 @@ struct MergeConflict {
 struct MergeResult {
     // The merged bytes; nullopt means no file.
     std::optional<std::string> bytes;
+    // Where both sides changed the same thing differently; mine is kept at each.
     std::vector<MergeConflict> conflicts;
     // Whether both sides merged with no conflict.
     [[nodiscard]] bool clean() const noexcept { return conflicts.empty(); }
 };
 
-// Three-way merge of one file's versions; nullopt means no file on that side.
+// Three-way merge of one file's versions; nullopt means no file on that side. A side that
+// changed nothing takes the other's version. Otherwise `.json` files that parse merge key by key
+// (arrays whole), UTF-8 text of at most 256 KiB merges by lines (changes to different lines merge,
+// however close; two insertions at one place conflict unless equal), and anything else, or a file
+// one side removed and the other changed, is one conflict of the whole file.
 [[nodiscard]] MergeResult merge_files(std::string_view path, const std::optional<std::string>& base,
                                       const std::optional<std::string>& mine,
                                       const std::optional<std::string>& theirs);
