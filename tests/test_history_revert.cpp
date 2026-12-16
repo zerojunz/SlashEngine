@@ -743,6 +743,7 @@ TEST_CASE("test_history_revert a change saved with its scene reverts through the
     CHECK(file_only.value().files.front().path == scene);
     CHECK(file_only.value().files.front().before == std::optional<std::string>(v1));
     CHECK(file_only.value().files.front().after == std::optional<std::string>(v0));
+    CHECK(file_only.value().scenes_touched == std::vector<std::string>{scene});
 }
 
 TEST_CASE("test_history_revert a scene that can't be read is one conflict") {
@@ -975,6 +976,220 @@ TEST_CASE("test_history_revert one writer's entries keep n order when its clock 
     REQUIRE(ordered.size() == 2);
     CHECK(ordered[0]->id == id1);
     CHECK(ordered[1]->id == id2);
+}
+
+TEST_CASE("test_history_revert an outside edit of a scene whose world is reverted too is a "
+          "conflict") {
+    RevertFixture f("outside_scene");
+    const std::string scene = "yard.scene.json";
+    const std::string v0 = R"({"entities": {"crate": {"components": {"Transform2D": {"x": 1}}}}})";
+    const std::string v1 =
+        R"({"entities": {"crate": {"components": {"Transform2D": {"x": 1, "y": 9}}}}})";
+    f.scenes[scene] =
+        parse(R"({"entities": {"crate": {"components": {"Transform2D": {"x": 2, "y": 9}}}}})");
+    f.files[scene] = v1;
+    history::EntryInput outside;
+    outside.client = "outside";
+    outside.command = "outside";
+    outside.params = json::Object{};
+    outside.files.push_back(history::FileEdit{scene, v0, v1});
+    const std::string id_outside = f.record(std::move(outside));
+    history::EntryInput set = world_entry("agent", "component.set", scene);
+    set.world.changed = json::Object{
+        {"crate",
+         json::Object{
+             {"Transform2D", json::Object{{"/x", change_value(json::Value(1), json::Value(2))}}}}}};
+    const std::string id_set = f.record(std::move(set));
+
+    auto plan = f.plan({id_outside, id_set});
+    REQUIRE(plan.ok());
+    REQUIRE(plan.value().conflicts.size() == 1);
+    const history::RevertConflict& conflict = plan.value().conflicts.front();
+    CHECK(conflict.kind == "scene");
+    CHECK(conflict.entry == id_outside);
+    CHECK(conflict.scene == scene);
+    CHECK(conflict.path == scene);
+    CHECK(conflict.later.empty());
+    CHECK(plan.value().files.empty());
+    CHECK(plan.value().scenes_touched == std::vector<std::string>{scene});
+
+    auto alone = f.plan({id_outside});
+    REQUIRE(alone.ok());
+    CHECK(alone.value().conflicts.empty());
+    CHECK(alone.value().scenes.empty());
+    REQUIRE(alone.value().files.size() == 1);
+    CHECK(alone.value().files.front().path == scene);
+    CHECK(alone.value().files.front().after == std::optional<std::string>(v0));
+    CHECK(alone.value().scenes_touched == std::vector<std::string>{scene});
+}
+
+TEST_CASE("test_history_revert a file that can't be read is a conflict with no later entries") {
+    RevertFixture f("file_error");
+    const std::string id_a =
+        f.record(file_entry("notes.txt", std::string("v0\n"), std::string("v1\n")));
+    const std::string id_b =
+        f.record(file_entry("notes.txt", std::string("v1\n"), std::string("v2\n")));
+    (void)id_b;
+
+    int file_calls = 0;
+    history::RevertSource source;
+    source.scene = [](const std::string& name) -> slash::Result<json::Value> {
+        return slash::make_error(slash::ErrorCode::NotFound, "no scene " + name);
+    };
+    source.file = [&](const std::string&) -> slash::Result<std::optional<std::string>> {
+        ++file_calls;
+        return slash::make_error(slash::ErrorCode::PermissionDenied, "notes.txt is locked");
+    };
+    const auto changes = f.changes();
+    auto plan = history::plan_revert(f.recorder->store(), changes, {id_a}, true, source);
+    REQUIRE(plan.ok());
+    CHECK(plan.value().entries == std::vector<std::string>{id_a});
+    REQUIRE(plan.value().conflicts.size() == 1);
+    CHECK(plan.value().conflicts.front().kind == "file");
+    CHECK(plan.value().conflicts.front().entry == id_a);
+    CHECK(plan.value().conflicts.front().path == "notes.txt");
+    CHECK(plan.value().conflicts.front().later.empty());
+    CHECK(plan.value().files.empty());
+    CHECK(file_calls == 1);
+}
+
+TEST_CASE("test_history_revert a field of a component removed later is a conflict") {
+    RevertFixture f("component_removed_later");
+    const std::string scene = "levels/yard.scene.json";
+    f.scenes[scene] =
+        parse(R"({"entities": {"crate": {"components": {"Transform2D": {"x": 1}}}}})");
+    history::EntryInput a = world_entry("agent", "component.set", scene);
+    a.world.changed = json::Object{
+        {"crate",
+         json::Object{{"Sprite2D",
+                       json::Object{{"/frame", change_value(json::Value(0), json::Value(3))}}}}}};
+    const std::string id_a = f.record(std::move(a));
+    history::EntryInput b = world_entry("editor", "component.remove", scene);
+    b.world.changed = json::Object{
+        {"crate",
+         json::Object{{"Sprite2D",
+                       json::Object{{"", change_value(parse(R"({"texture": "c.png", "frame": 3})"),
+                                                      std::nullopt)}}}}}};
+    const std::string id_b = f.record(std::move(b));
+
+    auto plan = f.plan({id_a});
+    REQUIRE(plan.ok());
+    REQUIRE(plan.value().conflicts.size() == 1);
+    CHECK(plan.value().conflicts.front().kind == "field");
+    CHECK(plan.value().conflicts.front().component == "Sprite2D");
+    CHECK(plan.value().conflicts.front().pointer == "/frame");
+    REQUIRE(plan.value().conflicts.front().later.size() == 1);
+    CHECK(plan.value().conflicts.front().later.front().id == id_b);
+    CHECK(plan.value().scenes.empty());
+
+    auto included = f.plan({id_a}, true);
+    REQUIRE(included.ok());
+    CHECK(included.value().conflicts.empty());
+    CHECK(included.value().entries == std::vector<std::string>{id_b, id_a});
+    REQUIRE(included.value().scenes.contains(scene));
+    CHECK(included.value().scenes.at(scene) == parse(R"({"entities": {"crate": {"components": {
+        "Transform2D": {"x": 1},
+        "Sprite2D": {"texture": "c.png", "frame": 0}
+    }}}})"));
+}
+
+TEST_CASE("test_history_revert a field whose parent became a value is a conflict") {
+    RevertFixture f("parent_scalar");
+    const std::string scene = "levels/yard.scene.json";
+    f.scenes[scene] =
+        parse(R"({"entities": {"crate": {"components": {"Transform2D": {"offset": 5}}}}})");
+    history::EntryInput a = world_entry("agent", "component.set", scene);
+    a.world.changed = json::Object{
+        {"crate",
+         json::Object{{"Transform2D",
+                       json::Object{{"/offset/x", change_value(json::Value(1), std::nullopt)}}}}}};
+    const std::string id_a = f.record(std::move(a));
+    history::EntryInput b = world_entry("editor", "component.set", scene);
+    b.world.changed = json::Object{
+        {"crate",
+         json::Object{{"Transform2D", json::Object{{"/offset", change_value(parse(R"({"y": 2})"),
+                                                                            json::Value(5))}}}}}};
+    const std::string id_b = f.record(std::move(b));
+
+    auto plan = f.plan({id_a});
+    REQUIRE(plan.ok());
+    REQUIRE(plan.value().conflicts.size() == 1);
+    CHECK(plan.value().conflicts.front().kind == "field");
+    CHECK(plan.value().conflicts.front().pointer == "/offset/x");
+    REQUIRE(plan.value().conflicts.front().later.size() == 1);
+    CHECK(plan.value().conflicts.front().later.front().id == id_b);
+    CHECK(plan.value().scenes.empty());
+}
+
+TEST_CASE("test_history_revert an entity's own keys revert") {
+    RevertFixture f("entity_keys");
+    const std::string scene = "levels/yard.scene.json";
+    f.scenes[scene] = parse(R"({"entities": {"crate": {"extends": "b.prefab.json"}}})");
+    history::EntryInput a = world_entry("agent", "entity.extend", scene);
+    a.world.changed = json::Object{
+        {"crate",
+         json::Object{
+             {"$entity", json::Object{{"/extends", change_value(json::Value("a.prefab.json"),
+                                                                json::Value("b.prefab.json"))}}}}}};
+    const std::string id_a = f.record(std::move(a));
+
+    auto plan = f.plan({id_a});
+    REQUIRE(plan.ok());
+    CHECK(plan.value().conflicts.empty());
+    REQUIRE(plan.value().scenes.contains(scene));
+    CHECK(plan.value().scenes.at(scene) ==
+          parse(R"({"entities": {"crate": {"extends": "a.prefab.json"}}})"));
+}
+
+TEST_CASE("test_history_revert writers whose clocks disagree merge by the head with the earliest "
+          "time") {
+    const auto make = [](std::string session, std::string id, std::int64_t n, std::string time) {
+        history::Entry entry;
+        entry.id = std::move(id);
+        entry.writer = history::Writer{"m", std::move(session)};
+        entry.line = json::Object{{"n", n}, {"time", std::move(time)}};
+        return entry;
+    };
+    history::Change a;
+    a.writer = history::Writer{"m", "a"};
+    a.entries = {make("a", "a1", 1, "2026-12-16T00:00:10.000Z"),
+                 make("a", "a2", 2, "2026-12-16T00:00:05.000Z")};
+    history::Change b;
+    b.writer = history::Writer{"m", "b"};
+    b.entries = {make("b", "b1", 1, "2026-12-16T00:00:07.000Z")};
+    const std::vector<history::Change> changes{a, b};
+    const auto ordered = history::ordered_entries(changes);
+    REQUIRE(ordered.size() == 3);
+    CHECK(ordered[0]->id == "b1");
+    CHECK(ordered[1]->id == "a1");
+    CHECK(ordered[2]->id == "a2");
+}
+
+TEST_CASE("test_history_revert scenes_touched takes in the scenes of entries include_later adds") {
+    RevertFixture f("touched_later");
+    f.files["notes.txt"] = std::string("v2\n");
+    f.scenes["b.scene.json"] =
+        parse(R"({"entities": {"crate": {"components": {"Transform2D": {"x": 2}}}}})");
+    const std::string id_t =
+        f.record(file_entry("notes.txt", std::string("v0\n"), std::string("v1\n")));
+    history::EntryInput later = world_entry("editor", "component.set", "b.scene.json");
+    later.world.changed = json::Object{
+        {"crate",
+         json::Object{
+             {"Transform2D", json::Object{{"/x", change_value(json::Value(1), json::Value(2))}}}}}};
+    later.files.push_back(history::FileEdit{"notes.txt", std::string("v1\n"), std::string("v2\n")});
+    const std::string id_l = f.record(std::move(later));
+
+    auto alone = f.plan({id_t});
+    REQUIRE(alone.ok());
+    CHECK(alone.value().scenes_touched.empty());
+    REQUIRE_FALSE(alone.value().conflicts.empty());
+
+    auto included = f.plan({id_t}, true);
+    REQUIRE(included.ok());
+    CHECK(included.value().conflicts.empty());
+    CHECK(included.value().entries == std::vector<std::string>{id_l, id_t});
+    CHECK(included.value().scenes_touched == std::vector<std::string>{"b.scene.json"});
 }
 
 TEST_CASE("test_history_revert set_at refuses a bad array index without changing anything") {

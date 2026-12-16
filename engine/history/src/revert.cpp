@@ -395,7 +395,7 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
                 world_edited_scenes.insert(entry.scene);
             }
         }
-        plan.scenes_touched.assign(world_edited_scenes.begin(), world_edited_scenes.end());
+        std::set<std::string, std::less<>> touched = world_edited_scenes;
 
         const auto ensure_scene = [&](const std::string& scene) {
             SceneState& state = scenes[scene];
@@ -639,7 +639,20 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
             if (entry.files != nullptr) {
                 for (const auto& [path, pair] : entry.files->as_object()) {
                     if (world_edited_scenes.contains(path)) {
+                        // A session's write of the scene is a save of its world, which the world
+                        // edits revert; an outside edit of it can't be reverted with them.
+                        if (entry.client == "outside") {
+                            RevertConflict conflict;
+                            conflict.kind = "scene";
+                            conflict.entry = entry.id;
+                            conflict.scene = path;
+                            conflict.path = path;
+                            plan.conflicts.push_back(std::move(conflict));
+                        }
                         continue;
+                    }
+                    if (path.ends_with(".scene.json")) {
+                        touched.insert(path);
                     }
                     if (!pair.is_array() || pair.as_array().size() != 2) {
                         return make_error(ErrorCode::InvalidArgument,
@@ -667,11 +680,11 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
                     ensure_file(path);
                     FileState& file = files[path];
                     if (file.failed) {
+                        // Later entries can't help a file that can't be read, so none is named.
                         RevertConflict conflict;
                         conflict.kind = "file";
                         conflict.entry = entry.id;
                         conflict.path = path;
-                        conflict.later = later_file(path);
                         plan.conflicts.push_back(std::move(conflict));
                         continue;
                     }
@@ -742,6 +755,7 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
                 plan.files.push_back(FileEdit{path, state.initial, state.bytes});
             }
         }
+        plan.scenes_touched.assign(touched.begin(), touched.end());
         return plan;
     };
 

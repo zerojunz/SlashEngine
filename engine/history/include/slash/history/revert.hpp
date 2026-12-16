@@ -45,7 +45,9 @@ struct LaterEntry {
 
 // One edit a revert can't make, and the later entries that touched the same thing.
 struct RevertConflict {
-    std::string kind;      // "field", "added", "removed", "file", "missing", "scene"
+    // "field", "added", "removed", "file", "missing", or "scene": a scene that can't be read,
+    // or an outside edit of a scene file whose world the same revert changes.
+    std::string kind;
     std::string entry;     // the 64-hex ID of the entry whose edit can't be reverted
     std::string scene;     // the scene file the edit belongs to ("" for an unsaved world)
     std::string id;        // the entity ID
@@ -63,8 +65,8 @@ struct RevertPlan {
     std::map<std::string, json::Value, std::less<>> scenes; // changed scenes' new scene-file form
     // before: the bytes now; after: the reverted bytes (nullopt removes), one per path.
     std::vector<FileEdit> files;
-    // Every scene ("", the unsaved world, included) the final targets' world edits name,
-    // conflicted ones included, sorted and unique.
+    // Every scene ("", the unsaved world, included) the final targets' world edits name, and
+    // every .scene.json file their file edits revert, conflicted ones included, sorted and unique.
     std::vector<std::string> scenes_touched;
     std::vector<RevertConflict> conflicts;
 };
