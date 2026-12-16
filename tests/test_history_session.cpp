@@ -265,6 +265,33 @@ TEST_CASE("a command that writes a file records the file") {
     CHECK(journal->as_array()[1].is_string());
 }
 
+TEST_CASE("a batch that opens a scene records the files it writes") {
+    HistorySession run("replace_files");
+    const command::Reply reply = run.call("batch", R"({"commands": [
+            {"command": "scene.new", "params": {"path": "levels/cave.scene.json"}},
+            {"command": "entity.create", "params": {"id": "torch"}},
+            {"command": "scene.save", "params": {}},
+            {"command": "storyboard.edit", "params": {"why": "a cave", "edits": [
+                {"id": "place/cave", "version": null, "set": {"name": "The Cave"}}]}}]})");
+    REQUIRE_MESSAGE(reply.ok, reply.message);
+
+    std::vector<json::Value> entries = run.entries();
+    REQUIRE(entries.size() == 1);
+    CHECK(entries[0].find("command")->as_string() == "batch");
+    CHECK(entries[0].find("client")->as_string() == "agent");
+    const json::Value* files = entries[0].find("files");
+    REQUIRE(files != nullptr);
+    CHECK(files->find("levels/cave.scene.json") != nullptr);
+    CHECK(files->find("storyboard/world.json") != nullptr);
+
+    // The next command's look for outside edits finds them recorded already.
+    *run.now += 2000;
+    REQUIRE(run.call("entity.create", R"({"id": "rock"})").ok);
+    entries = run.entries();
+    REQUIRE(entries.size() == 2);
+    CHECK(entries[1].find("command")->as_string() == "entity.create");
+}
+
 TEST_CASE("undo and redo are entries that name the step") {
     HistorySession run("undo");
     REQUIRE(run.call("entity.create", R"({"id": "crate"})").ok);

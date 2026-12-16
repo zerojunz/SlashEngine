@@ -755,6 +755,27 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
                                      before.saved.links, after->links);
         publish_changes(command->name, before.saved, *after, &touched);
     }
+    // The files the command wrote, each once with its first before and last after, for its
+    // history entry.
+    const auto take_file_edits = [&] {
+        std::vector<history::FileEdit> file_edits;
+        for (const std::vector<UndoFile>* source : {&files, &written_files_, &loose_writes_}) {
+            for (const UndoFile& file : *source) {
+                if (file.before == file.after) {
+                    continue;
+                }
+                const bool already =
+                    std::ranges::any_of(file_edits, [&](const history::FileEdit& edit) {
+                        return edit.path == file.path;
+                    });
+                if (!already) {
+                    file_edits.push_back({file.path, file.before, file.after});
+                }
+            }
+        }
+        loose_writes_.clear();
+        return file_edits;
+    };
     if (history_returned_) {
         history_returned_ = false;
     } else if (replaced_) {
@@ -767,29 +788,28 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
                           {{"detail", dropped.error().message}});
             }
         }
+        // A batch that opens a scene can write files too (scene.save, storyboard.edit): they
+        // are its entry, or the next look would take them for an outside edit.
+        if (outer_history) {
+            if (std::vector<history::FileEdit> file_edits = take_file_edits();
+                !file_edits.empty()) {
+                history::EntryInput input;
+                input.client = history_client();
+                input.command = std::string(command->name);
+                input.params = work::short_params(args);
+                input.files = std::move(file_edits);
+                if (auto recorded = options_.history->record(std::move(input)); !recorded) {
+                    log::warn("the project history could not record a command's files",
+                              {{"command", std::string(command->name)},
+                               {"detail", recorded.error().message}});
+                }
+            }
+        }
     } else if (edited_) {
         const bool next_unsaved = (unsaved_ || world_changed) && !saved_in_call_;
         std::string history_id;
         if (outer_history) {
-            std::vector<history::FileEdit> file_edits;
-            const auto add_files = [&](const std::vector<UndoFile>& source) {
-                for (const UndoFile& file : source) {
-                    if (file.before == file.after) {
-                        continue;
-                    }
-                    const bool already =
-                        std::ranges::any_of(file_edits, [&](const history::FileEdit& edit) {
-                            return edit.path == file.path;
-                        });
-                    if (!already) {
-                        file_edits.push_back({file.path, file.before, file.after});
-                    }
-                }
-            };
-            add_files(files);
-            add_files(written_files_);
-            add_files(loose_writes_);
-            loose_writes_.clear();
+            std::vector<history::FileEdit> file_edits = take_file_edits();
             history::WorldChange change;
             if (world_changed && after) {
                 change = history::diff_worlds(before.saved.scene, after->scene, touched);

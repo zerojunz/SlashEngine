@@ -36,7 +36,8 @@ An entry's ID is the first 8 hex digits of the SHA-256 of its line, longer when 
 it. Read-only commands, failed commands, dry runs, the editor's Play and Stop and commands while
 the game plays write nothing. `undo` and `redo` are entries carrying `reverts` or `reapplies`. When
 `scene.open`, `scene.new` or `world.restore` throws away unsaved edits, a `dropped` line keeps the
-world as an object.
+world as an object. A batch with one of them records the files it writes (a `scene.save`, a
+`storyboard.edit`) as its entry, without the world.
 
 ## Changes and labels
 

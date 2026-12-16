@@ -151,7 +151,7 @@ cheap.
 | A tracked file changed outside a command (an IDE, git, an export from Blender) | An entry under the client `outside`, found when the session starts and before each outermost command, history commands included (at most once a second, and never waiting for another session's lock) |
 | Hot reloads (`asset.reload`, `gameplay.reload`) | Nothing new: the outside entry already holds the file |
 | Commands while the editor plays (between `set_aside_history` and `bring_back_history`) | Nothing |
-| `scene.open`, `scene.new`, `world.restore` | Nothing, as they change no project content; when they throw away unsaved edits, a `dropped` line keeps that world as an object, which `history.restore` can reopen |
+| `scene.open`, `scene.new`, `world.restore` | Nothing, as they change no project content; when they throw away unsaved edits, a `dropped` line keeps that world as an object, which `history.restore` can reopen. A batch with one of them is an entry of the files it writes |
 | Commands that change only session state (`input.inject`, `work.plan`, the editor's selection and camera) | Nothing |
 | Appends to a tracked file (the storyboard journal) | A file entry, as any file change |
 
