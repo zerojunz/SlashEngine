@@ -1181,3 +1181,42 @@ TEST_CASE("test_history_commands a call writer whose log grew large is replaced"
     CHECK(json::string_at(parse(kept.value()), "session") == second->writer().session);
     std::filesystem::remove_all(root);
 }
+
+TEST_CASE("test_history_commands history.log and history.label stay quick over 5,000 entries") {
+    HistoryRun run("cost");
+    // Another writer's 5,000 one-entry changes, written as one file.
+    std::string log;
+    for (std::int64_t i = 1; i <= 5000; ++i) {
+        json::Value line = make_entry(slash::sha256_hex("entry " + std::to_string(i)), i,
+                                      kStart - 10'000'000 + (i * 1000), i, "codex");
+        json::Object world;
+        world["scene"] = "";
+        world["changed"] = json::Object{{"e" + std::to_string(i % 50), json::Object{}}};
+        line.as_object()["world"] = json::Value(std::move(world));
+        log += json::write(line, json::Style::Compact) + "\n";
+    }
+    const std::string folder = run.root + "/.slash/history/logs/m2";
+    REQUIRE(platform::create_directories(folder).ok());
+    REQUIRE(platform::write_file(folder + "/s2.jsonl", log).ok());
+    REQUIRE(run.call("entity.create", R"({"id": "crate"})").ok);
+
+    const auto timed = [&run](std::string_view name, std::string_view params) {
+        const auto start = std::chrono::steady_clock::now();
+        const command::Reply reply = run.call(name, params);
+        const auto took = std::chrono::steady_clock::now() - start;
+        REQUIRE_MESSAGE(reply.ok, reply.message);
+        return std::chrono::duration<double>(took).count();
+    };
+    const double log_seconds = timed("history.log", "{}");
+    const double page_seconds = timed("history.log", R"({"entity": "e7", "limit": 5})");
+    const double label_seconds = timed("history.label", R"({"text": "crate placed"})");
+    const double show_seconds =
+        timed("history.show",
+              R"json({"id": ")json" + slash::sha256_hex("entry 42").substr(0, 8) + R"json("})json");
+    MESSAGE("history.log " << log_seconds << " s, filtered " << page_seconds << " s, label "
+                           << label_seconds << " s, show " << show_seconds << " s");
+    CHECK(log_seconds < 0.5);
+    CHECK(page_seconds < 0.5);
+    CHECK(label_seconds < 0.5);
+    CHECK(show_seconds < 0.5);
+}

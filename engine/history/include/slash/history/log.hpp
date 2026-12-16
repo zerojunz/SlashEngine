@@ -31,4 +31,18 @@ struct Change {
 // The shortest prefix of `id`, 8 digits or more, that no other ID in `all` starts with.
 [[nodiscard]] std::string short_id(std::string_view id, const std::vector<std::string>& all);
 
+// Short IDs for many IDs at once: the IDs sorted once, so each one's short form looks only at its
+// neighbours and a prefix finds its IDs by binary search.
+class ShortIds {
+public:
+    explicit ShortIds(std::vector<std::string> ids);
+    // short_id(id, ids) for the IDs given.
+    [[nodiscard]] std::string of(std::string_view id) const;
+    // The IDs starting with prefix, sorted.
+    [[nodiscard]] std::vector<std::string_view> starting_with(std::string_view prefix) const;
+
+private:
+    std::vector<std::string> sorted_;
+};
+
 } // namespace slash::history

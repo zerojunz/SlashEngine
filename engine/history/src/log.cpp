@@ -3,6 +3,7 @@
 #include "slash/core/assert.hpp"
 
 #include <algorithm>
+#include <iterator>
 #include <map>
 #include <utility>
 
@@ -96,29 +97,64 @@ Result<std::vector<Change>> read_changes(const Store& store) {
     return out;
 }
 
-std::string short_id(std::string_view id, const std::vector<std::string>& all) {
-    std::size_t length = 8;
-    const std::size_t limit = id.size();
-    while (length < limit) {
-        bool conflict = false;
-        for (const std::string& other : all) {
-            if (other == id) {
-                continue;
-            }
-            if (other.size() >= length && other.compare(0, length, id.data(), length) == 0) {
-                conflict = true;
-                break;
-            }
-        }
-        if (!conflict) {
-            break;
-        }
+namespace {
+
+std::size_t common_prefix(std::string_view a, std::string_view b) {
+    const std::size_t limit = std::min(a.size(), b.size());
+    std::size_t length = 0;
+    while (length < limit && a[length] == b[length]) {
         ++length;
     }
-    if (length > limit) {
-        length = limit;
+    return length;
+}
+
+// 8 digits, or one more than the longest prefix id shares with another ID, at most all of it.
+std::string short_form(std::string_view id, std::size_t shared) {
+    return std::string(id.substr(0, std::min(id.size(), std::max<std::size_t>(8, shared + 1))));
+}
+
+} // namespace
+
+std::string short_id(std::string_view id, const std::vector<std::string>& all) {
+    std::size_t shared = 0;
+    for (const std::string& other : all) {
+        if (other != id) {
+            shared = std::max(shared, common_prefix(id, other));
+        }
     }
-    return std::string(id.substr(0, length));
+    return short_form(id, shared);
+}
+
+ShortIds::ShortIds(std::vector<std::string> ids) : sorted_(std::move(ids)) {
+    std::ranges::sort(sorted_);
+    const auto [first, last] = std::ranges::unique(sorted_);
+    sorted_.erase(first, last);
+}
+
+std::string ShortIds::of(std::string_view id) const {
+    // In sorted order the ID sharing the longest prefix with id is next to where it goes.
+    const auto at = std::ranges::lower_bound(sorted_, id);
+    std::size_t shared = 0;
+    if (at != sorted_.begin()) {
+        shared = common_prefix(id, *std::prev(at));
+    }
+    auto after = at;
+    if (after != sorted_.end() && *after == id) {
+        ++after;
+    }
+    if (after != sorted_.end()) {
+        shared = std::max(shared, common_prefix(id, *after));
+    }
+    return short_form(id, shared);
+}
+
+std::vector<std::string_view> ShortIds::starting_with(std::string_view prefix) const {
+    std::vector<std::string_view> out;
+    for (auto at = std::ranges::lower_bound(sorted_, prefix);
+         at != sorted_.end() && std::string_view(*at).starts_with(prefix); ++at) {
+        out.emplace_back(*at);
+    }
+    return out;
 }
 
 } // namespace slash::history

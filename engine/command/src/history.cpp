@@ -15,7 +15,6 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
-#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -115,10 +114,10 @@ struct Summary {
     }
 };
 
-Summary summarize(const history::Change& change, const std::vector<std::string>& all_ids) {
+Summary summarize(const history::Change& change, const history::ShortIds& ids) {
     Summary summary;
     summary.change = &change;
-    summary.id = change.id().empty() ? std::string() : history::short_id(change.id(), all_ids);
+    summary.id = change.id().empty() ? std::string() : ids.of(change.id());
     summary.label = change.label;
     summary.entries = static_cast<std::int64_t>(change.entries.size());
     for (std::size_t i = 0; i < change.entries.size(); ++i) {
@@ -162,8 +161,8 @@ struct IdResolution {
     std::vector<const history::Entry*> entries;
 };
 
-IdResolution resolve_id(const std::vector<history::Change>& changes,
-                        const std::vector<std::string>& all_ids, std::string_view raw) {
+IdResolution resolve_id(const std::vector<history::Change>& changes, const history::ShortIds& ids,
+                        std::string_view raw) {
     IdResolution result;
     if (raw.size() < 4) {
         result.failure = Reply::failure(
@@ -181,47 +180,9 @@ IdResolution resolve_id(const std::vector<history::Change>& changes,
         }
         c = static_cast<char>(std::tolower(byte));
     }
-    if (!hex) {
-        result.failure =
-            Reply::failure(code::kInvalidArgument, "no change or entry has an id starting with \"" +
-                                                       std::string(raw) + "\"");
-        return result;
-    }
-    struct Candidate {
-        std::string id;
-        bool whole_change = false;
-        const history::Change* change = nullptr;
-        const history::Entry* entry = nullptr;
-    };
-    std::map<std::string, Candidate, std::less<>> candidates;
-    for (const history::Change& change : changes) {
-        if (!change.entries.empty()) {
-            Candidate candidate;
-            candidate.id = change.id();
-            candidate.whole_change = true;
-            candidate.change = &change;
-            candidates.emplace(candidate.id, std::move(candidate));
-        }
-    }
-    for (const history::Change& change : changes) {
-        for (const history::Entry& entry : change.entries) {
-            if (candidates.contains(entry.id)) {
-                continue;
-            }
-            Candidate candidate;
-            candidate.id = entry.id;
-            candidate.whole_change = false;
-            candidate.change = &change;
-            candidate.entry = &entry;
-            candidates.emplace(candidate.id, std::move(candidate));
-        }
-    }
-    std::vector<const Candidate*> matches;
-    for (const auto& [id, candidate] : candidates) {
-        if (id.starts_with(prefix)) {
-            matches.push_back(&candidate);
-        }
-    }
+    // A change's ID is its first entry's, so the entries' IDs are every ID there is.
+    const std::vector<std::string_view> matches =
+        hex ? ids.starting_with(prefix) : std::vector<std::string_view>{};
     if (matches.empty()) {
         result.failure =
             Reply::failure(code::kInvalidArgument, "no change or entry has an id starting with \"" +
@@ -235,7 +196,7 @@ IdResolution resolve_id(const std::vector<history::Change>& changes,
             if (i > 0) {
                 message += ", ";
             }
-            message += history::short_id(matches[i]->id, all_ids);
+            message += ids.of(matches[i]);
         }
         if (matches.size() > 5) {
             message += ", ...";
@@ -243,16 +204,25 @@ IdResolution resolve_id(const std::vector<history::Change>& changes,
         result.failure = Reply::failure(code::kInvalidArgument, std::move(message));
         return result;
     }
-    const Candidate& match = *matches.front();
-    result.ok = true;
-    result.change = match.change;
-    if (match.whole_change) {
-        for (const history::Entry& entry : match.change->entries) {
-            result.entries.push_back(&entry);
+    const std::string_view match = matches.front();
+    for (const history::Change& change : changes) {
+        for (std::size_t i = 0; i < change.entries.size(); ++i) {
+            if (change.entries[i].id != match) {
+                continue;
+            }
+            result.ok = true;
+            result.change = &change;
+            if (i == 0) { // The change's own ID: the whole change.
+                for (const history::Entry& entry : change.entries) {
+                    result.entries.push_back(&entry);
+                }
+            } else {
+                result.entries.push_back(&change.entries[i]);
+            }
+            return result;
         }
-    } else {
-        result.entries.push_back(match.entry);
     }
+    result.failure = Reply::failure(code::kNotFound, "the change could not be read back");
     return result;
 }
 
@@ -349,9 +319,9 @@ json::Value side_bytes(const FileSide& side) {
 }
 
 Result<json::Value> entry_json(const history::Store& store, const history::Entry& entry,
-                               const std::vector<std::string>& all_ids, bool values, bool full) {
+                               const history::ShortIds& ids, bool values, bool full) {
     json::Object out;
-    out["id"] = history::short_id(entry.id, all_ids);
+    out["id"] = ids.of(entry.id);
     const json::Value& line = entry.line;
     if (const json::Value* n = line.find("n"); n != nullptr && n->is_int()) {
         out["n"] = *n;
@@ -450,17 +420,7 @@ Reply history_log(Session& session, const json::Value& params) {
         return Reply::failure(changes.error());
     }
     const std::vector<history::Change>& all = changes.value();
-    const std::vector<std::string> ids = all_entry_ids(all);
-    std::vector<Summary> summaries;
-    summaries.reserve(all.size());
-    for (const history::Change& change : all) {
-        summaries.push_back(summarize(change, ids));
-    }
-    std::vector<const Summary*> newest;
-    newest.reserve(summaries.size());
-    for (auto it = summaries.rbegin(); it != summaries.rend(); ++it) {
-        newest.push_back(&*it);
-    }
+    const history::ShortIds ids(all_entry_ids(all));
     std::optional<std::int64_t> since_ms;
     if (const json::Value* since = params.find("since"); since != nullptr && since->is_string()) {
         auto parsed = work::parse_since(since->as_string());
@@ -477,19 +437,15 @@ Reply history_log(Session& session, const json::Value& params) {
     if (const json::Value* given = params.find("limit"); given != nullptr && given->is_number()) {
         limit = static_cast<std::size_t>(given->as_int());
     }
-    const Summary* marker = nullptr;
+    // Newest first: from the change before `before`, else from the newest.
+    std::size_t start = all.size();
     if (const json::Value* before = params.find("before");
         before != nullptr && before->is_string()) {
         IdResolution resolved = resolve_id(all, ids, before->as_string());
         if (!resolved.ok) {
             return resolved.failure;
         }
-        for (const Summary& summary : summaries) {
-            if (summary.change == resolved.change) {
-                marker = &summary;
-                break;
-            }
-        }
+        start = static_cast<std::size_t>(resolved.change - all.data());
     }
     const auto matches = [&](const Summary& summary) {
         if (client != nullptr && summary.client != client->as_string()) {
@@ -510,29 +466,26 @@ Reply history_log(Session& session, const json::Value& params) {
         }
         return true;
     };
-    std::size_t start = 0;
-    if (marker != nullptr) {
-        for (std::size_t i = 0; i < newest.size(); ++i) {
-            if (newest[i] == marker) {
-                start = i + 1;
-                break;
-            }
-        }
-    }
-    std::vector<const Summary*> matched;
-    for (std::size_t i = start; i < newest.size(); ++i) {
-        if (matches(*newest[i])) {
-            matched.push_back(newest[i]);
-        }
-    }
+    // Only as many changes are summed up as the page needs, and one more to know there are more.
     json::Array changes_out;
-    for (std::size_t i = 0; i < matched.size() && i < limit; ++i) {
-        changes_out.push_back(matched[i]->to_json());
+    std::string last_id;
+    bool more = false;
+    for (std::size_t i = start; i-- > 0;) {
+        const Summary summary = summarize(all[i], ids);
+        if (!matches(summary)) {
+            continue;
+        }
+        if (changes_out.size() == limit) {
+            more = true;
+            break;
+        }
+        changes_out.push_back(summary.to_json());
+        last_id = summary.id;
     }
     json::Object result;
     result["changes"] = std::move(changes_out);
-    if (matched.size() > limit) {
-        result["next"] = matched[limit - 1]->id;
+    if (more) {
+        result["next"] = last_id;
     }
     return Reply::success(json::Value(std::move(result)));
 }
@@ -551,7 +504,7 @@ Reply history_show(Session& session, const json::Value& params) {
         return Reply::failure(changes.error());
     }
     const std::vector<history::Change>& all = changes.value();
-    const std::vector<std::string> ids = all_entry_ids(all);
+    const history::ShortIds ids(all_entry_ids(all));
     IdResolution resolved = resolve_id(all, ids, raw);
     if (!resolved.ok) {
         return resolved.failure;
@@ -599,7 +552,7 @@ Reply history_status(Session& session, const json::Value& /*params*/) {
         return Reply::failure(snapshots.error());
     }
     const std::vector<history::Change>& all = changes.value();
-    const std::vector<std::string> ids = all_entry_ids(all);
+    const history::ShortIds ids(all_entry_ids(all));
     std::int64_t entry_count = 0;
     for (const history::Change& change : all) {
         entry_count += static_cast<std::int64_t>(change.entries.size());
@@ -652,7 +605,7 @@ Reply history_label(Session& session, const json::Value& params) {
         return Reply::failure(changes.error());
     }
     const std::vector<history::Change>& all = changes.value();
-    const std::vector<std::string> ids = all_entry_ids(all);
+    const history::ShortIds ids(all_entry_ids(all));
     for (const history::Change& change : all) {
         if (change.writer == recorder->writer() && change.number == number) {
             const Summary summary = summarize(change, ids);

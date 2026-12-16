@@ -453,6 +453,17 @@ TEST_CASE("short IDs grow until unique") {
     CHECK(history::short_id(id1, {id1, id2}) == id1.substr(0, 10));
     CHECK(history::short_id(id2, {id1, id2}) == id2.substr(0, 10));
     CHECK(history::short_id(id1, {id1}) == id1.substr(0, 8));
+
+    // Worked out once for many: the same forms, from each ID's sorted neighbours.
+    const std::string id3 = shared + "a1" + std::string(53, '0');
+    const history::ShortIds ids({id2, id3, id1, id1});
+    CHECK(ids.of(id1) == history::short_id(id1, {id1, id2, id3}));
+    CHECK(ids.of(id1) == id1.substr(0, 11));
+    CHECK(ids.of(id2) == id2.substr(0, 10));
+    CHECK(ids.of(id3) == id3.substr(0, 11));
+    CHECK(history::ShortIds({id1}).of(id1) == id1.substr(0, 8));
+    CHECK(ids.starting_with(shared + "a") == std::vector<std::string_view>{id1, id3});
+    CHECK(ids.starting_with(shared + "c").empty());
 }
 
 TEST_CASE("settings come from project.json") {
