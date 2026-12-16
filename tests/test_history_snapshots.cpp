@@ -3181,6 +3181,18 @@ TEST_CASE("history.show gives a snapshot's files and its picture") {
     CHECK(image.value().width == 480);
     CHECK(image.value().height == 270);
 
+    // The snapshot is history.log's item for it, short IDs included.
+    const command::Reply listed = run.call("history.log", R"({"snapshots": true, "limit": 200})");
+    REQUIRE_MESSAGE(listed.ok, listed.message);
+    const json::Value* logged = nullptr;
+    for (const json::Value& entry : listed.value.find("snapshots")->as_array()) {
+        if (json::string_at(entry, "label") == "one") {
+            logged = &entry;
+        }
+    }
+    REQUIRE(logged != nullptr);
+    CHECK(*item == *logged);
+
     // Without frame: the files and no picture.
     const command::Reply plain = run.call("history.show", R"({"snapshot": "one"})");
     REQUIRE_MESSAGE(plain.ok, plain.message);
@@ -3191,15 +3203,19 @@ TEST_CASE("history.show gives a snapshot's files and its picture") {
 
 TEST_CASE("history.show lists at most 100 files and counts them all") {
     HistorySession run("show_snapshot_many");
-    for (int i = 0; i < 120; ++i) {
+    // Over 256 files, so the snapshot keeps its list as an object of its own.
+    for (int i = 0; i < 300; ++i) {
         REQUIRE(
             platform::write_file(run.root + "/f" + std::to_string(1000 + i) + ".txt", "x").ok());
     }
     *run.now += 1000;
-    REQUIRE(run.call("history.snapshot", R"({"label": "many", "frame": false})").ok);
+    const command::Reply taken =
+        run.call("history.snapshot", R"({"label": "many", "frame": false})");
+    REQUIRE_MESSAGE(taken.ok, taken.message);
     const command::Reply shown = run.call("history.show", R"({"snapshot": "many"})");
     REQUIRE_MESSAGE(shown.ok, shown.message);
-    CHECK(shown.value.find("file_count")->as_int() >= 120);
+    CHECK(shown.value.find("file_count")->as_int() == taken.value.find("files")->as_int());
+    CHECK(shown.value.find("file_count")->as_int() >= 300);
     CHECK(shown.value.find("files")->as_array().size() == 100);
     CHECK(shown.value.find("files")->as_array().front().as_string() == "f1000.txt");
 }
@@ -3239,6 +3255,28 @@ TEST_CASE("history.show refuses a snapshot and an id together and frame with an 
     REQUIRE(typo.data.find("path") != nullptr);
     CHECK(typo.data.find("path")->as_string() == "/snapshot");
     CHECK(typo.message.find(R"(did you mean "one"?)") != std::string::npos);
+
+    // What applies only to a change is refused with a snapshot, unless it is its default.
+    const command::Reply full = run.call("history.show", R"({"snapshot": "one", "full": true})");
+    CHECK_FALSE(full.ok);
+    CHECK(full.code == command::code::kInvalidArgument);
+    CHECK(json::string_at(full.data, "path") == "/full");
+    const command::Reply values =
+        run.call("history.show", R"({"snapshot": "one", "values": false})");
+    CHECK_FALSE(values.ok);
+    CHECK(values.code == command::code::kInvalidArgument);
+    CHECK(json::string_at(values.data, "path") == "/values");
+    CHECK(run.call("history.show", R"({"snapshot": "one", "values": true, "full": false})").ok);
+
+    // A snapshot's ID given as id says how to ask for it.
+    const command::Reply listed = run.call("history.log", R"({"snapshots": true})");
+    REQUIRE(listed.ok);
+    const std::string snapshot_id =
+        json::string_at(listed.value.find("snapshots")->as_array().front(), "id");
+    const command::Reply as_id =
+        run.session->call("history.show", json::Object{{"id", snapshot_id}});
+    CHECK_FALSE(as_id.ok);
+    CHECK(as_id.message.find("that is a snapshot: pass it as snapshot") != std::string::npos);
 
     // id with values and full still works as before.
     const command::Reply plain = run.session->call("history.show", json::Object{{"id", change}});

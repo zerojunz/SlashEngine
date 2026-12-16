@@ -462,8 +462,7 @@ Reply list_snapshot_infos(history::Recorder& recorder, const json::Value& params
             break;
         }
         last_id = ids.of(info.id);
-        json::Object item = snapshot_item(info, ids);
-        items.emplace_back(std::move(item));
+        items.emplace_back(snapshot_item(info, ids));
     }
     json::Object result;
     result["snapshots"] = std::move(items);
@@ -560,6 +559,7 @@ Reply history_log(Session& session, const json::Value& params) {
 }
 
 Reply show_snapshot(history::Recorder& recorder, const json::Value& params);
+bool names_snapshot(const history::Store& store, std::string_view raw);
 
 Reply history_show(Session& session, const json::Value& params) {
     Reply failure;
@@ -574,6 +574,19 @@ Reply history_show(Session& session, const json::Value& params) {
                            "give id (a change or entry) or snapshot, not both");
     }
     if (snapshot_value != nullptr) {
+        // What applies only to a change is refused unless it is its default, as frame is with id.
+        if (const json::Value* full = params.find("full");
+            full != nullptr && full->is_bool() && full->as_bool()) {
+            return param_error(
+                code::kInvalidArgument, "/full",
+                "full applies to a change; history.diff compares a snapshot's files");
+        }
+        if (const json::Value* values = params.find("values");
+            values != nullptr && values->is_bool() && !values->as_bool()) {
+            return param_error(
+                code::kInvalidArgument, "/values",
+                "values applies to a change; a snapshot's files are listed as paths already");
+        }
         return show_snapshot(*recorder, params);
     }
     if (id_value == nullptr) {
@@ -585,8 +598,7 @@ Reply history_show(Session& session, const json::Value& params) {
         return param_error(code::kInvalidArgument, "/frame",
                            "frame is a snapshot's picture; use it with snapshot, not id");
     }
-    const std::string raw =
-        id_value != nullptr && id_value->is_string() ? id_value->as_string() : std::string();
+    const std::string raw = id_value->is_string() ? id_value->as_string() : std::string();
     auto changes = history::read_changes(recorder->store());
     if (!changes) {
         return Reply::failure(changes.error());
@@ -595,7 +607,12 @@ Reply history_show(Session& session, const json::Value& params) {
     const history::ShortIds ids(all_entry_ids(all));
     const IdResolution resolved = resolve_id(all, ids, raw);
     if (!resolved.ok) {
-        return resolved.failure;
+        Reply failed = resolved.failure;
+        // A snapshot's name given as id: say how to ask for it.
+        if (!resolved.ambiguous && names_snapshot(recorder->store(), raw)) {
+            failed.message += "; that is a snapshot: pass it as snapshot";
+        }
+        return failed;
     }
     bool values = true;
     if (const json::Value* given = params.find("values"); given != nullptr && given->is_bool()) {
@@ -1283,6 +1300,16 @@ history::ShortIds snapshot_short_ids(const std::vector<history::SnapshotInfo>& s
         all_ids.push_back(item.id);
     }
     return history::ShortIds(std::move(all_ids));
+}
+
+// Whether `raw` names a snapshot as history.restore names them.
+bool names_snapshot(const history::Store& store, std::string_view raw) {
+    const auto listed = history::list_snapshots(store);
+    if (!listed) {
+        return false;
+    }
+    const history::ShortIds ids = snapshot_short_ids(listed.value());
+    return resolve_snapshot(listed.value(), ids, raw, "/id").ok;
 }
 
 // The most files history.show lists for a snapshot; file_count says how many it holds.
