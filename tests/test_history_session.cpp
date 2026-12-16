@@ -1977,6 +1977,47 @@ TEST_CASE("reverting a revert that removed a prefab puts the prefab and its inst
     CHECK(run.session->undo_labels().size() == undo_before);
 }
 
+TEST_CASE("a revert formats a scene file against the prefab the same revert puts back") {
+    HistorySession run("revert_scene_with_prefab");
+    // An outside tool adds a prefab and a scene that uses it, in one scan.
+    REQUIRE(platform::write_file(
+                run.root + "/box.prefab.json",
+                R"({"components": {"Transform2D": {"position": [1.0, 2.0]}}, "format": 1})")
+                .ok());
+    REQUIRE(
+        platform::write_file(run.root + "/yard.scene.json",
+                             R"({"entities": {"b": {"extends": "box.prefab.json"}}, "format": 1})")
+            .ok());
+    *run.now += 4000;
+    REQUIRE(run.call("history.log").ok);
+    std::string outside;
+    for (const json::Value& entry : run.entries()) {
+        if (json::string_at(entry, "command") == "outside") {
+            outside = entry.find("id")->as_string();
+        }
+    }
+    REQUIRE(outside.size() == 64);
+    *run.now += 4000;
+    const command::Reply first = run.session->call("history.revert", json::Object{{"id", outside}});
+    REQUIRE_MESSAGE(first.ok, first.message);
+    REQUIRE_FALSE(platform::exists(run.root + "/box.prefab.json"));
+    REQUIRE_FALSE(platform::exists(run.root + "/yard.scene.json"));
+    const std::string revert_entry = run.entries().back().find("id")->as_string();
+    *run.now += 4000;
+
+    const command::Reply second =
+        run.session->call("history.revert", json::Object{{"id", revert_entry}, {"entry", true}});
+    REQUIRE_MESSAGE(second.ok, second.message);
+    REQUIRE(platform::exists(run.root + "/box.prefab.json"));
+    const auto scene = platform::read_file(run.root + "/yard.scene.json");
+    REQUIRE(scene.ok());
+    CHECK(json::string_at(*parse(scene.value()).find("entities")->find("b"), "extends") ==
+          "box.prefab.json");
+    REQUIRE(run.call("undo").ok);
+    CHECK_FALSE(platform::exists(run.root + "/box.prefab.json"));
+    CHECK_FALSE(platform::exists(run.root + "/yard.scene.json"));
+}
+
 TEST_CASE("a mirror revert refuses over the batch's own unsaved edits") {
     HistorySession run("revert_mirror_batch_edit");
     const std::string revert_entry = mirror_setup(run);

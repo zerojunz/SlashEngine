@@ -912,7 +912,23 @@ Reply history_revert(Session& session, const json::Value& params) {
         std::optional<std::string> before;
         std::optional<std::string> after;
     };
-    const world::FileReader reader = project_reader(session);
+    // Prefabs are read as the revert leaves them: one this revert puts back, changes or removes
+    // comes from the plan, the rest from the project.
+    const world::FileReader project = project_reader(session);
+    const world::FileReader reader = [&plan,
+                                      &project](std::string_view path) -> Result<std::string> {
+        for (const history::FileEdit& edit : plan.files) {
+            if (edit.path != path) {
+                continue;
+            }
+            if (!edit.after.has_value()) {
+                return make_error(ErrorCode::NotFound,
+                                  "project file " + edit.path + " is removed by this revert");
+            }
+            return *edit.after;
+        }
+        return project(path);
+    };
     std::vector<PendingFile> writes;
     std::optional<json::Value> mirror_scene;
     for (const auto& [scene, value] : plan.scenes) {
