@@ -2462,8 +2462,11 @@ int cmd_call(const std::vector<std::string>& args) {
         params = std::move(parsed).value();
     }
 
+    // Every call appends to one writer per machine and project, so a burst of calls is one
+    // change and the store doesn't gain a log per call.
     std::unique_ptr<slash::history::Recorder> history;
-    if (auto opened = slash::server::open_history_recorder(session_args.options.project_root);
+    if (auto opened = slash::server::open_history_recorder(session_args.options.project_root, {},
+                                                           slash::server::HistoryWriter::Call);
         !opened) {
         slash::log::warn("no project history for this call", {{"detail", opened.error().message}});
     } else {

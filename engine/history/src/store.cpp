@@ -300,6 +300,49 @@ Result<std::vector<json::Value>> Store::read_log(const Writer& writer) const {
     return lines;
 }
 
+Result<std::optional<std::int64_t>> Store::last_n(const Writer& writer) const {
+    const std::string path =
+        join_path(join_path(dir_, "logs/" + writer.machine), writer.session + ".jsonl");
+    if (!platform::exists(path)) {
+        return std::optional<std::int64_t>{};
+    }
+    // Entries are short, so the last one is nearly always in the first window; the window grows
+    // until it reaches the start of a line, or of the file.
+    std::size_t window = 4096;
+    while (true) {
+        auto tail = platform::read_file_tail(path, window);
+        if (!tail) {
+            return tail.error();
+        }
+        const std::string& data = tail.value();
+        const bool whole = data.size() < window;
+        // A last line without its newline is still being written, so lines end at a newline.
+        std::size_t end = data.rfind('\n');
+        while (end != std::string::npos) {
+            const std::size_t previous = end == 0 ? std::string::npos : data.rfind('\n', end - 1);
+            if (previous == std::string::npos && !whole) {
+                break; // This line may start before the window.
+            }
+            const std::size_t start = previous == std::string::npos ? 0 : previous + 1;
+            auto parsed = json::parse(std::string_view(data.data() + start, end - start));
+            if (parsed && parsed.value().is_object()) {
+                const json::Value* n = parsed.value().find("n");
+                if (n != nullptr && n->is_int()) {
+                    return std::optional<std::int64_t>(n->as_int());
+                }
+            }
+            if (previous == std::string::npos) {
+                break;
+            }
+            end = previous;
+        }
+        if (whole) {
+            return std::optional<std::int64_t>{};
+        }
+        window *= 2;
+    }
+}
+
 Result<std::vector<Writer>> Store::writers() const {
     const std::string folder = join_path(dir_, "logs");
     if (!platform::exists(folder)) {

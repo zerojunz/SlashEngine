@@ -59,6 +59,42 @@ Result<std::string> read_file(std::string_view path) {
     return contents;
 }
 
+Result<std::string> read_file_tail(std::string_view path, std::size_t max_bytes) {
+    const std::string name(path);
+    SDL_IOStream* stream = SDL_IOFromFile(name.c_str(), "rb");
+    if (stream == nullptr) {
+        return make_error(ErrorCode::NotFound,
+                          "could not read \"" + name + "\": " + SDL_GetError());
+    }
+    const Sint64 size = SDL_GetIOSize(stream);
+    if (size < 0) {
+        std::string message = "could not read \"" + name + "\": " + SDL_GetError();
+        SDL_CloseIO(stream);
+        return make_error(ErrorCode::PlatformFailure, std::move(message));
+    }
+    const auto take = static_cast<std::size_t>(
+        std::min<std::uint64_t>(static_cast<std::uint64_t>(size), max_bytes));
+    std::string tail(take, '\0');
+    std::size_t done = 0;
+    if (take > 0 && SDL_SeekIO(stream, size - static_cast<Sint64>(take), SDL_IO_SEEK_SET) >= 0) {
+        while (done < take) {
+            const std::size_t read = SDL_ReadIO(stream, tail.data() + done, take - done);
+            if (read == 0) {
+                break;
+            }
+            done += read;
+        }
+    }
+    const bool whole = done == take;
+    std::string message =
+        whole ? std::string() : "could not read \"" + name + "\": " + SDL_GetError();
+    SDL_CloseIO(stream);
+    if (!whole) {
+        return make_error(ErrorCode::PlatformFailure, std::move(message));
+    }
+    return tail;
+}
+
 Result<std::string> read_file_in(std::string_view folder, std::string_view path) {
     if (!reserved_device_name(path).empty()) {
         return reserved_device_error(path);

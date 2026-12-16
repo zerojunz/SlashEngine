@@ -1080,3 +1080,104 @@ TEST_CASE("test_history_commands a host's Work opens a recorder unless history i
     }
     std::filesystem::remove_all(root);
 }
+
+namespace {
+
+history::EntryInput call_entry(std::string command) {
+    history::EntryInput input;
+    input.client = "agent";
+    input.command = std::move(command);
+    input.params = json::Object{};
+    return input;
+}
+
+std::unique_ptr<history::Recorder> open_call_recorder(const std::string& root) {
+    auto opened =
+        slash::server::open_history_recorder(root, {}, slash::server::HistoryWriter::Call);
+    REQUIRE_MESSAGE(opened.ok(), (opened.ok() ? std::string() : opened.error().message));
+    REQUIRE(opened.value() != nullptr);
+    return std::move(opened).value();
+}
+
+} // namespace
+
+TEST_CASE("test_history_commands slash-cli call's recorders share one writer and number on") {
+    const std::string root = "history_commands_call_writer";
+    std::filesystem::remove_all(root);
+    REQUIRE(platform::create_directories(root).ok());
+    REQUIRE(platform::write_file(root + "/project.json", "{}").ok());
+    std::string session;
+    {
+        auto first = open_call_recorder(root);
+        session = first->writer().session;
+        CHECK(session.size() == 20); // The journal's format.
+        REQUIRE(first->record(call_entry("entity.create")).ok());
+    }
+    auto kept = platform::read_file(root + "/.slash/history-state/call-writer.json");
+    REQUIRE(kept.ok());
+    CHECK(json::string_at(parse(kept.value()), "session") == session);
+    {
+        auto second = open_call_recorder(root);
+        CHECK(second->writer().session == session);
+        REQUIRE(second->record(call_entry("component.set")).ok());
+        auto lines = second->store().read_log(second->writer());
+        REQUIRE(lines.ok());
+        REQUIRE(lines.value().size() == 2);
+        CHECK(lines.value()[0].find("n")->as_int() == 1);
+        CHECK(lines.value()[1].find("n")->as_int() == 2);
+    }
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("test_history_commands a call while another holds the call writer gets a writer of its "
+          "own") {
+    const std::string root = "history_commands_call_writer_held";
+    std::filesystem::remove_all(root);
+    REQUIRE(platform::create_directories(root).ok());
+    REQUIRE(platform::write_file(root + "/project.json", "{}").ok());
+    {
+        auto first = open_call_recorder(root);
+        auto second = open_call_recorder(root);
+        CHECK(second->writer().session != first->writer().session);
+        REQUIRE(first->record(call_entry("entity.create")).ok());
+        REQUIRE(second->record(call_entry("entity.create")).ok());
+        CHECK(first->store().read_log(first->writer()).value().size() == 1);
+        CHECK(second->store().read_log(second->writer()).value().size() == 1);
+    }
+    {
+        // The first call's writer is free again once it is done.
+        auto kept = platform::read_file(root + "/.slash/history-state/call-writer.json");
+        REQUIRE(kept.ok());
+        auto third = open_call_recorder(root);
+        CHECK(third->writer().session == json::string_at(parse(kept.value()), "session"));
+    }
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("test_history_commands a call writer whose log grew large is replaced") {
+    const std::string root = "history_commands_call_writer_large";
+    std::filesystem::remove_all(root);
+    REQUIRE(platform::create_directories(root).ok());
+    REQUIRE(platform::write_file(root + "/project.json", "{}").ok());
+    std::string session;
+    std::string log;
+    {
+        auto first = open_call_recorder(root);
+        session = first->writer().session;
+        REQUIRE(first->record(call_entry("entity.create")).ok());
+        log = root + "/.slash/history/logs/" + first->writer().machine + "/" + session + ".jsonl";
+    }
+    // Opening a writer reads its whole log, so a call writer's log is kept short.
+    std::string padding;
+    const std::string line = R"({"label":"x","change":1})" + std::string("\n");
+    while (padding.size() < slash::server::kCallWriterMaxBytes) {
+        padding += line;
+    }
+    REQUIRE(platform::append_file(log, padding).ok());
+    auto second = open_call_recorder(root);
+    CHECK(second->writer().session != session);
+    auto kept = platform::read_file(root + "/.slash/history-state/call-writer.json");
+    REQUIRE(kept.ok());
+    CHECK(json::string_at(parse(kept.value()), "session") == second->writer().session);
+    std::filesystem::remove_all(root);
+}

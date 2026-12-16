@@ -15,6 +15,10 @@ namespace slash::platform {
 
 [[nodiscard]] Result<std::string> read_file(std::string_view path);
 
+// The last max_bytes bytes of the file (all of it when it is shorter), read without reading the
+// rest, as logs that only grow are read from their end.
+[[nodiscard]] Result<std::string> read_file_tail(std::string_view path, std::size_t max_bytes);
+
 // Reads path, relative to folder. If there is no such file, the error is NotFound "no such file"
 // with the closest file of the same type in folder (outside build/) as a "did you mean" hint, so
 // a misspelled path is easy to fix. A path with a reserved_device_name is refused unread.

@@ -7299,7 +7299,7 @@ sorted. The scanning session's waiting outside edits are recorded first. Needs: 
 | `before` | string | | A change ID from a previous reply's `next`, to page past it |
 
 ```json
-{"changes":[{"added":0,"changed":0,"client":"outside","entities":[],"entries":1,"files":["notes.txt"],"id":"7f04b1fb","label":"outside","removed":0,"time":"2026-11-22T13:05:06.000Z","until":"2026-11-22T13:05:06.000Z"},{"added":1,"changed":1,"client":"claude-code","entities":["crate"],"entries":3,"files":[],"id":"890d56dd","label":"entity.create","removed":0,"time":"2026-11-22T13:05:01.000Z","until":"2026-11-22T13:05:02.500Z"}]}
+{"changes":[{"added":0,"changed":0,"client":"outside","entities":[],"entries":1,"files":["notes.txt"],"id":"2bffa3b4","label":"outside","removed":0,"time":"2026-11-22T13:05:06.000Z","until":"2026-11-22T13:05:06.000Z"},{"added":1,"changed":1,"client":"claude-code","entities":["crate"],"entries":3,"files":[],"id":"bd2eedbe","label":"entity.create","removed":0,"time":"2026-11-22T13:05:01.000Z","until":"2026-11-22T13:05:02.500Z"}]}
 ```
 
 `next` is present when more changes match after this page: pass it as `before` to get the older
@@ -7325,7 +7325,7 @@ fill the reply with bytes. Needs: `read`.
 | `full` | boolean | `false` | Also give each file's `before` and `after` text, only for a side that is UTF-8 with no NUL and at most 256 KiB; any other side stays out (its `*_bytes` says how big it is) |
 
 ```json
-{"change":{"added":0,"changed":0,"client":"outside","entities":[],"entries":1,"files":["notes.txt"],"id":"7f04b1fb","label":"outside","removed":0,"time":"2026-11-22T13:05:06.000Z","until":"2026-11-22T13:05:06.000Z"},"entries":[{"command":"outside","files":{"notes.txt":{"after_bytes":30,"before_bytes":23,"diff":"--- before\n+++ after\n@@ -1,2 +1,2 @@\n first line\n-second line\n+second line edited\n"}},"id":"7f04b1fb","n":4,"params":{},"time":"2026-11-22T13:05:06.000Z"}]}
+{"change":{"added":0,"changed":0,"client":"outside","entities":[],"entries":1,"files":["notes.txt"],"id":"2bffa3b4","label":"outside","removed":0,"time":"2026-11-22T13:05:06.000Z","until":"2026-11-22T13:05:06.000Z"},"entries":[{"command":"outside","files":{"notes.txt":{"after_bytes":30,"before_bytes":23,"diff":"--- before\n+++ after\n@@ -1,2 +1,2 @@\n first line\n-second line\n+second line edited\n"}},"id":"2bffa3b4","n":4,"params":{},"time":"2026-11-22T13:05:06.000Z"}]}
 ```
 
 An unknown or ambiguous ID fails with `-32002`, listing up to 5 matching IDs. Showing an entry
@@ -7337,11 +7337,11 @@ entries.
 What the project's history store holds: `mode` (`local` or `shared`), the project-relative store
 folder `dir`, counts of `writers`, `changes`, `entries` and `snapshots`, `bytes` the store holds,
 and `open_change` (`id`, `label`, `entries`) or null when the session has no open change. No
-params. Needs: `read`. Each `slash-cli call` is a writer session of its own, so there
-`open_change` is null.
+params. Needs: `read`. In `slash-cli call`, whose calls share one writer, `open_change` is that
+writer's change while its last entry is under 3 seconds old.
 
 ```json
-{"bytes":2147,"changes":2,"dir":".slash/history","entries":4,"mode":"local","open_change":{"entries":1,"id":"7f04b1fb","label":"outside"},"snapshots":1,"writers":1}
+{"bytes":2107,"changes":2,"dir":".slash/history","entries":4,"mode":"local","open_change":{"entries":1,"id":"2bffa3b4","label":"outside"},"snapshots":1,"writers":1}
 ```
 
 ### history.label
@@ -7349,15 +7349,15 @@ params. Needs: `read`. Each `slash-cli call` is a writer session of its own, so 
 Names the calling client's latest change in this session (the client that sent the command, or
 `agent`), open or closed, 1 to 200 characters; the last label wins. A pending outside edit is
 recorded first, as its own change, and is not the one named. Needs: `edit`. Fails with `-32002`
-when the client has recorded nothing in this session, as in every `slash-cli call`, which is a
-writer session of its own.
+when the client has recorded nothing in this session (in `slash-cli call`, in the writer its
+calls share).
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `text` | string, required | | The change's new label, 1 to 200 characters |
 
 ```json
-{"change":"890d56dd","label":"crate placed"}
+{"change":"bd2eedbe","label":"crate placed"}
 ```
 
 ## Work

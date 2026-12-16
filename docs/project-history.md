@@ -123,8 +123,12 @@ One line of a log:
 
 - `id`: the first 8 hex digits of the SHA-256 of the line, longer when needed to be unique.
 - `change`: the change it belongs to, numbered within the writer.
-- `seen`: the last entry of each writer this machine had applied when it was made, so merges
-  know the order.
+- `seen`: the other writers whose last entry this writer saw move since its previous entry,
+  each with that entry's `n`, so merges know the order. A writer's first entry (and its first
+  after it reopens) names every writer it sees; an entry for which none moved has no `seen`. A
+  reader wanting the whole view at an entry carries each writer's highest `n` forward along the
+  log up to it. Each other log is read from its end (`platform::read_file_tail`), back past
+  labels and a line still being written, at most once a second.
 - `world.changed`: by entity, component and JSON Pointer, `[before, after]`. A value over 4 KiB
   is an object hash. Arrays and strings are one value each (a tile layer's rows, `children`).
 - `world.added` and `removed`: each entity's whole scene form, inline or as an object.

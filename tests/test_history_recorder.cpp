@@ -286,15 +286,13 @@ TEST_CASE("an entry's ID is the hash of its line without the ID") {
     const std::string expected =
         slash::sha256_hex(json::write(json::Value(without_id), json::Style::Compact));
     CHECK(id.value() == expected);
-    CHECK(line.find("seen") != nullptr);
-    CHECK(line.find("seen")->is_object());
-    CHECK(line.find("seen")->size() == 0);
+    CHECK(line.find("seen") == nullptr); // No other writer: nothing seen.
     CHECK(line.find("world") == nullptr);
     CHECK(line.find("files") == nullptr);
     CHECK(line.find("draft") == nullptr);
 }
 
-TEST_CASE("seen names other writers' last entries") {
+TEST_CASE("seen names the other writers that moved since the writer's last entry") {
     const TempDir root("history_recorder_seen");
     auto now = std::make_shared<std::int64_t>(0);
     auto recorder = open_recorder(root.path, [now] { return *now; });
@@ -303,7 +301,7 @@ TEST_CASE("seen names other writers' last entries") {
     auto lines = recorder->store().read_log({"m1", "s1"});
     REQUIRE(lines.ok());
     REQUIRE(lines.value().size() == 1);
-    CHECK(lines.value()[0].find("seen")->size() == 0);
+    CHECK(lines.value()[0].find("seen") == nullptr);
 
     history::Store& store = recorder->store();
     REQUIRE(store.append({"m1", "s2"}, parse(R"({"id":"a","n":1})")).ok());
@@ -316,7 +314,7 @@ TEST_CASE("seen names other writers' last entries") {
     lines = store.read_log({"m1", "s1"});
     REQUIRE(lines.ok());
     REQUIRE(lines.value().size() == 3);
-    CHECK(lines.value()[1].find("seen")->size() == 0);
+    CHECK(lines.value()[1].find("seen") == nullptr);
     const json::Value* seen = lines.value()[2].find("seen");
     REQUIRE(seen != nullptr);
     REQUIRE(seen->find("m1/s2") != nullptr);
@@ -330,6 +328,58 @@ TEST_CASE("seen names other writers' last entries") {
     REQUIRE(lines.ok());
     REQUIRE(lines.value().size() == 4);
     CHECK(lines.value()[3].find("seen")->find("m1/s2")->as_int() == 3);
+
+    // Nothing moved since: no "seen" at all.
+    *now = 3000;
+    REQUIRE(recorder->record(entry("claude-code", "component.set")).ok());
+    lines = store.read_log({"m1", "s1"});
+    REQUIRE(lines.ok());
+    REQUIRE(lines.value().size() == 5);
+    CHECK(lines.value()[4].find("seen") == nullptr);
+}
+
+TEST_CASE("seen stays small across many writers that don't move") {
+    const TempDir root("history_recorder_seen_flat");
+    auto now = std::make_shared<std::int64_t>(0);
+    auto recorder = open_recorder(root.path, [now] { return *now; });
+    history::Store& store = recorder->store();
+    constexpr int kWriters = 40;
+    for (int i = 0; i < kWriters; ++i) {
+        REQUIRE(store.append({"m2", "s" + std::to_string(i)}, parse(R"({"id":"a","n":1})")).ok());
+    }
+    for (int k = 0; k < 10; ++k) {
+        *now = static_cast<std::int64_t>(k) * 1000;
+        REQUIRE(recorder->record(entry("claude-code", "component.set")).ok());
+    }
+    auto lines = store.read_log({"m1", "s1"});
+    REQUIRE(lines.ok());
+    REQUIRE(lines.value().size() == 10);
+    REQUIRE(lines.value()[0].find("seen") != nullptr);
+    CHECK(lines.value()[0].find("seen")->size() == kWriters);
+    for (std::size_t k = 1; k < lines.value().size(); ++k) {
+        CHECK(lines.value()[k].find("seen") == nullptr);
+    }
+}
+
+TEST_CASE("a reopened writer's first entry names every writer it sees") {
+    const TempDir root("history_recorder_seen_reopen");
+    auto now = std::make_shared<std::int64_t>(0);
+    {
+        auto first = open_recorder(root.path, [now] { return *now; });
+        REQUIRE(first->store().append({"m1", "s2"}, parse(R"({"id":"a","n":4})")).ok());
+        REQUIRE(first->record(entry("claude-code", "entity.create")).ok());
+    }
+    *now = 1000;
+    auto second = open_recorder(root.path, [now] { return *now; });
+    REQUIRE(second->record(entry("claude-code", "component.set")).ok());
+    auto lines = second->store().read_log({"m1", "s1"});
+    REQUIRE(lines.ok());
+    REQUIRE(lines.value().size() == 2);
+    // A reader starting at the second entry sees the whole view without the first.
+    const json::Value* seen = lines.value()[1].find("seen");
+    REQUIRE(seen != nullptr);
+    REQUIRE(seen->find("m1/s2") != nullptr);
+    CHECK(seen->find("m1/s2")->as_int() == 4);
 }
 
 TEST_CASE("short IDs grow until unique") {
@@ -442,6 +492,31 @@ TEST_CASE("a recorder reopened continues the writer's numbering") {
     CHECK(lines.value()[1].find("change")->as_int() == 1);
     CHECK(lines.value()[2].find("n")->as_int() == 3);
     CHECK(lines.value()[2].find("change")->as_int() == 2);
+}
+
+TEST_CASE("a writer reopened after the idle time starts a new change and still labels its "
+          "clients' changes") {
+    const TempDir root("history_recorder_reopen_idle");
+    auto now = std::make_shared<std::int64_t>(0);
+    {
+        auto first = open_recorder(root.path, [now] { return *now; });
+        REQUIRE(first->record(entry("claude-code", "entity.create")).ok());
+        *now = 100;
+        REQUIRE(first->record(entry("codex", "entity.create")).ok());
+        CHECK(first->open_change().value() == 2);
+    }
+    *now = 100 + 3001;
+    auto second = open_recorder(root.path, [now] { return *now; });
+    CHECK_FALSE(second->open_change().has_value());
+    // Each client's latest change is kept across the reopen.
+    auto labelled = second->label_client("first", "claude-code");
+    REQUIRE_MESSAGE(labelled.ok(), (labelled.ok() ? std::string() : labelled.error().message));
+    CHECK(labelled.value() == 1);
+    REQUIRE(second->record(entry("codex", "component.set")).ok());
+    auto lines = second->store().read_log({"m1", "s1"});
+    REQUIRE(lines.ok());
+    REQUIRE(lines.value().size() == 4);
+    CHECK(lines.value()[3].find("change")->as_int() == 3);
 }
 
 TEST_CASE("draft entries and extra fields go in the line") {

@@ -585,6 +585,8 @@ slash-cli call world.query '{"with": ["Transform2D"]}' --scene tests/data/basic.
 ```
 
 A failed command prints `{"error": {"code", "message", "data"}}` to stdout and exits with 1.
+In a project with a [history](history.md#what-is-recorded), calls append to one writer per machine
+and project, so a burst of calls from one agent records one change.
 
 ### rpc
 

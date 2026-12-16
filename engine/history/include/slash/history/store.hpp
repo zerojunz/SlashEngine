@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -36,6 +37,9 @@ public:
     [[nodiscard]] Result<void> append(const Writer& writer, const json::Value& line);
     // Every whole line; a last line without '\n' or that isn't JSON is skipped.
     [[nodiscard]] Result<std::vector<json::Value>> read_log(const Writer& writer) const;
+    // The "n" of the writer's last whole line that has one (labels and dropped records have
+    // none), read from the end of its log; nullopt when there is none.
+    [[nodiscard]] Result<std::optional<std::int64_t>> last_n(const Writer& writer) const;
     [[nodiscard]] Result<std::vector<Writer>> writers() const; // sorted by key
     [[nodiscard]] Result<void> put_snapshot(std::string_view id, const json::Value& manifest);
     [[nodiscard]] Result<std::vector<json::Value>> snapshots() const; // sorted by "time"

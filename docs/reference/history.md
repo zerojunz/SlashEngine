@@ -20,7 +20,17 @@ writer's log under its client (`claude-code`, `agent`, `editor` or `outside`):
   added or removed in full; a value whose compact JSON is over 4,096 bytes is stored as
   `{"$object": "<hash>"}`;
 - each file it wrote or removed, by path and before and after content hashes;
-- the last entry of every other writer it had seen (`seen`), for merging later.
+- `seen`, for merging later: each other writer whose last entry moved since this writer's
+  previous entry, with that entry's `n`. A writer's first entry since it opened names every
+  writer it sees, and an entry for which none moved has no `seen`, so the full view at an entry
+  is each writer's highest `n` carried forward along the log.
+
+`slash-cli call` appends to one writer per machine and project, kept in
+`.slash/history-state/call-writer.json` and held through `call-writer.lock` while a call runs (a
+call that finds it held gets a writer of its own, so two processes never share a log); once its
+log passes 1 MiB the next call starts a new one. A writer that reopens numbers on, keeps each
+client's latest change for `history.label` and stays in its open change if its last entry is
+under 3 seconds old, so a burst of calls from one agent is one change.
 
 An entry's ID is the first 8 hex digits of the SHA-256 of its line, longer when another ID needs
 it. Read-only commands, failed commands, dry runs, the editor's Play and Stop and commands while
@@ -115,9 +125,9 @@ cut to 4,096 bytes with `"…(<n> bytes)"` at the end, where `n` is its full JSO
 ambiguous ID fails with code `-32002`, listing up to 5 matching IDs. A file side is never put in
 the reply unless `full` asks and it is text, so a recorded image or model costs two numbers; a
 `$object` value or file whose stored bytes are gone shows as `{"missing": "<hash>"}` or
-`"diff": "missing"` and the rest of the change still reads. Each `slash-cli call` is a writer
-session of its own: `history.status`'s `open_change` is null there and `history.label` has nothing
-to label.
+`"diff": "missing"` and the rest of the change still reads. In `slash-cli call`,
+`history.status`'s `open_change` is the call writer's change while its last entry is under 3
+seconds old, and `history.label` names the calling client's latest change in the call writer.
 
 ## Example
 

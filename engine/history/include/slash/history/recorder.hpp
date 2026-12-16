@@ -60,6 +60,9 @@ public:
     // closed, and returns its number; fails when the client has recorded nothing in this writer.
     // While paused it writes nothing and returns the number.
     [[nodiscard]] Result<std::int64_t> label_client(std::string text, std::string_view client);
+    // Holds lock until the recorder is destroyed, such as the lock that keeps a writer's log to
+    // one process.
+    void keep_lock(platform::FileLock lock);
     // While paused (the editor playing its game), record, label and dropped write nothing.
     void pause() noexcept;
     void resume() noexcept;
@@ -124,6 +127,9 @@ private:
     json::Value seen_;
     bool seen_checked_ = false;
     std::int64_t seen_checked_ms_ = 0;
+    // Each other writer's last "n" as this writer's entries last wrote it in their "seen".
+    std::map<std::string, std::int64_t, std::less<>> seen_written_;
+    std::vector<platform::FileLock> kept_locks_;
 };
 
 } // namespace slash::history

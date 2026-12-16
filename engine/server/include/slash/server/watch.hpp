@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -80,11 +81,25 @@ private:
 // work.resume and work.view with "session", and slash-mcp --watch (command::work::set_forwarder).
 void install_work_forwarder();
 
+// Which history writer a host's recorder appends to.
+enum class HistoryWriter : std::uint8_t {
+    Own,  // A session of its own: the one named, else a new one.
+    Call, // `slash-cli call`'s, one per machine and project, reused call after call.
+};
+
+// A call writer whose log has grown past this many bytes is replaced by a new one, as opening a
+// writer reads its whole log.
+inline constexpr std::size_t kCallWriterMaxBytes = std::size_t{1} << 20;
+
 // Opens a project history recorder for a host's session by project.json's history settings:
 // null when history is off or the folder has no project.json (no warning). session names the
-// writer's session; empty makes a new one in the journal's format.
+// writer's session; empty makes a new one in the journal's format. With HistoryWriter::Call the
+// session is the one <project>/.slash/history-state/call-writer.json names (made on first use),
+// held through call-writer.lock while the recorder lives; a call that finds it held gets a new
+// session, so two processes never append to one log.
 [[nodiscard]] Result<std::unique_ptr<history::Recorder>>
-open_history_recorder(std::string_view project_root, std::string_view session = {});
+open_history_recorder(std::string_view project_root, std::string_view session = {},
+                      HistoryWriter writer = HistoryWriter::Own);
 
 // What a host keeps for its session's watchers, by project.json's "work" block: the journal the
 // session writes (made before the session, which takes it in SessionOptions::journal) and,

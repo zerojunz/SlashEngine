@@ -299,6 +299,25 @@ TEST_CASE("slash_home is SLASH_HOME, else .slash in the home folder") {
     }
 }
 
+TEST_CASE("read_file_tail reads a file's last bytes") {
+    const std::string path = "slash_test_tail.txt";
+    REQUIRE(slash::platform::write_file(path, "0123456789").ok());
+    const auto tail = [&](std::size_t bytes) {
+        auto read = slash::platform::read_file_tail(path, bytes);
+        REQUIRE_MESSAGE(read.ok(), (read.ok() ? std::string() : read.error().message));
+        return read.value();
+    };
+    CHECK(tail(4) == "6789");
+    CHECK(tail(10) == "0123456789");
+    CHECK(tail(100) == "0123456789");
+    CHECK(tail(0).empty());
+    std::remove(path.c_str());
+
+    auto missing = slash::platform::read_file_tail("no/such/file.jsonl", 4);
+    REQUIRE_FALSE(missing.ok());
+    CHECK(missing.error().code == slash::ErrorCode::NotFound);
+}
+
 TEST_CASE("a file lock keeps a second holder out until released") {
     const std::filesystem::path folder = std::filesystem::absolute("slash_test_lock");
     std::filesystem::remove_all(folder);

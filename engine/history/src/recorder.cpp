@@ -106,6 +106,10 @@ Result<std::unique_ptr<Recorder>> Recorder::open(RecorderOptions options) {
                 last_change = std::max(last_change, change->as_int());
             }
             last_client = json::string_at(line, "client");
+            if (const json::Value* change = line.find("change");
+                change != nullptr && change->is_int()) {
+                recorder->client_latest_[last_client] = change->as_int();
+            }
             if (const auto parsed = parse_utc_time(json::string_at(line, "time"))) {
                 last_ms = *parsed;
                 parsed_time = true;
@@ -115,7 +119,10 @@ Result<std::unique_ptr<Recorder>> Recorder::open(RecorderOptions options) {
         }
     }
     recorder->last_change_ = last_change;
-    if (has_entry && parsed_time) {
+    // The last change stays open only while it would for a session that never closed (a burst of
+    // `slash-cli call`s from one agent is one change); after the idle time the next entry starts
+    // a new one.
+    if (has_entry && parsed_time && recorder->now() - last_ms <= kChangeIdleMs) {
         recorder->open_change_ = last_change;
         recorder->open_client_ = std::move(last_client);
         recorder->last_entry_ms_ = last_ms;
@@ -274,22 +281,13 @@ Result<json::Value> Recorder::take_seen() {
             continue;
         }
         if (!cache.stamp.has_value() || !(*cache.stamp == *stamp)) {
-            auto lines = store_.read_log(writer);
-            if (!lines) {
-                return lines.error();
+            // Only the end of the log: logs only grow, and the last numbered line is near it.
+            auto last = store_.last_n(writer);
+            if (!last) {
+                return last.error();
             }
             cache.stamp = stamp;
-            cache.n.reset();
-            for (auto it = lines.value().rbegin(); it != lines.value().rend(); ++it) {
-                if (!it->is_object()) {
-                    continue;
-                }
-                const json::Value* n = it->find("n");
-                if (n != nullptr && n->is_int()) {
-                    cache.n = n->as_int();
-                    break;
-                }
-            }
+            cache.n = last.value();
         }
         if (cache.n.has_value()) {
             seen[key] = *cache.n;
@@ -377,7 +375,18 @@ Result<std::string> Recorder::record_entry(const EntryInput& input,
     if (!seen) {
         return seen.error();
     }
-    body["seen"] = std::move(seen).value();
+    // Only the writers that moved since this writer's last entry (every one, for its first since
+    // it opened), so an entry's size doesn't grow with the writers that sit still.
+    json::Object moved;
+    for (const auto& [key, last] : seen.value().as_object()) {
+        const auto written = seen_written_.find(key);
+        if (written == seen_written_.end() || written->second != last.as_int()) {
+            moved[key] = last;
+        }
+    }
+    if (!moved.empty()) {
+        body["seen"] = json::Value(moved);
+    }
     if (!input.world.empty()) {
         auto world = inline_world(input.world);
         if (!world) {
@@ -437,6 +446,9 @@ Result<std::string> Recorder::record_entry(const EntryInput& input,
     auto appended = store_.append(options_.writer, json::Value(std::move(line)));
     if (!appended) {
         return appended.error();
+    }
+    for (const auto& [key, last] : moved) {
+        seen_written_[key] = last.as_int();
     }
     next_n_ = n;
     last_change_ = change_no;
@@ -689,6 +701,10 @@ Result<std::int64_t> Recorder::label_client(std::string text, std::string_view c
         return appended.error();
     }
     return change;
+}
+
+void Recorder::keep_lock(platform::FileLock lock) {
+    kept_locks_.push_back(std::move(lock));
 }
 
 void Recorder::pause() noexcept {

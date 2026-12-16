@@ -336,6 +336,47 @@ TEST_CASE("a cut-off last log line is skipped and the next append starts fresh")
     CHECK(after.value()[1]["n"] == 3);
 }
 
+TEST_CASE("last_n reads a writer's last numbered entry from the end of its log") {
+    const TempDir root("history_store_last_n");
+    history::Store store = open_store(root.path);
+    const history::Writer writer{"m1", "s1"};
+
+    auto none = store.last_n(writer);
+    REQUIRE(none.ok());
+    CHECK_FALSE(none.value().has_value());
+
+    REQUIRE(platform::create_directories(root.path + "/logs/m1").ok());
+    // Labels and dropped records carry no "n"; a cut-off last line is skipped.
+    REQUIRE(platform::write_file(root.path + "/logs/m1/s1.jsonl",
+                                 R"({"n":1,"command":"a"}
+{"n":2,"command":"b"}
+{"label":"named","change":1}
+{"dropped":{"world":1}}
+{"n":3,"comm)")
+                .ok());
+    auto last = store.last_n(writer);
+    REQUIRE(last.ok());
+    REQUIRE(last.value().has_value());
+    CHECK(*last.value() == 2);
+}
+
+TEST_CASE("last_n reads past lines longer than its first window") {
+    const TempDir root("history_store_last_n_long");
+    history::Store store = open_store(root.path);
+    const history::Writer writer{"m1", "s1"};
+    // An entry far longer than 4 KiB, then a label: the reader widens its window to reach the
+    // entry's start rather than trusting a line it only saw the end of.
+    json::Object big;
+    big["n"] = 7;
+    big["params"] = std::string(20000, 'x');
+    REQUIRE(store.append(writer, json::Value(std::move(big))).ok());
+    REQUIRE(store.append(writer, parse(R"({"label":"after","change":7})")).ok());
+    auto last = store.last_n(writer);
+    REQUIRE(last.ok());
+    REQUIRE(last.value().has_value());
+    CHECK(*last.value() == 7);
+}
+
 TEST_CASE("each writer has its own log") {
     const TempDir root("history_store_writers");
     history::Store store = open_store(root.path);
