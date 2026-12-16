@@ -20,6 +20,7 @@
 #include "slash/canvas/tilemap.hpp"
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
+#include "slash/command/history.hpp"
 #include "slash/command/reference.hpp"
 #include "slash/command/replay.hpp"
 #include "slash/command/rpc.hpp"
@@ -295,6 +296,17 @@ Usage:
   slash-cli work resume              Let it edit again
   slash-cli work note "<text>"       Leave it a note, which its next reply carries
   slash-cli work plan                Print its plan (--json: as JSON)
+  slash-cli history log              The project's history, newest change first, as JSON
+      --client <c> --path <p> --entity <id> --since <time> --limit <n>   Narrow it
+      --snapshots                    List snapshots instead of changes
+  slash-cli history show <id>        One change or entry: its commands, world changes and file
+                                     diffs (--paths: leave out the values)
+  slash-cli history snapshot "<label>"  Keep every tracked file as a snapshot; running sessions'
+                                     unsaved edits aren't in it, and each is warned about
+  slash-cli history restore <snapshot>  Put its files back, keeping the project as it is now as
+                                     "before restoring <label>"; refuses while a session runs
+      --path <p>                     Only this path (repeat for more)
+      --dry-run                      Say what would change and change nothing
   slash-cli init [dir]               Set a project up for Claude Code, Codex, Cursor, opencode,
                                      Antigravity, Hermes Agent and OpenClaw
       --force                        Replace files that already exist
@@ -3357,6 +3369,133 @@ int cmd_work(const std::vector<std::string>& args) {
     return kExitOk;
 }
 
+// What a failed history call prints: the same {"error": {...}} as slash-cli call.
+int print_history_error(const slash::Error& error) {
+    print(error_json(command::Reply::failure(error)));
+    return kExitFailure;
+}
+
+// slash-cli history log, show, snapshot and restore: the project's history from a terminal, in a
+// session of its own that writes through the machine's call writer, as slash-cli call does.
+int cmd_history(const std::vector<std::string>& args) {
+    if (args.empty() ||
+        (args[0] != "log" && args[0] != "show" && args[0] != "snapshot" && args[0] != "restore")) {
+        return usage_error(R"(history needs "log", "show", "snapshot" or "restore")");
+    }
+    const std::string& what = args[0];
+    std::string project = ".";
+    json::Object params;
+    json::Array paths;
+    std::string name;
+    bool have_name = false;
+    bool dry_run = false;
+    for (std::size_t i = 1; i < args.size(); ++i) {
+        const std::string& arg = args[i];
+        const bool has_value = i + 1 < args.size();
+        if (arg == "--project" && has_value) {
+            project = args[++i];
+        } else if (what == "log" && has_value &&
+                   (arg == "--client" || arg == "--path" || arg == "--entity" ||
+                    arg == "--since")) {
+            params[arg.substr(2)] = args[++i];
+        } else if (what == "log" && arg == "--limit") {
+            std::uint64_t limit = 0;
+            if (!has_value || !parse_u64(args[++i], limit) || limit == 0 || limit > 200) {
+                return usage_error("--limit needs a whole number from 1 to 200");
+            }
+            params["limit"] = static_cast<std::int64_t>(limit);
+        } else if (what == "log" && arg == "--snapshots") {
+            params["snapshots"] = true;
+        } else if (what == "show" && arg == "--paths") {
+            params["values"] = false;
+        } else if (what == "restore" && arg == "--path" && has_value) {
+            paths.emplace_back(args[++i]);
+        } else if (what == "restore" && arg == "--dry-run") {
+            dry_run = true;
+        } else if ((what == "show" || what == "snapshot" || what == "restore") && !have_name &&
+                   !arg.starts_with("--")) {
+            name = arg;
+            have_name = true;
+        } else {
+            return usage_error("unexpected argument for history " + what + ": " + arg);
+        }
+    }
+    if (!have_name && what != "log") {
+        if (what == "show") {
+            return usage_error("history show needs a change or entry ID");
+        }
+        if (what == "snapshot") {
+            return usage_error(R"(history snapshot needs a label, as "<label>")");
+        }
+        return usage_error("history restore needs a snapshot");
+    }
+    auto opened =
+        slash::server::open_history_recorder(project, {}, slash::server::HistoryWriter::Call);
+    if (!opened) {
+        return failure("history failed", opened.error());
+    }
+    const std::unique_ptr<slash::history::Recorder> history = std::move(opened).value();
+    if (history == nullptr) {
+        return print_history_error(
+            slash::Error{slash::ErrorCode::InvalidArgument, "project history is off"});
+    }
+    if (what == "snapshot") {
+        const auto taken = command::snapshot_files(*history, name);
+        if (!taken) {
+            return print_history_error(taken.error());
+        }
+        if (const json::Value* elsewhere = taken.value().find("unsaved_elsewhere");
+            elsewhere != nullptr && elsewhere->is_array()) {
+            for (const json::Value& item : elsewhere->as_array()) {
+                slash::log::warn(
+                    "a running session has edits no file holds; the snapshot can't keep them",
+                    {{"session", json::string_at(item, "session")},
+                     {"client", json::string_at(item, "client")},
+                     {"scene", json::string_at(item, "scene")}});
+            }
+        }
+        print(taken.value());
+        return kExitOk;
+    }
+    command::SessionOptions options;
+    options.project_root = project;
+    options.history = history.get();
+    Engine engine(options);
+    if (what == "restore") {
+        std::vector<std::string> only;
+        for (const json::Value& path : paths) {
+            only.push_back(path.as_string());
+        }
+        const auto restored = command::restore_project(*engine.session, name, only, dry_run);
+        if (!restored) {
+            return print_history_error(restored.error());
+        }
+        if (const json::Value* world = restored.value().find("world");
+            world != nullptr && !dry_run) {
+            const json::Value* unsaved = world->find("unsaved");
+            if (unsaved != nullptr && unsaved->is_bool() && unsaved->as_bool()) {
+                slash::log::warn(
+                    "the snapshot held a world with edits no file had; slash-cli can only put "
+                    "its files back",
+                    {{"snapshot", json::string_at(restored.value(), "snapshot")}});
+            }
+        }
+        print(restored.value());
+        return kExitOk;
+    }
+    if (what == "show") {
+        params["id"] = name;
+    }
+    const command::Reply reply =
+        engine.session->call(what == "log" ? "history.log" : "history.show", json::Value(params));
+    if (!reply.ok) {
+        print(error_json(reply));
+        return kExitFailure;
+    }
+    print(reply.value);
+    return kExitOk;
+}
+
 int cmd_import(const std::vector<std::string>& args) {
     slash::importer::ImportOptions options;
     options.destination = ".";
@@ -3966,6 +4105,9 @@ int main(int argc, char** argv) {
     }
     if (name == "work") {
         return cmd_work(args);
+    }
+    if (name == "history") {
+        return cmd_history(args);
     }
     if (name == "init") {
         return cmd_init(args);

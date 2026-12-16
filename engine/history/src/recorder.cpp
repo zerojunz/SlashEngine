@@ -190,8 +190,9 @@ std::string Recorder::open_scene_path() const {
     return join_path(join_path(state_dir(), "open"), options_.writer.session + ".json");
 }
 
-Result<void> Recorder::set_open_scene(const std::string& scene, const std::string& client) {
-    if (last_open_scene_ == scene && last_open_client_ == client) {
+Result<void> Recorder::set_open_scene(const std::string& scene, const std::string& client,
+                                      bool unsaved) {
+    if (last_open_scene_ == scene && last_open_client_ == client && last_open_unsaved_ == unsaved) {
         return {};
     }
     const std::string folder = join_path(state_dir(), "open");
@@ -202,6 +203,7 @@ Result<void> Recorder::set_open_scene(const std::string& scene, const std::strin
     body["client"] = client;
     body["pid"] = platform::process_id();
     body["scene"] = scene;
+    body["unsaved"] = unsaved;
     const std::string text = json::write(json::Value(std::move(body)), json::Style::Compact) + "\n";
     const std::string target = open_scene_path();
     const std::string temp = join_path(folder, options_.writer.session + "." +
@@ -215,6 +217,7 @@ Result<void> Recorder::set_open_scene(const std::string& scene, const std::strin
     }
     last_open_scene_ = scene;
     last_open_client_ = client;
+    last_open_unsaved_ = unsaved;
     return {};
 }
 

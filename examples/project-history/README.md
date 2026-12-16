@@ -14,6 +14,13 @@ of the crate and of the text file, `history.diff` shows what changed since "befo
 now, `history.restore` of "before cleanup" puts both back as one undo step, and `undo` makes the
 bad edit again. The clock and writer are fixed, so [expected.txt](expected.txt) repeats.
 
+**From a terminal.** When the session ends, a second one does what `slash-cli history snapshot` and
+`slash-cli history restore` do ([cli](../../docs/reference/cli.md#history)): `snapshot_files` keeps
+the project's files under a label (no world, no frame, and `unsaved_elsewhere` names any running
+session whose world holds edits no file has), a file is scribbled on, and `restore_project` puts
+the snapshot back after keeping what it replaced as `before restoring from a terminal`. It would
+refuse, naming the session, while another session ran.
+
 ```text
 history.log {}
 {"changes":[{"client":"outside","entities":[],"entries":1,"files":["notes.txt"],...},...]}
@@ -40,6 +47,13 @@ crate at [128.0,180.0], notes.txt first line\nsecond line edited\n
 undo {}
 {"can_redo":1,"can_undo":8,"undone":"history.restore"}
 crate at [0.0,0.0], notes.txt oops\n
+snapshot_files "from a terminal"
+{"files":3,"id":"...","label":"from a terminal","stored":0,"unsaved_elsewhere":[]}
+restore_project "from a terminal"
+{"files":{"paths":["notes.txt"],"removed":0,"written":1},"kept":"...","label":"from a terminal","snapshot":"...","world":null}
+notes.txt oops
+history.log {"snapshots": true, "limit": 2}
+["before restoring from a terminal","from a terminal"]
 ```
 
 - A session records every command that changed the world or a project file: its client, the

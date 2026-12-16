@@ -443,7 +443,8 @@ void Session::publish_open_scene() const {
     // An editor borrowing the session doesn't change whose it is.
     const std::string client =
         client_ == kEditorClient && !own_client_.empty() ? own_client_ : history_client();
-    if (auto published = options_.history->set_open_scene(scene_path_, client); !published) {
+    if (auto published = options_.history->set_open_scene(scene_path_, client, unsaved_);
+        !published) {
         log::warn("the session could not publish the scene it has open",
                   {{"detail", published.error().message}});
     }

@@ -185,9 +185,10 @@ made them (owner, 16 Dec 2026: teammates get edits at save).
   applies the same fields to its world, so its next save keeps them. A field that session changed
   without saving is a conflict.
 - Each session with a recorder publishes the scene it has open in
-  `.slash/history-state/open/<session>.json` (`{"scene", "client", "pid"}`), written atomically
-  when the session starts, when its client names itself and after each command that leaves
-  another scene open, and removed when the recorder closes. Readers skip files that don't parse
+  `.slash/history-state/open/<session>.json` (`{"scene", "client", "pid", "unsaved"}`), written
+  atomically when the session starts, when its client names itself and after each command that
+  leaves another scene open or changes whether its world is saved, and removed when the recorder
+  closes. Readers skip files that don't parse
   or whose process is gone.
 - Entries whose world is unsaved are recorded with scene `""`. Another writer's `""` entry is
   about that session's own unsaved world, not this one's: a revert treats it under a name no file
@@ -356,6 +357,18 @@ running sessions):
   any running session that has unsaved edits.
 - `slash-cli history restore` refuses while a session runs in the project, naming it, as
   `slash-cli work restore` does today; inside a session, `history.restore` does it.
+
+Decisions taken building `slash-cli history` (phase 3):
+
+- `slash-cli history snapshot` stores files only (no `world`, no `frame`) under the client
+  `slash-cli`, and names the running sessions with unsaved edits, from their open-scene files,
+  which gained `"unsaved"` (`OpenScene::unsaved`, `snapshot_files`'s `unsaved_elsewhere`).
+- `slash-cli history restore` refuses while any session runs, naming it and its client, keeps a
+  files-only `before restoring <label>` snapshot, then runs `history.restore` in a session of its
+  own (the call writer, client `slash-cli`); the label is the restored snapshot's, else the name
+  given. A snapshot's unsaved world is not kept by a terminal restore, which warns on stderr.
+- `log` and `show` print the command's reply as JSON, as `slash-cli call` does; there is no text
+  mode. `resolve`, `compact` and `serve` wait for the phases that need them and exit 2.
 
 ## Editor
 

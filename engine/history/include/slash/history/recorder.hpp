@@ -63,10 +63,12 @@ public:
     [[nodiscard]] Result<std::string> record(const EntryInput& input);
     void close_change() noexcept;
     // Says which scene this writer's session has open: writes open/<session>.json with
-    // {"scene", "client", "pid"} under the project's history-state folder, atomically (a temp file
-    // then rename), and only when the scene or client differs from what it last wrote. Works
-    // while paused or with no project root.
-    [[nodiscard]] Result<void> set_open_scene(const std::string& scene, const std::string& client);
+    // {"scene", "client", "pid", "unsaved"} under the project's history-state folder, atomically
+    // (a temp file then rename), and only when the scene, client or unsaved flag differs from what
+    // it last wrote. `unsaved` says the session's world holds edits no file has. Works while
+    // paused or with no project root.
+    [[nodiscard]] Result<void> set_open_scene(const std::string& scene, const std::string& client,
+                                              bool unsaved = false);
     // Appends the same label line for `client`'s latest change in this writer's log, open or
     // closed, and returns its number; fails when the client has recorded nothing in this writer.
     // While paused it writes nothing and returns the number.
@@ -185,6 +187,7 @@ private:
     // The scene and client set_open_scene last wrote, or none yet.
     std::optional<std::string> last_open_scene_;
     std::optional<std::string> last_open_client_;
+    bool last_open_unsaved_ = false;
 };
 
 } // namespace slash::history

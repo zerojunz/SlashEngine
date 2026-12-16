@@ -24,3 +24,10 @@ second line edited
 undo {}
 {"can_redo":1,"can_undo":8,"undone":"history.restore"}
 crate at [0.0,0.0], notes.txt oops
+snapshot_files "from a terminal"
+{"files":3,"id":"3296c61d","label":"from a terminal","stored":0,"unsaved_elsewhere":[]}
+restore_project "from a terminal"
+{"files":{"paths":["notes.txt"],"removed":0,"written":1},"kept":"e9f006e1","label":"from a terminal","snapshot":"3296c61d","world":null}
+notes.txt oops
+history.log {"snapshots": true, "limit": 2}
+["before restoring from a terminal","from a terminal"]

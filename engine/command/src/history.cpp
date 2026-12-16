@@ -2012,4 +2012,121 @@ void register_history_commands(Registry& registry) {
     });
 }
 
+namespace {
+
+// A failed command's reply as an engine error.
+Error error_of_reply(const Reply& reply) {
+    ErrorCode kind = ErrorCode::InvalidArgument;
+    if (reply.code == code::kConflict) {
+        kind = ErrorCode::Conflict;
+    } else if (reply.code == code::kNotFound) {
+        kind = ErrorCode::NotFound;
+    } else if (reply.code == code::kPermissionDenied) {
+        kind = ErrorCode::PermissionDenied;
+    }
+    return make_error(kind, reply.message);
+}
+
+// The short form of a snapshot's ID among the store's snapshots.
+Result<std::string> short_snapshot(const history::Store& store, std::string_view id) {
+    const auto listed = history::list_snapshots(store);
+    if (!listed) {
+        return listed.error();
+    }
+    std::vector<std::string> all_ids;
+    all_ids.reserve(listed.value().size());
+    for (const history::SnapshotInfo& info : listed.value()) {
+        all_ids.push_back(info.id);
+    }
+    const history::ShortIds ids(std::move(all_ids));
+    return ids.of(id);
+}
+
+} // namespace
+
+Result<json::Value> snapshot_files(history::Recorder& recorder, std::string label) {
+    history::SnapshotInput input;
+    input.label = std::move(label);
+    input.client = "slash-cli";
+    const auto taken = recorder.snapshot(input);
+    if (!taken) {
+        return taken.error();
+    }
+    const auto short_id = short_snapshot(recorder.store(), taken.value().id);
+    if (!short_id) {
+        return short_id.error();
+    }
+    json::Array elsewhere;
+    for (const history::OpenScene& open : history::open_scenes(recorder.options().project_root)) {
+        if (!open.unsaved || open.session == recorder.writer().session) {
+            continue;
+        }
+        json::Object item;
+        item["session"] = open.session;
+        item["client"] = open.client;
+        item["scene"] = open.scene;
+        elsewhere.emplace_back(std::move(item));
+    }
+    json::Object out;
+    out["id"] = short_id.value();
+    out["label"] = input.label;
+    out["files"] = static_cast<std::int64_t>(taken.value().files);
+    out["stored"] = static_cast<std::int64_t>(taken.value().stored);
+    out["unsaved_elsewhere"] = std::move(elsewhere);
+    return json::Value(std::move(out));
+}
+
+Result<json::Value> restore_project(Session& session, std::string_view snapshot,
+                                    std::vector<std::string> paths, bool dry_run) {
+    history::Recorder* recorder = session.options().history;
+    if (recorder == nullptr) {
+        return make_error(ErrorCode::InvalidArgument, "project history is off");
+    }
+    for (const work::RunningSession& running :
+         work::running_sessions(recorder->options().project_root, recorder->writer().session)) {
+        return make_error(ErrorCode::Conflict,
+                          "session " + running.session + " (" +
+                              (running.client.empty() ? running.host : running.client) +
+                              ") is running; restore once no agent is working in the project");
+    }
+    json::Object params;
+    params["snapshot"] = std::string(snapshot);
+    if (!paths.empty()) {
+        params["paths"] = json::Array(paths.begin(), paths.end());
+    }
+    // A dry run says which snapshot the name means, so the one kept first can carry its label.
+    json::Object dry_params = params;
+    dry_params["dry_run"] = true;
+    Reply planned = session.call("history.restore", json::Value(std::move(dry_params)));
+    if (!planned.ok) {
+        return error_of_reply(planned);
+    }
+    if (dry_run) {
+        return std::move(planned.value);
+    }
+    // A dry run's reply holds the command's own under "result".
+    const json::Value* plan = planned.value.find("result");
+    std::string label = plan != nullptr ? json::string_at(*plan, "label") : std::string();
+    if (label.empty()) {
+        label = std::string(snapshot);
+    }
+    history::SnapshotInput input;
+    input.label = "before restoring " + label;
+    input.client = "slash-cli";
+    const auto kept = recorder->snapshot(input);
+    if (!kept) {
+        return kept.error();
+    }
+    const auto kept_id = short_snapshot(recorder->store(), kept.value().id);
+    if (!kept_id) {
+        return kept_id.error();
+    }
+    Reply restored = session.call("history.restore", json::Value(std::move(params)));
+    if (!restored.ok) {
+        return error_of_reply(restored);
+    }
+    restored.value["kept"] = kept_id.value();
+    return std::move(restored.value);
+}
+
 } // namespace slash::command

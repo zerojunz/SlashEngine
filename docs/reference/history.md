@@ -184,10 +184,11 @@ plus a random suffix (`20261122-130500-4f2a`). Tests set `SLASH_HOME` to a folde
 tree, so they never write the person's own `~/.slash`.
 
 Each session with a recorder publishes the scene it has open in
-`.slash/history-state/open/<session>.json`, holding its client, process ID and the scene's project
-path, or an empty scene for an unsaved world. It is written atomically when the session starts,
-when its client names itself, and after each command that leaves another scene open (a dry run or
-a failed command never shows the scene it tried), and removed when the history recorder closes.
+`.slash/history-state/open/<session>.json`, holding its client, process ID, the scene's project
+path (an empty scene for an unsaved world) and `unsaved`, whether its world holds edits no file
+has. It is written atomically when the session starts, when its client names itself, and after
+each command that leaves another scene open or changes whether the world is saved (a dry run or a
+failed command never shows the scene it tried), and removed when the history recorder closes.
 An editor working through the session doesn't change the client it names. Readers skip files
 that don't parse or whose process is gone.
 
@@ -486,6 +487,20 @@ session of the same writer made (`world.restore` edits the world and doesn't rep
 (unlike git), two insertions at the same place conflict, and a file deleted on one side and
 changed on the other is a whole-file conflict.
 
+## From a terminal
+
+`slash-cli history` is the history from a shell, with no agent running ([cli](cli.md#history)).
+`log` and `show` print `history.log`'s and `history.show`'s replies. `snapshot "<label>"` keeps
+every tracked file as a snapshot for the client `slash-cli`, with no world and no frame (a
+terminal holds no world), and names the running sessions whose worlds hold edits no file has
+(`unsaved_elsewhere`, from the `unsaved` flag of their open-scene files), which the snapshot can't
+keep. `restore <snapshot>` refuses (`-32005`, naming the session and its client) while any other
+session runs in the project, keeps the project as it is as a files-only snapshot labelled
+`before restoring <label>`, and runs `history.restore` in a session of its own, so the reply is
+`history.restore`'s plus `kept`, the short ID of that snapshot. A snapshot's unsaved world isn't
+kept by a terminal restore: only its files are put back, and the command warns on stderr.
+`snapshot_files` and `restore_project` (`slash/command/history.hpp`) are what it calls.
+
 ## Example
 
 [examples/project-history](../../examples/project-history/) opens a two-entity project, creates a
@@ -494,4 +509,6 @@ crate and moves and turns it, then an outside edit changes a text file, and prin
 crate twice in separate changes: reverting the first move fails with a conflict naming the second,
 `include_later` reverts both moves, and reverting that revert puts both back. It then keeps a snapshot, makes a bad
 edit of the crate and of a text file, prints `history.diff` from the snapshot to now, and restores
-the snapshot as one undo step, which `undo` takes back.
+the snapshot as one undo step, which `undo` takes back. Last it ends the session and does what
+`slash-cli history snapshot` and `restore` do from a terminal: `snapshot_files` keeps the files,
+a file is changed and `restore_project` puts the snapshot back, keeping what it replaced.

@@ -1137,6 +1137,12 @@ if(SLASH_BUILD_TOOLS)
     # reference slash-cli docs writes has no holes. It prints what lacks one.
     add_test(NAME cli_docs_strict
         COMMAND slash-cli docs --strict --out ${CMAKE_CURRENT_BINARY_DIR}/api-docs)
+
+    # slash-cli history: snapshot, change, restore and read the log in a project of its own.
+    add_test(NAME cli_history
+        COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:slash-cli>
+            -DWORKDIR=${CMAKE_CURRENT_BINARY_DIR}/history_project
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cli_history.cmake)
 endif()
 
 # No test writes the person's own ~/.slash (the machine's history ID): SLASH_HOME points into the

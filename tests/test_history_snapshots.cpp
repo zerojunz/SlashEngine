@@ -1,6 +1,7 @@
 #include "history_fixture.hpp"
 
 #include "slash/command/command.hpp"
+#include "slash/command/history.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/sha256.hpp"
@@ -23,6 +24,7 @@
 #include <vector>
 
 using namespace history_fixture;
+using slash::Result;
 
 namespace {
 
@@ -2853,4 +2855,79 @@ TEST_CASE("history.diff fails when history is off") {
     const command::Reply refused = off.call("history.diff", R"({"from": "start"})");
     CHECK_FALSE(refused.ok);
     CHECK(refused.message.find("history is off for this session") != std::string::npos);
+}
+
+TEST_CASE("snapshot_files records files only and names sessions with unsaved edits") {
+    HistorySession run("snapshot_files");
+    REQUIRE(platform::write_file(run.root + "/notes.txt", "one").ok());
+    REQUIRE(run.call("scene.new").ok);
+    REQUIRE(run.call("entity.create", R"({"id": "crate"})").ok);
+    REQUIRE(run.session->unsaved());
+    *run.now += 1000;
+
+    OtherSession other(run, history::Writer{"m1", "s2"});
+    const Result<json::Value> taken = command::snapshot_files(*other.recorder, "from a terminal");
+    REQUIRE_MESSAGE(taken.ok(), (taken.ok() ? std::string() : taken.error().message));
+    const std::string id = json::string_at(taken.value(), "id");
+    CHECK(is_hex(id));
+    CHECK(json::string_at(taken.value(), "label") == "from a terminal");
+    CHECK(taken.value().find("files")->as_int() >= 1);
+    const json::Value* elsewhere = taken.value().find("unsaved_elsewhere");
+    REQUIRE(elsewhere != nullptr);
+    REQUIRE(elsewhere->is_array());
+    REQUIRE(elsewhere->as_array().size() == 1);
+    CHECK(json::string_at(elsewhere->as_array()[0], "session") == "s1");
+    CHECK(json::string_at(elsewhere->as_array()[0], "scene").empty());
+    CHECK_FALSE(json::string_at(elsewhere->as_array()[0], "client").empty());
+
+    const json::Value manifest = manifest_of(run, id);
+    CHECK(json::string_at(manifest, "client") == "slash-cli");
+    const json::Value* world = manifest.find("world");
+    CHECK((world == nullptr || world->is_null()));
+    const json::Value* frame = manifest.find("frame");
+    CHECK((frame == nullptr || frame->is_null()));
+}
+
+TEST_CASE("restore_project refuses while a session runs and restores when none does") {
+    HistorySession run("restore_project");
+    REQUIRE(platform::write_file(run.root + "/notes.txt", "one").ok());
+    const command::Reply one = run.call("history.snapshot", R"({"label": "one", "frame": false})");
+    REQUIRE_MESSAGE(one.ok, one.message);
+    *run.now += 10000;
+    REQUIRE(platform::write_file(run.root + "/notes.txt", "two").ok());
+
+    {
+        OtherSession other(run, history::Writer{"m1", "s2"});
+        const Result<json::Value> refused =
+            command::restore_project(*other.session, "one", {}, false);
+        REQUIRE_FALSE(refused.ok());
+        CHECK(refused.error().code == slash::ErrorCode::Conflict);
+        CHECK(refused.error().message.find("s1") != std::string::npos);
+        CHECK(platform::read_file(run.root + "/notes.txt").value() == "two");
+    }
+
+    // The first session ends, as a terminal's find the project when no agent is working.
+    run.session.reset();
+    run.recorder.reset();
+    OtherSession later(run, history::Writer{"m1", "s3"});
+    const Result<json::Value> dry = command::restore_project(*later.session, "one", {}, true);
+    REQUIRE_MESSAGE(dry.ok(), (dry.ok() ? std::string() : dry.error().message));
+    CHECK(dry.value().find("kept") == nullptr);
+    CHECK(platform::read_file(run.root + "/notes.txt").value() == "two");
+
+    const Result<json::Value> restored = command::restore_project(*later.session, "one", {}, false);
+    REQUIRE_MESSAGE(restored.ok(), (restored.ok() ? std::string() : restored.error().message));
+    CHECK(platform::read_file(run.root + "/notes.txt").value() == "one");
+    const std::string kept = json::string_at(restored.value(), "kept");
+    REQUIRE_FALSE(kept.empty());
+    auto snapshots = history::list_snapshots(later.recorder->store());
+    REQUIRE(snapshots.ok());
+    bool found = false;
+    for (const history::SnapshotInfo& info : snapshots.value()) {
+        if (info.id.starts_with(kept)) {
+            CHECK(info.label == "before restoring one");
+            found = true;
+        }
+    }
+    CHECK(found);
 }
