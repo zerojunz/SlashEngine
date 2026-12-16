@@ -88,7 +88,7 @@ struct ParsedEntry {
     const json::Value* added = nullptr;
     const json::Value* removed = nullptr;
     const json::Value* files = nullptr;
-    bool restores = false; // a history.restore: its scene file edits are no saves of its world
+    bool restores = false; // a history.restore: its scene file edits may be more than saves
 };
 
 const json::Value* object_member(const json::Value* object, std::string_view key) {
@@ -170,6 +170,21 @@ bool touches_file(const ParsedEntry& entry, std::string_view path) {
     return entry.files != nullptr && entry.files->find(path) != nullptr;
 }
 
+bool edits_world_of(const ParsedEntry& entry) {
+    return (entry.changed != nullptr && !entry.changed->as_object().empty()) ||
+           (entry.added != nullptr && !entry.added->as_object().empty()) ||
+           (entry.removed != nullptr && !entry.removed->as_object().empty());
+}
+
+// Whether the entry changed the scene's world, or wrote its file other than as a save: an outside
+// edit, or a restore, which put the file back apart from the world.
+bool changes_scene(const ParsedEntry& entry, std::string_view scene) {
+    if (entry.scene == scene && edits_world_of(entry)) {
+        return true;
+    }
+    return (entry.client == "outside" || entry.restores) && touches_file(entry, scene);
+}
+
 // Whether the entity (and, for a field below it, the object holding the field) exists now.
 bool holder_exists(const json::Value& root, std::string_view entity_base, std::string_view pointer,
                    std::string_view target_pointer) {
@@ -189,7 +204,7 @@ bool holder_exists(const json::Value& root, std::string_view entity_base, std::s
 }
 
 struct LaterQuery {
-    enum class Kind : std::uint8_t { World, File };
+    enum class Kind : std::uint8_t { World, File, Scene };
     Kind kind = Kind::World;
     std::string scene;
     std::string entity;
@@ -208,10 +223,19 @@ std::vector<LaterEntry> later_entries(const std::vector<ParsedEntry>& ordered, s
         if (targets.contains(other.id)) {
             continue;
         }
-        const bool touches = query.kind == LaterQuery::Kind::World
-                                 ? touches_world(other, query.scene, query.entity, query.component,
-                                                 query.pointer, query.whole_entity)
-                                 : touches_file(other, query.path);
+        bool touches = false;
+        switch (query.kind) {
+        case LaterQuery::Kind::World:
+            touches = touches_world(other, query.scene, query.entity, query.component,
+                                    query.pointer, query.whole_entity);
+            break;
+        case LaterQuery::Kind::File:
+            touches = touches_file(other, query.path);
+            break;
+        case LaterQuery::Kind::Scene:
+            touches = changes_scene(other, query.scene);
+            break;
+        }
         if (touches) {
             later.push_back(LaterEntry{other.id, other.client, other.label});
         }
@@ -388,13 +412,28 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
             if (!selected_now.contains(entry.id)) {
                 continue;
             }
-            const bool edits_world =
-                (entry.changed != nullptr && !entry.changed->as_object().empty()) ||
-                (entry.added != nullptr && !entry.added->as_object().empty()) ||
-                (entry.removed != nullptr && !entry.removed->as_object().empty());
-            if (edits_world) {
+            if (edits_world_of(entry)) {
                 world_edited_scenes.insert(entry.scene);
             }
+        }
+        // A restore that put back the open scene's file and recorded no world edit of that scene
+        // (it opened the saved world with its own file) can't be reverted by its world edits, and
+        // the other selected entries' world edits of the scene lead from the world it replaced.
+        // Reverting writes the file as it was and loads the open world from it: the scene's
+        // selected world edits are covered by that, and the world equals the file.
+        std::set<std::string, std::less<>> reloads;
+        for (const ParsedEntry& entry : ordered) {
+            if (!selected_now.contains(entry.id) || !entry.restores || entry.files == nullptr ||
+                now.open_scene.empty()) {
+                continue;
+            }
+            const json::Value* pair = entry.files->find(now.open_scene);
+            if (pair == nullptr || !pair->is_array() || pair->as_array().size() != 2 ||
+                !pair->as_array()[0].is_string() || !world_edited_scenes.contains(now.open_scene) ||
+                (entry.scene == now.open_scene && edits_world_of(entry))) {
+                continue;
+            }
+            reloads.insert(now.open_scene);
         }
         std::set<std::string, std::less<>> touched = world_edited_scenes;
 
@@ -441,6 +480,12 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
                 query.whole_entity = whole_entity;
                 return later_entries(ordered, index, selected_now, query);
             };
+            const auto later_scene = [&](const std::string& path) {
+                LaterQuery query;
+                query.kind = LaterQuery::Kind::Scene;
+                query.scene = path;
+                return later_entries(ordered, index, selected_now, query);
+            };
             const auto later_file = [&](const std::string& path) {
                 LaterQuery query;
                 query.kind = LaterQuery::Kind::File;
@@ -453,7 +498,8 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
             const bool has_added = entry.added != nullptr && !entry.added->as_object().empty();
             const bool has_removed =
                 entry.removed != nullptr && !entry.removed->as_object().empty();
-            if (has_changed || has_added || has_removed) {
+            const std::size_t conflicts_before = plan.conflicts.size();
+            if ((has_changed || has_added || has_removed) && !reloads.contains(entry.scene)) {
                 ensure_scene(entry.scene);
                 SceneState& state = scenes[entry.scene];
                 if (state.failed) {
@@ -639,13 +685,51 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
                 }
             }
 
+            // Whether this entry's own world edits all reverted.
+            const bool world_applied = (has_changed || has_added || has_removed) &&
+                                       !reloads.contains(entry.scene) &&
+                                       plan.conflicts.size() == conflicts_before;
             if (entry.files != nullptr) {
                 for (const auto& [path, pair] : entry.files->as_object()) {
-                    if (world_edited_scenes.contains(path) && !entry.restores) {
+                    const bool reloaded = entry.restores && reloads.contains(path);
+                    // A restore's write of a scene file whose world the revert changes is a save
+                    // of that world when the world edits cover it, and more than a save when it
+                    // put the file back apart from the world: then reverting puts back both, but
+                    // only while the file is still what the restore wrote (a later save took it
+                    // over) and the restore's own world edits revert.
+                    bool restores_file = reloaded;
+                    if (!reloaded && entry.restores && world_applied && entry.scene == path &&
+                        pair.is_array() && pair.as_array().size() == 2) {
+                        ensure_file(path);
+                        const FileState& current = files[path];
+                        const json::Value& after_side = pair.as_array()[1];
+                        if (!current.failed) {
+                            restores_file =
+                                after_side.is_string()
+                                    ? current.bytes.has_value() &&
+                                          slash::sha256_hex(*current.bytes) ==
+                                              after_side.as_string()
+                                    : after_side.is_null() && !current.bytes.has_value();
+                        }
+                    }
+                    if (reloaded) {
+                        // The world is loaded from the file this puts back, so nothing the
+                        // revert doesn't include may have changed the scene since.
+                        const std::vector<LaterEntry> later = later_scene(path);
+                        if (!later.empty()) {
+                            RevertConflict conflict;
+                            conflict.kind = "scene";
+                            conflict.entry = entry.id;
+                            conflict.scene = path;
+                            conflict.path = path;
+                            conflict.later = later;
+                            plan.conflicts.push_back(std::move(conflict));
+                            continue;
+                        }
+                    }
+                    if (world_edited_scenes.contains(path) && !restores_file) {
                         // A session's write of the scene is a save of its world, which the world
-                        // edits revert; an outside edit of it can't be reverted with them. A
-                        // restore's is not: it put the file back apart from the world, so
-                        // reverting it puts back both.
+                        // edits revert; an outside edit of it can't be reverted with them.
                         if (entry.client == "outside") {
                             RevertConflict conflict;
                             conflict.kind = "scene";
@@ -719,6 +803,10 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
                         plan.conflicts.push_back(std::move(conflict));
                         continue;
                     }
+                    if (reloaded) {
+                        file.bytes = std::move(before_bytes);
+                        continue;
+                    }
                     bool equal = false;
                     if (!after_hash.value().has_value()) {
                         equal = !file.bytes.has_value();
@@ -761,6 +849,7 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
             }
         }
         plan.scenes_touched.assign(touched.begin(), touched.end());
+        plan.reloaded.assign(reloads.begin(), reloads.end());
         return plan;
     };
 

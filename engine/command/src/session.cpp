@@ -1112,6 +1112,16 @@ Reply Session::undo() {
     }
     ++history_changes_;
     written_files_.clear();
+    const bool record_history =
+        options_.history != nullptr && !watching_ && depth_ <= 1 && !options_.history->paused();
+    // The scene files as they are before the step's own file writes: the entry's diff starts from
+    // the one entered, and a world equal to the one left needs no dropped line.
+    json::Value leaving_file;
+    json::Value entering_file;
+    if (record_history && undo_.back().restores_world && undo_.back().opened) {
+        leaving_file = scene_file_base(scene_path_);
+        entering_file = scene_file_base(undo_.back().place.scene);
+    }
     if (Reply replayed = replay(undo_.back(), true); !replayed.ok) {
         return replayed;
     }
@@ -1127,8 +1137,6 @@ Reply Session::undo() {
                      WorldPlace{scene_path_, unsaved_},
                      target.opened,
                      unsaved_world_from_};
-    const bool record_history =
-        options_.history != nullptr && !watching_ && depth_ <= 1 && !options_.history->paused();
     const bool publish =
         target.restores_world &&
         (wants("command") || (options_.journal != nullptr && !watching_ && journaling_));
@@ -1141,9 +1149,8 @@ Reply Session::undo() {
     if (record_history && target.restores_world) {
         if (target.opened && target.place.scene != scene_path_) {
             // Entering another scene: the entry is that scene's, diffed from its file.
-            const json::Value base =
-                enter_scene(target.place, current.saved.scene, target.world_from);
-            change = history::diff_worlds(base, target.saved.scene, json::Value());
+            enter_scene(target.place, current.saved.scene, target.world_from, leaving_file);
+            change = history::diff_worlds(entering_file, target.saved.scene, json::Value());
             change.scene = target.place.scene;
         } else {
             change = history::diff_worlds(current.saved.scene, target.saved.scene, touched);
@@ -1202,6 +1209,16 @@ Reply Session::redo() {
     }
     ++history_changes_;
     written_files_.clear();
+    const bool record_history =
+        options_.history != nullptr && !watching_ && depth_ <= 1 && !options_.history->paused();
+    // The scene files as they are before the step's own file writes: the entry's diff starts from
+    // the one entered, and a world equal to the one left needs no dropped line.
+    json::Value leaving_file;
+    json::Value entering_file;
+    if (record_history && redo_.back().restores_world && redo_.back().opened) {
+        leaving_file = scene_file_base(scene_path_);
+        entering_file = scene_file_base(redo_.back().place.scene);
+    }
     if (Reply replayed = replay(redo_.back(), false); !replayed.ok) {
         return replayed;
     }
@@ -1216,8 +1233,6 @@ Reply Session::redo() {
                      WorldPlace{scene_path_, unsaved_},
                      target.opened,
                      unsaved_world_from_};
-    const bool record_history =
-        options_.history != nullptr && !watching_ && depth_ <= 1 && !options_.history->paused();
     const bool publish =
         target.restores_world &&
         (wants("command") || (options_.journal != nullptr && !watching_ && journaling_));
@@ -1230,9 +1245,8 @@ Reply Session::redo() {
     if (record_history && target.restores_world) {
         if (target.opened && target.place.scene != scene_path_) {
             // Entering another scene: the entry is that scene's, diffed from its file.
-            const json::Value base =
-                enter_scene(target.place, current.saved.scene, target.world_from);
-            change = history::diff_worlds(base, target.saved.scene, json::Value());
+            enter_scene(target.place, current.saved.scene, target.world_from, leaving_file);
+            change = history::diff_worlds(entering_file, target.saved.scene, json::Value());
             change.scene = target.place.scene;
         } else {
             change = history::diff_worlds(current.saved.scene, target.saved.scene, touched);
@@ -1818,9 +1832,25 @@ Result<void> Session::open_world(const SavedWorld& saved, std::string scene, boo
     return {};
 }
 
-json::Value Session::enter_scene(const WorldPlace& place, const json::Value& leaving,
-                                 std::int64_t world_from) {
-    if (unsaved_) {
+json::Value Session::scene_file_base(const std::string& scene) const {
+    if (scene.empty()) {
+        return {};
+    }
+    const auto text = read_disk(scene);
+    if (!text || !text.value().has_value()) {
+        return {};
+    }
+    auto parsed = json::parse(*text.value());
+    if (!parsed) {
+        return {};
+    }
+    return std::move(parsed).value();
+}
+
+void Session::enter_scene(const WorldPlace& place, const json::Value& leaving,
+                          std::int64_t world_from, const json::Value& leaving_file) {
+    // A world equal to the scene file it came from loses nothing by being left.
+    if (unsaved_ && (scene_path_.empty() || leaving != leaving_file)) {
         // The unsaved world left behind is kept, as scene.open keeps it.
         if (auto dropped = options_.history->dropped(scene_path_, leaving, history_client());
             !dropped) {
@@ -1831,22 +1861,6 @@ json::Value Session::enter_scene(const WorldPlace& place, const json::Value& lea
     // The unsaved world's drafts are the entries after the world before it; a scene's, those after
     // the lines that left the one before.
     unsaved_world_from_ = place.scene.empty() ? world_from : options_.history->last_number();
-    if (place.scene.empty()) {
-        return {};
-    }
-    const auto text = read_disk(place.scene);
-    if (!text) {
-        return {};
-    }
-    const std::optional<std::string>& content = text.value();
-    if (!content.has_value()) {
-        return {};
-    }
-    auto parsed = json::parse(*content);
-    if (!parsed) {
-        return {};
-    }
-    return std::move(parsed).value();
 }
 
 Result<std::string> Session::subscribe(std::vector<std::string> kinds,

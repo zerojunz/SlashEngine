@@ -423,12 +423,14 @@ private:
     [[nodiscard]] Result<std::optional<std::string>> read_disk(std::string_view path) const;
     // Runs a step's undo calls (or its redo calls) as one staged change.
     Reply replay(const Snapshot& step, bool undo);
+    // The scene file's JSON as it is on disk now (null for none, or an unsaved world).
+    [[nodiscard]] json::Value scene_file_base(const std::string& scene) const;
     // An undo or redo that goes to another scene, before it changes the world: keeps the unsaved
-    // world it leaves (`leaving`) as a dropped line, moves unsaved_world_from_ as a restore does
-    // and returns the scene file the world entered is diffed from (null for none), as
-    // open_world's `base` is.
-    json::Value enter_scene(const WorldPlace& place, const json::Value& leaving,
-                            std::int64_t world_from);
+    // world it leaves (`leaving`) as a dropped line unless it equals the scene file it came from
+    // (`leaving_file`, read before the step's file writes), and moves unsaved_world_from_ as a
+    // restore does.
+    void enter_scene(const WorldPlace& place, const json::Value& leaving, std::int64_t world_from,
+                     const json::Value& leaving_file);
 
     // Applies project.json's settings to the world if the file changed since they last were.
     void poll_project();

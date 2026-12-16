@@ -921,6 +921,7 @@ history::RevertSource revert_now(Session& session) {
     now.file = [&session](const std::string& path) -> Result<std::optional<std::string>> {
         return session.read_project_file(path);
     };
+    now.open_scene = session.scene_path();
     return now;
 }
 
@@ -1121,7 +1122,10 @@ Reply history_revert(Session& session, const json::Value& params) {
                     "the change that made them");
             }
             const bool with_world = plan.scenes.contains(open_scene);
-            if (session.unsaved() && !with_world) {
+            // The world a reload replaces holds only edits the revert includes.
+            const bool reloaded =
+                std::ranges::find(plan.reloaded, open_scene) != plan.reloaded.end();
+            if (session.unsaved() && !with_world && !reloaded) {
                 return Reply::failure(code::kConflict,
                                       "this session has unsaved edits to " + open_scene +
                                           ", which this revert rewrites; save or reopen it first");
@@ -1503,6 +1507,11 @@ Reply history_restore(Session& session, const json::Value& params) {
             std::string problem = history::restore_path_problem(target_scene);
             if (problem.empty() && !target_scene.ends_with(".scene.json")) {
                 problem = "the path is not a .scene.json file";
+            }
+            // The history never tracks these paths, so a scene saved there could never be
+            // restored or reverted; the store's own folder is one of them.
+            if (problem.empty() && recorder->ignored(target_scene)) {
+                problem = "the history ignores that path";
             }
             if (!problem.empty()) {
                 return param_error(code::kInvalidArgument, "/snapshot",

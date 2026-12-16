@@ -31,6 +31,8 @@ struct RevertSource {
     std::function<Result<json::Value>(const std::string& scene)> scene;
     // A project file's bytes now; nullopt when there is no file.
     std::function<Result<std::optional<std::string>>(const std::string& path)> file;
+    // The scene file this session has open ("" for none).
+    std::string open_scene;
 };
 
 // A later entry that touched what a conflict is about.
@@ -45,8 +47,9 @@ struct LaterEntry {
 
 // One edit a revert can't make, and the later entries that touched the same thing.
 struct RevertConflict {
-    // "field", "added", "removed", "file", "missing", or "scene": a scene that can't be read,
-    // or an outside edit of a scene file whose world the same revert changes.
+    // "field", "added", "removed", "file", "missing", or "scene": a scene that can't be read, an
+    // outside edit of a scene file whose world the same revert changes, or a scene a reloading
+    // restore's revert would replace that later entries not in the revert changed.
     std::string kind;
     std::string entry;     // the 64-hex ID of the entry whose edit can't be reverted
     std::string scene;     // the scene file the edit belongs to ("" for an unsaved world)
@@ -68,6 +71,10 @@ struct RevertPlan {
     // Every scene ("", the unsaved world, included) the final targets' world edits name, and
     // every .scene.json file their file edits revert, conflicted ones included, sorted and unique.
     std::vector<std::string> scenes_touched;
+    // The open scene when a restore that only put back its file is reverted along with edits of
+    // its world: the file is written as it was and the world loaded from it, so the plan holds no
+    // world edits of it.
+    std::vector<std::string> reloaded;
     std::vector<RevertConflict> conflicts;
 };
 

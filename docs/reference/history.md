@@ -263,7 +263,8 @@ and one undo step, so `history.revert` of the entry or `undo` puts the project b
   unsaved; any other restore leaves the world alone. A dropped world opens unsaved under the
   scene it was dropped from and writes no file (`paths` fails with `-32002` at `/paths`). The
   scene path a snapshot's world names (a manifest from a teammate or written by hand) must be a
-  `.scene.json` file the history can restore, not one under `.slash/`: otherwise the restore
+  `.scene.json` file the history can restore, not one under `.slash/`, in an ignored folder or in
+  the store's own folder (a shared store's `history/`): otherwise the restore
   fails with `-32002` at `/snapshot`, so the next `scene.save` can't write somewhere else.
 - **Undo.** Every undo step knows where the session was before it: its scene path and unsaved
   flag. Undoing a step that opened a world (a restore) goes back there exactly, and redo goes
@@ -273,9 +274,10 @@ and one undo step, so `history.revert` of the entry or `undo` puts the project b
   restored scene (whose file the next `scene.save` would overwrite). A
   step that opened no world keeps the scene path and marks the world unsaved. When the step goes
   to another scene, undo and redo record their entry as the restore does: under the scene
-  entered, its diff starting from that scene's file (nothing for an unsaved world), with the
-  unsaved world they leave as a `dropped` line, and the unsaved world's own drafts can be
-  reverted again once undo brings it back.
+  entered, its diff starting from that scene's file as it was before the step's own file writes
+  (nothing for an unsaved world), with the unsaved world they leave as a `dropped` line (none
+  when that world equals its scene file), and the unsaved world's own drafts can be reverted
+  again once undo brings it back.
 - **Dropped worlds.** The unsaved world a restore replaces is written as a `dropped` line when
   the restore switches scenes, and also when it opens a saved world together with that scene's
   file (the entry then records only the file, not a world diff from the edits), so `history.restore`
@@ -313,9 +315,23 @@ A field's or entity's world edit goes to this session's open world when the entr
 scene this session has open (`""` for an unsaved world), restored in memory with its links and
 undoable; it goes to the scene file otherwise, read from disk and written in canonical form
 (`world::format_scene`, so CRLF line endings and non-canonical layout are normalized). A revert
-that changes a scene's world skips the file edits of that scene file (its saves), except those of
-a restore entry: a restore wrote the file apart from the world, so reverting it puts back both,
-and the open world is saved again when it then matches the file, unsaved otherwise. File edits are
+that changes a scene's world skips the file edits of that scene file (its saves), with two
+exceptions for a `history.restore` entry, which wrote the file apart from the world:
+
+- A restore that recorded a world edit of the scene (it opened an unsaved world) puts its file
+  back too, but only while the file is still what the restore wrote and its world edits revert.
+  Once a later save took the file over, the file edit is a save again: the world edits revert,
+  the world stays unsaved and the next save writes the file. A world edit that conflicts leaves
+  the file alone, so a dry run reports the conflict.
+- A restore that recorded only the open scene's file (it opened the saved world with its own
+  file), reverted together with other entries' edits of that scene, writes the file as it was
+  and loads the open world from it, saved. The selected entries' world edits of the scene are
+  covered by that reload and not applied one by one. It needs every later change to the scene
+  (a world edit, an outside edit, another restore of its file) to be in the revert too: else
+  each is named in a `scene` conflict's `later`, and `include_later` adds them. Unsaved edits
+  the revert doesn't include still refuse it (`save or reopen it first`).
+
+A redo of a restore is reverted as an edit: its file write counts as a save. File edits are
 staged through the session and recorded for undo, and a merged `.scene.json` or `.prefab.json`
 is formatted canonically too.
 
@@ -330,7 +346,8 @@ newest first, as one revert, until no conflict remains (at most 1,000 entries). 
 a scanned outside edit of a file are ordinary entries, so a `file` conflict lists them in `later`
 and `include_later` reverts them. Only the `scene` conflict for an outside edit of a scene file
 whose world the same revert changes, files and scenes that can't be read, and outside edits not
-yet scanned name no later entry.
+yet scanned name no later entry. A `scene` conflict on a restore's entry names the later entries
+that changed the scene its revert would reload.
 
 A dry run returns the same reply and, when it found conflicts, adds `"conflicts"` to the result
 instead of failing; it changes nothing. The reply is `{"reverted": [short entry IDs, newest

@@ -1083,6 +1083,178 @@ TEST_CASE("reverting a restore that opened an unsaved world puts the scene file 
     }
 }
 
+namespace {
+
+// A saved yard whose crate was at [10, 20] in F1, taken to [15, 25] unsaved in snapshot "u", then
+// moved to [30, 40] and saved as F2.
+void setup_unsaved_snapshot(HistorySession& run) {
+    REQUIRE(run.call("entity.create",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [10, 20]}}})")
+                .ok);
+    REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [15, 25]}}})")
+                .ok);
+    *run.now += 2000;
+    REQUIRE(run.call("history.snapshot", R"({"label": "u", "frame": false})").ok);
+    *run.now += 5000;
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [30, 40]}}})")
+                .ok);
+    REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+    *run.now += 5000;
+}
+
+} // namespace
+
+TEST_CASE("a restore that was saved since can still be reverted, without include_later") {
+    HistorySession run("restore_revert_saved_since");
+    setup_unsaved_snapshot(run);
+    REQUIRE(run.call("history.restore", R"({"snapshot": "u"})").ok);
+    const std::string restore_entry = run.entries().back().find("id")->as_string();
+    *run.now += 5000;
+    REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+    const std::string f3 = file_text(run, "yard.scene.json");
+    CHECK_FALSE(run.session->unsaved());
+    *run.now += 5000;
+
+    const command::Reply reverted =
+        run.session->call("history.revert", json::Object{{"id", restore_entry}, {"entry", true}});
+    REQUIRE_MESSAGE(reverted.ok, reverted.message);
+    // The world is as it was before the restore and unsaved: the file the save wrote is kept, and
+    // the next save writes the world.
+    CHECK(world_position(run, "crate") == parse("[30, 40]"));
+    CHECK(run.session->unsaved());
+    CHECK(file_text(run, "yard.scene.json") == f3);
+    REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+    CHECK(file_text(run, "yard.scene.json") != f3);
+    CHECK(world_position(run, "crate") == parse("[30, 40]"));
+}
+
+namespace {
+
+// A saved yard (F1, crate at [10, 20]) moved to [30, 40] and saved as F2, then in one change a
+// file-only restore of "before" and an edit; returns the change's ID.
+std::string restore_and_edit_change(HistorySession& run) {
+    setup_yard_snapshot(run);
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [30, 40]}}})")
+                .ok);
+    REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+    *run.now += 5000;
+    REQUIRE(run.call("history.restore", R"({"snapshot": "before"})").ok);
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [11, 21]}}})")
+                .ok);
+    const command::Reply log = run.call("history.log", R"({"limit": 1})");
+    REQUIRE(log.ok);
+    *run.now += 5000;
+    return log.value.find("changes")->as_array()[0].find("id")->as_string();
+}
+
+} // namespace
+
+TEST_CASE("reverting a change with a restore of the open scene's file and an edit reloads it") {
+    HistorySession run("restore_revert_reload");
+    const std::string change = restore_and_edit_change(run);
+    // F1 is what the restore wrote; F2 is what it found.
+    const std::string f1 = file_text(run, "yard.scene.json");
+
+    SUBCASE("with nothing after it") {
+        const command::Reply reverted =
+            run.session->call("history.revert", json::Object{{"id", change}});
+        REQUIRE_MESSAGE(reverted.ok, reverted.message);
+        const std::string f2 = file_text(run, "yard.scene.json");
+        CHECK(f2 != f1);
+        CHECK(world_position(run, "crate") == parse("[30, 40]"));
+        CHECK_FALSE(run.session->unsaved());
+        CHECK(run.session->scene_path() == "yard.scene.json");
+        // A later save changes nothing: the revert doesn't undo itself.
+        REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+        CHECK(file_text(run, "yard.scene.json") == f2);
+    }
+    SUBCASE("with a later edit that is not in the revert") {
+        REQUIRE(run.call("entity.create", R"({"id": "barrel"})").ok);
+        const command::Reply refused =
+            run.session->call("history.revert", json::Object{{"id", change}});
+        REQUIRE_FALSE(refused.ok);
+        CHECK(refused.code == command::code::kConflict);
+        const json::Value* data = refused.data.find("conflicts");
+        REQUIRE(data != nullptr);
+        REQUIRE_FALSE(data->as_array().empty());
+        CHECK(data->as_array()[0].find("later") != nullptr);
+        CHECK(file_text(run, "yard.scene.json") == f1);
+
+        const command::Reply reverted = run.session->call(
+            "history.revert", json::Object{{"id", change}, {"include_later", true}});
+        REQUIRE_MESSAGE(reverted.ok, reverted.message);
+        const std::string f2 = file_text(run, "yard.scene.json");
+        CHECK(f2 != f1);
+        CHECK_FALSE(world_has(run, "barrel"));
+        CHECK(world_position(run, "crate") == parse("[30, 40]"));
+        CHECK_FALSE(run.session->unsaved());
+        REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+        CHECK(file_text(run, "yard.scene.json") == f2);
+    }
+    SUBCASE("with a save after it, which is no dead end") {
+        REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+        const command::Reply reverted =
+            run.session->call("history.revert", json::Object{{"id", change}});
+        REQUIRE_MESSAGE(reverted.ok, reverted.message);
+        CHECK(world_position(run, "crate") == parse("[30, 40]"));
+        CHECK_FALSE(run.session->unsaved());
+        const std::string f2 = file_text(run, "yard.scene.json");
+        REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+        CHECK(file_text(run, "yard.scene.json") == f2);
+    }
+}
+
+TEST_CASE("reverting a file-only restore alone still refuses over unsaved edits it doesn't cover") {
+    HistorySession run("restore_revert_unsaved_refusal");
+    setup_yard_snapshot(run);
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [30, 40]}}})")
+                .ok);
+    REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+    *run.now += 5000;
+    REQUIRE(run.call("history.restore", R"({"snapshot": "before"})").ok);
+    const std::string restore_entry = run.entries().back().find("id")->as_string();
+    *run.now += 5000;
+    REQUIRE(run.call("entity.create", R"({"id": "barrel"})").ok);
+    const std::string before = file_text(run, "yard.scene.json");
+
+    const command::Reply refused =
+        run.session->call("history.revert", json::Object{{"id", restore_entry}, {"entry", true}});
+    REQUIRE_FALSE(refused.ok);
+    CHECK(refused.message.find("unsaved") != std::string::npos);
+    CHECK(file_text(run, "yard.scene.json") == before);
+    CHECK(world_has(run, "barrel"));
+}
+
+TEST_CASE("a dry run of reverting a restore whose world edit conflicts reports the conflicts") {
+    HistorySession run("restore_revert_dry_conflict");
+    setup_unsaved_snapshot(run);
+    REQUIRE(run.call("history.restore", R"({"snapshot": "u"})").ok);
+    const std::string restore_entry = run.entries().back().find("id")->as_string();
+    *run.now += 5000;
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [50, 60]}}})")
+                .ok);
+    const std::string before = file_text(run, "yard.scene.json");
+
+    const command::Reply dry = run.session->call(
+        "history.revert", json::Object{{"id", restore_entry}, {"entry", true}, {"dry_run", true}});
+    REQUIRE_MESSAGE(dry.ok, dry.message);
+    const json::Value* result = dry.value.find("result");
+    REQUIRE(result != nullptr);
+    const json::Value* conflicts = result->find("conflicts");
+    REQUIRE(conflicts != nullptr);
+    REQUIRE_FALSE(conflicts->as_array().empty());
+    CHECK(json::string_at(conflicts->as_array()[0], "kind") == "field");
+    CHECK(file_text(run, "yard.scene.json") == before);
+    CHECK(world_position(run, "crate") == parse("[50, 60]"));
+}
+
 TEST_CASE("undo and redo across a scene switch are recorded under the scene entered") {
     HistorySession run("restore_undo_entries");
     setup_yard_snapshot(run);
@@ -1117,13 +1289,74 @@ TEST_CASE("undo and redo across a scene switch are recorded under the scene ente
         REQUIRE(run.call("redo").ok);
         CHECK(run.session->scene_path() == "yard.scene.json");
         CHECK(dropped_lines(run) == 2);
+        // Yard's world equals its file, so the entry records no world at all.
         const json::Value entry = last_entry_of(run, "redo");
-        const json::Value* world = entry.find("world");
-        if (world != nullptr) {
-            CHECK_FALSE(names(*world, "removed", "barrel"));
-            CHECK(json::string_at(*world, "scene") == "yard.scene.json");
-        }
+        CHECK(entry.find("world") == nullptr);
     }
+}
+
+TEST_CASE("redo into an unsaved snapshot's scene records its diff from the scene file") {
+    HistorySession run("restore_redo_unsaved");
+    REQUIRE(run.call("entity.create",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [10, 20]}}})")
+                .ok);
+    REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [15, 25]}}})")
+                .ok);
+    *run.now += 2000;
+    REQUIRE(run.call("history.snapshot", R"({"label": "u", "frame": false})").ok);
+    *run.now += 5000;
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [30, 40]}}})")
+                .ok);
+    REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+    *run.now += 5000;
+    REQUIRE(run.call("scene.new").ok);
+    REQUIRE(run.call("entity.create", R"({"id": "barrel"})").ok);
+    *run.now += 5000;
+    REQUIRE(run.call("history.restore", R"({"snapshot": "u"})").ok);
+    *run.now += 5000;
+    const json::Value restored = last_entry_of(run, "history.restore");
+    const json::Value* restored_world = restored.find("world");
+    REQUIRE(restored_world != nullptr);
+    CHECK(json::string_at(*restored_world, "scene") == "yard.scene.json");
+    REQUIRE(restored_world->find("changed") != nullptr);
+
+    REQUIRE(run.call("undo").ok);
+    *run.now += 5000;
+    REQUIRE(run.call("redo").ok);
+    CHECK(run.session->scene_path() == "yard.scene.json");
+    CHECK(run.session->unsaved());
+    const json::Value redone = last_entry_of(run, "redo");
+    const json::Value* redone_world = redone.find("world");
+    REQUIRE(redone_world != nullptr);
+    CHECK(json::string_at(*redone_world, "scene") == "yard.scene.json");
+    // The same diff the restore recorded: from the file the restore found (crate at [30, 40]),
+    // not from the file the redo's own writes leave.
+    REQUIRE(redone_world->find("changed") != nullptr);
+    CHECK(*redone_world->find("changed") == *restored_world->find("changed"));
+}
+
+TEST_CASE("undoing out of a restored scene writes no dropped line for a world equal to its file") {
+    HistorySession run("restore_no_noise_dropped");
+    setup_yard_snapshot(run);
+    REQUIRE(run.call("scene.new").ok);
+    REQUIRE(run.call("entity.create", R"({"id": "barrel"})").ok);
+    *run.now += 5000;
+    REQUIRE(run.call("history.restore", R"({"snapshot": "before"})").ok);
+    CHECK_FALSE(run.session->unsaved());
+    *run.now += 5000;
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [11, 21]}}})")
+                .ok);
+    const std::size_t dropped_before = dropped_lines(run);
+    REQUIRE(run.call("undo").ok);
+    CHECK(dropped_lines(run) == dropped_before);
+    // The world is back to yard's file: leaving it loses nothing.
+    REQUIRE(run.call("undo").ok);
+    CHECK(run.session->scene_path().empty());
+    CHECK(dropped_lines(run) == dropped_before);
 }
 
 TEST_CASE("history.restore refuses empty paths") {
@@ -1161,6 +1394,31 @@ TEST_CASE("history.restore refuses a world whose scene path is not a scene file"
         CHECK_FALSE(refused.ok);
         CHECK(refused.code == command::code::kInvalidArgument);
         CHECK(refused.message.find("scene") != std::string::npos);
+        CHECK(run.session->scene_path() == "yard.scene.json");
+        CHECK(run.session->undo_labels().size() == steps);
+    }
+}
+
+TEST_CASE("history.restore refuses a world whose scene the history ignores or stores in") {
+    history::Settings shared;
+    shared.mode = history::Settings::Mode::Shared;
+    HistorySession run("restore_ignored_scene", true, false, shared);
+    setup_yard_snapshot(run);
+    const json::Value manifest = manifest_of(run, snapshot_named(run, "before"));
+    int next = 0;
+    for (const char* scene : {"history/x.scene.json", "build/x.scene.json"}) {
+        json::Value changed = manifest;
+        const std::string id(64, static_cast<char>('a' + next++));
+        changed["id"] = id;
+        changed["label"] = std::string("ignored ") + scene;
+        (*changed.find("world"))["scene"] = std::string(scene);
+        REQUIRE(run.recorder->store().put_snapshot(id, changed).ok());
+        INFO(scene);
+        const std::size_t steps = run.session->undo_labels().size();
+        const command::Reply refused = run.session->call(
+            "history.restore", json::Object{{"snapshot", std::string("ignored ") + scene}});
+        CHECK_FALSE(refused.ok);
+        CHECK(refused.code == command::code::kInvalidArgument);
         CHECK(run.session->scene_path() == "yard.scene.json");
         CHECK(run.session->undo_labels().size() == steps);
     }

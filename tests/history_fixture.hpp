@@ -7,6 +7,7 @@
 #include "slash/core/json.hpp"
 #include "slash/history/log.hpp"
 #include "slash/history/recorder.hpp"
+#include "slash/history/settings.hpp"
 #include "slash/history/store.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/world/component_registry.hpp"
@@ -48,7 +49,8 @@ struct HistorySession {
     std::unique_ptr<command::Session> session;
     history::Writer writer{"m1", "s1"};
 
-    explicit HistorySession(std::string name, bool with_history = true, bool with_journal = false)
+    explicit HistorySession(std::string name, bool with_history = true, bool with_journal = false,
+                            history::Settings settings = {})
         : root("history_session_" + std::move(name)) {
         std::filesystem::remove_all(root);
         REQUIRE(platform::create_directories(root).ok());
@@ -59,6 +61,7 @@ struct HistorySession {
             history::RecorderOptions options;
             options.project_root = root;
             options.writer = writer;
+            options.settings = std::move(settings);
             options.clock = [this] { return *now; };
             auto opened = history::Recorder::open(std::move(options));
             REQUIRE_MESSAGE(opened.ok(), (opened.ok() ? std::string() : opened.error().message));
