@@ -56,7 +56,8 @@ inline constexpr std::string_view kPlaySnapshot = "editor.play";
 // Lines the console keeps.
 inline constexpr std::size_t kConsoleLines = 200;
 // While the History tab is shown, the editor asks history.status this often, in ticks, and asks
-// history.log again only when the counts it gives (or the session's own revision) change.
+// history.log again only when the counts it gives change; a change of the editor's own asks for
+// the log at most this often too.
 inline constexpr std::uint64_t kHistoryPollTicks = 30;
 // The most changes the History tab lists at once; More shows the next page.
 inline constexpr std::size_t kHistoryRows = 50;
@@ -138,6 +139,7 @@ struct CodeProblem {
 // One change of the History tab's feed, as history.log gives it.
 struct HistoryRow {
     std::string id, client, label, time; // time is HH:MM:SS
+    // files is history.log's file_count, or the number of its files when it gives none.
     std::int64_t entries = 0, added = 0, removed = 0, changed = 0, files = 0;
 
     bool operator==(const HistoryRow&) const = default;
@@ -357,10 +359,14 @@ public:
     // The scene panel's History tab: every change to the project (history.log), newest first, each
     // with the color of the client that made it. While it is shown the editor asks history.status
     // every kHistoryPollTicks ticks, so a change another session makes shows within that many
-    // ticks, and asks for the log again only when the tab opens, a count in the status or the
-    // session's revision changes, or More is clicked. A page is kHistoryRows changes; More asks
-    // for the next. Without a history (history.status fails) the note says why and nothing is
-    // asked until the tab is shown again.
+    // ticks, and asks for the log again only when the tab opens, a count in the status changes,
+    // or More is clicked. A change of the editor's own (its session's revision moved) asks for
+    // the log at once when the last such ask was kHistoryPollTicks ticks ago or more, and else at
+    // the next poll, so a burst of edits costs at most two logs every kHistoryPollTicks ticks;
+    // attached to an agent's game, whose mirror moves the revision as it plays, only the poll
+    // asks. A refresh asks for as many changes as are shown, up to history.log's 200, so More's
+    // pages stay. A page is kHistoryRows changes; More asks for the next. Without a history
+    // (history.status fails) the note says why and nothing is asked until the tab is shown again.
     void show_history(bool shown);
     [[nodiscard]] bool history_shown() const noexcept { return history_shown_; }
     [[nodiscard]] const std::vector<HistoryRow>& history_rows() const noexcept {
@@ -369,7 +375,7 @@ public:
     [[nodiscard]] const std::string& history_note() const noexcept { return history_note_; }
     // The next page, from history.log's next; nothing when there is none.
     void history_more();
-    // How many history.status and history.log calls the tab has made, failed ones too.
+    // How many history.status and history.log calls the tab has made, failed ones too; for tests.
     [[nodiscard]] std::uint64_t history_calls() const noexcept { return history_calls_; }
 
     // Places the asset at a point of the viewport, in its pixels: an image's sprite on the 2D
@@ -547,6 +553,10 @@ private:
     std::array<std::int64_t, 4> history_counts_{-1, -1, -1, -1};
     std::uint64_t history_revision_ = ~std::uint64_t{0}; // the session's when the log was read
     std::uint64_t history_poll_ = 0;                     // ticks since the last history.status
+    // Ticks since the editor's own revision last asked for the log, and whether a move of it waits
+    // for the next ask.
+    std::uint64_t history_since_edit_ = kHistoryPollTicks;
+    bool history_edit_waiting_ = false;
     std::uint64_t history_calls_ = 0;
 };
 

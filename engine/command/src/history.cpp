@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -34,6 +35,9 @@
 
 namespace slash::command {
 namespace {
+
+// The most entity IDs and file paths a change summary lists.
+constexpr std::size_t kListedNames = 20;
 
 json::Value string_param(std::string_view description) {
     json::Value schema;
@@ -97,7 +101,7 @@ struct Summary {
         entities.insert(changed.begin(), changed.end());
         json::Array names;
         for (const std::string& name : entities) {
-            if (names.size() == 20) {
+            if (names.size() == kListedNames) {
                 break;
             }
             names.emplace_back(name);
@@ -105,12 +109,16 @@ struct Summary {
         out["entities"] = std::move(names);
         json::Array paths;
         for (const std::string& path : files) {
-            if (paths.size() == 20) {
+            if (paths.size() == kListedNames) {
                 break;
             }
             paths.emplace_back(path);
         }
         out["files"] = std::move(paths);
+        // How many there are, when the list stops short of them.
+        if (files.size() > kListedNames) {
+            out["file_count"] = static_cast<std::int64_t>(files.size());
+        }
         if (!restores.empty()) {
             json::Array snapshots;
             for (const std::string& restored : restores) {

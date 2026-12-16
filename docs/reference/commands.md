@@ -7287,7 +7287,8 @@ entry and the first `redo` entry are next. No params. Needs: `read`.
 The project's [history](history.md) changes newest first: each change's short `id`, first entry's
 `time`, last entry's `until`, `client`, `label`, number of `entries`, entities `added`, `removed`
 and `changed` (distinct entity IDs over the change), and up to 20 `entities` and `files` touched,
-sorted. The scanning session's waiting outside edits are recorded first. Needs: `read`.
+sorted, with `file_count` giving how many files when there are more than 20. The scanning
+session's waiting outside edits are recorded first. Needs: `read`.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |

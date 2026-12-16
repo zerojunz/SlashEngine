@@ -110,17 +110,17 @@ constexpr std::string_view kLayout =
     "scene_tab": {"components": {"Button": {"text": "Entities", "pressed": true},
                                   "Widget": {"focus_mode": "none",
                                               "sizing_horizontal": "expand_fill",
-                                              "theme_font_sizes": {"font_size": 13},
+                                              "theme_font_sizes": {"font_size": 14},
                                               "tooltip_text": "The open scene's entities"}}},
     "assets_tab": {"components": {"Button": {"text": "Assets", "flat": true},
                                    "Widget": {"focus_mode": "none",
                                                "sizing_horizontal": "expand_fill",
-                                               "theme_font_sizes": {"font_size": 13},
+                                               "theme_font_sizes": {"font_size": 14},
                                                "tooltip_text": "The asset library"}}},
     "scenes_tab": {"components": {"Button": {"text": "Scenes", "flat": true},
                                    "Widget": {"focus_mode": "none",
                                                "sizing_horizontal": "expand_fill",
-                                               "theme_font_sizes": {"font_size": 13},
+                                               "theme_font_sizes": {"font_size": 14},
                                                "tooltip_text": "The project's scenes"}}},
     "scene_add": {"components": {"Button": {"text": "Add entity"},
                                   "Widget": {"focus_mode": "none"}}},
@@ -366,7 +366,7 @@ constexpr std::string_view kLayout =
     "history_tab": {"components": {"Button": {"text": "History", "flat": true},
                                     "Widget": {"focus_mode": "none",
                                                 "sizing_horizontal": "expand_fill",
-                                                "theme_font_sizes": {"font_size": 13},
+                                                "theme_font_sizes": {"font_size": 14},
                                                 "tooltip_text": "Every change to the project"}}},
     "history_bar": {"components": {
       "StackBox": {},
@@ -1419,6 +1419,7 @@ void Editor::apply_events() {
 void Editor::update(Vec2 window, double tick_seconds) {
     if (history_shown_) {
         ++history_poll_;
+        ++history_since_edit_;
     }
     layout_panels(window);
     sync_toolbar();

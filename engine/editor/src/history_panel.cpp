@@ -6,6 +6,7 @@
 #include "slash/ui/ui.hpp"
 #include "slash/world/components.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -19,6 +20,8 @@ namespace {
 
 // What a tooltip lists of a change's entities and files.
 constexpr std::size_t kTooltipItems = 20;
+// The most changes history.log gives at once.
+constexpr std::size_t kMostLogged = 200;
 
 // "13:05:27" from "2026-11-22T13:05:27.000Z"; the time as it came when it has another shape.
 std::string clock_of(std::string_view time) {
@@ -163,11 +166,15 @@ bool Editor::poll_history() {
 void Editor::read_history(bool more) {
     ++history_calls_;
     json::Value params;
-    params["limit"] = static_cast<std::int64_t>(kHistoryRows);
+    // A refresh asks for as many as are shown, so the pages More added stay.
+    const std::size_t limit =
+        more ? kHistoryRows : std::min(kMostLogged, std::max(kHistoryRows, history_rows_.size()));
+    params["limit"] = static_cast<std::int64_t>(limit);
     if (more) {
         params["before"] = history_next_;
     }
     history_dirty_ = false;
+    history_edit_waiting_ = false;
     history_revision_ = session_->revision();
     const command::Reply log = session_->call("history.log", params);
     if (!log.ok) {
@@ -193,8 +200,12 @@ void Editor::read_history(bool more) {
             row.added = count_of(change, "added");
             row.removed = count_of(change, "removed");
             row.changed = count_of(change, "changed");
-            row.files = static_cast<std::int64_t>(size_of(change, "files"));
-            std::string tip;
+            // history.log lists at most 20 files and counts them when there are more.
+            row.files = change.find("file_count") != nullptr
+                            ? count_of(change, "file_count")
+                            : static_cast<std::int64_t>(size_of(change, "files"));
+            // The label in full, since the row may cut it.
+            std::string tip = row.label;
             add_names(tip, "entities", change.find("entities"));
             add_names(tip, "files", change.find("files"));
             rows.push_back(std::move(row));
@@ -234,6 +245,7 @@ void Editor::show_history_rows() {
         button["Button"]["text"] = std::move(words);
         button["Button"]["alignment"] = "left";
         button["Button"]["clip_text"] = true;
+        button["Button"]["text_overrun_behavior"] = "trim_ellipsis";
         button["Button"]["flat"] = true;
         button["Widget"]["focus_mode"] = "none";
         button["Widget"]["sizing_horizontal"] = "expand_fill";
@@ -257,13 +269,29 @@ void Editor::show_history_rows() {
 void Editor::sync_history() {
     auto& ecs = world_.ecs();
     if (history_shown_ && !history_off_) {
-        // A change of the editor's own shows at once; another session's within the poll.
-        if (history_dirty_ || session_->revision() != history_revision_) {
+        if (session_->revision() != history_revision_) {
+            history_revision_ = session_->revision();
+            // Attached, the revision moves as the agent's game plays, not with a change: the
+            // poll brings the agent's changes.
+            if (attached_.empty()) {
+                history_edit_waiting_ = true;
+            }
+        }
+        if (history_dirty_) {
+            // The tab opened, and history may be off: ask its status first.
             (void)poll_history();
             if (!history_off_) {
                 read_history(false);
             }
-        } else if (history_poll_ >= kHistoryPollTicks && poll_history()) {
+        } else if (history_poll_ >= kHistoryPollTicks) {
+            // Another session's change within the poll, and an edit of the editor's that waited.
+            const bool moved = poll_history();
+            if (!history_off_ && (moved || history_edit_waiting_)) {
+                read_history(false);
+            }
+        } else if (history_edit_waiting_ && history_since_edit_ >= kHistoryPollTicks) {
+            // A change of the editor's own shows at once, unless one did within the poll.
+            history_since_edit_ = 0;
             read_history(false);
         }
     }

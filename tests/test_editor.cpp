@@ -1985,10 +1985,19 @@ TEST_CASE("the History tab lists changes newest first with their clients") {
     CHECK(rows[1].label == "entity.create");
     CHECK(rows[1].added == 1);
     CHECK(rows[2].client == "editor");
-    // Times are HH:MM:SS, and the row says who, when and how much.
-    REQUIRE(rows[0].time.size() == 8);
-    CHECK(rows[0].time[2] == ':');
-    CHECK(rows[0].time[5] == ':');
+    // Times are history.log's, as HH:MM:SS in UTC, and the row says who, when and how much.
+    {
+        json::Value all;
+        all["limit"] = std::int64_t{3};
+        const command::Reply logged = editing.session->call("history.log", all);
+        REQUIRE(logged.ok);
+        const json::Array& changes = logged.value.find("changes")->as_array();
+        REQUIRE(changes.size() == 3);
+        for (std::size_t i = 0; i < changes.size(); ++i) {
+            CHECK(rows[i].id == json::string_at(changes[i], "id"));
+            CHECK(rows[i].time == json::string_at(changes[i], "time").substr(11, 8));
+        }
+    }
     const std::string outside = text_of(editing, "history_row_0");
     CHECK(outside.find("outside \xC2\xB7 " + rows[0].time + " \xC2\xB7 1 entry") !=
           std::string::npos);
@@ -2000,14 +2009,21 @@ TEST_CASE("the History tab lists changes newest first with their clients") {
                     "0 ~0") != std::string::npos);
     CHECK(editing.panels->history_note().empty());
     CHECK_FALSE(shown(editing, "history_more_row"));
-    // The four tabs and the rows fit the 240 px column.
+    // The four tabs and the rows fit the 240 px column: they end where the list does, which
+    // fills it, so tabs too wide for it would push it out.
     {
         const world::World& shown_world = *editing.panels->world();
         const ui::Layout placed = ui::layout(shown_world, *ui::fonts(shown_world), kWindow);
-        for (const char* id : {"scene_tabs", "history_tab", "history_row_0", "history_line_1"}) {
+        const auto right_of = [&](const char* id) {
             const ui::Placed* control = placed.find(shown_world.find(id));
             REQUIRE_MESSAGE(control != nullptr, id);
-            CHECK_MESSAGE(control->transform.apply(control->size).x <= 240.0F, id);
+            return control->transform.apply(control->size).x;
+        };
+        const float column = right_of("history_scroll");
+        CHECK(column <= 240.0F);
+        CHECK(right_of("scene_tabs") == doctest::Approx(column));
+        for (const char* id : {"history_tab", "history_row_0", "history_line_1"}) {
+            CHECK_MESSAGE(right_of(id) <= column + 0.5F, id);
         }
     }
     const world::World& panels = *editing.panels->world();
@@ -2131,6 +2147,89 @@ TEST_CASE("the History tab pages with More") {
     }
     std::ranges::sort(ids);
     CHECK(std::ranges::adjacent_find(ids) == ids.end());
+
+    // A refresh keeps as many rows as More showed, the new change first.
+    editing.ok("entity.create", R"({"id": "late"})");
+    editing.tick();
+    CHECK(editing.panels->history_rows().size() == 60);
+    CHECK(editing.panels->history_rows().front().id != newest);
+    CHECK(editing.panels->history_rows()[1].id == newest);
+    CHECK(shown(editing, "history_more_row"));
+}
+
+TEST_CASE("a burst of the editor's edits asks the History tab for little") {
+    Recording recording("editor_history_burst");
+    Editing editing(recording.root, recording.recorder.get());
+    editing.session->set_client("editor");
+    open_history(editing);
+    int statuses = 0;
+    int logs = 0;
+    editing.session->set_call_listener(
+        [&](std::string_view name, const json::Value& /*params*/, std::uint64_t /*tick*/) {
+            statuses += name == "history.status" ? 1 : 0;
+            logs += name == "history.log" ? 1 : 0;
+        });
+    // An edit a tick for two polls: a status at each poll, and the log at most twice a poll.
+    for (std::uint64_t i = 0; i < 2 * editor::kHistoryPollTicks; ++i) {
+        editing.ok("entity.create", "{\"id\": \"e" + std::to_string(i) + "\"}");
+        editing.tick();
+    }
+    CHECK(statuses == 2);
+    CHECK(logs <= 4);
+    CHECK(logs >= 2);
+    // The last edit shows within a poll after the burst.
+    for (std::uint64_t i = 0; i < editor::kHistoryPollTicks; ++i) {
+        editing.tick();
+    }
+    editing.session->set_call_listener({});
+    json::Value newest;
+    newest["limit"] = std::int64_t{1};
+    const command::Reply logged = editing.session->call("history.log", newest);
+    REQUIRE(logged.ok);
+    REQUIRE_FALSE(editing.panels->history_rows().empty());
+    CHECK(editing.panels->history_rows().front().id ==
+          json::string_at(logged.value.find("changes")->as_array().front(), "id"));
+}
+
+TEST_CASE("the History tab shows another session's label and counts every file of a change") {
+    Recording recording("editor_history_label");
+    Editing editing(recording.root, recording.recorder.get());
+    editing.session->set_client("editor");
+    // A change of 25 files: history.log lists 20 and counts them all.
+    REQUIRE(slash::platform::create_directories(recording.root + "/notes").ok());
+    for (int i = 0; i < 25; ++i) {
+        REQUIRE(slash::platform::write_file(
+                    recording.root + "/notes/n" + std::to_string(i) + ".txt", "hello")
+                    .ok());
+    }
+    open_history(editing);
+    REQUIRE(editing.panels->history_rows().size() == 1);
+    CHECK(editing.panels->history_rows()[0].files == 25);
+    CHECK(text_of(editing, "history_row_0").find("25 files") != std::string::npos);
+
+    // Another session's change, then its label: only the log's bytes move.
+    const std::unique_ptr<slash::history::Recorder> other_recorder = recording.open({"m1", "s2"});
+    command::SessionOptions options;
+    options.project_root = recording.root;
+    options.capture_logs = false;
+    options.history = other_recorder.get();
+    command::Session other(editing.components, editing.commands, options);
+    other.set_client("claude-code");
+    REQUIRE(other.call("entity.create", parse(R"({"id": "lamp"})")).ok);
+    for (std::uint64_t i = 0; i < editor::kHistoryPollTicks; ++i) {
+        editing.tick();
+    }
+    REQUIRE(editing.panels->history_rows().size() == 2);
+    CHECK(editing.panels->history_rows()[0].label == "entity.create");
+    REQUIRE(other.call("history.label", parse(R"({"text": "lamp by the door"})")).ok);
+    for (std::uint64_t i = 0; i < editor::kHistoryPollTicks; ++i) {
+        editing.tick();
+    }
+    CHECK(editing.panels->history_rows()[0].label == "lamp by the door");
+    const world::World& panels = *editing.panels->world();
+    CHECK(panels.ecs()
+              .get<world::Widget>(panels.find("history_row_0"))
+              .tooltip_text.starts_with("lamp by the door\n"));
 }
 
 TEST_CASE("the History tab says when history is off") {
