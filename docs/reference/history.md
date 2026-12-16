@@ -495,11 +495,17 @@ every tracked file as a snapshot for the client `slash-cli`, with no world and n
 terminal holds no world), and names the running sessions whose worlds hold edits no file has
 (`unsaved_elsewhere`, from the `unsaved` flag of their open-scene files), which the snapshot can't
 keep. `restore <snapshot>` refuses (`-32005`, naming the session and its client) while any other
-session runs in the project, keeps the project as it is as a files-only snapshot labelled
-`before restoring <label>`, and runs `history.restore` in a session of its own, so the reply is
-`history.restore`'s plus `kept`, the short ID of that snapshot. A snapshot's unsaved world isn't
-kept by a terminal restore: only its files are put back, and the command warns on stderr.
-`snapshot_files` and `restore_project` (`slash/command/history.hpp`) are what it calls.
+session runs in the project, and refuses a dropped world (`-32002` at `/snapshot`: a dropped world
+has no files, and a terminal's session ends with the command, so only a running session can keep it
+open with `history.restore`), both before keeping anything. Otherwise it keeps the project as it is
+as a files-only snapshot labelled `before restoring <label>` and runs `history.restore` in a session
+of its own, so the reply is `history.restore`'s plus `kept`, the short ID of that snapshot, and its
+entry is recorded under the client `slash-cli`. A failure is the failing command's own code and
+`data`; one after the snapshot was kept names it in the message and `data.kept`. `--dry-run` keeps
+nothing and prints the session's dry-run wrapper around `history.restore`'s reply. A snapshot's
+unsaved world isn't kept by a terminal restore: only its files are put back, and the command warns
+on stderr that the entry records a world nothing keeps. `log` takes `--before <id>` to page past its
+`next`. `snapshot_files` and `restore_project` (`slash/command/history.hpp`) are what it calls.
 
 ## Example
 

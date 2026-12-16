@@ -732,27 +732,41 @@ the machine's call writer, as [`call`](#call) does. Each prints JSON on stdout. 
 
 - `history log` prints [`history.log`](commands.md#historylog)'s reply, newest change first.
   `--client`, `--path`, `--entity` and `--since` filter it, `--limit` sets how many (1 to 200,
-  default 20) and `--snapshots` lists snapshots instead of changes.
+  default 20), `--before <id>` pages on from the `next` ID a reply gave, and `--snapshots` lists
+  snapshots instead of changes.
 - `history show <id>` prints [`history.show`](commands.md#historyshow)'s reply for a change or
   entry ID (a unique prefix of 4 or more hex digits); `--paths` leaves the values out.
-- `history snapshot "<label>"` keeps every tracked file as a snapshot under the client
+- `history snapshot "<label>"` (the label can't be empty) keeps every tracked file as a snapshot under the client
   `slash-cli`, with no world and no frame. It prints the snapshot's short ID, its label, how many
   files it lists, how many objects it newly stored and `unsaved_elsewhere`, the running sessions
   whose worlds hold edits no file has, which it can't keep. Each is also a warning on stderr.
 - `history restore <snapshot>` puts a snapshot's files back (its full ID, a unique hex prefix, `start`
   or an exact label), first keeping the project as it is as a files-only snapshot labelled
   `before restoring <label>`, so a restore can be restored. `--path` limits it to some files
-  (repeat it for more) and `--dry-run` says what would change and changes nothing. It prints
+  (repeat it for more) and `--dry-run` says what would change and changes nothing: it prints the
+  session's dry-run wrapper, `{"changes":…,"dry_run":true,"result":…}`, with `history.restore`'s
+  reply as `result`, keeps no snapshot and writes no file. Otherwise it prints
   [`history.restore`](commands.md#historyrestore)'s reply and `kept`, that snapshot's short ID.
-  It refuses with `-32005`, naming the session and its client, while any other session runs in the
-  project; a snapshot's unsaved world is not kept (a terminal holds none), so it warns on stderr
-  when the snapshot had one.
+  - It refuses with `-32005`, naming the session and its client (also in `data`), while any other
+    session runs in the project.
+  - It refuses a dropped world (`dropped: unsaved world`, from `history log --snapshots`) with
+    `-32002` at `/snapshot`, before keeping anything: a dropped world has no files, and a terminal's
+    session ends with the command, so only a running session can keep it open (`history.restore`
+    there).
+  - Any other failure prints the failing command's own code and `data`, as `call history.restore`
+    does. One after the "before restoring" snapshot was kept says so in its message and in
+    `data.kept`.
+  - A snapshot's unsaved world is not kept (a terminal holds none), so it warns on stderr when the
+    snapshot had one (a dry run too), and says the entry records a world nothing keeps.
+  - Everything it writes is recorded under the client `slash-cli`.
 
 ```text
 $ slash-cli history snapshot "before the boss room"
 {"files":10,"id":"d1ff37cf","label":"before the boss room","stored":3,"unsaved_elsewhere":[]}
 $ slash-cli history restore "before the boss room"
 {"files":{"paths":["notes.txt"],"removed":0,"written":1},"kept":"0d41ec22","label":"before the boss room","snapshot":"d1ff37cf","world":null}
+$ slash-cli history restore "before the boss room" --dry-run
+{"changes":{},"dry_run":true,"result":{"files":{"paths":["notes.txt"],"removed":0,"written":1},"label":"before the boss room","snapshot":"d1ff37cf","world":null}}
 $ slash-cli history restore start
 {"error":{"code":-32005,"message":"session 20261216-212650-4f2a (claude-code) is running; restore once no agent is working in the project"}}
 ```
@@ -762,7 +776,7 @@ $ slash-cli history restore start
 | Flag | Meaning |
 | --- | --- |
 | `--project <dir>` | Project folder (default `.`) |
-| `--client`, `--path`, `--entity`, `--since`, `--limit`, `--snapshots` | `log`: filters, page size, snapshots in place of changes |
+| `--client`, `--path`, `--entity`, `--since`, `--limit`, `--before`, `--snapshots` | `log`: filters, page size, the next page, snapshots in place of changes |
 | `--paths` | `show`: file paths only, no values |
 | `--path <p>`, `--dry-run` | `restore`: only these paths (repeatable); change nothing |
 

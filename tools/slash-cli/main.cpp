@@ -297,7 +297,7 @@ Usage:
   slash-cli work note "<text>"       Leave it a note, which its next reply carries
   slash-cli work plan                Print its plan (--json: as JSON)
   slash-cli history log              The project's history, newest change first, as JSON
-      --client <c> --path <p> --entity <id> --since <time> --limit <n>   Narrow it
+      --client <c> --path <p> --entity <id> --since <time> --limit <n> --before <id>   Narrow it
       --snapshots                    List snapshots instead of changes
   slash-cli history show <id>        One change or entry: its commands, world changes and file
                                      diffs (--paths: leave out the values)
@@ -3385,7 +3385,7 @@ int cmd_history(const std::vector<std::string>& args) {
     const std::string& what = args[0];
     std::string project = ".";
     json::Object params;
-    json::Array paths;
+    std::vector<std::string> paths;
     std::string name;
     bool have_name = false;
     bool dry_run = false;
@@ -3395,8 +3395,8 @@ int cmd_history(const std::vector<std::string>& args) {
         if (arg == "--project" && has_value) {
             project = args[++i];
         } else if (what == "log" && has_value &&
-                   (arg == "--client" || arg == "--path" || arg == "--entity" ||
-                    arg == "--since")) {
+                   (arg == "--client" || arg == "--path" || arg == "--entity" || arg == "--since" ||
+                    arg == "--before")) {
             params[arg.substr(2)] = args[++i];
         } else if (what == "log" && arg == "--limit") {
             std::uint64_t limit = 0;
@@ -3423,6 +3423,9 @@ int cmd_history(const std::vector<std::string>& args) {
             message += arg;
             return usage_error(message);
         }
+    }
+    if (have_name && name.empty() && what == "snapshot") {
+        return usage_error("history snapshot needs a label that is not empty");
     }
     if (!have_name && what != "log") {
         if (what == "show") {
@@ -3465,26 +3468,31 @@ int cmd_history(const std::vector<std::string>& args) {
     options.project_root = project;
     options.history = history.get();
     Engine engine(options);
+    engine.session->set_client("slash-cli");
     if (what == "restore") {
-        std::vector<std::string> only;
-        for (const json::Value& path : paths) {
-            only.push_back(path.as_string());
+        const command::Reply restored =
+            command::restore_project(*engine.session, name, paths, dry_run);
+        if (!restored.ok) {
+            print(error_json(restored));
+            return kExitFailure;
         }
-        const auto restored = command::restore_project(*engine.session, name, only, dry_run);
-        if (!restored) {
-            return print_history_error(restored.error());
-        }
-        if (const json::Value* world = restored.value().find("world");
-            world != nullptr && !dry_run) {
+        // A dry run wraps the command's reply in "result".
+        const json::Value* result = dry_run ? restored.value.find("result") : &restored.value;
+        const json::Value* world = result != nullptr ? result->find("world") : nullptr;
+        if (world != nullptr) {
             const json::Value* unsaved = world->find("unsaved");
             if (unsaved != nullptr && unsaved->is_bool() && unsaved->as_bool()) {
                 slash::log::warn(
-                    "the snapshot held a world with edits no file had; slash-cli can only put "
-                    "its files back",
-                    {{"snapshot", json::string_at(restored.value(), "snapshot")}});
+                    dry_run ? "the snapshot holds a world with edits no file has; slash-cli "
+                              "would only put its files back, and the entry records a world "
+                              "nothing keeps"
+                            : "the snapshot held a world with edits no file had; slash-cli can "
+                              "only put its files back, and the entry records a world nothing "
+                              "keeps",
+                    {{"snapshot", json::string_at(*result, "snapshot")}});
             }
         }
-        print(restored.value());
+        print(restored.value);
         return kExitOk;
     }
     if (what == "show") {

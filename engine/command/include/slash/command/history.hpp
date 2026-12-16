@@ -1,7 +1,6 @@
 #pragma once
 
 #include "slash/command/command.hpp"
-#include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/result.hpp"
 
@@ -9,14 +8,15 @@
 #include <string_view>
 #include <vector>
 
-// Project history commands: history.log, history.show, history.status and history.label.
 namespace slash::history {
 class Recorder;
 }
 
 namespace slash::command {
 
-// Adds the four commands agents read and name the project's history with
+// Project history commands: history.log, history.show, history.status, history.label,
+// history.diff, history.revert, history.snapshot and history.restore.
+// Adds the commands agents read and name the project's history with
 // (session.options().history).
 void register_history_commands(Registry& registry);
 
@@ -27,11 +27,15 @@ void register_history_commands(Registry& registry);
 [[nodiscard]] Result<json::Value> snapshot_files(history::Recorder& recorder, std::string label);
 
 // What slash-cli history restore does in a session of its own: refuses (a Conflict, -32005, naming
-// the session and its client) while another session runs in the project, keeps the project as it
-// is as a files-only snapshot labelled "before restoring <label>", then runs history.restore.
-// With `dry_run` it keeps nothing and changes nothing. The reply is history.restore's plus "kept":
-// the short ID of the snapshot kept. Fails when the session has no project history.
-[[nodiscard]] Result<json::Value> restore_project(Session& session, std::string_view snapshot,
-                                                  std::vector<std::string> paths, bool dry_run);
+// the session and its client) while another session runs in the project, and refuses a dropped
+// world (-32002 at /snapshot), which only a running session can keep open. Otherwise it keeps the
+// project as it is as a files-only snapshot labelled "before restoring <label>", then runs
+// history.restore. A failure is the failing command's own reply (its code and data); one after the
+// snapshot was kept names it in the message and in data.kept. With `dry_run` it keeps nothing and
+// changes nothing, and the reply is the session's dry-run wrapper around history.restore's. The
+// reply is history.restore's plus "kept": the short ID of the snapshot kept. Fails with -32002 when
+// the session has no project history.
+[[nodiscard]] Reply restore_project(Session& session, std::string_view snapshot,
+                                    const std::vector<std::string>& paths, bool dry_run);
 
 } // namespace slash::command

@@ -2866,6 +2866,7 @@ TEST_CASE("snapshot_files records files only and names sessions with unsaved edi
     *run.now += 1000;
 
     OtherSession other(run, history::Writer{"m1", "s2"});
+    CHECK_FALSE(command::snapshot_files(*other.recorder, "").ok());
     const Result<json::Value> taken = command::snapshot_files(*other.recorder, "from a terminal");
     REQUIRE_MESSAGE(taken.ok(), (taken.ok() ? std::string() : taken.error().message));
     const std::string id = json::string_at(taken.value(), "id");
@@ -2888,6 +2889,30 @@ TEST_CASE("snapshot_files records files only and names sessions with unsaved edi
     CHECK((frame == nullptr || frame->is_null()));
 }
 
+std::size_t snapshot_count(history::Recorder& recorder) {
+    const auto snapshots = history::list_snapshots(recorder.store());
+    REQUIRE(snapshots.ok());
+    return snapshots.value().size();
+}
+
+// How many lines the writer's log holds (entries, labels, dropped worlds).
+std::size_t log_lines(history::Recorder& recorder, const history::Writer& writer) {
+    const auto lines = recorder.store().read_log(writer);
+    REQUIRE(lines.ok());
+    return lines.value().size();
+}
+
+// How many history.restore entries the writer's log holds.
+std::size_t restore_entries(history::Recorder& recorder, const history::Writer& writer) {
+    const auto lines = recorder.store().read_log(writer);
+    REQUIRE(lines.ok());
+    std::size_t count = 0;
+    for (const json::Value& line : lines.value()) {
+        count += json::string_at(line, "command") == "history.restore" ? 1U : 0U;
+    }
+    return count;
+}
+
 TEST_CASE("restore_project refuses while a session runs and restores when none does") {
     HistorySession run("restore_project");
     REQUIRE(platform::write_file(run.root + "/notes.txt", "one").ok());
@@ -2898,27 +2923,39 @@ TEST_CASE("restore_project refuses while a session runs and restores when none d
 
     {
         OtherSession other(run, history::Writer{"m1", "s2"});
-        const Result<json::Value> refused =
-            command::restore_project(*other.session, "one", {}, false);
-        REQUIRE_FALSE(refused.ok());
-        CHECK(refused.error().code == slash::ErrorCode::Conflict);
-        CHECK(refused.error().message.find("s1") != std::string::npos);
+        const std::size_t snapshots_before = snapshot_count(*other.recorder);
+        const std::size_t lines_before = log_lines(*other.recorder, history::Writer{"m1", "s2"});
+        const command::Reply refused = command::restore_project(*other.session, "one", {}, false);
+        REQUIRE_FALSE(refused.ok);
+        CHECK(refused.code == command::code::kConflict);
+        CHECK(refused.message.find("s1") != std::string::npos);
+        CHECK(json::string_at(refused.data, "session") == "s1");
         CHECK(platform::read_file(run.root + "/notes.txt").value() == "two");
+        // Refused before anything is kept or logged.
+        CHECK(snapshot_count(*other.recorder) == snapshots_before);
+        CHECK(log_lines(*other.recorder, history::Writer{"m1", "s2"}) == lines_before);
     }
 
     // The first session ends, as a terminal's find the project when no agent is working.
     run.session.reset();
     run.recorder.reset();
     OtherSession later(run, history::Writer{"m1", "s3"});
-    const Result<json::Value> dry = command::restore_project(*later.session, "one", {}, true);
-    REQUIRE_MESSAGE(dry.ok(), (dry.ok() ? std::string() : dry.error().message));
-    CHECK(dry.value().find("kept") == nullptr);
+    later.session->set_client("slash-cli");
+    const std::size_t snapshots_before = snapshot_count(*later.recorder);
+    const std::size_t restores_before =
+        restore_entries(*later.recorder, history::Writer{"m1", "s3"});
+    const command::Reply dry = command::restore_project(*later.session, "one", {}, true);
+    REQUIRE_MESSAGE(dry.ok, dry.message);
+    CHECK(dry.value.find("kept") == nullptr);
     CHECK(platform::read_file(run.root + "/notes.txt").value() == "two");
+    // A dry run keeps no snapshot, writes no file and records no restore.
+    CHECK(snapshot_count(*later.recorder) == snapshots_before);
+    CHECK(restore_entries(*later.recorder, history::Writer{"m1", "s3"}) == restores_before);
 
-    const Result<json::Value> restored = command::restore_project(*later.session, "one", {}, false);
-    REQUIRE_MESSAGE(restored.ok(), (restored.ok() ? std::string() : restored.error().message));
+    const command::Reply restored = command::restore_project(*later.session, "one", {}, false);
+    REQUIRE_MESSAGE(restored.ok, restored.message);
     CHECK(platform::read_file(run.root + "/notes.txt").value() == "one");
-    const std::string kept = json::string_at(restored.value(), "kept");
+    const std::string kept = json::string_at(restored.value, "kept");
     REQUIRE_FALSE(kept.empty());
     auto snapshots = history::list_snapshots(later.recorder->store());
     REQUIRE(snapshots.ok());
@@ -2926,8 +2963,112 @@ TEST_CASE("restore_project refuses while a session runs and restores when none d
     for (const history::SnapshotInfo& info : snapshots.value()) {
         if (info.id.starts_with(kept)) {
             CHECK(info.label == "before restoring one");
+            CHECK(info.client == "slash-cli");
             found = true;
         }
     }
     CHECK(found);
+
+    // The restore's entry carries the session's client.
+    const command::Reply log =
+        later.session->call("history.log", json::Object{{"limit", std::int64_t{1}}});
+    REQUIRE_MESSAGE(log.ok, log.message);
+    const json::Value* changes = log.value.find("changes");
+    REQUIRE(changes != nullptr);
+    REQUIRE(changes->as_array().size() == 1);
+    CHECK(json::string_at(changes->as_array()[0], "label") == "history.restore");
+    CHECK(json::string_at(changes->as_array()[0], "client") == "slash-cli");
 }
+
+TEST_CASE("restore_project refuses a dropped world before keeping anything") {
+    HistorySession run("restore_project_dropped");
+    REQUIRE(run.call("entity.create", R"({"id": "crate"})").ok);
+    *run.now += 1000;
+    REQUIRE(run.call("scene.new").ok); // keeps the unsaved edits as a dropped world
+    *run.now += 1000;
+    run.session.reset();
+    run.recorder.reset();
+
+    OtherSession later(run, history::Writer{"m1", "s3"});
+    const std::size_t snapshots_before = snapshot_count(*later.recorder);
+    const std::size_t restores_before =
+        restore_entries(*later.recorder, history::Writer{"m1", "s3"});
+    for (const bool dry_run : {true, false}) {
+        const command::Reply refused =
+            command::restore_project(*later.session, "dropped: unsaved world", {}, dry_run);
+        REQUIRE_FALSE(refused.ok);
+        CHECK(refused.code == command::code::kInvalidArgument);
+        CHECK(refused.message.find("running session") != std::string::npos);
+        CHECK(json::string_at(refused.data, "path") == "/snapshot");
+        CHECK(snapshot_count(*later.recorder) == snapshots_before);
+        CHECK(restore_entries(*later.recorder, history::Writer{"m1", "s3"}) == restores_before);
+    }
+}
+
+TEST_CASE("restore_project keeps the failing command's code and data") {
+    HistorySession run("restore_project_errors");
+    REQUIRE(platform::write_file(run.root + "/notes.txt", "one").ok());
+    REQUIRE(run.call("history.snapshot", R"({"label": "one", "frame": false})").ok);
+    run.session.reset();
+    run.recorder.reset();
+
+    OtherSession later(run, history::Writer{"m1", "s3"});
+    const std::size_t snapshots_before = snapshot_count(*later.recorder);
+    const auto same_as_command = [&](std::string_view snapshot, const json::Array& paths) {
+        std::vector<std::string> only;
+        for (const json::Value& path : paths) {
+            only.push_back(path.as_string());
+        }
+        json::Object params;
+        params["snapshot"] = std::string(snapshot);
+        if (!only.empty()) {
+            params["paths"] = paths;
+        }
+        const command::Reply direct = later.session->call("history.restore", json::Value(params));
+        const command::Reply through =
+            command::restore_project(*later.session, snapshot, only, false);
+        REQUIRE_FALSE(direct.ok);
+        REQUIRE_FALSE(through.ok);
+        CHECK(through.code == direct.code);
+        CHECK(through.message == direct.message);
+        CHECK(json::write(through.data, json::Style::Compact) ==
+              json::write(direct.data, json::Style::Compact));
+        return direct.code;
+    };
+    CHECK(same_as_command("nope", {}) == command::code::kNotFound);
+    CHECK(same_as_command("one", json::Array{"../outside.txt"}) == command::code::kInvalidArgument);
+    CHECK(same_as_command("", {}) == command::code::kInvalidParams);
+    CHECK(snapshot_count(*later.recorder) == snapshots_before);
+}
+
+#ifndef _WIN32
+TEST_CASE("restore_project names the snapshot it kept when the restore then fails") {
+    HistorySession run("restore_project_failed");
+    std::filesystem::create_directories(run.root + "/sub");
+    REQUIRE(platform::write_file(run.root + "/sub/a.txt", "one").ok());
+    REQUIRE(run.call("history.snapshot", R"({"label": "one", "frame": false})").ok);
+    run.session.reset();
+    run.recorder.reset();
+    std::filesystem::remove(run.root + "/sub/a.txt");
+    std::filesystem::permissions(run.root + "/sub", std::filesystem::perms::owner_read |
+                                                        std::filesystem::perms::owner_exec);
+    const bool writable = platform::write_file(run.root + "/sub/probe.txt", "x").ok();
+    if (!writable) {
+        OtherSession later(run, history::Writer{"m1", "s3"});
+        const command::Reply failed = command::restore_project(*later.session, "one", {}, false);
+        REQUIRE_FALSE(failed.ok);
+        const std::string kept = json::string_at(failed.data, "kept");
+        REQUIRE_FALSE(kept.empty());
+        CHECK(failed.message.find(kept) != std::string::npos);
+        CHECK(failed.message.find("kept as snapshot") != std::string::npos);
+        bool found = false;
+        const auto snapshots = history::list_snapshots(later.recorder->store());
+        REQUIRE(snapshots.ok());
+        for (const history::SnapshotInfo& info : snapshots.value()) {
+            found = found || (info.id.starts_with(kept) && info.label == "before restoring one");
+        }
+        CHECK(found);
+    }
+    std::filesystem::permissions(run.root + "/sub", std::filesystem::perms::owner_all);
+}
+#endif

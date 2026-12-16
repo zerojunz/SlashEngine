@@ -1249,6 +1249,16 @@ Reply history_revert(Session& session, const json::Value& params) {
     return Reply::success(json::Value(std::move(result)));
 }
 
+// Short IDs for a list of snapshots.
+history::ShortIds snapshot_short_ids(const std::vector<history::SnapshotInfo>& snapshots) {
+    std::vector<std::string> all_ids;
+    all_ids.reserve(snapshots.size());
+    for (const history::SnapshotInfo& item : snapshots) {
+        all_ids.push_back(item.id);
+    }
+    return history::ShortIds(std::move(all_ids));
+}
+
 Reply history_restore(Session& session, const json::Value& params) {
     if (session.depth() > 1) {
         return Reply::failure(code::kInvalidArgument, "history.restore can't run inside a batch");
@@ -1268,12 +1278,7 @@ Reply history_restore(Session& session, const json::Value& params) {
     if (!listed) {
         return Reply::failure(listed.error());
     }
-    std::vector<std::string> all_ids;
-    all_ids.reserve(listed.value().size());
-    for (const history::SnapshotInfo& item : listed.value()) {
-        all_ids.push_back(item.id);
-    }
-    const history::ShortIds ids(std::move(all_ids));
+    const history::ShortIds ids = snapshot_short_ids(listed.value());
     const json::Value* name = params.find("snapshot");
     const SnapshotResolution resolved = resolve_snapshot(
         listed.value(), ids, name != nullptr && name->is_string() ? name->as_string() : "");
@@ -2014,37 +2019,21 @@ void register_history_commands(Registry& registry) {
 
 namespace {
 
-// A failed command's reply as an engine error.
-Error error_of_reply(const Reply& reply) {
-    ErrorCode kind = ErrorCode::InvalidArgument;
-    if (reply.code == code::kConflict) {
-        kind = ErrorCode::Conflict;
-    } else if (reply.code == code::kNotFound) {
-        kind = ErrorCode::NotFound;
-    } else if (reply.code == code::kPermissionDenied) {
-        kind = ErrorCode::PermissionDenied;
-    }
-    return make_error(kind, reply.message);
-}
-
 // The short form of a snapshot's ID among the store's snapshots.
 Result<std::string> short_snapshot(const history::Store& store, std::string_view id) {
     const auto listed = history::list_snapshots(store);
     if (!listed) {
         return listed.error();
     }
-    std::vector<std::string> all_ids;
-    all_ids.reserve(listed.value().size());
-    for (const history::SnapshotInfo& info : listed.value()) {
-        all_ids.push_back(info.id);
-    }
-    const history::ShortIds ids(std::move(all_ids));
-    return ids.of(id);
+    return snapshot_short_ids(listed.value()).of(id);
 }
 
 } // namespace
 
 Result<json::Value> snapshot_files(history::Recorder& recorder, std::string label) {
+    if (label.empty()) {
+        return make_error(ErrorCode::InvalidArgument, "a snapshot needs a label");
+    }
     history::SnapshotInput input;
     input.label = std::move(label);
     input.client = "slash-cli";
@@ -2076,33 +2065,58 @@ Result<json::Value> snapshot_files(history::Recorder& recorder, std::string labe
     return json::Value(std::move(out));
 }
 
-Result<json::Value> restore_project(Session& session, std::string_view snapshot,
-                                    std::vector<std::string> paths, bool dry_run) {
+Reply restore_project(Session& session, std::string_view snapshot,
+                      const std::vector<std::string>& paths, bool dry_run) {
     history::Recorder* recorder = session.options().history;
     if (recorder == nullptr) {
-        return make_error(ErrorCode::InvalidArgument, "project history is off");
+        return Reply::failure(code::kInvalidArgument, "project history is off");
     }
-    for (const work::RunningSession& running :
-         work::running_sessions(recorder->options().project_root, recorder->writer().session)) {
-        return make_error(ErrorCode::Conflict,
-                          "session " + running.session + " (" +
-                              (running.client.empty() ? running.host : running.client) +
-                              ") is running; restore once no agent is working in the project");
+    const std::vector<work::RunningSession> running =
+        work::running_sessions(recorder->options().project_root, recorder->writer().session);
+    if (!running.empty()) {
+        const work::RunningSession& first = running.front();
+        const std::string& who = first.client.empty() ? first.host : first.client;
+        std::string message = "session ";
+        message += first.session;
+        if (!who.empty()) {
+            message += " (";
+            message += who;
+            message += ")";
+        }
+        message += " is running; restore once no agent is working in the project";
+        json::Object data;
+        data["session"] = first.session;
+        data["client"] = first.client;
+        return Reply::failure(code::kConflict, std::move(message), json::Value(std::move(data)));
     }
     json::Object params;
     params["snapshot"] = std::string(snapshot);
     if (!paths.empty()) {
         params["paths"] = json::Array(paths.begin(), paths.end());
     }
-    // A dry run says which snapshot the name means, so the one kept first can carry its label.
+    // A dry run says which snapshot the name means, so the one kept first can carry its label,
+    // and refuses what a real restore would, before anything is kept.
     json::Object dry_params = params;
     dry_params["dry_run"] = true;
-    Reply planned = session.call("history.restore", json::Value(std::move(dry_params)));
+    const Reply planned = session.call("history.restore", json::Value(std::move(dry_params)));
     if (!planned.ok) {
-        return error_of_reply(planned);
+        return planned;
+    }
+    // A dropped world has no files: restoring it only opens it in this session, which ends with
+    // the process.
+    const auto listed = history::list_snapshots(recorder->store());
+    if (!listed) {
+        return Reply::failure(listed.error());
+    }
+    const history::ShortIds ids = snapshot_short_ids(listed.value());
+    const SnapshotResolution resolved = resolve_snapshot(listed.value(), ids, snapshot);
+    if (resolved.ok && resolved.info.dropped) {
+        return param_error(code::kInvalidArgument, "/snapshot",
+                           "a dropped world can only be restored in a running session: open it "
+                           "there with history.restore");
     }
     if (dry_run) {
-        return std::move(planned.value);
+        return planned;
     }
     // A dry run's reply holds the command's own under "result".
     const json::Value* plan = planned.value.find("result");
@@ -2115,18 +2129,22 @@ Result<json::Value> restore_project(Session& session, std::string_view snapshot,
     input.client = "slash-cli";
     const auto kept = recorder->snapshot(input);
     if (!kept) {
-        return kept.error();
+        return Reply::failure(kept.error());
     }
     const auto kept_id = short_snapshot(recorder->store(), kept.value().id);
     if (!kept_id) {
-        return kept_id.error();
+        return Reply::failure(kept_id.error());
     }
     Reply restored = session.call("history.restore", json::Value(std::move(params)));
     if (!restored.ok) {
-        return error_of_reply(restored);
+        // The snapshot is kept; say so rather than leave it unmentioned.
+        restored.message += "; the project as it was is kept as snapshot ";
+        restored.message += kept_id.value();
+        restored.data["kept"] = kept_id.value();
+        return restored;
     }
     restored.value["kept"] = kept_id.value();
-    return std::move(restored.value);
+    return restored;
 }
 
 } // namespace slash::command

@@ -243,6 +243,7 @@ int main() {
     terminal_session_options.capture_logs = false;
     terminal_session_options.history = terminal_recorder.get();
     command::Session terminal(components, commands, terminal_session_options);
+    // As slash-cli history does before any call.
     terminal.set_client("slash-cli");
 
     const slash::Result<json::Value> terminal_snapshot =
@@ -256,13 +257,13 @@ int main() {
     now = kStart + 41000;
     write(root, "notes.txt", "scribble\n");
     now = kStart + 42000;
-    const slash::Result<json::Value> terminal_restore =
+    const command::Reply terminal_restore =
         command::restore_project(terminal, "from a terminal", {}, false);
     std::printf("restore_project \"from a terminal\"\n");
-    if (terminal_restore.ok()) {
-        print(terminal_restore.value());
+    if (terminal_restore.ok) {
+        print(terminal_restore.value);
     } else {
-        std::printf("%s\n", terminal_restore.error().message.c_str());
+        std::printf("%s\n", terminal_restore.message.c_str());
     }
     std::printf("notes.txt %s", read_text(root, "notes.txt").c_str());
     const command::Reply terminal_log =
@@ -278,7 +279,7 @@ int main() {
 
     std::filesystem::remove_all(root);
     return back.ok && snapshots_ok && diff.ok && restored.ok && undone.ok &&
-                   terminal_snapshot.ok() && terminal_restore.ok() && terminal_log.ok
+                   terminal_snapshot.ok() && terminal_restore.ok && terminal_log.ok
                ? 0
                : 1;
 }

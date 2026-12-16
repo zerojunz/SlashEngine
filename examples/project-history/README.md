@@ -19,7 +19,9 @@ bad edit again. The clock and writer are fixed, so [expected.txt](expected.txt) 
 the project's files under a label (no world, no frame, and `unsaved_elsewhere` names any running
 session whose world holds edits no file has), a file is scribbled on, and `restore_project` puts
 the snapshot back after keeping what it replaced as `before restoring from a terminal`. It would
-refuse, naming the session, while another session ran.
+refuse, naming the session, while another session ran, and refuses a dropped world, which only a
+running session can keep open. Like the CLI, the session names itself `slash-cli` first, so the
+entries it writes carry that client.
 
 ```text
 history.log {}
