@@ -405,33 +405,36 @@ Result<std::string> Recorder::record_entry(const EntryInput& input,
         }
         body["world"] = std::move(world).value();
     }
-    if (!input.files.empty()) {
-        json::Object files;
-        for (const FileEdit& edit : input.files) {
-            json::Array pair;
-            if (edit.before.has_value()) {
-                auto hash = store_.put(edit.before.value());
-                if (!hash) {
-                    return hash.error();
-                }
-                pair.emplace_back(hash.value());
-            } else {
-                pair.emplace_back(nullptr);
-            }
-            if (edit.after.has_value()) {
-                auto hash = store_.put(edit.after.value());
-                if (!hash) {
-                    return hash.error();
-                }
-                if (after_hashes != nullptr) {
-                    (*after_hashes)[edit.path] = hash.value();
-                }
-                pair.emplace_back(hash.value());
-            } else {
-                pair.emplace_back(nullptr);
-            }
-            files[edit.path] = json::Value(std::move(pair));
+    json::Object files;
+    for (const FileEdit& edit : input.files) {
+        if (ignored(edit.path)) {
+            continue;
         }
+        json::Array pair;
+        if (edit.before.has_value()) {
+            auto hash = store_.put(edit.before.value());
+            if (!hash) {
+                return hash.error();
+            }
+            pair.emplace_back(hash.value());
+        } else {
+            pair.emplace_back(nullptr);
+        }
+        if (edit.after.has_value()) {
+            auto hash = store_.put(edit.after.value());
+            if (!hash) {
+                return hash.error();
+            }
+            if (after_hashes != nullptr) {
+                (*after_hashes)[edit.path] = hash.value();
+            }
+            pair.emplace_back(hash.value());
+        } else {
+            pair.emplace_back(nullptr);
+        }
+        files[edit.path] = json::Value(std::move(pair));
+    }
+    if (!files.empty()) {
         body["files"] = json::Value(std::move(files));
     }
     if (input.draft) {
@@ -478,7 +481,14 @@ Result<std::string> Recorder::record(const EntryInput& input) {
     if (paused_) {
         return std::string{};
     }
-    if (input.files.empty()) {
+    // Edits to ignored paths (build output, captures under .slash/) are left out, so an entry
+    // that held only those, with no change to the world, has nothing to keep.
+    const bool any_file = std::ranges::any_of(
+        input.files, [this](const FileEdit& edit) { return !ignored(edit.path); });
+    if (!any_file && !input.files.empty() && input.world.empty()) {
+        return std::string{};
+    }
+    if (!any_file) {
         return record_entry(input, nullptr);
     }
     // The entry and the index move together, so a scan never finds a recorded edit.

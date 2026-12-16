@@ -57,7 +57,9 @@ loops' polling between ticks doesn't look. The machine's sessions share one inde
 project's `.slash/history-state/` and a lock file, so an edit is recorded once, in one entry under
 the client `outside` and command `outside`. A look never waits for the lock: when another session
 holds it, the look finds nothing and the next one, a second later, tries again. Paths matching
-`history.ignore` and the store's own folder are never tracked.
+`history.ignore` and the store's own folder are never tracked, whoever writes them: a command's
+writes there (a capture into `build/`) are left out of its entry, and an entry left with no files
+and no change to the world isn't written.
 
 A file is compared by its modification time and size first and by its bytes' hash only when
 those differ, so a file saved unchanged records nothing. Files the session writes itself, such as

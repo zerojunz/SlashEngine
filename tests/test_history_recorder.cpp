@@ -612,3 +612,41 @@ TEST_CASE("draft entries and extra fields go in the line") {
     CHECK(line.find("id")->as_string() ==
           slash::sha256_hex(json::write(json::Value(without_id), json::Style::Compact)));
 }
+
+TEST_CASE("edits to ignored paths are left out, and an entry left with nothing isn't written") {
+    const TempDir root("history_recorder_ignored");
+    auto now = std::make_shared<std::int64_t>(0);
+    auto recorder = open_recorder(root.path, [now] { return *now; });
+
+    history::EntryInput mixed = entry("claude-code", "frame.capture");
+    mixed.files.push_back(history::FileEdit{"build/shot.png", std::nullopt, "pixels"});
+    mixed.files.push_back(history::FileEdit{"notes.txt", std::nullopt, "kept"});
+    REQUIRE(recorder->record(mixed).ok());
+
+    history::EntryInput only_ignored = entry("claude-code", "audio.capture");
+    only_ignored.files.push_back(history::FileEdit{".slash/take.wav", std::nullopt, "sound"});
+    auto skipped = recorder->record(only_ignored);
+    REQUIRE(skipped.ok());
+    CHECK(skipped.value().empty());
+
+    history::EntryInput world_and_ignored = entry("claude-code", "component.set");
+    world_and_ignored.world.changed = json::Object{
+        {"crate", json::Object{{"Transform2D",
+                                json::Object{{"/x", json::Object{{"before", 1}, {"after", 2}}}}}}}};
+    world_and_ignored.files.push_back(
+        history::FileEdit{"node_modules/x.js", std::nullopt, "module"});
+    REQUIRE(recorder->record(world_and_ignored).ok());
+
+    auto lines = recorder->store().read_log({"m1", "s1"});
+    REQUIRE(lines.ok());
+    REQUIRE(lines.value().size() == 2);
+    const json::Value* files = lines.value()[0].find("files");
+    REQUIRE(files != nullptr);
+    CHECK(files->as_object().size() == 1);
+    CHECK(files->find("notes.txt") != nullptr);
+    CHECK(lines.value()[1].find("command")->as_string() == "component.set");
+    CHECK(lines.value()[1].find("files") == nullptr);
+    CHECK_FALSE(recorder->store().get(slash::sha256_hex("pixels")).ok());
+    CHECK_FALSE(recorder->store().get(slash::sha256_hex("sound")).ok());
+    CHECK_FALSE(recorder->store().get(slash::sha256_hex("module")).ok());
+}
