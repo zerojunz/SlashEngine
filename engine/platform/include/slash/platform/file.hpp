@@ -63,6 +63,32 @@ struct FileStamp {
 // The file's stamp, or nullopt if there is no file at path.
 [[nodiscard]] std::optional<FileStamp> file_stamp(std::string_view path);
 
+// An exclusive lock on a file other processes respect (flock on POSIX, LockFileEx on Windows;
+// always granted on the web). Released when destroyed.
+class FileLock {
+public:
+    FileLock() = default;
+    ~FileLock();
+    FileLock(FileLock&& other) noexcept;
+    FileLock& operator=(FileLock&& other) noexcept;
+    FileLock(const FileLock&) = delete;
+    FileLock& operator=(const FileLock&) = delete;
+    [[nodiscard]] bool held() const noexcept;
+    void release() noexcept;
+
+private:
+    friend Result<FileLock> lock_file(std::string_view path);
+    friend Result<std::optional<FileLock>> try_lock_file(std::string_view path);
+    explicit FileLock(std::intptr_t handle) noexcept : handle_(handle) {}
+    std::intptr_t handle_ = -1;
+};
+
+// Waits for the lock, creating the file (and its folder) if missing.
+[[nodiscard]] Result<FileLock> lock_file(std::string_view path);
+
+// The lock if no one holds it, else nullopt.
+[[nodiscard]] Result<std::optional<FileLock>> try_lock_file(std::string_view path);
+
 // Every file under folder and its subfolders, as paths relative to folder separated by '/',
 // sorted. Files and folders whose names start with '.' are skipped, and so is each subfolder for
 // which descend, given its relative path such as "build/", returns false.

@@ -28,6 +28,13 @@
 #include <unistd.h>
 #endif
 
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#endif
+
 namespace slash::platform {
 namespace {
 
@@ -214,6 +221,174 @@ std::optional<FileStamp> file_stamp(std::string_view path) {
         return std::nullopt;
     }
     return FileStamp{.modified = info.modify_time, .size = info.size};
+}
+
+namespace {
+
+Result<void> create_parent_folder(std::string_view path) {
+    const std::size_t separator = path.find_last_of("/\\");
+    if (separator == std::string_view::npos || separator == 0) {
+        return {};
+    }
+    return create_directories(path.substr(0, separator));
+}
+
+#if defined(__EMSCRIPTEN__)
+Result<std::intptr_t> open_for_lock(const std::string& /*name*/) {
+    return std::intptr_t{0};
+}
+
+Result<bool> lock_handle(std::intptr_t handle, std::string_view /*name*/, bool /*wait*/) {
+    (void)handle;
+    return true;
+}
+#elif defined(_WIN32)
+Result<std::intptr_t> open_for_lock(const std::string& name) {
+    const int needed =
+        MultiByteToWideChar(CP_UTF8, 0, name.c_str(), static_cast<int>(name.size()), nullptr, 0);
+    if (needed <= 0) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not convert \"" + name + "\" to a wide path: " +
+                              std::system_category().message(static_cast<int>(GetLastError())));
+    }
+    std::wstring wide(static_cast<std::size_t>(needed), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, name.c_str(), static_cast<int>(name.size()), wide.data(),
+                        needed);
+    const HANDLE handle = CreateFileW(wide.c_str(), GENERIC_READ | GENERIC_WRITE,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                      nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not open \"" + name + "\" for locking: " +
+                              std::system_category().message(static_cast<int>(GetLastError())));
+    }
+    return reinterpret_cast<std::intptr_t>(handle);
+}
+
+Result<bool> lock_handle(std::intptr_t handle, std::string_view name, bool wait) {
+    OVERLAPPED overlapped{};
+    DWORD flags = LOCKFILE_EXCLUSIVE_LOCK;
+    if (!wait) {
+        flags |= LOCKFILE_FAIL_IMMEDIATELY;
+    }
+    if (!LockFileEx(reinterpret_cast<HANDLE>(handle), flags, 0, MAXDWORD, MAXDWORD, &overlapped)) {
+        const DWORD error = GetLastError();
+        CloseHandle(reinterpret_cast<HANDLE>(handle));
+        if (!wait && error == ERROR_LOCK_VIOLATION) {
+            return false;
+        }
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not lock \"" + std::string(name) +
+                              "\": " + std::system_category().message(static_cast<int>(error)));
+    }
+    return true;
+}
+#else
+Result<std::intptr_t> open_for_lock(const std::string& name) {
+    const int fd = ::open(name.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        const int error = errno;
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not open \"" + name +
+                              "\" for locking: " + std::generic_category().message(error));
+    }
+    return static_cast<std::intptr_t>(fd);
+}
+
+Result<bool> lock_handle(std::intptr_t handle, std::string_view name, bool wait) {
+    const int fd = static_cast<int>(handle);
+    int operation = LOCK_EX;
+    if (!wait) {
+        operation |= LOCK_NB;
+    }
+    while (::flock(fd, operation) != 0) {
+        const int error = errno;
+        if (error == EINTR) {
+            continue;
+        }
+        ::close(fd);
+        if (!wait && (error == EWOULDBLOCK || error == EAGAIN)) {
+            return false;
+        }
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not lock \"" + std::string(name) +
+                              "\": " + std::generic_category().message(error));
+    }
+    return true;
+}
+#endif
+
+} // namespace
+
+FileLock::~FileLock() {
+    release();
+}
+
+FileLock::FileLock(FileLock&& other) noexcept : handle_(other.handle_) {
+    other.handle_ = -1;
+}
+
+FileLock& FileLock::operator=(FileLock&& other) noexcept {
+    if (this != &other) {
+        release();
+        handle_ = other.handle_;
+        other.handle_ = -1;
+    }
+    return *this;
+}
+
+bool FileLock::held() const noexcept {
+    return handle_ != -1;
+}
+
+void FileLock::release() noexcept {
+    if (handle_ == -1) {
+        return;
+    }
+#if defined(__EMSCRIPTEN__)
+    // The web has no cross-process file lock; the dummy handle is just dropped.
+#elif defined(_WIN32)
+    CloseHandle(reinterpret_cast<HANDLE>(handle_));
+#else
+    ::close(static_cast<int>(handle_));
+#endif
+    handle_ = -1;
+}
+
+Result<FileLock> lock_file(std::string_view path) {
+    if (auto made = create_parent_folder(path); !made) {
+        return made.error();
+    }
+    const std::string name(path);
+    auto opened = open_for_lock(name);
+    if (!opened) {
+        return opened.error();
+    }
+    auto locked = lock_handle(opened.value(), name, true);
+    if (!locked) {
+        return locked.error();
+    }
+    SLASH_ASSERT(locked.value(), "a waiting lock is always granted");
+    return FileLock(opened.value());
+}
+
+Result<std::optional<FileLock>> try_lock_file(std::string_view path) {
+    if (auto made = create_parent_folder(path); !made) {
+        return made.error();
+    }
+    const std::string name(path);
+    auto opened = open_for_lock(name);
+    if (!opened) {
+        return opened.error();
+    }
+    auto locked = lock_handle(opened.value(), name, false);
+    if (!locked) {
+        return locked.error();
+    }
+    if (!locked.value()) {
+        return std::optional<FileLock>{std::nullopt};
+    }
+    return std::optional<FileLock>{FileLock(opened.value())};
 }
 
 Result<std::vector<std::string>> list_files(std::string_view folder,

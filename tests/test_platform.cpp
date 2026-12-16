@@ -243,6 +243,27 @@ TEST_CASE("files round-trip through write_file and read_file") {
     CHECK(missing.error().code == slash::ErrorCode::NotFound);
 }
 
+TEST_CASE("a file lock keeps a second holder out until released") {
+    const std::filesystem::path folder = std::filesystem::absolute("slash_test_lock");
+    std::filesystem::remove_all(folder);
+    const std::string path = (folder / "nested" / "a.lock").string();
+    auto first = slash::platform::lock_file(path);
+    REQUIRE(first);
+    CHECK(first.value().held());
+    auto blocked = slash::platform::try_lock_file(path);
+    REQUIRE(blocked);
+    CHECK_FALSE(blocked.value().has_value());
+    first.value().release();
+    CHECK_FALSE(first.value().held());
+    auto second = slash::platform::try_lock_file(path);
+    REQUIRE(second);
+    REQUIRE(second.value().has_value());
+    CHECK(second.value()->held());
+    second.value()->release();
+    CHECK_FALSE(second.value()->held());
+    std::filesystem::remove_all(folder);
+}
+
 TEST_CASE("list_files walks subfolders, skipping hidden names and refused folders") {
     const std::string root = "slash_test_list";
     std::filesystem::remove_all(root);
