@@ -453,10 +453,13 @@ TEST_CASE("scene.save closes the change") {
     CHECK_FALSE(run.recorder->open_change().has_value());
     REQUIRE(run.call("entity.create", R"({"id": "box"})").ok);
 
+    // The save's own entry holds its file and ends the change it joined.
     const std::vector<json::Value> entries = run.entries();
-    REQUIRE(entries.size() == 2);
+    REQUIRE(entries.size() == 3);
+    CHECK(json::string_at(entries[1], "command") == "scene.save");
     CHECK(entries[0].find("change")->as_int() == 1);
-    CHECK(entries[1].find("change")->as_int() == 2);
+    CHECK(entries[1].find("change")->as_int() == 1);
+    CHECK(entries[2].find("change")->as_int() == 2);
 }
 
 TEST_CASE("recording costs under a millisecond a command on a 1,000-entity scene") {

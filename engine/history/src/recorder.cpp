@@ -2,12 +2,14 @@
 
 #include "paths.hpp"
 
+#include "slash/core/log.hpp"
 #include "slash/core/sha256.hpp"
 #include "slash/core/time.hpp"
 
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <set>
 #include <string_view>
 #include <utility>
 
@@ -118,7 +120,123 @@ Result<std::unique_ptr<Recorder>> Recorder::open(RecorderOptions options) {
         recorder->open_client_ = std::move(last_client);
         recorder->last_entry_ms_ = last_ms;
     }
+
+    // The first open stores every tracked file as the "start" snapshot; a machine that has none
+    // of its own index (a teammate's synced store) indexes the files as they are. Under the
+    // index lock, so two sessions opening at once make one snapshot.
+    auto lock = platform::lock_file(join_path(recorder->state_dir(), "index.lock"));
+    if (!lock) {
+        return lock.error();
+    }
+    auto snapshots = recorder->store_.snapshots();
+    if (!snapshots) {
+        return snapshots.error();
+    }
+    const bool has_snapshot = !snapshots.value().empty();
+    if (!has_snapshot || !platform::exists(join_path(recorder->state_dir(), "index.json"))) {
+        FileIndex index(recorder->state_dir());
+        auto hashes = recorder->index_all(index);
+        if (!hashes) {
+            return hashes.error();
+        }
+        if (!has_snapshot) {
+            json::Object files;
+            for (auto& [path, hash] : hashes.value()) {
+                files[path] = std::move(hash);
+            }
+            json::Object manifest;
+            manifest["id"] = "start";
+            manifest["label"] = "start";
+            manifest["time"] = slash::format_utc_time(recorder->now());
+            manifest["writer"] = recorder->options_.writer.key();
+            manifest["files"] = json::Value(std::move(files));
+            manifest["world"] = json::Value();
+            manifest["frame"] = json::Value();
+            if (auto put = recorder->store_.put_snapshot("start", json::Value(std::move(manifest)));
+                !put) {
+                return put.error();
+            }
+        }
+        if (auto saved = index.save(); !saved) {
+            return saved.error();
+        }
+        recorder->last_scan_ms_ = recorder->now();
+    }
     return recorder;
+}
+
+std::string Recorder::state_dir() const {
+    return join_path(options_.project_root.empty() ? std::string(".") : options_.project_root,
+                     ".slash/history-state");
+}
+
+std::string Recorder::project_path(std::string_view path) const {
+    return join_path(options_.project_root.empty() ? std::string(".") : options_.project_root,
+                     path);
+}
+
+bool Recorder::ignored(std::string_view path) const {
+    std::string folder(path);
+    if (folder.empty() || folder.back() != '/') {
+        folder += '/';
+    }
+    const auto under = [&](std::string_view prefix) {
+        std::string normal(prefix);
+        if (normal.empty()) {
+            return false;
+        }
+        if (normal.back() != '/') {
+            normal += '/';
+        }
+        return folder.starts_with(normal);
+    };
+    return std::ranges::any_of(options_.settings.ignore, under) || under(options_.settings.dir);
+}
+
+Result<std::vector<std::string>> Recorder::tracked_files() const {
+    auto listed = platform::list_files(
+        options_.project_root.empty() ? std::string(".") : options_.project_root,
+        [this](std::string_view folder) { return !ignored(folder); });
+    if (!listed) {
+        return listed.error();
+    }
+    std::vector<std::string> out;
+    out.reserve(listed.value().size());
+    for (std::string& path : listed.value()) {
+        if (!ignored(path)) {
+            out.push_back(std::move(path));
+        }
+    }
+    return out;
+}
+
+Result<std::map<std::string, std::string>> Recorder::index_all(FileIndex& index) {
+    auto files = tracked_files();
+    if (!files) {
+        return files.error();
+    }
+    index = FileIndex(state_dir());
+    std::map<std::string, std::string> hashes;
+    for (const std::string& path : files.value()) {
+        const std::string full = project_path(path);
+        // The stamp comes before the bytes, so a file changed in between looks changed next scan.
+        const auto stamp = platform::file_stamp(full);
+        if (!stamp) {
+            continue;
+        }
+        auto bytes = platform::read_file(full);
+        if (!bytes) {
+            log::warn("the project history could not read a file", {{"path", path}});
+            continue;
+        }
+        auto hash = store_.put(bytes.value());
+        if (!hash) {
+            return hash.error();
+        }
+        index.files()[path] = {stamp->modified, stamp->size, hash.value()};
+        hashes[path] = std::move(hash).value();
+    }
+    return hashes;
 }
 
 std::int64_t Recorder::now() const {
@@ -240,10 +358,8 @@ Result<json::Value> Recorder::inline_world(const WorldChange& world) {
     return root;
 }
 
-Result<std::string> Recorder::record(EntryInput input) {
-    if (paused_) {
-        return std::string{};
-    }
+Result<std::string> Recorder::record_entry(const EntryInput& input,
+                                           std::map<std::string, std::string>* after_hashes) {
     const std::int64_t now_ms = now();
     const bool starts_new = !open_change_.has_value() || input.client != open_client_ ||
                             (now_ms - last_entry_ms_ > kChangeIdleMs);
@@ -287,6 +403,9 @@ Result<std::string> Recorder::record(EntryInput input) {
                 if (!hash) {
                     return hash.error();
                 }
+                if (after_hashes != nullptr) {
+                    (*after_hashes)[edit.path] = hash.value();
+                }
                 pair.emplace_back(hash.value());
             } else {
                 pair.emplace_back(nullptr);
@@ -325,6 +444,185 @@ Result<std::string> Recorder::record(EntryInput input) {
     open_client_ = input.client;
     last_entry_ms_ = now_ms;
     return digest;
+}
+
+Result<std::string> Recorder::record(EntryInput input) {
+    if (paused_) {
+        return std::string{};
+    }
+    if (input.files.empty()) {
+        return record_entry(input, nullptr);
+    }
+    // The entry and the index move together, so a scan never finds a recorded edit.
+    auto lock = platform::lock_file(join_path(state_dir(), "index.lock"));
+    if (!lock) {
+        return lock.error();
+    }
+    std::map<std::string, std::string> after_hashes;
+    auto recorded = record_entry(input, &after_hashes);
+    if (recorded) {
+        update_index(input.files, after_hashes);
+    }
+    return recorded;
+}
+
+Result<FileIndex> Recorder::load_index() {
+    auto loaded = FileIndex::load(state_dir());
+    if (loaded) {
+        return loaded;
+    }
+    log::warn("the project history's file index was unreadable and is made again",
+              {{"detail", loaded.error().message}});
+    FileIndex index(state_dir());
+    auto hashes = index_all(index);
+    if (!hashes) {
+        return hashes.error();
+    }
+    if (auto saved = index.save(); !saved) {
+        return saved.error();
+    }
+    return index;
+}
+
+void Recorder::update_index(const std::vector<FileEdit>& edits,
+                            const std::map<std::string, std::string>& after_hashes) {
+    auto index = load_index();
+    if (!index) {
+        log::warn("the project history could not update its file index",
+                  {{"detail", index.error().message}});
+        return;
+    }
+    for (const FileEdit& edit : edits) {
+        if (ignored(edit.path)) {
+            continue;
+        }
+        const auto hash = after_hashes.find(edit.path);
+        if (!edit.after.has_value() || hash == after_hashes.end()) {
+            index.value().files().erase(edit.path);
+            continue;
+        }
+        const auto stamp = platform::file_stamp(project_path(edit.path));
+        if (!stamp) {
+            index.value().files().erase(edit.path);
+            continue;
+        }
+        IndexedFile entry{stamp->modified, stamp->size, hash->second};
+        if (stamp->size != edit.after->size()) {
+            // Not the bytes the entry holds: a stamp that matches nothing has the next scan look.
+            entry.modified = 0;
+            entry.size = 0;
+        }
+        index.value().files()[edit.path] = std::move(entry);
+    }
+    if (auto saved = index.value().save(); !saved) {
+        log::warn("the project history could not save its file index",
+                  {{"detail", saved.error().message}});
+    }
+}
+
+Result<std::vector<std::string>> Recorder::scan_outside() {
+    if (paused_) {
+        return std::vector<std::string>{};
+    }
+    last_scan_ms_ = now();
+    auto lock = platform::lock_file(join_path(state_dir(), "index.lock"));
+    if (!lock) {
+        return lock.error();
+    }
+    // Loaded inside the lock: another session may have moved it on.
+    auto loaded = load_index();
+    if (!loaded) {
+        return loaded.error();
+    }
+    FileIndex index = std::move(loaded).value();
+    auto listed = tracked_files();
+    if (!listed) {
+        return listed.error();
+    }
+    const std::set<std::string, std::less<>> present(listed.value().begin(), listed.value().end());
+    std::vector<FileEdit> edits;
+    bool dirty = false;
+    const auto stored = [&](const std::string& hash) -> std::optional<std::string> {
+        auto bytes = store_.get(hash);
+        if (!bytes) {
+            log::warn("the project history lacks an earlier version of a file",
+                      {{"hash", hash}, {"detail", bytes.error().message}});
+            return std::nullopt;
+        }
+        return std::move(bytes).value();
+    };
+    for (const std::string& path : listed.value()) {
+        const std::string full = project_path(path);
+        const auto stamp = platform::file_stamp(full);
+        if (!stamp) {
+            continue;
+        }
+        const auto indexed = index.files().find(path);
+        if (indexed != index.files().end() && indexed->second.modified == stamp->modified &&
+            indexed->second.size == stamp->size) {
+            continue;
+        }
+        auto bytes = platform::read_file(full);
+        if (!bytes) {
+            log::warn("the project history could not read a file", {{"path", path}});
+            continue;
+        }
+        const std::string hash = sha256_hex(bytes.value());
+        if (indexed != index.files().end() && indexed->second.hash == hash) {
+            // Touched, not changed.
+            indexed->second.modified = stamp->modified;
+            indexed->second.size = stamp->size;
+            dirty = true;
+            continue;
+        }
+        std::optional<std::string> before;
+        if (indexed != index.files().end()) {
+            before = stored(indexed->second.hash);
+        }
+        edits.push_back({path, std::move(before), std::move(bytes).value()});
+        index.files()[path] = {stamp->modified, stamp->size, hash};
+        dirty = true;
+    }
+    for (auto it = index.files().begin(); it != index.files().end();) {
+        if (present.contains(it->first)) {
+            ++it;
+            continue;
+        }
+        if (!ignored(it->first)) {
+            edits.push_back({it->first, stored(it->second.hash), std::nullopt});
+        }
+        it = index.files().erase(it);
+        dirty = true;
+    }
+    std::vector<std::string> paths;
+    if (!edits.empty()) {
+        EntryInput input;
+        input.client = "outside";
+        input.command = "outside";
+        input.files = std::move(edits);
+        auto recorded = record_entry(input, nullptr);
+        if (!recorded) {
+            return recorded.error();
+        }
+        for (const FileEdit& edit : input.files) {
+            paths.push_back(edit.path);
+        }
+    }
+    if (dirty) {
+        if (auto saved = index.save(); !saved) {
+            return saved.error();
+        }
+    }
+    return paths;
+}
+
+Result<std::vector<std::string>> Recorder::maybe_scan() {
+    const std::int64_t time = now();
+    if (last_scan_ms_.has_value() && time >= *last_scan_ms_ &&
+        time - *last_scan_ms_ < kScanIntervalMs) {
+        return std::vector<std::string>{};
+    }
+    return scan_outside();
 }
 
 void Recorder::close_change() noexcept {

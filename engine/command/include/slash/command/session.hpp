@@ -409,6 +409,15 @@ private:
     std::vector<UndoFile> undo_files_;
     // Files the command running now committed through stage_file/stage_remove, for the history.
     std::vector<UndoFile> written_files_;
+    // Files the command running now wrote with write_file, outside the staged path, for the
+    // history (scene.save writes its scene this way).
+    mutable std::vector<UndoFile> loose_writes_;
+    bool committing_ = false; // commit_files is writing, which written_files_ records
+    // Records loose_writes_ as one entry of `command` unless the entry of its edit already holds
+    // them; `args` are the command's params. `draft` marks the world as unsaved.
+    void record_loose_writes(std::string_view command, const json::Value& args, bool draft);
+    // Looks for edits made outside the engine, at most once a second, and records them.
+    void scan_outside_edits();
     bool replaying_ = false; // undo or redo is running a step's calls
     bool watching_ = false;
     bool journaling_ = false; // the outermost command running now goes in the journal

@@ -610,6 +610,7 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
     // Each command sees files as they are now: changed assets reload, and prefab files are read
     // afresh.
     if (depth_ == 0) {
+        loose_writes_.clear();
         poll_assets();
         world_.forget_prefabs();
         if (command->effect != Effect::Read) {
@@ -640,6 +641,12 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
     }
     if (depth_ > 0 || !snapshots) {
         Reply reply = run(*command, *command_args);
+        if (outermost_call && reply.ok && !watching_ && options_.history != nullptr &&
+            !loose_writes_.empty()) {
+            // A read command that wrote files, as scene.save does: the history keeps them, so
+            // the next scan doesn't take them for an outside edit.
+            record_loose_writes(command->name, args, false);
+        }
         if (outermost_call && reply.ok && !watching_ && options_.history != nullptr &&
             (name == "scene.save" || name == "work.checkpoint" || name == "work.plan")) {
             options_.history->close_change();
@@ -778,6 +785,7 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
             };
             add_files(files);
             add_files(written_files_);
+            add_files(loose_writes_);
             history::WorldChange change;
             if (world_changed && after) {
                 change = history::diff_worlds(before.saved.scene, after->scene, touched);
@@ -812,8 +820,44 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
         redo_.clear();
         // A batch that edits, then saves, leaves nothing unsaved.
         unsaved_ = next_unsaved;
+    } else if (outer_history && !loose_writes_.empty()) {
+        record_loose_writes(command->name, args, false);
     }
     return reply;
+}
+
+void Session::record_loose_writes(std::string_view command, const json::Value& args, bool draft) {
+    if (options_.history == nullptr || watching_ || options_.history->paused()) {
+        return;
+    }
+    history::EntryInput input;
+    for (const UndoFile& file : loose_writes_) {
+        if (file.before != file.after) {
+            input.files.push_back({file.path, file.before, file.after});
+        }
+    }
+    loose_writes_.clear();
+    if (input.files.empty()) {
+        return;
+    }
+    input.client = client_.empty() ? std::string("agent") : client_;
+    input.command = std::string(command);
+    input.params = work::short_params(args);
+    input.draft = draft;
+    if (auto recorded = options_.history->record(std::move(input)); !recorded) {
+        log::warn("the project history could not record a command's files",
+                  {{"command", std::string(command)}, {"detail", recorded.error().message}});
+    }
+}
+
+void Session::scan_outside_edits() {
+    if (options_.history == nullptr || watching_ || depth_ > 0) {
+        return;
+    }
+    if (auto scanned = options_.history->maybe_scan(); !scanned) {
+        log::warn("the project history could not look for edits made outside the engine",
+                  {{"detail", scanned.error().message}});
+    }
 }
 
 Reply Session::keeps_tree(const std::vector<world::TreeProblem>& before, Reply reply) const {
@@ -899,6 +943,30 @@ Result<void> Session::write_file(const std::string& full, std::string_view conte
             return made.error();
         }
     }
+    // The history keeps what a command writes outside the staged path: what was there, and what is.
+    std::optional<UndoFile> loose;
+    if (options_.history != nullptr && !watching_ && depth_ > 0 && !committing_) {
+        std::string relative =
+            options_.project_root.empty() || options_.project_root == "."
+                ? full
+                : std::filesystem::path(full)
+                      .lexically_relative(std::filesystem::path(options_.project_root))
+                      .generic_string();
+        if (!relative.empty() && !relative.starts_with("..")) {
+            std::optional<std::string> before;
+            bool known = true;
+            if (platform::exists(full)) {
+                if (auto text = platform::read_file(full)) {
+                    before = std::move(text).value();
+                } else {
+                    known = false;
+                }
+            }
+            if (known) {
+                loose = UndoFile{std::move(relative), std::move(before), std::string(contents)};
+            }
+        }
+    }
     std::string path;
     if (journaling_) {
         // The journal names files by their project paths.
@@ -912,6 +980,14 @@ Result<void> Session::write_file(const std::string& full, std::string_view conte
     }
     if (auto written = platform::write_file(full, contents); !written) {
         return written;
+    }
+    if (loose) {
+        const auto again = std::ranges::find(loose_writes_, loose->path, &UndoFile::path);
+        if (again != loose_writes_.end()) {
+            again->after = std::move(loose->after);
+        } else {
+            loose_writes_.push_back(std::move(*loose));
+        }
     }
     if (journaling_ && std::ranges::find(journal_files_, path) == journal_files_.end()) {
         journal_files_.push_back(std::move(path));
@@ -1234,6 +1310,14 @@ Result<Session::StagedFile*> Session::staged(std::string_view path) {
 }
 
 Result<void> Session::commit_files() {
+    // The history takes what is committed from written_files_, so write_file leaves it alone.
+    struct Committing {
+        bool& flag;
+        explicit Committing(bool& value) : flag(value) { flag = true; }
+        ~Committing() { flag = false; }
+        Committing(const Committing&) = delete;
+        Committing& operator=(const Committing&) = delete;
+    } committing(committing_);
     // Nothing is written if a file changed on disk since the command read it.
     for (const auto& [path, file] : staged_) {
         if (!file.text && !file.remove) {
@@ -1449,6 +1533,8 @@ std::optional<gameplay::Load> Session::poll_gameplay() {
 
 void Session::poll_assets() {
     SLASH_PROFILE_ZONE("Session::poll_assets");
+    // Before the command that polls, so an outside edit comes before that command's own entry.
+    scan_outside_edits();
     poll_project();
     (void)poll_gameplay();
     std::vector<asset::Assets::Change> changes = assets_.poll();

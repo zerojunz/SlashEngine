@@ -1,5 +1,6 @@
 add_library(slash_history
     src/diff.cpp
+    src/index.cpp
     src/log.cpp
     src/recorder.cpp
     src/settings.cpp

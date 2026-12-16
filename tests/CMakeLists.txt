@@ -132,6 +132,7 @@ add_executable(slash_tests
     test_gamepad.cpp
     test_http.cpp
     test_history_diff.cpp
+    test_history_outside.cpp
     test_history_recorder.cpp
     test_history_session.cpp
     test_history_store.cpp

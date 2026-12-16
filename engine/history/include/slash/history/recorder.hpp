@@ -3,6 +3,7 @@
 #include "slash/core/json.hpp"
 #include "slash/core/result.hpp"
 #include "slash/history/diff.hpp"
+#include "slash/history/index.hpp"
 #include "slash/history/settings.hpp"
 #include "slash/history/store.hpp"
 #include "slash/platform/file.hpp"
@@ -21,6 +22,7 @@ namespace slash::history {
 
 inline constexpr std::int64_t kChangeIdleMs = 3000;
 inline constexpr std::size_t kInlineValueBytes = 4096;
+inline constexpr std::int64_t kScanIntervalMs = 1000;
 
 struct FileEdit {
     std::string path;                  // project-relative
@@ -60,6 +62,15 @@ public:
     // Appends {"dropped": {"scene", "world": {"$object": hash}}, "time", "client"}.
     [[nodiscard]] Result<void> dropped(std::string scene, const json::Value& world,
                                        std::string client);
+    // Looks for tracked files changed outside the engine (an editor, git, another tool) and
+    // records ONE entry under the client "outside", command "outside", holding each file whose
+    // bytes differ from the machine's index; returns their paths. Runs under the machine's index
+    // lock (<project>/.slash/history-state/index.lock), so sessions scanning at once record an
+    // edit once. Writes nothing while paused.
+    [[nodiscard]] Result<std::vector<std::string>> scan_outside();
+    // scan_outside() if at least kScanIntervalMs passed since the last scan (opening a history
+    // that had to index every file counts as one), else nothing.
+    [[nodiscard]] Result<std::vector<std::string>> maybe_scan();
     [[nodiscard]] Store& store() noexcept;
     [[nodiscard]] const Writer& writer() const noexcept;
     [[nodiscard]] const RecorderOptions& options() const noexcept;
@@ -70,6 +81,20 @@ private:
         : options_(std::move(options)), store_(std::move(store)) {}
 
     std::int64_t now() const;
+    // record() without the index: writes the entry line. `after_hashes`, when given, receives the
+    // hash of each file edit's after.
+    [[nodiscard]] Result<std::string>
+    record_entry(const EntryInput& input, std::map<std::string, std::string>* after_hashes);
+    [[nodiscard]] std::string state_dir() const;
+    [[nodiscard]] std::string project_path(std::string_view path) const;
+    [[nodiscard]] bool ignored(std::string_view path) const;
+    [[nodiscard]] Result<std::vector<std::string>> tracked_files() const;
+    // Stores every tracked file once and makes `index` hold them, returning each one's hash.
+    [[nodiscard]] Result<std::map<std::string, std::string>> index_all(FileIndex& index);
+    // The index on disk; one that can't be read is made again from the files, recording nothing.
+    [[nodiscard]] Result<FileIndex> load_index();
+    void update_index(const std::vector<FileEdit>& edits,
+                      const std::map<std::string, std::string>& after_hashes);
     [[nodiscard]] Result<json::Value> take_seen();
     [[nodiscard]] Result<json::Value> inline_world(const WorldChange& world);
 
@@ -81,6 +106,7 @@ private:
     std::string open_client_;
     std::int64_t last_entry_ms_ = 0;
     bool paused_ = false;
+    std::optional<std::int64_t> last_scan_ms_;
     struct SeenCache {
         std::optional<platform::FileStamp> stamp;
         std::optional<std::int64_t> n;
