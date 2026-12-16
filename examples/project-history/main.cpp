@@ -206,9 +206,8 @@ int main() {
     now = kStart + 36000;
     const auto crate_position = [&]() {
         const command::Reply got = invoke(session, "entity.get", R"({"id": "crate"})");
-        const json::Value* components = got.ok ? got.value.find("components") : nullptr;
-        const json::Value* transform =
-            components != nullptr ? components->find("Transform2D") : nullptr;
+        const json::Value* found = got.ok ? got.value.find("components") : nullptr;
+        const json::Value* transform = found != nullptr ? found->find("Transform2D") : nullptr;
         const json::Value* position = transform != nullptr ? transform->find("position") : nullptr;
         return position != nullptr ? json::write(*position, json::Style::Compact) : std::string();
     };

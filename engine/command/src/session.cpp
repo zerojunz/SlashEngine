@@ -1442,7 +1442,8 @@ void Session::record_file_step(std::string label, std::string path,
                   .calls = {},
                   .restores_world = false,
                   .files = {{std::move(path), std::move(before), std::move(after)}},
-                  .history_id = {}};
+                  .history_id = {},
+                  .place = std::nullopt};
     remember(undo_, std::move(step));
     ++recorded_steps_;
     redo_.clear();
