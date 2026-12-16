@@ -586,6 +586,7 @@ Journal::~Journal() {
 }
 
 void Journal::note_checkpoint(const Checkpoint& checkpoint) {
+    last_checkpoint_ = LastCheckpoint{checkpoint.n, checkpoint.entries};
     json::Value line;
     line["checkpoint"] = checkpoint.n;
     line["reason"] = checkpoint.reason;
@@ -1602,6 +1603,18 @@ void register_work_commands(Registry& registry) {
         return id;
     };
 
+    // The session's checkpoints, listed once; history off fails with its message.
+    const auto kept_of = [](Session& session, const std::string& id) -> Result<CheckpointSet> {
+        auto set = read_checkpoints(session, id);
+        if (!set) {
+            return set.error();
+        }
+        if (set.value().off) {
+            return make_error(ErrorCode::InvalidArgument, std::string(kHistoryOffMessage));
+        }
+        return set;
+    };
+
     json::Value listing;
     listing["type"] = "object";
     listing["additionalProperties"] = false;
@@ -1614,30 +1627,31 @@ void register_work_commands(Registry& registry) {
     listing["properties"]["image"]["description"] = "Each one's frame as a base64 PNG, as \"png\".";
     registry.add({
         .name = "work.checkpoints",
-        .description = "A session's checkpoints, oldest first: when, why, the files each holds "
-                       "and, with image, its frame.",
+        .description = "A session's checkpoints, oldest first: when, why, the files the session "
+                       "wrote since the previous one and, with image, its frame.",
         .capabilities = {Capability::Read},
         .effect = Effect::Read,
         .params = std::move(listing),
         .handler =
-            [pick](Session& session, const json::Value& params) {
+            [pick, kept_of](Session& session, const json::Value& params) {
                 auto id = pick(session, params);
                 if (!id) {
                     return Reply::failure(id.error());
                 }
+                const auto kept = kept_of(session, id.value());
+                if (!kept) {
+                    return Reply::failure(kept.error());
+                }
                 const json::Value* after = params.find("after");
                 const bool image = params.find("image") != nullptr && at(params, "image").as_bool();
                 json::Array list;
-                for (const Checkpoint& checkpoint :
-                     list_checkpoints(session.options().project_root, id.value())) {
+                for (const Checkpoint& checkpoint : kept.value().list) {
                     if (after != nullptr && checkpoint.n <= after->as_int()) {
                         continue;
                     }
                     json::Value entry = checkpoint.to_json();
                     if (image && checkpoint.frame) {
-                        if (auto png = checkpoint_frame(session.options().project_root, id.value(),
-                                                        checkpoint.n);
-                            png) {
+                        if (auto png = checkpoint_frame(kept.value(), checkpoint.n); png) {
                             entry["png"] = base64_encode(png.value());
                         }
                     }
@@ -1667,19 +1681,22 @@ void register_work_commands(Registry& registry) {
     registry.add({
         .name = "work.compare",
         .description = "What changed between two of a session's checkpoints: files added, "
-                       "removed and changed (with lines), and entities as world.diff gives "
+                       "removed and changed (with lines), and entities as history.diff gives "
                        "them; with image, both frames.",
         .capabilities = {Capability::Read},
         .effect = Effect::Read,
         .params = std::move(compare),
         .handler =
-            [pick](Session& session, const json::Value& params) {
+            [pick, kept_of](Session& session, const json::Value& params) {
                 auto id = pick(session, params);
                 if (!id) {
                     return Reply::failure(id.error());
                 }
-                const std::string& root = session.options().project_root;
-                const std::vector<Checkpoint> list = list_checkpoints(root, id.value());
+                const auto kept = kept_of(session, id.value());
+                if (!kept) {
+                    return Reply::failure(kept.error());
+                }
+                const std::vector<Checkpoint>& list = kept.value().list;
                 const json::Value* from = params.find("from");
                 const json::Value* to = params.find("to");
                 if (to == nullptr && list.empty()) {
@@ -1699,7 +1716,7 @@ void register_work_commands(Registry& registry) {
                     }
                 }
                 auto compared =
-                    compare_checkpoints(root, id.value(), first, last, session.components());
+                    compare_checkpoints(kept.value(), first, last, session.components());
                 if (!compared) {
                     json::Value data;
                     data["path"] = from != nullptr ? "/from" : "/to";
@@ -1710,7 +1727,7 @@ void register_work_commands(Registry& registry) {
                 result["session"] = id.value();
                 if (params.find("image") != nullptr && at(params, "image").as_bool()) {
                     for (const auto& [key, n] : {std::pair{"from", first}, std::pair{"to", last}}) {
-                        if (auto png = checkpoint_frame(root, id.value(), n); png) {
+                        if (auto png = checkpoint_frame(kept.value(), n); png) {
                             result[key]["png"] = base64_encode(png.value());
                         }
                     }

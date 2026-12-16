@@ -70,19 +70,8 @@ SnapshotInfo info_of(const json::Value& manifest) {
     return info;
 }
 
-} // namespace
-
-Result<std::vector<SnapshotInfo>> list_snapshots(const Store& store) {
-    auto manifests = store.snapshots();
-    if (!manifests) {
-        return manifests.error();
-    }
-    std::vector<SnapshotInfo> out;
-    for (const json::Value& manifest : manifests.value()) {
-        if (manifest.is_object()) {
-            out.push_back(info_of(manifest));
-        }
-    }
+// Adds the worlds the logs say were dropped, once each (the newest).
+Result<void> add_dropped_worlds(const Store& store, std::vector<SnapshotInfo>& out) {
     auto writers = store.writers();
     if (!writers) {
         return writers.error();
@@ -123,6 +112,27 @@ Result<std::vector<SnapshotInfo>> list_snapshots(const Store& store) {
             } else {
                 out.push_back(std::move(info));
             }
+        }
+    }
+    return {};
+}
+
+} // namespace
+
+Result<std::vector<SnapshotInfo>> list_snapshots(const Store& store, bool dropped_worlds) {
+    auto manifests = store.snapshots();
+    if (!manifests) {
+        return manifests.error();
+    }
+    std::vector<SnapshotInfo> out;
+    for (const json::Value& manifest : manifests.value()) {
+        if (manifest.is_object()) {
+            out.push_back(info_of(manifest));
+        }
+    }
+    if (dropped_worlds) {
+        if (auto added = add_dropped_worlds(store, out); !added) {
+            return added.error();
         }
     }
     std::ranges::sort(out, [](const SnapshotInfo& a, const SnapshotInfo& b) {

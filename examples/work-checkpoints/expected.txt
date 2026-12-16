@@ -3,24 +3,24 @@ entity.create {"id": "crate", "components": {"Transform2D": {"position": [40, 0]
 scene.save {"path": "main.scene.json"}
 component.set {"id": "crate", "components": {"Transform2D": {"position": [400, 180]}}}
 work.checkpoint {"label": "crate on the shelf"}
-  {"files":[],"frame":true,"label":"crate on the shelf","line":5,"n":2,"reason":"work.checkpoint","session":"20261122-140000-e5f6","snapshot":"0bf3cab9a936e84bb4c0dd8fcb6b762758d8edf3d66524e03e44f51753eec7aa","time":"2026-11-22T14:00:25.000Z"}
+  {"files":[],"frame":true,"label":"crate on the shelf","line":5,"n":2,"reason":"work.checkpoint","session":"20261122-140000-e5f6","snapshot":"f6dbbe22bb79a7d41986097db678e185d344b2242cb83517c220a79edf3935ea","time":"2026-11-22T14:00:25.000Z"}
 scene.save {"path": "main.scene.json"}
 entity.create {"id": "lamp", "components": {"Transform2D": {"position": [200, 60]}}}
 scene.save {"path": "lamp.scene.json"}
 -- a reviewer's session
 work.checkpoints {"session": "20261122-140000-e5f6"}
-  {"files":["main.scene.json"],"frame":true,"line":3,"n":1,"reason":"scene.save","snapshot":"52dee455","time":"2026-11-22T14:00:15.000Z"}
-  {"files":[],"frame":true,"label":"crate on the shelf","line":5,"n":2,"reason":"work.checkpoint","snapshot":"0bf3cab9","time":"2026-11-22T14:00:25.000Z"}
-  {"files":["main.scene.json"],"frame":true,"line":7,"n":3,"reason":"scene.save","snapshot":"ba7049d9","time":"2026-11-22T14:00:33.000Z"}
-  {"files":["lamp.scene.json"],"frame":true,"line":10,"n":4,"reason":"scene.save","snapshot":"57aac169","time":"2026-11-22T14:00:46.000Z"}
+  {"files":["main.scene.json"],"frame":true,"line":3,"n":1,"reason":"scene.save","snapshot":"621ebf82","time":"2026-11-22T14:00:15.000Z"}
+  {"files":[],"frame":true,"label":"crate on the shelf","line":5,"n":2,"reason":"work.checkpoint","snapshot":"f6dbbe22","time":"2026-11-22T14:00:25.000Z"}
+  {"files":["main.scene.json"],"frame":true,"line":7,"n":3,"reason":"scene.save","snapshot":"17c74cc4","time":"2026-11-22T14:00:33.000Z"}
+  {"files":["lamp.scene.json"],"frame":true,"line":10,"n":4,"reason":"scene.save","snapshot":"d52885a1","time":"2026-11-22T14:00:46.000Z"}
 work.compare {"session": "20261122-140000-e5f6", "from": 1, "to": 4}
   {"entities":{"added":["lamp"],"changed":{"crate":{"Transform2D":["/position"]}},"counts":{"added":1,"changed":1,"removed":0}},"files":{"added":["lamp.scene.json"],"changed":[{"lines":"+1 -1","path":"main.scene.json"}],"counts":{"added":1,"changed":1,"removed":0},"removed":[]},"from":{"frame":true,"line":3,"n":1,"reason":"scene.save","time":"2026-11-22T14:00:15.000Z"},"session":"20261122-140000-e5f6","to":{"frame":true,"line":10,"n":4,"reason":"scene.save","time":"2026-11-22T14:00:46.000Z"}}
 -- restore while the reviewer's session runs
   session 20261122-141000-a7b8 (slash-cli rpc) is running; restore once no agent is working in the project
 -- restore once no session runs, as slash-cli work restore 1
   before: crate at x 400.0, lamp.scene.json there
-  {"files":["lamp.scene.json","main.scene.json"],"kept":5,"restored":1,"snapshot":"52dee455"}
+  {"files":{"paths":["lamp.scene.json","main.scene.json"],"removed":1,"written":1},"kept":5,"restored":1,"snapshot":"621ebf82"}
   after: crate at x 40.0, lamp.scene.json gone
   checkpoint 5: before restoring checkpoint 1
-  {"files":["lamp.scene.json","main.scene.json"],"kept":6,"restored":5,"snapshot":"6b83e433"}
+  {"files":{"paths":["lamp.scene.json","main.scene.json"],"removed":0,"written":2},"kept":6,"overwritten":{"count":2,"paths":["lamp.scene.json","main.scene.json"]},"restored":5,"snapshot":"0bb69af2"}
   after: crate at x 400.0, lamp.scene.json there

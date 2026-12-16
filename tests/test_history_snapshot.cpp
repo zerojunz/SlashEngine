@@ -319,6 +319,30 @@ TEST_CASE("a snapshot closes the open change and waits while paused") {
     CHECK(recorder->snapshot(paused_input).ok());
 }
 
+TEST_CASE("list_snapshots without dropped worlds reads the manifests alone") {
+    const TempDir root("history_snapshot_manifests_only");
+    write(root.path, "a.txt", "a");
+    auto now = std::make_shared<std::int64_t>(1000);
+    auto recorder = open_recorder(root.path, [now] { return *now; });
+    *now = 2000;
+    const history::SnapshotResult first = take(*recorder, "before");
+    *now = 4000;
+    const json::Value world = json::parse(R"({"entities": {"crate": {}}})").value();
+    REQUIRE(recorder->dropped("yard.scene.json", world, "agent").ok());
+
+    const auto all = history::list_snapshots(recorder->store());
+    REQUIRE(all.ok());
+    CHECK(std::ranges::any_of(all.value(),
+                              [](const history::SnapshotInfo& info) { return info.dropped; }));
+    const auto manifests = history::list_snapshots(recorder->store(), false);
+    REQUIRE(manifests.ok());
+    CHECK(std::ranges::none_of(manifests.value(),
+                               [](const history::SnapshotInfo& info) { return info.dropped; }));
+    CHECK(std::ranges::any_of(
+        manifests.value(), [&](const history::SnapshotInfo& info) { return info.id == first.id; }));
+    CHECK(manifests.value().size() + 1 == all.value().size());
+}
+
 TEST_CASE("snapshots and dropped worlds are listed newest first and found by ID, prefix, start "
           "or label") {
     const TempDir root("history_snapshot_list");

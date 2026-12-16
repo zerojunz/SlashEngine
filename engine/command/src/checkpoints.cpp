@@ -5,6 +5,7 @@
 
 #include "slash/command/session.hpp"
 #include "slash/command/work.hpp"
+#include "slash/core/sha256.hpp"
 #include "slash/history/log.hpp"
 #include "slash/history/open_scenes.hpp"
 #include "slash/history/recorder.hpp"
@@ -22,15 +23,17 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 // Checkpoints are project history snapshots (engine/history): each one's manifest has a
-// "checkpoint" block {"session", "n", "reason", "label", "line", "files", "removed", "entry"}, so a
-// session's checkpoints are the snapshots that name it. "files" and "removed" are the paths the
-// session's history writer wrote since its last checkpoint, and "entry" is the number of the
-// writer's last log line then, where the next checkpoint's files begin. The folders earlier
-// versions kept in .slash/work/checkpoints/ are neither read nor counted.
+// "checkpoint" block {"session", "n", "reason", "label", "line", "files", "removed", "entries"}, so
+// a session's checkpoints are the snapshots that name it. "files" and "removed" are the paths the
+// session wrote through history writers on any machine since its last checkpoint, and "entries"
+// is, per machine, the number of that machine's last log line then, where the next checkpoint's
+// files begin. The folders earlier versions kept in .slash/work/checkpoints/ are neither read nor
+// counted.
 namespace slash::command::work {
 namespace {
 
@@ -74,11 +77,21 @@ Error no_checkpoint(std::string_view session, std::int64_t n) {
 }
 
 // The project's history store when there is one to read: the history is on and its folder is
-// made. It is never made here.
-std::unique_ptr<history::Store> open_store(std::string_view root) {
+// made. It is never made here. `off` says project.json turns the history off.
+struct Opened {
+    std::unique_ptr<history::Store> store;
+    bool off = false;
+};
+
+Result<Opened> open_store(std::string_view root) {
+    Opened opened;
     const auto settings = history::read_settings(root);
-    if (!settings || settings.value().mode == history::Settings::Mode::Off) {
-        return nullptr;
+    if (!settings) {
+        return opened;
+    }
+    if (settings.value().mode == history::Settings::Mode::Off) {
+        opened.off = true;
+        return opened;
     }
     std::string dir = settings.value().dir;
     if (dir.empty()) {
@@ -87,37 +100,25 @@ std::unique_ptr<history::Store> open_store(std::string_view root) {
     }
     const std::string full = join(root, dir);
     if (!platform::exists(full)) {
-        return nullptr;
+        return opened;
     }
-    auto opened = history::Store::open(full);
-    if (!opened) {
-        return nullptr;
+    auto store = history::Store::open(full);
+    if (!store) {
+        return store.error();
     }
-    return std::make_unique<history::Store>(std::move(opened).value());
+    opened.store = std::make_unique<history::Store>(std::move(store).value());
+    return opened;
 }
 
-// A checkpoint and the snapshot that holds it.
-struct Found {
-    Checkpoint checkpoint;
-    history::SnapshotInfo info;
-};
-
-// A session's checkpoints, oldest first, with the store they are in (null when there is none).
-struct Kept {
-    std::unique_ptr<history::Store> store;
-    std::vector<Found> found;
-};
-
-Kept read_kept(std::string_view root, std::string_view session) {
-    Kept kept;
-    kept.store = open_store(root);
-    if (kept.store == nullptr) {
-        return kept;
-    }
-    const auto listed = history::list_snapshots(*kept.store);
+// The checkpoints of `session` among a store's snapshots, oldest first, read from the manifests
+// alone (checkpoints need no dropped worlds).
+Result<std::vector<Checkpoint>> checkpoints_in(const history::Store& store,
+                                               std::string_view session) {
+    const auto listed = history::list_snapshots(store, false);
     if (!listed) {
-        return kept;
+        return listed.error();
     }
+    std::vector<Checkpoint> list;
     for (const history::SnapshotInfo& info : listed.value()) {
         if (!info.checkpoint.is_object() ||
             json::string_at(info.checkpoint, "session") != session) {
@@ -129,23 +130,40 @@ Kept read_kept(std::string_view root, std::string_view session) {
         block["snapshot"] = info.id;
         if (std::optional<Checkpoint> checkpoint = Checkpoint::from_json(block);
             checkpoint.has_value()) {
-            kept.found.push_back({std::move(*checkpoint), info});
+            list.push_back(std::move(*checkpoint));
         }
     }
-    std::ranges::stable_sort(kept.found, {}, [](const Found& found) { return found.checkpoint.n; });
-    return kept;
+    std::ranges::stable_sort(list, {}, [](const Checkpoint& checkpoint) { return checkpoint.n; });
+    return list;
 }
 
-const Found* find_number(const std::vector<Found>& all, std::int64_t n) {
+const Checkpoint* find_number(const std::vector<Checkpoint>& all, std::int64_t n) {
     const auto found =
-        std::ranges::find_if(all, [&](const Found& entry) { return entry.checkpoint.n == n; });
+        std::ranges::find_if(all, [&](const Checkpoint& entry) { return entry.n == n; });
     return found == all.end() ? nullptr : &*found;
 }
 
-// The number of the writer's last log line when the checkpoint was taken.
-std::int64_t entry_of(const Found& found) {
-    const json::Value* entry = found.info.checkpoint.find("entry");
-    return entry != nullptr && entry->is_int() ? entry->as_int() : 0;
+// What the next checkpoint follows: the highest number kept and, per machine, the last log line
+// any checkpoint covered.
+struct Prior {
+    std::int64_t n = 0;
+    std::int64_t line = 0;
+    EntryCounts entries;
+};
+
+Prior prior_of(const std::vector<Checkpoint>& all) {
+    Prior prior;
+    for (const Checkpoint& checkpoint : all) {
+        prior.n = std::max(prior.n, checkpoint.n);
+        if (checkpoint.n >= prior.n) {
+            prior.line = checkpoint.line;
+        }
+        for (const auto& [machine, last] : checkpoint.entries) {
+            std::int64_t& covered = prior.entries[machine];
+            covered = std::max(covered, last);
+        }
+    }
+    return prior;
 }
 
 // The first eight or more digits of a snapshot's ID that no other snapshot's starts with.
@@ -162,54 +180,89 @@ std::string short_snapshot_id(const history::Store& store, const std::string& id
     return history::ShortIds(std::move(ids)).of(id);
 }
 
-// What a writer's entries after the line numbered `after` wrote.
+// What a session's entries after those a checkpoint covered wrote, on every machine.
 struct Written {
     // Paths whose last edit left a file, and paths whose last edit removed it.
     std::vector<std::string> files;
     std::vector<std::string> removed;
-    // The number of the writer's last line.
-    std::int64_t last = 0;
+    // Each machine's last line number.
+    EntryCounts entries;
+    // The hash each path's last edit left it with; "" for a removal.
+    std::map<std::string, std::string, std::less<>> last;
 };
 
-// Outside edits a session's recorder found are no work of the session's, so they are left out.
-Result<Written> written_since(const history::Store& store, const history::Writer& writer,
-                              std::int64_t after) {
-    auto lines = store.read_log(writer);
-    if (!lines) {
-        return lines.error();
+// One entry of a session's log, found while merging the machines' logs.
+struct Edit {
+    std::string time;
+    std::string machine;
+    std::int64_t n = 0;
+    const json::Value* files = nullptr;
+};
+
+// The session's writes, read from the logs of every writer of its ID, on any machine, and merged
+// in (time, machine, n) order. Outside edits a session's recorder found are no work of the
+// session's, so they are left out.
+Result<Written> written_since(const history::Store& store, std::string_view session,
+                              const EntryCounts& after) {
+    const auto writers = store.writers();
+    if (!writers) {
+        return writers.error();
     }
     Written written;
-    std::map<std::string, bool, std::less<>> gone;
-    for (const json::Value& line : lines.value()) {
-        if (!line.is_object()) {
+    std::vector<std::vector<json::Value>> logs;
+    std::vector<Edit> edits;
+    for (const history::Writer& writer : writers.value()) {
+        if (writer.session != session) {
             continue;
         }
-        const json::Value* n = line.find("n");
-        if (n == nullptr || !n->is_int()) {
-            continue;
+        auto lines = store.read_log(writer);
+        if (!lines) {
+            return lines.error();
         }
-        written.last = std::max(written.last, n->as_int());
-        if (n->as_int() <= after || json::string_at(line, "id").empty() ||
-            json::string_at(line, "command") == "outside") {
-            continue;
+        logs.push_back(std::move(lines).value());
+        const auto covered = after.find(writer.machine);
+        const std::int64_t done = covered == after.end() ? 0 : covered->second;
+        std::int64_t& last = written.entries[writer.machine];
+        for (const json::Value& line : logs.back()) {
+            if (!line.is_object()) {
+                continue;
+            }
+            const json::Value* n = line.find("n");
+            if (n == nullptr || !n->is_int()) {
+                continue;
+            }
+            last = std::max(last, n->as_int());
+            if (n->as_int() <= done || json::string_at(line, "id").empty() ||
+                json::string_at(line, "command") == "outside") {
+                continue;
+            }
+            const json::Value* files = line.find("files");
+            if (files == nullptr || !files->is_object()) {
+                continue;
+            }
+            edits.push_back({json::string_at(line, "time"), writer.machine, n->as_int(), files});
         }
-        const json::Value* files = line.find("files");
-        if (files == nullptr || !files->is_object()) {
-            continue;
-        }
-        for (const auto& [path, pair] : files->as_object()) {
+    }
+    std::ranges::sort(edits, [](const Edit& a, const Edit& b) {
+        return std::tie(a.time, a.machine, a.n) < std::tie(b.time, b.machine, b.n);
+    });
+    std::map<std::string, std::string, std::less<>> last_edit;
+    for (const Edit& edit : edits) {
+        for (const auto& [path, pair] : edit.files->as_object()) {
             if (pair.is_array() && pair.as_array().size() == 2) {
-                gone[path] = pair.as_array()[1].is_null();
+                const json::Value& after_hash = pair.as_array()[1];
+                last_edit[path] = after_hash.is_string() ? after_hash.as_string() : "";
             }
         }
     }
-    for (const auto& [path, removed] : gone) {
-        if (removed) {
+    for (const auto& [path, hash] : last_edit) {
+        if (hash.empty()) {
             written.removed.push_back(path);
         } else {
             written.files.push_back(path);
         }
     }
+    written.last = std::move(last_edit);
     return written;
 }
 
@@ -217,21 +270,28 @@ json::Array strings(const std::vector<std::string>& list) {
     return {list.begin(), list.end()};
 }
 
-// Keeps the project as checkpoint n + 1 of `journal_session` (n the highest it has): a snapshot
-// whose block names the files that session's history writer wrote since its last. With `world`,
-// the snapshot holds the session's world and a frame of it; without, the files alone.
-Result<Checkpoint> keep_checkpoint(Session& session, history::Recorder& recorder,
-                                   std::string_view journal_session, std::string_view reason,
-                                   std::string_view label, std::int64_t line, bool world) {
-    const Kept kept = read_kept(session.options().project_root, journal_session);
-    std::int64_t n = 1;
-    std::int64_t after = 0;
-    for (const Found& found : kept.found) {
-        n = std::max(n, found.checkpoint.n + 1);
-        after = std::max(after, entry_of(found));
+json::Value entries_json(const EntryCounts& entries) {
+    json::Object object;
+    for (const auto& [machine, last] : entries) {
+        object[machine] = last;
     }
-    const history::Writer writer{recorder.writer().machine, std::string(journal_session)};
-    auto written = written_since(recorder.store(), writer, after);
+    json::Value value(std::move(object));
+    return value;
+}
+
+Error history_off() {
+    return make_error(ErrorCode::InvalidArgument, std::string(kHistoryOffMessage));
+}
+
+// Keeps the project as checkpoint `prior.n` + 1 of `journal_session`: a snapshot whose block
+// names the files that session wrote, on any machine, since the entries `prior` covers. With
+// `world`, the snapshot holds the session's world and a frame of it; without, the files alone.
+Result<Checkpoint> keep_checkpoint(Session& session, history::Recorder& recorder,
+                                   std::string_view journal_session, const Prior& prior,
+                                   std::string_view reason, std::string_view label,
+                                   std::int64_t line, bool world) {
+    const std::int64_t n = prior.n + 1;
+    auto written = written_since(recorder.store(), journal_session, prior.entries);
     if (!written) {
         return written.error();
     }
@@ -242,6 +302,7 @@ Result<Checkpoint> keep_checkpoint(Session& session, history::Recorder& recorder
     checkpoint.line = line;
     checkpoint.files = std::move(written.value().files);
     checkpoint.removed = std::move(written.value().removed);
+    checkpoint.entries = std::move(written.value().entries);
 
     json::Object block;
     block["session"] = std::string(journal_session);
@@ -251,11 +312,12 @@ Result<Checkpoint> keep_checkpoint(Session& session, history::Recorder& recorder
     block["line"] = line;
     block["files"] = strings(checkpoint.files);
     block["removed"] = strings(checkpoint.removed);
-    block["entry"] = written.value().last;
+    block["entries"] = entries_json(checkpoint.entries);
 
     history::SnapshotInput input;
-    input.label = label.empty() ? "checkpoint " + std::to_string(n) + ": " + std::string(reason)
-                                : std::string(label);
+    input.label = "checkpoint " + std::to_string(n) + " of " +
+                  std::string(journal_session.substr(0, 8)) + ": " +
+                  std::string(label.empty() ? reason : label);
     input.client = session.history_client();
     input.extra = json::Object{{"checkpoint", json::Value(std::move(block))}};
     if (world) {
@@ -277,7 +339,7 @@ Result<Checkpoint> keep_checkpoint(Session& session, history::Recorder& recorder
 }
 
 // A failed command's reply as an engine error.
-Error error_of(const Reply& reply) {
+Error error_of(const Reply& reply, std::string_view note = {}) {
     ErrorCode kind = ErrorCode::InvalidArgument;
     if (reply.code == code::kConflict) {
         kind = ErrorCode::Conflict;
@@ -286,8 +348,26 @@ Error error_of(const Reply& reply) {
     } else if (reply.code == code::kPermissionDenied) {
         kind = ErrorCode::PermissionDenied;
     }
-    return make_error(kind, reply.message);
+    std::string message = reply.message;
+    message += note;
+    return make_error(kind, std::move(message));
 }
+
+// A path's hash now: "" when there is no such file.
+Result<std::string> hash_now(Session& session, const std::string& path) {
+    auto text = session.read_project_file(path);
+    if (!text) {
+        return text.error();
+    }
+    const auto& content = text.value();
+    if (!content.has_value()) {
+        return std::string();
+    }
+    return sha256_hex(*content);
+}
+
+// The most paths a restore's reply lists.
+constexpr std::size_t kShownPaths = 50;
 
 } // namespace
 
@@ -348,6 +428,14 @@ std::optional<Checkpoint> Checkpoint::from_json(const json::Value& value) {
         snapshot != nullptr && snapshot->is_string()) {
         checkpoint.snapshot = snapshot->as_string();
     }
+    if (const json::Value* entries = value.find("entries");
+        entries != nullptr && entries->is_object()) {
+        for (const auto& [machine, last] : entries->as_object()) {
+            if (last.is_int()) {
+                checkpoint.entries[machine] = last.as_int();
+            }
+        }
+    }
     return checkpoint;
 }
 
@@ -374,26 +462,62 @@ std::vector<RunningSession> running_sessions(std::string_view project_root,
     return running;
 }
 
-std::vector<Checkpoint> list_checkpoints(std::string_view project_root, std::string_view session) {
-    std::vector<Checkpoint> list;
-    for (Found& found : read_kept(project_root, session).found) {
-        list.push_back(std::move(found.checkpoint));
+Result<CheckpointSet> read_checkpoints(const Session& session, std::string_view journal_session) {
+    history::Recorder* const recorder = session.options().history;
+    if (recorder == nullptr) {
+        return read_checkpoints(session.options().project_root, journal_session);
     }
-    return list;
+    CheckpointSet set;
+    set.store = &recorder->store();
+    auto list = checkpoints_in(*set.store, journal_session);
+    if (!list) {
+        return list.error();
+    }
+    set.list = std::move(list).value();
+    return set;
 }
 
-Result<std::string> checkpoint_frame(std::string_view project_root, std::string_view session,
-                                     std::int64_t n) {
-    const Kept kept = read_kept(project_root, session);
-    const Found* found = find_number(kept.found, n);
-    if (found == nullptr || kept.store == nullptr) {
-        return no_checkpoint(session, n);
+Result<CheckpointSet> read_checkpoints(std::string_view project_root,
+                                       std::string_view journal_session) {
+    auto opened = open_store(project_root);
+    if (!opened) {
+        return opened.error();
     }
-    if (!found->info.frame) {
+    CheckpointSet set;
+    set.off = opened.value().off;
+    set.owned = std::move(opened.value().store);
+    set.store = set.owned.get();
+    if (set.store == nullptr) {
+        return set;
+    }
+    auto list = checkpoints_in(*set.store, journal_session);
+    if (!list) {
+        return list.error();
+    }
+    set.list = std::move(list).value();
+    return set;
+}
+
+std::vector<Checkpoint> list_checkpoints(std::string_view project_root, std::string_view session) {
+    auto set = read_checkpoints(project_root, session);
+    if (!set) {
+        return {};
+    }
+    return std::move(set.value().list);
+}
+
+Result<std::string> checkpoint_frame(const CheckpointSet& kept, std::int64_t n) {
+    const Checkpoint* found = find_number(kept.list, n);
+    if (found == nullptr || kept.store == nullptr) {
+        return make_error(ErrorCode::NotFound, "no checkpoint " + std::to_string(n));
+    }
+    if (!found->frame) {
         return make_error(ErrorCode::NotFound,
                           "checkpoint " + std::to_string(n) + " holds no frame");
     }
-    const auto manifest = history::load_snapshot(*kept.store, found->info);
+    history::SnapshotInfo info;
+    info.id = found->snapshot;
+    const auto manifest = history::load_snapshot(*kept.store, info);
     if (!manifest) {
         return manifest.error();
     }
@@ -405,23 +529,24 @@ Result<std::string> checkpoint_frame(std::string_view project_root, std::string_
     return kept.store->get(json::string_at(*frame, "object"));
 }
 
-Result<json::Value> compare_checkpoints(std::string_view project_root, std::string_view session,
-                                        std::int64_t from, std::int64_t to,
+Result<json::Value> compare_checkpoints(const CheckpointSet& kept, std::int64_t from,
+                                        std::int64_t to,
                                         const world::ComponentRegistry& components) {
-    const Kept kept = read_kept(project_root, session);
-    const Found* from_found = find_number(kept.found, from);
-    const Found* to_found = find_number(kept.found, to);
+    const Checkpoint* from_found = find_number(kept.list, from);
+    const Checkpoint* to_found = find_number(kept.list, to);
     for (const auto& [found, n] : {std::pair{from_found, from}, std::pair{to_found, to}}) {
         if (found == nullptr) {
-            return no_checkpoint(session, n);
+            return make_error(ErrorCode::NotFound, "no checkpoint " + std::to_string(n));
         }
     }
     if (kept.store == nullptr || from_found == nullptr || to_found == nullptr) {
-        return no_checkpoint(session, from);
+        return make_error(ErrorCode::NotFound, "no checkpoint " + std::to_string(from));
     }
     std::vector<SnapshotSide> sides;
-    for (const Found* found : {from_found, to_found}) {
-        const auto manifest = history::load_snapshot(*kept.store, found->info);
+    for (const Checkpoint* found : {from_found, to_found}) {
+        history::SnapshotInfo info;
+        info.id = found->snapshot;
+        const auto manifest = history::load_snapshot(*kept.store, info);
         if (!manifest) {
             return manifest.error();
         }
@@ -437,7 +562,7 @@ Result<json::Value> compare_checkpoints(std::string_view project_root, std::stri
     }
     json::Value result;
     for (const auto& [key, found] : {std::pair{"from", from_found}, std::pair{"to", to_found}}) {
-        json::Value side = found->checkpoint.to_json();
+        json::Value side = found->to_json();
         side.as_object().erase("files");
         side.as_object().erase("removed");
         side.as_object().erase("snapshot");
@@ -458,8 +583,7 @@ Result<json::Value> restore_checkpoint(Session& session, std::string_view journa
                                        std::int64_t n) {
     history::Recorder* recorder = session.options().history;
     if (recorder == nullptr) {
-        return make_error(ErrorCode::InvalidArgument,
-                          "project history is off; there are no checkpoints");
+        return history_off();
     }
     const std::string& root = session.options().project_root;
     for (const RunningSession& running : running_sessions(root, recorder->writer().session)) {
@@ -472,15 +596,17 @@ Result<json::Value> restore_checkpoint(Session& session, std::string_view journa
                               (running.host.empty() ? running.client : running.host) +
                               ") is running; restore once no agent is working in the project");
     }
-    const Kept kept = read_kept(root, journal_session);
-    const Found* found = find_number(kept.found, n);
+    const auto set = read_checkpoints(session, journal_session);
+    if (!set) {
+        return set.error();
+    }
+    const Checkpoint* found = find_number(set.value().list, n);
     if (found == nullptr) {
         return no_checkpoint(journal_session, n);
     }
 
-    // The files the session's history writer wrote, in any of its entries.
-    const history::Writer writer{recorder->writer().machine, std::string(journal_session)};
-    auto written = written_since(recorder->store(), writer, 0);
+    // The files the session wrote, on any machine, in any of its entries.
+    const auto written = written_since(recorder->store(), journal_session, {});
     if (!written) {
         return written.error();
     }
@@ -493,6 +619,10 @@ Result<json::Value> restore_checkpoint(Session& session, std::string_view journa
             }
         }
     }
+    if (wanted.empty()) {
+        return make_error(ErrorCode::NotFound, "session " + std::string(journal_session) +
+                                                   " wrote no files in the project history");
+    }
     if (wanted.size() > kMaxRestorePaths) {
         return make_error(ErrorCode::InvalidArgument,
                           "session " + std::string(journal_session) + " wrote " +
@@ -500,36 +630,67 @@ Result<json::Value> restore_checkpoint(Session& session, std::string_view journa
                               " files, more than a restore takes at once");
     }
 
-    // The project as it is now, kept first so the restore can be undone.
-    const std::int64_t line = kept.found.empty() ? 0 : kept.found.back().checkpoint.line;
+    // Paths someone else changed since the session last wrote them are put back as the session
+    // had them; the reply says which.
+    std::vector<std::string> overwritten;
+    for (const std::string& path : wanted) {
+        const auto last = written.value().last.find(path);
+        if (last == written.value().last.end()) {
+            continue;
+        }
+        const auto now = hash_now(session, path);
+        if (!now) {
+            return now.error();
+        }
+        if (now.value() != last->second) {
+            overwritten.push_back(path);
+        }
+    }
+
+    json::Object params;
+    params["snapshot"] = found->snapshot;
+    params["paths"] = json::Array(wanted.begin(), wanted.end());
+    // Tried first, so a restore that can't happen keeps no checkpoint.
+    json::Value trial = params;
+    trial["dry_run"] = true;
+    if (const Reply tried = session.call("history.restore", trial); !tried.ok) {
+        return error_of(tried);
+    }
+
+    // The project as it is now, kept so the restore can be undone.
+    const Prior prior = prior_of(set.value().list);
     auto kept_now =
-        keep_checkpoint(session, *recorder, journal_session, "restore",
-                        "before restoring checkpoint " + std::to_string(n), line, false);
+        keep_checkpoint(session, *recorder, journal_session, prior, "restore",
+                        "before restoring checkpoint " + std::to_string(n), prior.line, false);
     if (!kept_now) {
         return kept_now.error();
     }
-    json::Array changed;
-    if (!wanted.empty()) {
-        json::Object params;
-        params["snapshot"] = found->info.id;
-        json::Array paths(wanted.begin(), wanted.end());
-        params["paths"] = std::move(paths);
-        const Reply restored = session.call("history.restore", json::Value(std::move(params)));
-        if (!restored.ok) {
-            return error_of(restored);
-        }
-        if (const json::Value* files = restored.value.find("files"); files != nullptr) {
-            if (const json::Value* shown = files->find("paths");
-                shown != nullptr && shown->is_array()) {
-                changed = shown->as_array();
-            }
-        }
+    if (session.options().journal != nullptr &&
+        session.options().journal->id() == journal_session) {
+        session.options().journal->forget_last_checkpoint();
+    }
+    const Reply restored = session.call("history.restore", json::Value(std::move(params)));
+    if (!restored.ok) {
+        return error_of(restored, "; the project as it was is checkpoint " +
+                                      std::to_string(kept_now.value().n));
     }
     json::Value result;
     result["restored"] = n;
-    result["snapshot"] = short_snapshot_id(recorder->store(), found->info.id);
+    result["snapshot"] = short_snapshot_id(recorder->store(), found->snapshot);
     result["kept"] = kept_now.value().n;
-    result["files"] = std::move(changed);
+    if (const json::Value* files = restored.value.find("files"); files != nullptr) {
+        result["files"] = *files;
+    }
+    if (!overwritten.empty()) {
+        json::Value changed;
+        changed["count"] = static_cast<std::int64_t>(overwritten.size());
+        json::Array shown;
+        for (std::size_t i = 0; i < overwritten.size() && i < kShownPaths; ++i) {
+            shown.emplace_back(overwritten[i]);
+        }
+        changed["paths"] = std::move(shown);
+        result["overwritten"] = std::move(changed);
+    }
     return result;
 }
 
@@ -542,18 +703,32 @@ Result<Checkpoint> take_checkpoint(Session& session, std::string_view reason,
     if (session.watching()) {
         return make_error(ErrorCode::PermissionDenied, "watchers can't take checkpoints");
     }
+    if (session.depth() > 1) {
+        return make_error(ErrorCode::InvalidArgument, "work.checkpoint can't run inside a batch");
+    }
     if (!journal->keeps_checkpoints()) {
         return make_error(ErrorCode::InvalidArgument,
                           "project.json's work block turns checkpoints off");
     }
     history::Recorder* recorder = session.options().history;
     if (recorder == nullptr) {
-        return make_error(ErrorCode::InvalidArgument,
-                          "project history is off; checkpoints are kept in it");
+        return history_off();
     }
     journal->flush();
-    auto taken =
-        keep_checkpoint(session, *recorder, journal->id(), reason, label, journal->line(), true);
+    // The journal remembers the last it kept, so only the first lists the store.
+    Prior prior;
+    if (const auto& last = journal->last_checkpoint(); last.has_value()) {
+        prior.n = last->n;
+        prior.entries = last->entries;
+    } else {
+        const auto set = read_checkpoints(session, journal->id());
+        if (!set) {
+            return set.error();
+        }
+        prior = prior_of(set.value().list);
+    }
+    auto taken = keep_checkpoint(session, *recorder, journal->id(), prior, reason, label,
+                                 journal->line(), true);
     if (!taken) {
         return taken.error();
     }

@@ -7565,15 +7565,20 @@ wrote and deleted since its previous checkpoint; `snapshot` is the snapshot's fu
 ```
 
 It fails in a session that keeps no checkpoints (no journal, or `project.json`'s
-`work.checkpoints` off), for watchers and, with `project history is off; checkpoints are kept in
-it`, when the session has no history recorder.
+`work.checkpoints` off), for watchers, inside a [`batch`](#batch) (as `history.snapshot` does:
+the snapshot would hold a world the batch may undo) and, with `project history is off;
+checkpoints are kept in it`, when the session has no history recorder. The snapshot's label is
+`checkpoint <n> of <first 8 characters of the session>: <label or reason>`, so labels differ
+between sessions.
 
 ### work.checkpoints
 
 A session's checkpoints, oldest first: each one's number, time, reason (the command that took
-it), label, journal line, the files it holds and removed, the snapshot ID that keeps it and
-whether it has a frame. Checkpoints come from the history store: with history off the list is
-empty. Needs: `read`.
+it), label, journal line, `files`, the files the session wrote since the previous checkpoint
+(`removed` lists those it deleted), the snapshot ID that keeps it and whether it has a frame.
+The files are read from the history logs of every machine the session wrote from. Checkpoints
+come from the history store; with history off the command fails with `project history is off;
+checkpoints are kept in it`, as `work.compare` and `work.timeline` do. Needs: `read`.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -7589,8 +7594,10 @@ empty. Needs: `read`.
 
 What changed between two of a session's checkpoints, as the two snapshots differ
 ([`history.diff`](#historydiff)): the files added, removed and changed (with the lines added and
-removed), and the entities as [`world.diff`](#worlddiff) gives them when both checkpoints hold a
-world. Needs: `read`.
+removed), and the entities as [`history.diff`](#historydiff) gives them when both checkpoints hold
+a world: the IDs added and removed, and for each changed entity the JSON Pointers of the changed
+fields of each component (no values), with `counts`. `from` and `to` say each checkpoint's number,
+time, reason, label, journal line and whether it has a frame, not its snapshot. Needs: `read`.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |

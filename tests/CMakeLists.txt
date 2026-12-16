@@ -963,6 +963,12 @@ if(SLASH_BUILD_TOOLS)
             -DINPUT=${scenes}/mcp_live_offline.jsonl -DEXPECT=${scenes}/mcp_live_offline.expected
             -DWORKDIR=${CMAKE_CURRENT_BINARY_DIR}/live_project -P ${run_stdio})
 
+    # An agent's session through slash-cli rpc, then work restore and work video.
+    add_test(NAME cli_work
+        COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:slash-cli>
+            -DWORKDIR=${CMAKE_CURRENT_BINARY_DIR}/cli_work_project
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cli_work.cmake)
+
     # The wayland-scanner Linux exports run through slash-cli and slash-mcp is Wayland 1.18's.
     if(TARGET slash_wayland_scanner)
         add_test(NAME cli_wayland_scanner_version COMMAND slash-cli wayland-scanner --version)

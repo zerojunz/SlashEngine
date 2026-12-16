@@ -668,15 +668,22 @@ The rest read and use a session's [checkpoints](watching-agents.md#checkpoints),
 session's unless `--session` names one:
 
 - `work checkpoints` prints one line a checkpoint (number, time, label or reason, how many files
-  it holds); `--json` prints [`work.checkpoints`](commands.md#workcheckpoints)' result.
+  the session wrote since the previous one); `--json` prints
+  [`work.checkpoints`](commands.md#workcheckpoints)' result, whose `files` are the files the
+  session wrote since the previous checkpoint.
 - `work compare [<a>] [<b>]` prints [`work.compare`](commands.md#workcompare)'s result from
   checkpoint `a` (default: the one before `b`) to `b` (default: the last).
 - `work restore <n>` puts the files the session wrote back as they were at checkpoint `n`,
   removing those it made after, and first keeps them as they are now as a new files-only
   checkpoint, so a restore can be undone by restoring that one. It restores through
   [`history.restore`](commands.md#historyrestore), and refuses while any session in the project
-  runs. It prints the files it changed (the first 50) and the checkpoint that kept them; with
-  history off it prints `project history is off; there are no checkpoints` and exits 1.
+  runs, a session that wrote more than 1,000 paths and a session that wrote no files in the
+  history. It reads the session's writes from the history logs of every machine. It prints
+  `files` (`written` and `removed` counts and the first 50 `paths`), the checkpoint that kept the
+  files (`kept`) and `overwritten` (a `count` and up to 50 `paths`) for files whose bytes differ
+  from the session's last write of them, which the restore puts the session's version back over.
+  The session and checkpoint number are checked before anything is opened; with history off it
+  prints `project history is off; checkpoints are kept in it` and exits 1, as `work video` does.
 - `work video --out <file.ivf>` encodes the checkpoints' frames as an AV1 video with
   [`video.encode`](commands.md#videoencode), `--fps` of them a second.
 - `work timeline --out <file.png>` writes the checkpoints' frames in one picture and prints

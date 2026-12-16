@@ -2984,8 +2984,40 @@ int cmd_work_checkpoints(const std::vector<std::string>& args) {
             return usage_error(message);
         }
     }
+    if (what == "restore" && numbers.size() != 1) {
+        return usage_error("work restore needs one checkpoint number");
+    }
+    const std::string id = command::work::pick_session(project, session);
+    if (id.empty()) {
+        return failure("no session",
+                       slash::Error{slash::ErrorCode::NotFound,
+                                    "no session has written a work journal in this project"});
+    }
     // Checkpoints are kept in the project history, which a restore writes through a session of its
-    // own, as `slash-cli call` does.
+    // own, as `slash-cli call` does. What a restore needs is checked before that is opened, since
+    // opening it makes the store.
+    command::work::CheckpointSet kept;
+    if (what == "checkpoints" || what == "restore" || what == "video") {
+        auto read = command::work::read_checkpoints(project, id);
+        if (!read) {
+            return failure("could not read the checkpoints", read.error());
+        }
+        kept = std::move(read).value();
+        if (kept.off) {
+            return failure("no checkpoints",
+                           slash::Error{slash::ErrorCode::InvalidArgument,
+                                        std::string(command::work::kHistoryOffMessage)});
+        }
+    }
+    const std::vector<command::work::Checkpoint>& list = kept.list;
+    if (what == "restore") {
+        const auto wanted = std::ranges::find(list, numbers[0], &command::work::Checkpoint::n);
+        if (wanted == list.end()) {
+            return failure("restore failed", slash::Error{slash::ErrorCode::NotFound,
+                                                          "session " + id + " has no checkpoint " +
+                                                              std::to_string(numbers[0])});
+        }
+    }
     std::unique_ptr<slash::history::Recorder> history;
     if (what == "restore") {
         auto opened =
@@ -2997,17 +3029,9 @@ int cmd_work_checkpoints(const std::vector<std::string>& args) {
         if (history == nullptr) {
             return failure("restore failed",
                            slash::Error{slash::ErrorCode::InvalidArgument,
-                                        "project history is off; there are no checkpoints"});
+                                        std::string(command::work::kHistoryOffMessage)});
         }
     }
-    const std::string id = command::work::pick_session(project, session);
-    if (id.empty()) {
-        return failure("no session",
-                       slash::Error{slash::ErrorCode::NotFound,
-                                    "no session has written a work journal in this project"});
-    }
-    const std::vector<command::work::Checkpoint> list =
-        command::work::list_checkpoints(project, id);
     if (what == "checkpoints") {
         if (as_json) {
             json::Array entries;
@@ -3034,9 +3058,6 @@ int cmd_work_checkpoints(const std::vector<std::string>& args) {
         return kExitOk;
     }
     if (what == "restore") {
-        if (numbers.size() != 1) {
-            return usage_error("work restore needs one checkpoint number");
-        }
         command::SessionOptions restore_options;
         restore_options.project_root = project;
         restore_options.history = history.get();
@@ -3110,14 +3131,37 @@ int cmd_work_checkpoints(const std::vector<std::string>& args) {
     json::Array frames;
     std::pair<std::uint32_t, std::uint32_t> size{0, 0};
     // The frames are in the history's store; video.encode reads project files, so they are put in
-    // a folder of their own while it runs.
+    // a folder of their own while it runs, and taken out on every way out of here.
     const std::string frames_folder = ".slash/work/video/" + id;
     const std::string frames_dir = project + "/" + frames_folder;
+    class FrameCleanup {
+    public:
+        FrameCleanup(const std::string& root, const json::Array& written, const std::string& folder)
+            : root_(root), written_(written), folder_(folder) {}
+        FrameCleanup(const FrameCleanup&) = delete;
+        FrameCleanup& operator=(const FrameCleanup&) = delete;
+        FrameCleanup(FrameCleanup&&) = delete;
+        FrameCleanup& operator=(FrameCleanup&&) = delete;
+        ~FrameCleanup() {
+            for (const json::Value& frame : written_) {
+                (void)slash::platform::remove_file(root_ + "/" + frame.as_string());
+            }
+            // Only empty folders go.
+            (void)slash::platform::remove_file(root_ + "/" + folder_);
+            (void)slash::platform::remove_file(root_ + "/.slash/work/video");
+        }
+
+    private:
+        const std::string& root_;
+        const json::Array& written_;
+        const std::string& folder_;
+    };
+    const FrameCleanup cleanup(project, frames, frames_folder);
     for (const auto& checkpoint : list) {
         if (!checkpoint.frame) {
             continue;
         }
-        auto png = command::work::checkpoint_frame(project, id, checkpoint.n);
+        auto png = command::work::checkpoint_frame(kept, checkpoint.n);
         if (!png) {
             continue;
         }
@@ -3150,15 +3194,11 @@ int cmd_work_checkpoints(const std::vector<std::string>& args) {
                                                 "session " + id + " has no checkpoint frames"});
     }
     json::Value params;
-    params["frames"] = std::move(frames);
+    params["frames"] = frames;
     params["out"] = out;
     params["fps"] = static_cast<std::int64_t>(fps);
     params["kf_interval"] = 0;
     const command::Reply reply = engine.session->call("video.encode", params);
-    for (const json::Value& frame : params.find("frames")->as_array()) {
-        (void)slash::platform::remove_file(project + "/" + frame.as_string());
-    }
-    (void)slash::platform::remove_file(project + "/" + frames_folder);
     if (!reply.ok) {
         print(error_json(reply));
         return kExitFailure;

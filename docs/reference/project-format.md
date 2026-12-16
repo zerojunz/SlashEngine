@@ -140,11 +140,11 @@ Status: current · Updated: 2026-12-16
 | `work.journal` | No | `true` | Whether agents' sessions write a [work journal](watching-agents.md) in `.slash/work/` |
 | `work.serve` | No | `true` | Whether sessions serve themselves read-only on the loopback interface for [watchers](watching-agents.md#watch-servers) |
 | `work.checkpoints` | No | `true` | Whether journaled sessions keep [checkpoints](watching-agents.md#checkpoints) as history snapshots (files, world and a frame); needs `history` on |
-| `work.max_mb` | No | `64` | The most the project's work journals hold together, in MiB, at least 1; the oldest sessions' go first (checkpoints are in the history store, under `history.max_mb`) |
+| `work.max_mb` | No | `64` | The most the project's work journals hold together, in MiB, at least 1; the oldest sessions' go first (checkpoints are kept in the history store, with no size limit until a later phase trims it, so they no longer count toward this) |
 | `history.mode` | No | `"local"` | Where [project history](history.md) is kept: `"local"` in this project's `.slash/history`, `"shared"` in the shared folder or server, or `"off"` to record none |
 | `history.dir` | No | `.slash/history` local, `history` shared | Folder the history store is kept in, relative to the project |
 | `history.ignore` | No | `[".slash/", "build/", ".git/", "node_modules/"]` | Path prefixes whose files history does not track, plus the store's own folder |
-| `history.max_mb` | No | `1024` | Local only: the most the history store should hold, in MiB; not enforced yet (phase 3 trims old values) |
+| `history.max_mb` | No | `1024` | Local only: the most the history store should hold, in MiB; not enforced yet (a later phase trims old values) |
 | `history.server` | No | | URL of the shared history server, when shared history is kept on one; empty for a shared folder |
 | `history.token_env` | No | `"SLASH_HISTORY_TOKEN"` | Name of the environment variable holding the shared history server's bearer token |
 | `input` | No | The built-in `ui_*` actions | [Input actions](#input-actions) by name, each with the events that press it |

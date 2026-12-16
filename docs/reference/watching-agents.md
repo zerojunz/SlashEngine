@@ -130,14 +130,21 @@ work reaches a point worth keeping. A checkpoint is a snapshot of the project's 
 and a frame of it drawn on the CPU (scaled down to fit 480 by 480 pixels), whose manifest carries
 a `checkpoint` block: the session, its number `n` (one more than the session's highest), the
 reason, the label, the journal's `line`, the `files` and `removed` paths the session wrote since
-its previous checkpoint, and `entry`, the session's last history log line then, which is where
-the next checkpoint's "since" starts.
+its previous checkpoint, and `entries`, `{"<machine>": n, ...}`: for each machine the session
+wrote from, the number of its last history log line then, which is where the next checkpoint's
+"since" starts. The session's writes are read from the logs of every machine that wrote under its
+ID, merged in time order, since a session can go on from another machine (another `SLASH_HOME`).
+The snapshot's label is `checkpoint <n> of <first 8 characters of the session>: <label or
+reason>`.
 
 Each is a line in the journal too (`checkpoint 2: crate on the shelf`). The snapshots live in the
-history store, under `history.max_mb`, not in the journals' room (`work.max_mb`), and their
-`snapshot` id is in every checkpoint's JSON. Checkpoints need project history: with `history` off, or a
-session with no history recorder, none is taken (an automatic one is skipped without a word) and
-`work.checkpoint` fails with `project history is off; checkpoints are kept in it`. Checkpoints
+history store, not in the journals' room, so they no longer count toward `work.max_mb`, and
+nothing limits their size until a later phase of the history trims old values (`history.max_mb`
+is not enforced yet). Their `snapshot` id is in every checkpoint's JSON. Checkpoints need project
+history: with `history` off, or a session with no history recorder, none is taken (an automatic
+one is skipped without a word) and `work.checkpoint`, `work.checkpoints`, `work.compare`,
+`work.timeline` and `work restore` fail with `project history is off; checkpoints are kept in it`.
+`work.checkpoint` also fails inside a `batch`, as `history.snapshot` does. Checkpoints
 that older engines kept in `.slash/work/checkpoints/` are neither read nor counted; delete that
 folder by hand, though it still goes with its session's journal when that is pruned.
 
@@ -150,15 +157,21 @@ slash-cli work video --out work.ivf   # the frames as a video, one a second
 
 [`work.checkpoints`](commands.md#workcheckpoints) lists them and
 [`work.compare`](commands.md#workcompare) compares two: the files added, removed and changed,
-with lines, and the entities as `world.diff` gives them, with both frames when asked
-(`image`). `work restore` ([CLI](cli.md#work)) is the CLI's alone, never a command, since it runs only
+with lines, and the entities as [`history.diff`](commands.md#historydiff) gives them (the IDs
+added and removed, and the JSON Pointers of each changed component's fields, with `counts`, no
+values), with both frames when asked (`image`). `work restore` ([CLI](cli.md#work)) is the CLI's alone, never a command, since it runs only
 while no session does, an agent's included: it keeps the files as they are now as a new
 files-only checkpoint (reason `restore`) first, then has
 [`history.restore`](commands.md#historyrestore) write each file the session touched back as it was
 at the checkpoint (removing those it made after), and refuses while any session in the project
-runs. With history off it prints `project history is off; there are no checkpoints` and exits 1.
-It no longer names a world file: `history.restore` of the checkpoint's snapshot with the world
-puts that back.
+runs. With history off it prints `project history is off; checkpoints are kept in it` and exits
+1; a session that wrote no files in the history fails with `-32001`. Its reply says `files`
+(`history.restore`'s `written` and `removed` counts and the first 50 `paths`) and `overwritten`
+(`count` and up to 50 `paths` of files whose bytes now differ from the session's last write of
+them, such as an edit someone else made since, or the change an earlier restore made, which this
+restore puts the session's version back over; the checkpoint it kept first holds them). It no
+longer names a world file: `history.restore` of the checkpoint's snapshot with the world puts
+that back.
 
 ## Steering
 

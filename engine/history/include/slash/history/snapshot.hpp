@@ -70,7 +70,10 @@ struct SnapshotInfo {
 };
 
 // Snapshots and dropped worlds (from every log's "dropped" lines), newest first; ties by ID.
-[[nodiscard]] Result<std::vector<SnapshotInfo>> list_snapshots(const Store& store);
+// With `dropped_worlds` false the logs are not read and only the snapshots' manifests are listed,
+// which is all checkpoints need.
+[[nodiscard]] Result<std::vector<SnapshotInfo>> list_snapshots(const Store& store,
+                                                               bool dropped_worlds = true);
 
 // How a name given for a snapshot resolved.
 struct SnapshotMatch {
