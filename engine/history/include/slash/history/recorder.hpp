@@ -25,6 +25,9 @@ inline constexpr std::int64_t kChangeIdleMs = 3000;
 inline constexpr std::size_t kInlineValueBytes = 4096;
 inline constexpr std::int64_t kScanIntervalMs = 1000;
 
+struct SnapshotInput;
+struct SnapshotResult;
+
 struct FileEdit {
     std::string path;                  // project-relative
     std::optional<std::string> before; // nullopt: no file
@@ -95,6 +98,16 @@ public:
     // scan_outside() if at least kScanIntervalMs passed since the last scan (opening a history
     // that had to index every file counts as one), else nothing.
     [[nodiscard]] Result<std::vector<std::string>> maybe_scan();
+    // The hash of every tracked file now, reusing the index's where the file's stamp matches;
+    // with `store`, the bytes of the others are written as objects (counted in *stored when
+    // given). The index is left alone: scan_outside() owns it.
+    [[nodiscard]] Result<std::map<std::string, std::string, std::less<>>>
+    tracked_hashes(bool store, std::size_t* stored = nullptr);
+    // Runs scan_outside() (waiting for the index lock), records every tracked file, the world and
+    // the frame as a snapshot, closes the open change and returns the snapshot. The manifest is
+    // the start snapshot's with the world and frame filled in and an ID that is the SHA-256 of
+    // its compact JSON without "id". Fails while paused.
+    [[nodiscard]] Result<SnapshotResult> snapshot(const SnapshotInput& input);
     [[nodiscard]] Store& store() noexcept;
     [[nodiscard]] const Writer& writer() const noexcept;
     [[nodiscard]] const RecorderOptions& options() const noexcept;
@@ -125,6 +138,9 @@ private:
     [[nodiscard]] Result<FileIndex> load_index();
     void update_index(const std::vector<FileEdit>& edits,
                       const std::map<std::string, std::string>& after_hashes);
+    // scan_outside(), waiting for the index lock when `wait` (else a held lock finds nothing).
+    // `new_objects`, when given, counts the distinct objects the recorded edits newly stored.
+    [[nodiscard]] Result<std::vector<std::string>> scan(bool wait, std::size_t* new_objects);
     [[nodiscard]] Result<json::Value> take_seen();
     // Replaces each value in a world change's JSON (WorldChange::to_json) whose compact JSON is
     // over kInlineValueBytes with {"$object": hash}, storing it.

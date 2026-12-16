@@ -5,14 +5,16 @@
 // history.show opens the first of them with its file's sizes and line diff (full: true would add
 // the text), and history.status says what the store holds. Then the crate is moved twice more in
 // separate changes; reverting the first move conflicts with the second and names it, reverting
-// with include_later undoes both, and reverting that revert puts both moves back. The clock and
-// writer are fixed so the output repeats.
+// with include_later undoes both, and reverting that revert puts both moves back. Last, the
+// recorder keeps a snapshot of the project's files under a label and lists the snapshots. The
+// clock and writer are fixed so the output repeats.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
 #include "slash/history/recorder.hpp"
+#include "slash/history/snapshot.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
@@ -159,6 +161,32 @@ int main() {
     const command::Reply back =
         report(session, "history.revert", revert_params(revert_change, false));
 
+    // A snapshot keeps every tracked file under a label (here with no world or frame); the files
+    // are already in the store, so it newly stores nothing.
+    now = kStart + 27000;
+    history::SnapshotInput snapshot_input;
+    snapshot_input.label = "before cleanup";
+    snapshot_input.client = "claude-code";
+    const auto taken = recorder->snapshot(snapshot_input);
+    bool snapshots_ok = taken.ok();
+    if (taken.ok()) {
+        std::printf("snapshot %s\n", snapshot_input.label.c_str());
+        print(
+            json::Value(json::Object{{"id", taken.value().id.substr(0, 8)},
+                                     {"files", static_cast<std::int64_t>(taken.value().files)},
+                                     {"stored", static_cast<std::int64_t>(taken.value().stored)}}));
+    }
+    const auto listed = history::list_snapshots(recorder->store());
+    snapshots_ok = snapshots_ok && listed.ok();
+    if (listed.ok()) {
+        json::Array labels;
+        for (const history::SnapshotInfo& info : listed.value()) {
+            labels.emplace_back(info.label);
+        }
+        std::printf("snapshots\n");
+        print(json::Value(std::move(labels)));
+    }
+
     std::filesystem::remove_all(root);
-    return back.ok ? 0 : 1;
+    return back.ok && snapshots_ok ? 0 : 1;
 }

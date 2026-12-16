@@ -8,7 +8,8 @@ the engine. `history.log` lists both changes newest first, `history.show` opens 
 outside edit) with its file's unified line diff and sizes, and `history.status` says what the store holds.
 The crate is then moved twice more in separate changes: reverting the first move fails with a
 conflict naming the later move, `include_later` reverts both, and reverting that revert puts both
-moves back. The clock and writer are fixed, so [expected.txt](expected.txt) repeats.
+moves back. Last, the recorder keeps a snapshot of the project's files under a label and lists the
+snapshots (`start` and the new one). The clock and writer are fixed, so [expected.txt](expected.txt) repeats.
 
 ```text
 history.log {}
@@ -24,6 +25,10 @@ history.revert {"id":"...","include_later":true}
 {"files":[],"reverted":["...","..."],"scenes":["main.scene.json"]}
 history.revert {"id":"..."}
 {"files":[],"reverted":["..."],"scenes":["main.scene.json"]}
+snapshot before cleanup
+{"files":3,"id":"...","stored":0}
+snapshots
+["before cleanup","start"]
 ```
 
 - A session records every command that changed the world or a project file: its client, the

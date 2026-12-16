@@ -86,7 +86,7 @@ the write and its record.
 | `mode` | `"local"` | `"local"`, `"shared"` or `"off"`; off opens no recorder and the history commands fail |
 | `dir` | `.slash/history` local, `history` shared | Folder the store is kept in, relative to the project |
 | `ignore` | `[".slash/", "build/", ".git/", "node_modules/"]` | Path prefixes never tracked, plus the store itself |
-| `max_mb` | `1024` | Local only: the most the store should hold; not enforced yet (phase 3 trims old values) |
+| `max_mb` | `1024` | Local only: the most the store should hold; not enforced yet (a later phase trims old values) |
 | `server` | | A history server's URL (phase 6) |
 | `token_env` | `"SLASH_HISTORY_TOKEN"` | The variable holding the server's token |
 
@@ -100,12 +100,39 @@ One format for both modes, append-only so any file sync merges two copies by tak
   objects/ab/cdef…                raw contents by SHA-256, with a codec byte: '0' raw bytes or
                                   'z' a zlib stream
   logs/<machine>/<session>.jsonl  one writer's entries, appended only, one JSON object a line
-  snapshots/<id>.json             snapshot manifests; the first open writes the "start" snapshot
+  snapshots/<id>.json             snapshot manifests; the first open writes the "start" snapshot,
+                                  `Recorder::snapshot` the rest
 ```
 
 The first open stores every tracked file for the `start` snapshot (saying so in the log when there
 are over 1,000) before it takes the index lock, so other sessions keep recording meanwhile; it
 then writes the manifest and the machine's index only if no other session wrote them first.
+
+A snapshot's manifest extends `start`'s:
+
+```json
+{"id": "<64 hex>", "label": "before cleanup", "time": "2026-11-22T13:05:27.000Z",
+ "writer": "m1/s1", "client": "claude-code",
+ "files": {"notes.txt": "<hash>"}, "count": 1,
+ "world": {"scene": "main.scene.json", "unsaved": false, "object": "<hash>"},
+ "frame": {"object": "<hash>", "width": 480, "height": 270}}
+```
+
+`id` is the SHA-256 of the manifest's compact JSON written without `"id"`, so a snapshot's name
+follows from its content (`start` keeps its own name and has no `count`). `files` maps each
+tracked path to its object, up to 256 paths; past that it is `{"$object": hash}` of that map, and
+`count` always says how many files there are. `world` is the scene file's form (`scene` is `""`
+for an unsaved world) and `frame` a PNG, each null when the snapshot has none. A checkpoint adds
+a `checkpoint` block. `Recorder::snapshot` first scans for outside edits (waiting for the index
+lock), so they land as an `outside` entry before it and the snapshot holds no bytes no entry
+explains; then it stores the files whose index stamp changed, the world and the frame, writes the
+manifest and closes the open change. It fails while the recorder is paused. A name given for a
+snapshot (`history::find_snapshot`) is its full ID, a unique hex prefix of 4 or more digits,
+`start`, or an exact label (the newest wins). A world a session dropped
+(`Recorder::dropped`) is listed with the snapshots under its object's hash, as
+`dropped: <scene>`. `history::plan_restore` turns a snapshot and the files now into the edits that
+put its files back, sorted by path, optionally limited to some paths and folders
+(`restore_path_problem` refuses absolute paths, `..` and anything under `.slash/`).
 
 An object's name is the SHA-256 of its raw bytes whatever its codec. Its first byte is the codec:
 `'0'` is followed by the raw bytes, and `'z'` by the raw size (8 bytes, little-endian) and a zlib
