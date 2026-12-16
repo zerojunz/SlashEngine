@@ -545,15 +545,8 @@ Result<void> apply_view_event(const history::Store& store, const std::string& po
         }
         const std::string relative = pointer.substr(ancestor.size());
         std::optional<json::Value>& target = found->second;
-        if (!side.has_value()) {
-            if (target.has_value() && (target.value().is_object() || target.value().is_array())) {
-                remove_pointer_value(target.value(), relative);
-            }
-            return {};
-        }
-        if (!target.has_value()) {
-            target = json::Value(json::Object{});
-        } else if (is_object_ref(target.value())) {
+        // Patching inside a stored value (setting or removing a key) needs its bytes.
+        if (target.has_value() && is_object_ref(target.value())) {
             const std::string& hash =
                 target.value().as_object().find("$object")->second.as_string();
             auto loaded = load_stored_object(store, hash, missing);
@@ -565,6 +558,15 @@ Result<void> apply_view_event(const history::Store& store, const std::string& po
                 return {};
             }
             target = std::move(resolved).value();
+        }
+        if (!side.has_value()) {
+            if (target.has_value() && (target.value().is_object() || target.value().is_array())) {
+                remove_pointer_value(target.value(), relative);
+            }
+            return {};
+        }
+        if (!target.has_value()) {
+            target = json::Value(json::Object{});
         }
         if (!target.value().is_object() && !target.value().is_array()) {
             target.value() = json::Value(json::Object{});
@@ -1138,20 +1140,21 @@ Result<json::Value> sum_entries(const history::Store& store,
         if (!entity_form.is_object()) {
             return {};
         }
-        json::Object other;
+        // The entity's own keys (such as "extends") go under "$entity", a pointer each, as the
+        // recorder diffs them.
         for (const auto& [key, value] : entity_form.as_object()) {
-            if (key != "components") {
-                other.emplace(key, value);
+            if (key == "components") {
+                continue;
             }
+            ComponentEvent other_event;
+            other_event.pointer = "/" + json::pointer_escape(key);
+            if (added) {
+                other_event.after = value;
+            } else {
+                other_event.before = value;
+            }
+            state.component_events["$entity"].push_back(std::move(other_event));
         }
-        ComponentEvent other_event;
-        other_event.pointer = "";
-        if (added) {
-            other_event.after = json::Value(std::move(other));
-        } else {
-            other_event.before = json::Value(std::move(other));
-        }
-        state.component_events["$entity"].push_back(std::move(other_event));
         const json::Value* components = entity_form.find("components");
         if (components == nullptr || !components->is_object()) {
             return {};

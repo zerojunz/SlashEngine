@@ -340,7 +340,9 @@ gone after is `removed`; one added and still there is `added` and lists no `chan
 both ends is compared per component: per `(scene, entity, component)`, its events in entry order
 are each field change in `world.changed`, plus for an entity removed with form F a whole-component
 event `("", F[C], absent)` for each component C in F, and for an entity added with form F
-`("", absent, F[C])`. Two partial views are built: rolling the events back in reverse order with
+`("", absent, F[C])`. The entity's own keys besides its components (such as `extends`) are the
+pseudo-component `$entity`, as the recorder diffs them, with an event per key at `/<key>`. Two
+partial views are built: rolling the events back in reverse order with
 each `before` gives the `from` view, and forward with each `after` gives the `to` view. An event
 at pointer p applies inside the view's key that is p or an ancestor of p (setting that path, or
 removing it when the value is absent); otherwise it drops keys under p and sets p. The keys of

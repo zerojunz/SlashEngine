@@ -2226,6 +2226,121 @@ TEST_CASE("history.diff reports a component removed by destroy and re-create wit
     CHECK(valued_sprite->as_object().size() == 1);
 }
 
+TEST_CASE("history.diff patches keys inside a component the history stored as an object") {
+    // A component over 4 KiB added or removed whole is stored as an $object reference; a field
+    // set back to its default afterwards removes a key inside it.
+    const std::string big(5000, 'x');
+    HistorySession run("diff_stored_component");
+    REQUIRE(run.session
+                ->call("entity.create",
+                       json::Object{{"id", "ui"},
+                                    {"components",
+                                     json::Object{{"Label", json::Object{{"text", big},
+                                                                         {"uppercase", true}}}}}})
+                .ok);
+    const std::string first = last_entry_id(run);
+    *run.now += 5000;
+    REQUIRE(run.call("component.remove", R"({"id": "ui", "components": ["Label"]})").ok);
+    *run.now += 5000;
+    REQUIRE(run.session
+                ->call("component.set",
+                       json::Object{{"id", "ui"},
+                                    {"components",
+                                     json::Object{{"Label", json::Object{{"text", big},
+                                                                         {"uppercase", true}}}}}})
+                .ok);
+    *run.now += 5000;
+    REQUIRE(run.session
+                ->call("component.set",
+                       json::Object{{"id", "ui"},
+                                    {"components",
+                                     json::Object{{"Label", json::Object{{"text", big},
+                                                                         {"uppercase", false}}}}}})
+                .ok);
+    const std::string last = last_entry_id(run);
+
+    const command::Reply diff =
+        run.session->call("history.diff", json::Object{{"from", first}, {"to", last}});
+    REQUIRE_MESSAGE(diff.ok, diff.message);
+    const json::Value* label =
+        at_key(at_key(at_key(at_key(at_key(diff.value, "scenes"), ""), "changed"), "ui"), "Label");
+    CHECK(*label == parse(R"(["/uppercase"])"));
+
+    const command::Reply valued = run.session->call(
+        "history.diff", json::Object{{"from", first}, {"to", last}, {"values", true}});
+    REQUIRE_MESSAGE(valued.ok, valued.message);
+    const json::Value* span =
+        at_key(at_key(at_key(at_key(at_key(at_key(valued.value, "scenes"), ""), "changed"), "ui"),
+                      "Label"),
+               "/uppercase");
+    CHECK(*span == parse("[true, null]"));
+}
+
+TEST_CASE("history.diff nets a key added inside a stored component that is removed and re-added") {
+    const std::string big(5000, 'x');
+    HistorySession run("diff_stored_component_cancels");
+    REQUIRE(run.session
+                ->call("entity.create",
+                       json::Object{
+                           {"id", "ui"},
+                           {"components", json::Object{{"Transform2D", json::Object{}},
+                                                       {"Label", json::Object{{"text", big}}}}}})
+                .ok);
+    const std::string first = last_entry_id(run);
+    *run.now += 5000;
+    REQUIRE(run.session
+                ->call("component.set",
+                       json::Object{{"id", "ui"},
+                                    {"components",
+                                     json::Object{{"Label", json::Object{{"text", big},
+                                                                         {"uppercase", true}}}}}})
+                .ok);
+    *run.now += 5000;
+    REQUIRE(run.call("component.remove", R"({"id": "ui", "components": ["Label"]})").ok);
+    *run.now += 5000;
+    REQUIRE(run.session
+                ->call("component.set",
+                       json::Object{
+                           {"id", "ui"},
+                           {"components", json::Object{{"Label", json::Object{{"text", big}}}}}})
+                .ok);
+    const std::string last = last_entry_id(run);
+
+    const command::Reply diff =
+        run.session->call("history.diff", json::Object{{"from", first}, {"to", last}});
+    REQUIRE_MESSAGE(diff.ok, diff.message);
+    // Nothing changed, so the unsaved world's scene isn't listed at all.
+    CHECK(at_key(diff.value, "scenes")->find("") == nullptr);
+}
+
+TEST_CASE("history.diff lists no entity keys for an entity that has none") {
+    // An unsaved world's crate is edited, the world is thrown away, and a crate is made again.
+    HistorySession run("diff_no_entity_keys");
+    REQUIRE(run.call("entity.create",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [1, 0]}}})")
+                .ok);
+    const std::string first = last_entry_id(run);
+    *run.now += 5000;
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [2, 0]}}})")
+                .ok);
+    *run.now += 5000;
+    REQUIRE(run.call("scene.new").ok);
+    *run.now += 5000;
+    REQUIRE(run.call("entity.create",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [3, 0]}}})")
+                .ok);
+    const std::string last = last_entry_id(run);
+
+    const command::Reply diff =
+        run.session->call("history.diff", json::Object{{"from", first}, {"to", last}});
+    REQUIRE_MESSAGE(diff.ok, diff.message);
+    const json::Value* crate =
+        at_key(at_key(at_key(at_key(diff.value, "scenes"), ""), "changed"), "crate");
+    CHECK(crate->find("$entity") == nullptr);
+    CHECK(crate->find("Transform2D") != nullptr);
+}
+
 TEST_CASE("history.diff reports a missing removed form as missing") {
     HistorySession run("diff_missing_form");
     const std::string big(5000, 'a');
