@@ -307,9 +307,10 @@ no snapshot, change or entry fails with `-32001` at its pointer ("no snapshot, c
 named or numbered ..."), with "did you mean" over the labels when one is close; an ambiguous
 prefix stays `-32002`, listing up to 5 matches. `to` is the other side of the same kind; a
 snapshot's missing `to` means the project now (`tracked_hashes(false)` and the open world,
-reported as `"now"`), and `"to": "now"` is accepted for snapshots too. An entry's missing `to`
-means the newest entry, and `"now"` is refused for entries with `-32002` at `/to`. A change ID
-as `from` starts after the whole change. Mixing a snapshot and an entry fails with `-32002` at
+reported as `"now"`), and `"to": "now"` is accepted for snapshots too. A snapshot labelled `now`
+can't be named as `to`, because `"to": "now"` always means the project now. An entry's missing
+`to` means the newest entry, and `"now"` is refused for entries with `-32002` at `/to`. A change
+ID as `from` starts after the whole change. Mixing a snapshot and an entry fails with `-32002` at
 `/to`, with "compare a snapshot with a snapshot, or an entry with an entry"; an entry older than
 `from` also fails with `-32002` at `/to`.
 
@@ -322,33 +323,49 @@ count only toward `counts.changed`. `counts` gives each list's total, as every l
 items (`kDiffListLimit`). `world` gives each side's `{"scene", "unsaved"}` or null, with
 `"missing"` when its world object is gone (and no `entities`); when both have a world and differ,
 `entities` has the same scene shape as an entry range's scene below, with no field values and
-prefab instances compared by their overrides (the prefab file shows under `files`). A side that
-is a dropped world holds no files (Decision 7), so `files` is `null` and only the worlds are
-compared. `values` applies to entry ranges only.
+prefab instances compared by their overrides (the prefab file shows under `files`). A component
+that only one side's entity has is listed as `[""]`, never as an empty pointer list. A snapshot
+whose stored file list object (a snapshot with more than 256 files keeps its list in an object)
+is missing fails the diff. A side that is a dropped world holds no files (Decision 7), so `files`
+is `null` and only the worlds are compared. `values` applies to entry ranges only.
 
 Two entries or changes sum the entries after `from` through `to` in `history::ordered_entries`
-order (a change ID's entries all belong to it). Each field pointer `(scene, entity, component,
-pointer)` keeps its first `before` and last `after`; each file keeps its first `before` and last
+order (a change ID's entries all belong to it). Each file keeps its first `before` and last
 `after` (only the first 100 changed paths are read and counted, as for snapshots). Per entity the
-net change is from whether it existed before the range (its first event is a removal or field
+net existence is from whether it existed before the range (its first event is a removal or field
 change, not an addition) to whether it exists after (its last event is an addition or field
 change): an entity added and destroyed within the range cancels; one that existed before and is
 gone after is `removed`; one added and still there is `added` and lists no `changed` pointers
-(nor do `removed` ones); one that existed at both ends and was removed and re-created in between
-is `changed`, its kept removed form diffed against its added form and fed into the same pairs. A
-pair whose first `before` equals its last `after` is dropped, and an entity whose pointers all
-cancel is left out. The reply has `from`, `to`, `entries` (how many entries were summed), `files`
-as above, `scenes`, and `scene_count` (the total number of scenes with changes). Each scene has
-`counts` of its entity totals (`added`, `removed`, `changed`), `added` and `removed` entity ID
-lists, and `changed` by entity, component and pointer list; the unsaved world is keyed `""` and
-an entity may also be listed under the scene it was saved as. With `values: true`, a component's
-pointer list becomes an object mapping each pointer to `[before, after]`, with `$object` values
-resolved and cut to 4,096 bytes as `history.show` does (null for a side that doesn't exist, and a
-missing object stays `{"missing": hash}`). Every list and map in the reply is cut to 100 items,
-with `counts` or `scene_count` giving the totals: at most 100 scenes (by path), 100 entities per
-list or `changed` map (in ID order), 100 components per entity and 100 pointers per component.
-Like the other history commands it fails with "history is off for this session" without a
-recorder.
+(nor do `removed` ones); one that existed at both ends is `changed`. An entity that existed at
+both ends is compared per component: per `(scene, entity, component)`, its events in entry order
+are each field change in `world.changed`, plus for an entity removed with form F a whole-component
+event `("", F[C], absent)` for each component C in F, and for an entity added with form F
+`("", absent, F[C])`. Two partial views are built: rolling the events back in reverse order with
+each `before` gives the `from` view, and forward with each `after` gives the `to` view. An event
+at pointer p applies inside the view's key that is p or an ancestor of p (setting that path, or
+removing it when the value is absent); otherwise it drops keys under p and sets p. The keys of
+both views, with any key that has an ancestor among them dropped, are compared: equal values
+report nothing; the empty pointer with one side absent reports the component added or removed;
+two objects are diffed key by key, recursing into objects and reporting each differing leaf
+(arrays and scalars are leaves); anything else reports its pointer. An entity whose components
+all report nothing is left out. Values may be `$object` references: two references are equal when
+their hashes match, and a reference is resolved only when patching into it, comparing it with an
+inline value, or diffing inside it. If an object a component needs is missing from the store, the
+entity is reported as `{"missing": "<hash>"}` in place of its components (the first missing hash),
+with no pointers made up for it. Entry ranges sum the recorded edits per scene key, so `scene.new`
+or `scene.open` throwing away an unsaved world (a `dropped` line, not an entry) is not seen;
+comparing that dropped world as a snapshot shows what was lost. The reply has `from`, `to`,
+`entries` (how many entries were summed), `files` as above, `scenes`, and `scene_count` (the total
+number of scenes with changes). Each scene has `counts` of its entity totals (`added`, `removed`,
+`changed`), `added` and `removed` entity ID lists, and `changed` by entity, component and pointer
+list; the unsaved world is keyed `""` and an entity may also be listed under the scene it was
+saved as. With `values: true`, a component's pointer list becomes an object mapping each pointer
+to `[before, after]`, with `$object` values resolved and cut to 4,096 bytes as `history.show` does
+(null for a side that doesn't exist; a missing object makes the entity `{"missing": "<hash>"}`).
+Every list and map in the reply is cut to 100 items, with `counts` or `scene_count` giving the
+totals: at most 100 scenes (by path), 100 entities per list or `changed` map (in ID order), 100
+components per entity and 100 pointers per component. Like the other history commands it fails
+with "history is off for this session" without a recorder.
 
 ## Revert
 

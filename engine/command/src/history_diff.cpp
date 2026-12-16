@@ -9,11 +9,31 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <set>
 #include <utility>
 
 namespace slash::command {
+
+namespace {
+
+// A resolved JSON value as history.show and history.diff print it: values over the inline limit
+// are cut to a UTF-8-safe prefix with their full byte size.
+json::Value cut_inline(json::Value value) {
+    const std::string compact = json::write(value, json::Style::Compact);
+    if (compact.size() <= history::kInlineValueBytes) {
+        return value;
+    }
+    std::size_t cut = history::kInlineValueBytes;
+    while (cut > 0 && (static_cast<unsigned char>(compact[cut]) & 0xC0U) == 0x80U) {
+        --cut;
+    }
+    std::string text = compact.substr(0, cut) + "…(" + std::to_string(compact.size()) + " bytes)";
+    return text;
+}
+
+} // namespace
 
 std::vector<std::string> all_entry_ids(const std::vector<history::Change>& changes) {
     std::vector<std::string> ids;
@@ -99,26 +119,17 @@ Result<json::Value> resolve_object_refs(const history::Store& store, const json:
             if (found != object.end() && found->second.is_string() &&
                 found->second.as_string().size() == 64) {
                 if (!store.has(found->second.as_string())) {
-                    return json::Value(json::Object{{"missing", found->second.as_string()}});
+                    json::Value missing(json::Object{{"missing", found->second.as_string()}});
+                    return missing;
                 }
                 auto parsed = history::load_objects(store, value);
                 if (!parsed) {
                     return parsed.error();
                 }
-                const std::string compact = json::write(parsed.value(), json::Style::Compact);
-                if (compact.size() <= history::kInlineValueBytes) {
-                    return std::move(parsed).value();
-                }
-                std::size_t cut = history::kInlineValueBytes;
-                while (cut > 0 && (static_cast<unsigned char>(compact[cut]) & 0xC0U) == 0x80U) {
-                    --cut;
-                }
-                std::string text =
-                    compact.substr(0, cut) + "…(" + std::to_string(compact.size()) + " bytes)";
-                return json::Value(std::move(text));
+                return cut_inline(std::move(parsed).value());
             }
         }
-        json::Object out;
+        json::Value out(json::Object{});
         for (const auto& [key, item] : object) {
             auto resolved = resolve_object_refs(store, item);
             if (!resolved) {
@@ -126,10 +137,10 @@ Result<json::Value> resolve_object_refs(const history::Store& store, const json:
             }
             out[key] = std::move(resolved).value();
         }
-        return json::Value(std::move(out));
+        return out;
     }
     if (value.is_array()) {
-        json::Array out;
+        json::Value out(json::Array{});
         for (const json::Value& item : value.as_array()) {
             auto resolved = resolve_object_refs(store, item);
             if (!resolved) {
@@ -137,7 +148,7 @@ Result<json::Value> resolve_object_refs(const history::Store& store, const json:
             }
             out.push_back(std::move(resolved).value());
         }
-        return json::Value(std::move(out));
+        return out;
     }
     return value;
 }
@@ -213,17 +224,6 @@ json::Value files_diff_json(const std::vector<std::string>& added,
 
 namespace {
 
-struct DiffFieldKey {
-    std::string scene;
-    std::string entity;
-    std::string component;
-    std::string pointer;
-    [[nodiscard]] bool operator<(const DiffFieldKey& other) const {
-        return std::tie(scene, entity, component, pointer) <
-               std::tie(other.scene, other.entity, other.component, other.pointer);
-    }
-};
-
 struct DiffFieldPair {
     std::optional<json::Value> before;
     std::optional<json::Value> after;
@@ -236,12 +236,28 @@ struct DiffFilePair {
 
 enum class EntityEventKind : std::uint8_t { Added, Removed, Changed };
 
+struct ComponentEvent {
+    std::string pointer;
+    std::optional<json::Value> before;
+    std::optional<json::Value> after;
+};
+
 struct EntityEvents {
     bool seen = false;
     EntityEventKind first = EntityEventKind::Changed;
     EntityEventKind last = EntityEventKind::Changed;
-    std::optional<json::Value> removed_form;
+    std::map<std::string, std::vector<ComponentEvent>, std::less<>> component_events;
+    std::optional<std::string> missing_hash;
 };
+
+struct ChangedEntity {
+    std::map<std::string, std::map<std::string, DiffFieldPair, std::less<>>, std::less<>>
+        components;
+    std::optional<std::string> missing_hash;
+};
+
+using ComponentView = std::map<std::string, std::optional<json::Value>, std::less<>>;
+using FieldPairMap = std::map<std::string, DiffFieldPair, std::less<>>;
 
 bool is_object_ref(const json::Value& value) {
     if (!value.is_object()) {
@@ -256,65 +272,504 @@ bool is_object_ref(const json::Value& value) {
            found->second.as_string().size() == 64;
 }
 
-// Resolves every {"$object": hash} in `value` whole; a missing object stays {"missing": hash}.
-Result<json::Value> resolve_stored(const history::Store& store, const json::Value& value) {
+void note_missing(std::optional<std::string>& missing, const std::string& hash) {
+    if (!missing.has_value()) {
+        missing = hash;
+    }
+}
+
+Result<std::optional<json::Value>> load_stored_object(const history::Store& store,
+                                                      const std::string& hash,
+                                                      std::optional<std::string>& missing) {
+    if (!store.has(hash)) {
+        note_missing(missing, hash);
+        return std::optional<json::Value>();
+    }
+    auto bytes = store.get(hash);
+    if (!bytes) {
+        return bytes.error();
+    }
+    auto parsed = json::parse(bytes.value());
+    if (!parsed) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "history object " + hash + " is not JSON: " + parsed.error().message);
+    }
+    return std::optional<json::Value>(std::move(parsed).value());
+}
+
+// `value` itself, or the object a {"$object": hash} reference names (absent when it is missing).
+Result<std::optional<json::Value>> deref_value(const history::Store& store,
+                                               const json::Value& value,
+                                               std::optional<std::string>& missing) {
+    if (!is_object_ref(value)) {
+        return std::optional<json::Value>(value);
+    }
+    const std::string& hash = value.as_object().find("$object")->second.as_string();
+    return load_stored_object(store, hash, missing);
+}
+
+struct DerefView {
+    const json::Value* value = nullptr;
+    std::optional<json::Value> owned;
+};
+
+Result<DerefView> deref_for_diff(const history::Store& store, const json::Value& value,
+                                 std::optional<std::string>& missing) {
+    DerefView out;
+    if (!is_object_ref(value)) {
+        out.value = &value;
+        return out;
+    }
+    const std::string& hash = value.as_object().find("$object")->second.as_string();
+    auto loaded = load_stored_object(store, hash, missing);
+    if (!loaded) {
+        return loaded.error();
+    }
+    std::optional<json::Value>& resolved = loaded.value();
+    if (!resolved.has_value()) {
+        return out;
+    }
+    out.owned = std::move(resolved).value();
+    out.value = &out.owned.value();
+    return out;
+}
+
+Result<std::optional<json::Value>> resolve_deep(const history::Store& store,
+                                                const json::Value& value,
+                                                std::optional<std::string>& missing) {
     if (is_object_ref(value)) {
         const std::string& hash = value.as_object().find("$object")->second.as_string();
-        if (!store.has(hash)) {
-            json::Value missing(json::Object{{"missing", hash}});
-            return missing;
-        }
-        auto bytes = store.get(hash);
-        if (!bytes) {
-            return bytes.error();
-        }
-        auto parsed = json::parse(bytes.value());
-        if (!parsed) {
-            return make_error(ErrorCode::InvalidArgument,
-                              "history object " + hash + " is not JSON: " + parsed.error().message);
-        }
-        return std::move(parsed).value();
+        return load_stored_object(store, hash, missing);
     }
     if (value.is_object()) {
         json::Object out;
         for (const auto& [key, item] : value.as_object()) {
-            auto resolved = resolve_stored(store, item);
+            auto resolved = resolve_deep(store, item, missing);
             if (!resolved) {
                 return resolved.error();
             }
-            out[key] = std::move(resolved).value();
+            std::optional<json::Value>& resolved_opt = resolved.value();
+            if (!resolved_opt.has_value()) {
+                return std::optional<json::Value>();
+            }
+            out[key] = std::move(resolved_opt).value();
         }
-        return json::Value(std::move(out));
+        return std::optional<json::Value>(json::Value(std::move(out)));
     }
     if (value.is_array()) {
         json::Array out;
         for (const json::Value& item : value.as_array()) {
-            auto resolved = resolve_stored(store, item);
+            auto resolved = resolve_deep(store, item, missing);
             if (!resolved) {
                 return resolved.error();
             }
-            out.push_back(std::move(resolved).value());
+            std::optional<json::Value>& resolved_opt = resolved.value();
+            if (!resolved_opt.has_value()) {
+                return std::optional<json::Value>();
+            }
+            out.push_back(std::move(resolved_opt).value());
         }
-        return json::Value(std::move(out));
+        return std::optional<json::Value>(json::Value(std::move(out)));
     }
-    return value;
+    return std::optional<json::Value>(value);
 }
 
-Result<json::Value> resolve_capped(const history::Store& store, const json::Value& value) {
-    auto resolved = resolve_stored(store, value);
+Result<std::optional<json::Value>> resolve_capped(const history::Store& store,
+                                                  const json::Value& value,
+                                                  std::optional<std::string>& missing) {
+    auto resolved = resolve_deep(store, value, missing);
     if (!resolved) {
         return resolved.error();
     }
-    const std::string compact = json::write(resolved.value(), json::Style::Compact);
-    if (compact.size() <= history::kInlineValueBytes) {
-        return std::move(resolved).value();
+    std::optional<json::Value>& resolved_opt = resolved.value();
+    if (!resolved_opt.has_value()) {
+        return std::optional<json::Value>();
     }
-    std::size_t cut = history::kInlineValueBytes;
-    while (cut > 0 && (static_cast<unsigned char>(compact[cut]) & 0xC0U) == 0x80U) {
-        --cut;
+    return std::optional<json::Value>(cut_inline(std::move(resolved_opt).value()));
+}
+
+std::optional<std::size_t> pointer_array_index(std::string_view text) {
+    if (text.empty() || (text.size() > 1 && text.front() == '0')) {
+        return std::nullopt;
     }
-    std::string text = compact.substr(0, cut) + "…(" + std::to_string(compact.size()) + " bytes)";
-    return json::Value(std::move(text));
+    std::size_t result = 0;
+    for (const char c : text) {
+        if (c < '0' || c > '9') {
+            return std::nullopt;
+        }
+        const auto digit = static_cast<std::size_t>(c - '0');
+        if (result > (std::numeric_limits<std::size_t>::max() - digit) / 10) {
+            return std::nullopt;
+        }
+        result = (result * 10) + digit;
+    }
+    return result;
+}
+
+std::vector<std::string> pointer_segments(std::string_view pointer) {
+    std::vector<std::string> segments;
+    if (pointer.empty() || pointer.front() != '/') {
+        return segments;
+    }
+    std::size_t start = 1;
+    while (true) {
+        const std::size_t slash = pointer.find('/', start);
+        const std::string_view segment = slash == std::string_view::npos
+                                             ? pointer.substr(start)
+                                             : pointer.substr(start, slash - start);
+        segments.push_back(json::pointer_unescape(segment));
+        if (slash == std::string_view::npos) {
+            break;
+        }
+        start = slash + 1;
+    }
+    return segments;
+}
+
+bool set_pointer_value(json::Value& root, std::string_view pointer, json::Value value) {
+    if (pointer.empty()) {
+        root = std::move(value);
+        return true;
+    }
+    if (pointer.front() != '/') {
+        return false;
+    }
+    const std::vector<std::string> segments = pointer_segments(pointer);
+    json::Value* current = &root;
+    for (std::size_t i = 0; i < segments.size(); ++i) {
+        const std::string& key = segments[i];
+        const bool last = i + 1 == segments.size();
+        if (current->is_array()) {
+            const std::optional<std::size_t> index = pointer_array_index(key);
+            if (!index.has_value() || index.value() >= current->as_array().size()) {
+                return false;
+            }
+            json::Value& child = current->as_array()[index.value()];
+            if (last) {
+                child = std::move(value);
+                return true;
+            }
+            if (!child.is_object() && !child.is_array()) {
+                child = json::Object{};
+            }
+            current = &child;
+            continue;
+        }
+        if (!current->is_object()) {
+            *current = json::Object{};
+        }
+        if (last) {
+            current->as_object()[key] = std::move(value);
+            return true;
+        }
+        json::Value& child = current->as_object()[key];
+        if (!child.is_object() && !child.is_array()) {
+            child = json::Object{};
+        }
+        current = &child;
+    }
+    return true;
+}
+
+void remove_pointer_value(json::Value& root, std::string_view pointer) {
+    if (pointer.empty()) {
+        root = json::Value();
+        return;
+    }
+    if (pointer.front() != '/') {
+        return;
+    }
+    const std::vector<std::string> segments = pointer_segments(pointer);
+    json::Value* current = &root;
+    for (std::size_t i = 0; i + 1 < segments.size(); ++i) {
+        const std::string& key = segments[i];
+        if (current->is_object()) {
+            const auto found = current->as_object().find(key);
+            if (found == current->as_object().end()) {
+                return;
+            }
+            current = &found->second;
+        } else if (current->is_array()) {
+            const std::optional<std::size_t> index = pointer_array_index(key);
+            if (!index.has_value() || index.value() >= current->as_array().size()) {
+                return;
+            }
+            current = &current->as_array()[index.value()];
+        } else {
+            return;
+        }
+    }
+    const std::string& last = segments.back();
+    if (current->is_object()) {
+        current->as_object().erase(last);
+    } else if (current->is_array()) {
+        const std::optional<std::size_t> index = pointer_array_index(last);
+        if (index.has_value() && index.value() < current->as_array().size()) {
+            current->as_array().erase(current->as_array().begin() +
+                                      static_cast<std::ptrdiff_t>(index.value()));
+        }
+    }
+}
+
+bool pointer_is_ancestor(std::string_view ancestor, std::string_view pointer) {
+    if (ancestor == pointer) {
+        return true;
+    }
+    if (ancestor.empty()) {
+        return true;
+    }
+    return pointer.size() > ancestor.size() && pointer.starts_with(ancestor) &&
+           pointer[ancestor.size()] == '/';
+}
+
+bool pointer_is_strict_ancestor(std::string_view ancestor, std::string_view pointer) {
+    return ancestor != pointer && pointer_is_ancestor(ancestor, pointer);
+}
+
+Result<void> apply_view_event(const history::Store& store, const std::string& pointer,
+                              const std::optional<json::Value>& side, ComponentView& view,
+                              std::optional<std::string>& missing) {
+    auto found = view.end();
+    for (auto it = view.begin(); it != view.end(); ++it) {
+        if (pointer_is_ancestor(it->first, pointer)) {
+            found = it;
+            break;
+        }
+    }
+    if (found != view.end()) {
+        const std::string& ancestor = found->first;
+        if (ancestor == pointer) {
+            found->second = side;
+            return {};
+        }
+        const std::string relative = pointer.substr(ancestor.size());
+        std::optional<json::Value>& target = found->second;
+        if (!side.has_value()) {
+            if (target.has_value() && (target.value().is_object() || target.value().is_array())) {
+                remove_pointer_value(target.value(), relative);
+            }
+            return {};
+        }
+        if (!target.has_value()) {
+            target = json::Value(json::Object{});
+        } else if (is_object_ref(target.value())) {
+            const std::string& hash =
+                target.value().as_object().find("$object")->second.as_string();
+            auto loaded = load_stored_object(store, hash, missing);
+            if (!loaded) {
+                return loaded.error();
+            }
+            std::optional<json::Value>& resolved = loaded.value();
+            if (!resolved.has_value()) {
+                return {};
+            }
+            target = std::move(resolved).value();
+        }
+        if (!target.value().is_object() && !target.value().is_array()) {
+            target.value() = json::Value(json::Object{});
+        }
+        (void)set_pointer_value(target.value(), relative, side.value());
+        return {};
+    }
+    for (auto it = view.begin(); it != view.end();) {
+        if (pointer_is_strict_ancestor(pointer, it->first)) {
+            it = view.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    view[pointer] = side;
+    return {};
+}
+
+Result<void> build_view(const history::Store& store, const std::vector<ComponentEvent>& events,
+                        bool from, ComponentView& view, std::optional<std::string>& missing) {
+    if (from) {
+        for (auto it = events.rbegin(); it != events.rend(); ++it) {
+            auto applied = apply_view_event(store, it->pointer, it->before, view, missing);
+            if (!applied) {
+                return applied.error();
+            }
+            if (missing.has_value()) {
+                return {};
+            }
+        }
+    } else {
+        for (const ComponentEvent& event : events) {
+            auto applied = apply_view_event(store, event.pointer, event.after, view, missing);
+            if (!applied) {
+                return applied.error();
+            }
+            if (missing.has_value()) {
+                return {};
+            }
+        }
+    }
+    return {};
+}
+
+Result<bool> values_same(const history::Store& store, const json::Value& a, const json::Value& b,
+                         std::optional<std::string>& missing) {
+    const bool a_ref = is_object_ref(a);
+    const bool b_ref = is_object_ref(b);
+    if (a_ref && b_ref) {
+        return a.as_object().find("$object")->second.as_string() ==
+               b.as_object().find("$object")->second.as_string();
+    }
+    if (a_ref) {
+        const std::string& hash = a.as_object().find("$object")->second.as_string();
+        auto loaded = load_stored_object(store, hash, missing);
+        if (!loaded) {
+            return loaded.error();
+        }
+        std::optional<json::Value>& resolved = loaded.value();
+        if (!resolved.has_value()) {
+            return false;
+        }
+        return values_same(store, resolved.value(), b, missing);
+    }
+    if (b_ref) {
+        const std::string& hash = b.as_object().find("$object")->second.as_string();
+        auto loaded = load_stored_object(store, hash, missing);
+        if (!loaded) {
+            return loaded.error();
+        }
+        std::optional<json::Value>& resolved = loaded.value();
+        if (!resolved.has_value()) {
+            return false;
+        }
+        return values_same(store, a, resolved.value(), missing);
+    }
+    if (a.is_object() && b.is_object()) {
+        const json::Object& a_object = a.as_object();
+        const json::Object& b_object = b.as_object();
+        if (a_object.size() != b_object.size()) {
+            return false;
+        }
+        for (const auto& [key, item] : a_object) {
+            const auto found = b_object.find(key);
+            if (found == b_object.end()) {
+                return false;
+            }
+            auto same = values_same(store, item, found->second, missing);
+            if (!same) {
+                return same.error();
+            }
+            if (missing.has_value() || !same.value()) {
+                return same.value();
+            }
+        }
+        return true;
+    }
+    if (a.is_array() && b.is_array()) {
+        const json::Array& a_array = a.as_array();
+        const json::Array& b_array = b.as_array();
+        if (a_array.size() != b_array.size()) {
+            return false;
+        }
+        for (std::size_t i = 0; i < a_array.size(); ++i) {
+            auto same = values_same(store, a_array[i], b_array[i], missing);
+            if (!same) {
+                return same.error();
+            }
+            if (missing.has_value() || !same.value()) {
+                return same.value();
+            }
+        }
+        return true;
+    }
+    return a == b;
+}
+
+Result<void> diff_pointer_values(const history::Store& store, const std::string& pointer,
+                                 const std::optional<json::Value>& from_value,
+                                 const std::optional<json::Value>& to_value, FieldPairMap& out,
+                                 std::optional<std::string>& missing) {
+    if (!from_value.has_value() && !to_value.has_value()) {
+        return {};
+    }
+    if (from_value.has_value() && to_value.has_value()) {
+        auto same = values_same(store, from_value.value(), to_value.value(), missing);
+        if (!same) {
+            return same.error();
+        }
+        if (missing.has_value() || same.value()) {
+            return {};
+        }
+    }
+    if (!from_value.has_value() || !to_value.has_value()) {
+        DiffFieldPair pair;
+        pair.before = from_value;
+        pair.after = to_value;
+        out.emplace(pointer, std::move(pair));
+        return {};
+    }
+    auto from_loaded = deref_for_diff(store, from_value.value(), missing);
+    if (!from_loaded) {
+        return from_loaded.error();
+    }
+    if (missing.has_value()) {
+        return {};
+    }
+    auto to_loaded = deref_for_diff(store, to_value.value(), missing);
+    if (!to_loaded) {
+        return to_loaded.error();
+    }
+    if (missing.has_value()) {
+        return {};
+    }
+    const DerefView& from_view = from_loaded.value();
+    const DerefView& to_view = to_loaded.value();
+    const std::optional<json::Value>& from_owned = from_view.owned;
+    const std::optional<json::Value>& to_owned = to_view.owned;
+    const json::Value* from_resolved = from_view.value;
+    const json::Value* to_resolved = to_view.value;
+    if (from_owned.has_value()) {
+        from_resolved = &from_owned.value();
+    }
+    if (to_owned.has_value()) {
+        to_resolved = &to_owned.value();
+    }
+    if (from_resolved == nullptr || to_resolved == nullptr) {
+        return {};
+    }
+    if (from_resolved->is_object() && to_resolved->is_object()) {
+        std::set<std::string, std::less<>> keys;
+        for (const auto& [key, item] : from_resolved->as_object()) {
+            (void)item;
+            keys.insert(key);
+        }
+        for (const auto& [key, item] : to_resolved->as_object()) {
+            (void)item;
+            keys.insert(key);
+        }
+        for (const std::string& key : keys) {
+            std::optional<json::Value> child_from;
+            std::optional<json::Value> child_to;
+            const json::Value* from_member = from_resolved->find(key);
+            if (from_member != nullptr) {
+                child_from = *from_member;
+            }
+            const json::Value* to_member = to_resolved->find(key);
+            if (to_member != nullptr) {
+                child_to = *to_member;
+            }
+            auto child = diff_pointer_values(store, pointer + "/" + json::pointer_escape(key),
+                                             child_from, child_to, out, missing);
+            if (!child) {
+                return child.error();
+            }
+            if (missing.has_value()) {
+                return {};
+            }
+        }
+        return {};
+    }
+    DiffFieldPair pair;
+    pair.before = from_value;
+    pair.after = to_value;
+    out.emplace(pointer, std::move(pair));
+    return {};
 }
 
 std::string lines_from_text(std::string_view before, std::string_view after) {
@@ -428,9 +883,28 @@ Result<json::Value> diff_side_files(const SnapshotSide& from, const SnapshotSide
     return files_diff_json(added, removed, changed);
 }
 
+bool entity_has_component(const json::Value& scene, const std::string& id,
+                          const std::string& component) {
+    const json::Value* entities = scene.find("entities");
+    if (entities == nullptr || !entities->is_object()) {
+        return false;
+    }
+    const json::Value* entity = entities->find(id);
+    if (entity == nullptr || !entity->is_object()) {
+        return false;
+    }
+    const json::Value* components = entity->find("components");
+    if (components == nullptr || !components->is_object()) {
+        return false;
+    }
+    const json::Value* value = components->find(component);
+    return value != nullptr && !value->is_null();
+}
+
 // Post-processes diff_scenes' output into an entry range's scene shape, with no field values and
-// every list and map cut to kDiffListLimit.
-json::Value scene_changes_json(const json::Value& raw) {
+// every list and map cut to kDiffListLimit. A component only one side has is listed as "".
+json::Value scene_changes_json(const json::Value& raw, const json::Value& from_content,
+                               const json::Value& to_content) {
     std::vector<std::string> added;
     std::vector<std::string> removed;
     if (const json::Value* list = raw.find("added"); list != nullptr && list->is_array()) {
@@ -468,7 +942,11 @@ json::Value scene_changes_json(const json::Value& raw) {
                     break;
                 }
                 json::Array pointers;
-                if (fields.is_object()) {
+                const bool from_has = entity_has_component(from_content, id, component);
+                const bool to_has = entity_has_component(to_content, id, component);
+                if (from_has != to_has) {
+                    pointers.emplace_back("");
+                } else if (fields.is_object()) {
                     for (const auto& [field, value] : fields.as_object()) {
                         (void)value;
                         if (pointers.size() == kDiffListLimit) {
@@ -476,7 +954,8 @@ json::Value scene_changes_json(const json::Value& raw) {
                         }
                         pointers.emplace_back("/" + json::pointer_escape(field));
                     }
-                } else {
+                }
+                if (pointers.empty()) {
                     pointers.emplace_back("");
                 }
                 components_out[component] = json::Value(std::move(pointers));
@@ -527,34 +1006,6 @@ bool scene_changes_empty(const json::Value& scene) {
     }
     const json::Value* changed = scene.find("changed");
     return changed == nullptr || (changed->is_object() && changed->as_object().empty());
-}
-
-Result<bool> pair_differs(const history::Store& store, const DiffFieldPair& pair) {
-    if (pair.before.has_value() != pair.after.has_value()) {
-        return true;
-    }
-    const std::optional<json::Value>& before_opt = pair.before;
-    const std::optional<json::Value>& after_opt = pair.after;
-    if (!before_opt.has_value() || !after_opt.has_value()) {
-        return false;
-    }
-    const json::Value& before = before_opt.value();
-    const json::Value& after = after_opt.value();
-    if (before == after) {
-        return false;
-    }
-    if (!is_object_ref(before) && !is_object_ref(after)) {
-        return true;
-    }
-    const auto resolved_before = resolve_stored(store, before);
-    if (!resolved_before) {
-        return resolved_before.error();
-    }
-    const auto resolved_after = resolve_stored(store, after);
-    if (!resolved_after) {
-        return resolved_after.error();
-    }
-    return !(resolved_before.value() == resolved_after.value());
 }
 
 } // namespace
@@ -624,7 +1075,7 @@ Result<SnapshotSide> snapshot_side(const history::Store& store, const json::Valu
 
 Result<json::Value> diff_sides(const SnapshotSide& from, const SnapshotSide& to,
                                const world::ComponentRegistry& components) {
-    json::Object out;
+    json::Value out(json::Object{});
     if (from.dropped || to.dropped) {
         out["files"] = nullptr;
     } else {
@@ -643,44 +1094,23 @@ Result<json::Value> diff_sides(const SnapshotSide& from, const SnapshotSide& to,
         !to.world_missing.has_value()) {
         const json::Value raw =
             world::diff_scenes(components, from_snapshot->content, to_snapshot->content);
-        const json::Value scene = scene_changes_json(raw);
+        const json::Value scene =
+            scene_changes_json(raw, from_snapshot->content, to_snapshot->content);
         if (!scene_changes_empty(scene)) {
             world["entities"] = scene;
         }
     }
     out["world"] = json::Value(std::move(world));
-    return json::Value(std::move(out));
+    return out;
 }
 
 Result<json::Value> sum_entries(const history::Store& store,
                                 const std::vector<const history::Entry*>& ordered, std::size_t from,
                                 std::size_t to, bool values) {
-    std::map<DiffFieldKey, DiffFieldPair> field_pairs;
-    std::map<std::string, DiffFilePair, std::less<>> file_pairs;
     std::map<std::string, std::map<std::string, EntityEvents, std::less<>>, std::less<>>
         entity_events;
+    std::map<std::string, DiffFilePair, std::less<>> file_pairs;
     std::int64_t entry_count = 0;
-
-    const auto feed_pair = [&](const std::string& scene, const std::string& id,
-                               const std::string& component, const std::string& pointer,
-                               const json::Value* before, const json::Value* after) {
-        DiffFieldKey key{scene, id, component, pointer};
-        const auto found = field_pairs.find(key);
-        if (found == field_pairs.end()) {
-            DiffFieldPair created;
-            if (before != nullptr) {
-                created.before = *before;
-            }
-            if (after != nullptr) {
-                created.after = *after;
-            }
-            field_pairs.emplace(std::move(key), std::move(created));
-        } else if (after != nullptr) {
-            found->second.after = *after;
-        } else {
-            found->second.after.reset();
-        }
-    };
 
     const auto note_event = [&](const std::string& scene, const std::string& id,
                                 EntityEventKind kind) {
@@ -690,6 +1120,52 @@ Result<json::Value> sum_entries(const history::Store& store,
             state.first = kind;
         }
         state.last = kind;
+    };
+
+    const auto add_form_events = [&](const std::string& scene, const std::string& id,
+                                     const json::Value& form, bool added) -> Result<void> {
+        EntityEvents& state = entity_events[scene][id];
+        auto loaded = deref_value(store, form, state.missing_hash);
+        if (!loaded) {
+            return loaded.error();
+        }
+        std::optional<json::Value>& resolved = loaded.value();
+        if (!resolved.has_value()) {
+            return {};
+        }
+        const json::Value& entity_form = resolved.value();
+        if (!entity_form.is_object()) {
+            return {};
+        }
+        json::Object other;
+        for (const auto& [key, value] : entity_form.as_object()) {
+            if (key != "components") {
+                other.emplace(key, value);
+            }
+        }
+        ComponentEvent other_event;
+        other_event.pointer = "";
+        if (added) {
+            other_event.after = json::Value(std::move(other));
+        } else {
+            other_event.before = json::Value(std::move(other));
+        }
+        state.component_events["$entity"].push_back(std::move(other_event));
+        const json::Value* components = entity_form.find("components");
+        if (components == nullptr || !components->is_object()) {
+            return {};
+        }
+        for (const auto& [name, value] : components->as_object()) {
+            ComponentEvent event;
+            event.pointer = "";
+            if (added) {
+                event.after = value;
+            } else {
+                event.before = value;
+            }
+            state.component_events[name].push_back(std::move(event));
+        }
+        return {};
     };
 
     if (to > from) {
@@ -703,51 +1179,21 @@ Result<json::Value> sum_entries(const history::Store& store,
                 if (const json::Value* added = world->find("added");
                     added != nullptr && added->is_object()) {
                     for (const auto& [id, form] : added->as_object()) {
-                        EntityEvents& state = entity_events[scene][id];
-                        const std::optional<json::Value>& pending = state.removed_form;
-                        if (pending.has_value()) {
-                            const json::Value removed_form = pending.value();
-                            state.removed_form.reset();
-                            auto resolved_removed = resolve_stored(store, removed_form);
-                            if (!resolved_removed) {
-                                return resolved_removed.error();
-                            }
-                            auto resolved_added = resolve_stored(store, form);
-                            if (!resolved_added) {
-                                return resolved_added.error();
-                            }
-                            const json::Value before_scene(json::Object{
-                                {"entities",
-                                 json::Object{{id, std::move(resolved_removed).value()}}}});
-                            const json::Value after_scene(json::Object{
-                                {"entities",
-                                 json::Object{{id, std::move(resolved_added).value()}}}});
-                            const history::WorldChange change = history::diff_worlds(
-                                before_scene, after_scene, json::Value(nullptr));
-                            if (const json::Value* changed = change.changed.find(id);
-                                changed != nullptr && changed->is_object()) {
-                                for (const auto& [component, fields] : changed->as_object()) {
-                                    if (!fields.is_object()) {
-                                        continue;
-                                    }
-                                    for (const auto& [pointer, pair] : fields.as_object()) {
-                                        if (!pair.is_object()) {
-                                            continue;
-                                        }
-                                        feed_pair(scene, id, component, pointer,
-                                                  pair.find("before"), pair.find("after"));
-                                    }
-                                }
-                            }
-                        }
                         note_event(scene, id, EntityEventKind::Added);
+                        auto result = add_form_events(scene, id, form, true);
+                        if (!result) {
+                            return result.error();
+                        }
                     }
                 }
                 if (const json::Value* removed = world->find("removed");
                     removed != nullptr && removed->is_object()) {
                     for (const auto& [id, form] : removed->as_object()) {
                         note_event(scene, id, EntityEventKind::Removed);
-                        entity_events[scene][id].removed_form = form;
+                        auto result = add_form_events(scene, id, form, false);
+                        if (!result) {
+                            return result.error();
+                        }
                     }
                 }
                 if (const json::Value* changed = world->find("changed");
@@ -757,6 +1203,7 @@ Result<json::Value> sum_entries(const history::Store& store,
                         if (!components.is_object()) {
                             continue;
                         }
+                        EntityEvents& state = entity_events[scene][id];
                         for (const auto& [component, fields] : components.as_object()) {
                             if (!fields.is_object()) {
                                 continue;
@@ -765,8 +1212,17 @@ Result<json::Value> sum_entries(const history::Store& store,
                                 if (!pair.is_object()) {
                                     continue;
                                 }
-                                feed_pair(scene, id, component, pointer, pair.find("before"),
-                                          pair.find("after"));
+                                ComponentEvent event;
+                                event.pointer = pointer;
+                                if (const json::Value* before = pair.find("before");
+                                    before != nullptr) {
+                                    event.before = *before;
+                                }
+                                if (const json::Value* after = pair.find("after");
+                                    after != nullptr) {
+                                    event.after = *after;
+                                }
+                                state.component_events[component].push_back(std::move(event));
                             }
                         }
                     }
@@ -799,7 +1255,9 @@ Result<json::Value> sum_entries(const history::Store& store,
 
     std::map<std::string, std::vector<std::string>, std::less<>> added_by_scene;
     std::map<std::string, std::vector<std::string>, std::less<>> removed_by_scene;
-    std::map<std::string, std::set<std::string, std::less<>>, std::less<>> changed_candidates;
+    std::map<std::string, std::map<std::string, ChangedEntity, std::less<>>, std::less<>>
+        changed_by_scene;
+    const std::optional<json::Value> kAbsent;
     for (const auto& [scene, by_id] : entity_events) {
         for (const auto& [id, events] : by_id) {
             const bool existed_before = events.first != EntityEventKind::Added;
@@ -809,31 +1267,78 @@ Result<json::Value> sum_entries(const history::Store& store,
             } else if (existed_before && !exists_after) {
                 removed_by_scene[scene].push_back(id);
             } else if (existed_before && exists_after) {
-                changed_candidates[scene].insert(id);
+                ChangedEntity changed;
+                std::optional<std::string> missing = events.missing_hash;
+                if (!missing.has_value()) {
+                    for (const auto& [component, event_list] : events.component_events) {
+                        ComponentView from_view;
+                        ComponentView to_view;
+                        auto built_from = build_view(store, event_list, true, from_view, missing);
+                        if (!built_from) {
+                            return built_from.error();
+                        }
+                        if (missing.has_value()) {
+                            break;
+                        }
+                        auto built_to = build_view(store, event_list, false, to_view, missing);
+                        if (!built_to) {
+                            return built_to.error();
+                        }
+                        if (missing.has_value()) {
+                            break;
+                        }
+                        std::set<std::string, std::less<>> all_keys;
+                        for (const auto& [key, value] : from_view) {
+                            (void)value;
+                            all_keys.insert(key);
+                        }
+                        for (const auto& [key, value] : to_view) {
+                            (void)value;
+                            all_keys.insert(key);
+                        }
+                        FieldPairMap pointers;
+                        for (const std::string& key : all_keys) {
+                            bool has_ancestor = false;
+                            for (const std::string& other : all_keys) {
+                                if (other != key && pointer_is_strict_ancestor(other, key)) {
+                                    has_ancestor = true;
+                                    break;
+                                }
+                            }
+                            if (has_ancestor) {
+                                continue;
+                            }
+                            const auto from_it = from_view.find(key);
+                            const auto to_it = to_view.find(key);
+                            const std::optional<json::Value>& from_val =
+                                from_it != from_view.end() ? from_it->second : kAbsent;
+                            const std::optional<json::Value>& to_val =
+                                to_it != to_view.end() ? to_it->second : kAbsent;
+                            auto diffed = diff_pointer_values(store, key, from_val, to_val,
+                                                              pointers, missing);
+                            if (!diffed) {
+                                return diffed.error();
+                            }
+                            if (missing.has_value()) {
+                                break;
+                            }
+                        }
+                        if (missing.has_value()) {
+                            break;
+                        }
+                        if (!pointers.empty()) {
+                            changed.components[component] = std::move(pointers);
+                        }
+                    }
+                }
+                if (missing.has_value()) {
+                    changed.missing_hash = missing;
+                }
+                if (changed.missing_hash.has_value() || !changed.components.empty()) {
+                    changed_by_scene[scene][id] = std::move(changed);
+                }
             }
         }
-    }
-
-    std::map<std::string,
-             std::map<std::string,
-                      std::map<std::string, std::map<std::string, DiffFieldPair, std::less<>>,
-                               std::less<>>,
-                      std::less<>>,
-             std::less<>>
-        changed_by_scene;
-    for (const auto& [key, pair] : field_pairs) {
-        const auto candidates = changed_candidates.find(key.scene);
-        if (candidates == changed_candidates.end() || !candidates->second.contains(key.entity)) {
-            continue;
-        }
-        const auto differs = pair_differs(store, pair);
-        if (!differs) {
-            return differs.error();
-        }
-        if (!differs.value()) {
-            continue;
-        }
-        changed_by_scene[key.scene][key.entity][key.component].emplace(key.pointer, pair);
     }
 
     std::vector<std::string> added_files;
@@ -865,6 +1370,7 @@ Result<json::Value> sum_entries(const history::Store& store,
     json::Object scenes_out;
     std::int64_t scene_count = 0;
     for (const auto& [scene, by_id] : entity_events) {
+        (void)by_id;
         const auto added_it = added_by_scene.find(scene);
         const auto removed_it = removed_by_scene.find(scene);
         const auto changed_it = changed_by_scene.find(scene);
@@ -912,26 +1418,29 @@ Result<json::Value> sum_entries(const history::Store& store,
             const auto& changed_map = changed_it->second;
             changed_total = static_cast<std::int64_t>(changed_map.size());
             json::Object changed_out;
-            for (const auto& [id, components] : changed_map) {
+            for (const auto& [id, entity] : changed_map) {
                 if (changed_out.size() == kDiffListLimit) {
                     break;
                 }
+                std::optional<std::string> missing = entity.missing_hash;
                 json::Object components_out;
-                for (const auto& [component, pointers] : components) {
-                    if (components_out.size() == kDiffListLimit) {
-                        break;
-                    }
-                    if (!values) {
-                        json::Array list;
-                        for (const auto& [pointer, pair] : pointers) {
-                            (void)pair;
-                            if (list.size() == kDiffListLimit) {
-                                break;
-                            }
-                            list.emplace_back(pointer);
+                if (!missing.has_value()) {
+                    for (const auto& [component, pointers] : entity.components) {
+                        if (components_out.size() == kDiffListLimit) {
+                            break;
                         }
-                        components_out[component] = json::Value(std::move(list));
-                    } else {
+                        if (!values) {
+                            json::Array list;
+                            for (const auto& [pointer, pair] : pointers) {
+                                (void)pair;
+                                if (list.size() == kDiffListLimit) {
+                                    break;
+                                }
+                                list.emplace_back(pointer);
+                            }
+                            components_out[component] = json::Value(std::move(list));
+                            continue;
+                        }
                         json::Object list;
                         for (const auto& [pointer, pair] : pointers) {
                             if (list.size() == kDiffListLimit) {
@@ -940,30 +1449,51 @@ Result<json::Value> sum_entries(const history::Store& store,
                             json::Value before;
                             const std::optional<json::Value>& before_opt = pair.before;
                             if (before_opt.has_value()) {
-                                auto resolved = resolve_capped(store, before_opt.value());
+                                auto resolved = resolve_capped(store, before_opt.value(), missing);
                                 if (!resolved) {
                                     return resolved.error();
                                 }
-                                before = std::move(resolved).value();
+                                if (missing.has_value()) {
+                                    break;
+                                }
+                                std::optional<json::Value>& resolved_opt = resolved.value();
+                                if (resolved_opt.has_value()) {
+                                    before = std::move(resolved_opt).value();
+                                }
                             }
                             json::Value after;
                             const std::optional<json::Value>& after_opt = pair.after;
                             if (after_opt.has_value()) {
-                                auto resolved = resolve_capped(store, after_opt.value());
+                                auto resolved = resolve_capped(store, after_opt.value(), missing);
                                 if (!resolved) {
                                     return resolved.error();
                                 }
-                                after = std::move(resolved).value();
+                                if (missing.has_value()) {
+                                    break;
+                                }
+                                std::optional<json::Value>& resolved_opt = resolved.value();
+                                if (resolved_opt.has_value()) {
+                                    after = std::move(resolved_opt).value();
+                                }
                             }
                             json::Array span;
                             span.push_back(std::move(before));
                             span.push_back(std::move(after));
                             list[pointer] = json::Value(std::move(span));
                         }
+                        if (missing.has_value()) {
+                            break;
+                        }
                         components_out[component] = json::Value(std::move(list));
                     }
                 }
-                changed_out[id] = json::Value(std::move(components_out));
+                if (missing.has_value()) {
+                    json::Object missing_obj;
+                    missing_obj["missing"] = missing.value();
+                    changed_out[id] = json::Value(std::move(missing_obj));
+                } else {
+                    changed_out[id] = json::Value(std::move(components_out));
+                }
             }
             scene_obj["changed"] = json::Value(std::move(changed_out));
         }
@@ -975,12 +1505,12 @@ Result<json::Value> sum_entries(const history::Store& store,
         scenes_out[scene] = json::Value(std::move(scene_obj));
     }
 
-    json::Object out;
+    json::Value out(json::Object{});
     out["entries"] = entry_count;
     out["files"] = files_diff_json(added_files, removed_files, changed_files);
     out["scenes"] = json::Value(std::move(scenes_out));
     out["scene_count"] = scene_count;
-    return json::Value(std::move(out));
+    return out;
 }
 
 } // namespace slash::command

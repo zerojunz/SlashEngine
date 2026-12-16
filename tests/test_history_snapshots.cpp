@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 using namespace history_fixture;
@@ -590,6 +591,18 @@ const json::Value& files_of(const json::Value& value) {
     const json::Value* files = value.find("files");
     REQUIRE(files != nullptr);
     return *files;
+}
+
+// A member of `value` (or of the value `value` points at), failing the case when it is missing.
+const json::Value* at_key(const json::Value& value, std::string_view key) {
+    const json::Value* found = value.find(key);
+    REQUIRE_MESSAGE(found != nullptr, "missing key \"" << key << "\"");
+    return found;
+}
+
+const json::Value* at_key(const json::Value* value, std::string_view key) {
+    REQUIRE(value != nullptr);
+    return at_key(*value, key);
 }
 
 } // namespace
@@ -1837,20 +1850,16 @@ TEST_CASE("history.diff compares two snapshots and a snapshot with now") {
     CHECK(changed->as_array()[0] == parse(R"({"path": "notes.txt", "lines": "+1 -1"})"));
     const json::Value* counts = files.find("counts");
     REQUIRE(counts != nullptr);
-    CHECK(counts->find("added")->as_int() == 1);
-    CHECK(counts->find("removed")->as_int() == 0);
-    CHECK(counts->find("changed")->as_int() == 1);
+    CHECK(at_key(counts, "added")->as_int() == 1);
+    CHECK(at_key(counts, "removed")->as_int() == 0);
+    CHECK(at_key(counts, "changed")->as_int() == 1);
 
-    const json::Value* world = diff.value.find("world");
-    REQUIRE(world != nullptr);
-    CHECK(json::string_at(*world->find("from"), "scene") == "yard.scene.json");
-    CHECK(json::string_at(*world->find("to"), "scene") == "yard.scene.json");
-    const json::Value* entities = world->find("entities");
-    REQUIRE(entities != nullptr);
-    const json::Value* changed_entities = entities->find("changed");
-    REQUIRE(changed_entities != nullptr);
-    const json::Value* crate = changed_entities->find("crate");
-    REQUIRE(crate != nullptr);
+    const json::Value* world = at_key(diff.value, "world");
+    CHECK(json::string_at(*at_key(world, "from"), "scene") == "yard.scene.json");
+    CHECK(json::string_at(*at_key(world, "to"), "scene") == "yard.scene.json");
+    const json::Value* entities = at_key(world, "entities");
+    const json::Value* changed_entities = at_key(entities, "changed");
+    const json::Value* crate = at_key(changed_entities, "crate");
     CHECK(crate->find("Transform2D") != nullptr);
 
     std::filesystem::remove(run.root + "/b.txt");
@@ -1896,17 +1905,12 @@ TEST_CASE("history.diff sums the entries between two entries") {
     REQUIRE_MESSAGE(summed.ok, summed.message);
     CHECK(json::string_at(summed.value, "from").size() >= 8);
     CHECK(json::string_at(summed.value, "to").size() >= 8);
-    CHECK(summed.value.find("entries")->as_int() == 2);
-    const json::Value* scenes = summed.value.find("scenes");
-    REQUIRE(scenes != nullptr);
-    const json::Value* unsaved = scenes->find("");
-    REQUIRE(unsaved != nullptr);
-    const json::Value* changed = unsaved->find("changed");
-    REQUIRE(changed != nullptr);
-    const json::Value* crate = changed->find("crate");
-    REQUIRE(crate != nullptr);
-    const json::Value* transform = crate->find("Transform2D");
-    REQUIRE(transform != nullptr);
+    CHECK(at_key(summed.value, "entries")->as_int() == 2);
+    const json::Value* scenes = at_key(summed.value, "scenes");
+    const json::Value* unsaved = at_key(scenes, "");
+    const json::Value* changed = at_key(unsaved, "changed");
+    const json::Value* crate = at_key(changed, "crate");
+    const json::Value* transform = at_key(crate, "Transform2D");
     REQUIRE(transform->is_array());
     bool has_position = false;
     for (const json::Value& pointer : transform->as_array()) {
@@ -1918,10 +1922,9 @@ TEST_CASE("history.diff sums the entries between two entries") {
         "history.diff", json::Object{{"from", moves[0]}, {"to", moves[2]}, {"values", true}});
     REQUIRE_MESSAGE(valued.ok, valued.message);
     const json::Value* value_transform =
-        valued.value.find("scenes")->find("")->find("changed")->find("crate")->find("Transform2D");
-    REQUIRE(value_transform != nullptr);
-    const json::Value* span = value_transform->find("/position");
-    REQUIRE(span != nullptr);
+        at_key(at_key(at_key(at_key(valued.value, "scenes"), ""), "changed"), "crate");
+    value_transform = at_key(value_transform, "Transform2D");
+    const json::Value* span = at_key(value_transform, "/position");
     REQUIRE(span->is_array());
     REQUIRE(span->as_array().size() == 2);
     const json::Value& before = span->as_array()[0];
@@ -2005,10 +2008,8 @@ TEST_CASE("history.diff cancels entities created and destroyed inside the range"
             run.session->call("history.diff", json::Object{{"from", first}, {"to", last}});
         REQUIRE_MESSAGE(diff.ok, diff.message);
         CHECK(json::write(diff.value, json::Style::Compact).find("temp") == std::string::npos);
-        const json::Value* unsaved = diff.value.find("scenes")->find("");
-        REQUIRE(unsaved != nullptr);
-        const json::Value* changed = unsaved->find("changed");
-        REQUIRE(changed != nullptr);
+        const json::Value* unsaved = at_key(at_key(diff.value, "scenes"), "");
+        const json::Value* changed = at_key(unsaved, "changed");
         CHECK(changed->find("keep") != nullptr);
     }
     {
@@ -2068,31 +2069,319 @@ TEST_CASE("history.diff cancels entities created and destroyed inside the range"
             run.session->call("history.diff", json::Object{{"from", first}, {"to", last}});
         REQUIRE_MESSAGE(diff.ok, diff.message);
         const json::Value* transform =
-            diff.value.find("scenes")->find("")->find("changed")->find("keep")->find("Transform2D");
-        REQUIRE(transform != nullptr);
+            at_key(at_key(at_key(at_key(diff.value, "scenes"), ""), "changed"), "keep");
+        transform = at_key(transform, "Transform2D");
         REQUIRE(transform->is_array());
-        bool has_position = false;
-        for (const json::Value& pointer : transform->as_array()) {
-            has_position =
-                has_position || (pointer.is_string() && pointer.as_string() == "/position");
-        }
-        CHECK(has_position);
+        REQUIRE(transform->as_array().size() == 1);
+        CHECK(transform->as_array()[0].as_string() == "/position");
         const command::Reply valued = run.session->call(
             "history.diff", json::Object{{"from", first}, {"to", last}, {"values", true}});
         REQUIRE_MESSAGE(valued.ok, valued.message);
-        const json::Value* span = valued.value.find("scenes")
-                                      ->find("")
-                                      ->find("changed")
-                                      ->find("keep")
-                                      ->find("Transform2D")
-                                      ->find("/position");
-        REQUIRE(span != nullptr);
+        const json::Value* valued_keep =
+            at_key(at_key(at_key(at_key(valued.value, "scenes"), ""), "changed"), "keep");
+        const json::Value* valued_transform = at_key(valued_keep, "Transform2D");
+        const json::Value* span = at_key(valued_transform, "/position");
         REQUIRE(span->is_array());
         REQUIRE(span->as_array().size() == 2);
         REQUIRE(span->as_array()[0].is_array());
         REQUIRE(span->as_array()[1].is_array());
         CHECK(span->as_array()[0].as_array()[0].as_double() == 1.0);
         CHECK(span->as_array()[1].as_array()[0].as_double() == 5.0);
+    }
+}
+
+TEST_CASE("history.diff cancels a component added and removed inside the range") {
+    HistorySession run("diff_component_cancel");
+    REQUIRE(run.call("entity.create",
+                     R"({"id": "box", "components": {"Transform2D": {"position": [1, 0]}}})")
+                .ok);
+    const std::string first = last_entry_id(run);
+    *run.now += 5000;
+    REQUIRE(
+        run.call("component.set", R"({"id": "box", "components": {"Label": {"text": "a"}}})").ok);
+    *run.now += 5000;
+    REQUIRE(
+        run.call("component.set", R"({"id": "box", "components": {"Label": {"text": "b"}}})").ok);
+    *run.now += 5000;
+    REQUIRE(run.call("component.remove", R"({"id": "box", "components": ["Label"]})").ok);
+    const std::string last = last_entry_id(run);
+    const command::Reply diff =
+        run.session->call("history.diff", json::Object{{"from", first}, {"to", last}});
+    REQUIRE_MESSAGE(diff.ok, diff.message);
+    CHECK(json::write(diff.value, json::Style::Compact).find("box") == std::string::npos);
+}
+
+TEST_CASE("history.diff reports a component added inside the range at the empty pointer") {
+    HistorySession run("diff_component_added");
+    REQUIRE(run.call("entity.create",
+                     R"({"id": "box", "components": {"Transform2D": {"position": [1, 0]}}})")
+                .ok);
+    const std::string first = last_entry_id(run);
+    *run.now += 5000;
+    REQUIRE(
+        run.call("component.set", R"({"id": "box", "components": {"Label": {"text": "a"}}})").ok);
+    *run.now += 5000;
+    REQUIRE(
+        run.call("component.set", R"({"id": "box", "components": {"Label": {"text": "b"}}})").ok);
+    const std::string last = last_entry_id(run);
+    const command::Reply diff =
+        run.session->call("history.diff", json::Object{{"from", first}, {"to", last}});
+    REQUIRE_MESSAGE(diff.ok, diff.message);
+    const json::Value* label =
+        at_key(at_key(at_key(at_key(diff.value, "scenes"), ""), "changed"), "box");
+    label = at_key(label, "Label");
+    REQUIRE(label->is_array());
+    REQUIRE(label->as_array().size() == 1);
+    CHECK(label->as_array()[0].as_string().empty());
+
+    const command::Reply valued = run.session->call(
+        "history.diff", json::Object{{"from", first}, {"to", last}, {"values", true}});
+    REQUIRE_MESSAGE(valued.ok, valued.message);
+    const json::Value* valued_label =
+        at_key(at_key(at_key(at_key(valued.value, "scenes"), ""), "changed"), "box");
+    valued_label = at_key(valued_label, "Label");
+    const json::Value* span = at_key(valued_label, "");
+    REQUIRE(span->is_array());
+    REQUIRE(span->as_array().size() == 2);
+    CHECK(span->as_array()[0].is_null());
+    CHECK(span->as_array()[1] == parse(R"({"text": "b"})"));
+    CHECK(valued_label->as_object().size() == 1);
+}
+
+TEST_CASE("history.diff reports a component removed inside the range at the empty pointer") {
+    HistorySession run("diff_component_removed");
+    REQUIRE(
+        run.call(
+               "entity.create",
+               R"({"id": "box", "components": {"Transform2D": {"position": [1, 0]}, "Label": {"text": "a"}}})")
+            .ok);
+    const std::string first = last_entry_id(run);
+    *run.now += 5000;
+    REQUIRE(
+        run.call("component.set", R"({"id": "box", "components": {"Label": {"text": "b"}}})").ok);
+    *run.now += 5000;
+    REQUIRE(run.call("component.remove", R"({"id": "box", "components": ["Label"]})").ok);
+    const std::string last = last_entry_id(run);
+    const command::Reply diff =
+        run.session->call("history.diff", json::Object{{"from", first}, {"to", last}});
+    REQUIRE_MESSAGE(diff.ok, diff.message);
+    const json::Value* box =
+        at_key(at_key(at_key(at_key(diff.value, "scenes"), ""), "changed"), "box");
+    const json::Value* label = at_key(box, "Label");
+    REQUIRE(label->is_array());
+    REQUIRE(label->as_array().size() == 1);
+    CHECK(label->as_array()[0].as_string().empty());
+
+    const command::Reply valued = run.session->call(
+        "history.diff", json::Object{{"from", first}, {"to", last}, {"values", true}});
+    REQUIRE_MESSAGE(valued.ok, valued.message);
+    const json::Value* valued_box =
+        at_key(at_key(at_key(at_key(valued.value, "scenes"), ""), "changed"), "box");
+    const json::Value* valued_label = at_key(valued_box, "Label");
+    const json::Value* span = at_key(valued_label, "");
+    REQUIRE(span->is_array());
+    REQUIRE(span->as_array().size() == 2);
+    CHECK(span->as_array()[0] == parse(R"({"text": "a"})"));
+    CHECK(span->as_array()[1].is_null());
+    CHECK(valued_label->as_object().size() == 1);
+}
+
+TEST_CASE("history.diff reports a component removed by destroy and re-create without it") {
+    HistorySession run("diff_recreate_without_component");
+    REQUIRE(run.call("entity.create",
+                     R"({"id": "crate", "components": {"Sprite2D": {"texture": "a.png"}}})")
+                .ok);
+    const std::string first = last_entry_id(run);
+    *run.now += 5000;
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Sprite2D": {"texture": "b.png"}}})")
+                .ok);
+    *run.now += 5000;
+    REQUIRE(run.call("entity.destroy", R"({"id": "crate"})").ok);
+    *run.now += 5000;
+    REQUIRE(run.call("entity.create", R"({"id": "crate"})").ok);
+    const std::string last = last_entry_id(run);
+    const command::Reply diff =
+        run.session->call("history.diff", json::Object{{"from", first}, {"to", last}});
+    REQUIRE_MESSAGE(diff.ok, diff.message);
+    const json::Value* crate =
+        at_key(at_key(at_key(at_key(diff.value, "scenes"), ""), "changed"), "crate");
+    const json::Value* sprite = at_key(crate, "Sprite2D");
+    REQUIRE(sprite->is_array());
+    REQUIRE(sprite->as_array().size() == 1);
+    CHECK(sprite->as_array()[0].as_string().empty());
+    CHECK(crate->as_object().size() == 1);
+
+    const command::Reply valued = run.session->call(
+        "history.diff", json::Object{{"from", first}, {"to", last}, {"values", true}});
+    REQUIRE_MESSAGE(valued.ok, valued.message);
+    const json::Value* valued_crate =
+        at_key(at_key(at_key(at_key(valued.value, "scenes"), ""), "changed"), "crate");
+    const json::Value* valued_sprite = at_key(valued_crate, "Sprite2D");
+    const json::Value* span = at_key(valued_sprite, "");
+    REQUIRE(span->is_array());
+    REQUIRE(span->as_array().size() == 2);
+    CHECK(span->as_array()[0] == parse(R"({"texture": "a.png"})"));
+    CHECK(span->as_array()[1].is_null());
+    CHECK(valued_sprite->as_object().size() == 1);
+}
+
+TEST_CASE("history.diff reports a missing removed form as missing") {
+    HistorySession run("diff_missing_form");
+    const std::string big(5000, 'a');
+    const command::Reply created = run.session->call(
+        "entity.create",
+        json::Object{{"id", "sign"},
+                     {"components", json::Object{{"Label", json::Object{{"text", big}}}}}});
+    REQUIRE_MESSAGE(created.ok, created.message);
+    const std::string first = last_entry_id(run);
+    *run.now += 5000;
+    REQUIRE(run.call("entity.destroy", R"({"id": "sign"})").ok);
+    const json::Value destroyed = run.entries().back();
+    const json::Value* removed_ref =
+        at_key(at_key(at_key(at_key(destroyed, "world"), "removed"), "sign"), "$object");
+    const std::string hash = removed_ref->as_string();
+    REQUIRE(hash.size() == 64);
+    *run.now += 5000;
+    REQUIRE(
+        run.call("entity.create", R"({"id": "sign", "components": {"Label": {"text": "small"}}})")
+            .ok);
+    const std::string last = last_entry_id(run);
+    const std::string objects = run.recorder->store().dir() + "/objects/";
+    REQUIRE(std::filesystem::remove(objects + hash.substr(0, 2) + "/" + hash.substr(2)));
+    const command::Reply diff =
+        run.session->call("history.diff", json::Object{{"from", first}, {"to", last}});
+    REQUIRE_MESSAGE(diff.ok, diff.message);
+    const json::Value* sign =
+        at_key(at_key(at_key(at_key(diff.value, "scenes"), ""), "changed"), "sign");
+    CHECK(*sign == parse(R"({"missing": ")" + hash + R"("})"));
+}
+
+TEST_CASE("history.diff reports a snapshot component added on one side at the empty pointer") {
+    {
+        HistorySession run("diff_snapshot_added_default");
+        REQUIRE(run.call("scene.new").ok);
+        REQUIRE(run.call("entity.create", R"({"id": "anchor"})").ok);
+        *run.now += 2000;
+        REQUIRE(run.call("history.snapshot", R"({"label": "a", "frame": false})").ok);
+        *run.now += 2000;
+        REQUIRE(run.call("component.set", R"({"id": "anchor", "components": {"Label": {}}})").ok);
+        *run.now += 2000;
+        REQUIRE(run.call("history.snapshot", R"({"label": "b", "frame": false})").ok);
+        const command::Reply diff = run.call("history.diff", R"({"from": "a", "to": "b"})");
+        REQUIRE_MESSAGE(diff.ok, diff.message);
+        const json::Value* anchor =
+            at_key(at_key(at_key(at_key(diff.value, "world"), "entities"), "changed"), "anchor");
+        CHECK(*at_key(anchor, "Label") == parse(R"([""])"));
+    }
+    {
+        HistorySession run("diff_snapshot_added_fields");
+        REQUIRE(run.call("scene.new").ok);
+        REQUIRE(run.call("entity.create", R"({"id": "anchor"})").ok);
+        *run.now += 2000;
+        REQUIRE(run.call("history.snapshot", R"({"label": "a", "frame": false})").ok);
+        *run.now += 2000;
+        REQUIRE(run.call("component.set",
+                         R"({"id": "anchor", "components": {"Label": {"text": "hello"}}})")
+                    .ok);
+        *run.now += 2000;
+        REQUIRE(run.call("history.snapshot", R"({"label": "b", "frame": false})").ok);
+        const command::Reply diff = run.call("history.diff", R"({"from": "a", "to": "b"})");
+        REQUIRE_MESSAGE(diff.ok, diff.message);
+        const json::Value* anchor =
+            at_key(at_key(at_key(at_key(diff.value, "world"), "entities"), "changed"), "anchor");
+        CHECK(*at_key(anchor, "Label") == parse(R"([""])"));
+    }
+}
+
+TEST_CASE("history.diff caps added and removed entities and counts scenes") {
+    {
+        HistorySession run("diff_caps_added");
+        REQUIRE(run.call("scene.new").ok);
+        REQUIRE(run.call("entity.create", R"({"id": "anchor"})").ok);
+        const std::string first = last_entry_id(run);
+        *run.now += 5000;
+        json::Array creates;
+        for (int i = 0; i < 150; ++i) {
+            creates.emplace_back(json::Object{
+                {"command", "entity.create"},
+                {"params", json::Object{{"id", "e" + std::to_string(i)}}},
+            });
+        }
+        const command::Reply batch =
+            run.session->call("batch", json::Object{{"commands", creates}});
+        REQUIRE_MESSAGE(batch.ok, batch.message);
+        const std::string last = last_entry_id(run);
+        const command::Reply diff =
+            run.session->call("history.diff", json::Object{{"from", first}, {"to", last}});
+        REQUIRE_MESSAGE(diff.ok, diff.message);
+        const json::Value* unsaved = at_key(at_key(diff.value, "scenes"), "");
+        const json::Value* added = at_key(unsaved, "added");
+        REQUIRE(added->as_array().size() == 100);
+        const json::Value* counts = at_key(unsaved, "counts");
+        CHECK(at_key(counts, "added")->as_int() == 150);
+        CHECK(at_key(counts, "removed")->as_int() == 0);
+        CHECK(at_key(counts, "changed")->as_int() == 0);
+    }
+    {
+        HistorySession run("diff_caps_removed");
+        REQUIRE(run.call("scene.new").ok);
+        REQUIRE(run.call("entity.create", R"({"id": "anchor"})").ok);
+        json::Array creates;
+        for (int i = 0; i < 150; ++i) {
+            creates.emplace_back(json::Object{
+                {"command", "entity.create"},
+                {"params", json::Object{{"id", "e" + std::to_string(i)}}},
+            });
+        }
+        const command::Reply created =
+            run.session->call("batch", json::Object{{"commands", creates}});
+        REQUIRE_MESSAGE(created.ok, created.message);
+        const std::string first = last_entry_id(run);
+        *run.now += 5000;
+        json::Array destroys;
+        for (int i = 0; i < 150; ++i) {
+            destroys.emplace_back(json::Object{
+                {"command", "entity.destroy"},
+                {"params", json::Object{{"id", "e" + std::to_string(i)}}},
+            });
+        }
+        const command::Reply destroyed =
+            run.session->call("batch", json::Object{{"commands", destroys}});
+        REQUIRE_MESSAGE(destroyed.ok, destroyed.message);
+        const std::string last = last_entry_id(run);
+        const command::Reply diff =
+            run.session->call("history.diff", json::Object{{"from", first}, {"to", last}});
+        REQUIRE_MESSAGE(diff.ok, diff.message);
+        const json::Value* unsaved = at_key(at_key(diff.value, "scenes"), "");
+        const json::Value* removed = at_key(unsaved, "removed");
+        REQUIRE(removed->as_array().size() == 100);
+        const json::Value* counts = at_key(unsaved, "counts");
+        CHECK(at_key(counts, "added")->as_int() == 0);
+        CHECK(at_key(counts, "removed")->as_int() == 150);
+        CHECK(at_key(counts, "changed")->as_int() == 0);
+    }
+    {
+        HistorySession run("diff_scene_count");
+        REQUIRE(run.call("scene.new").ok);
+        REQUIRE(run.call("entity.create", R"({"id": "anchor"})").ok);
+        const std::string first = last_entry_id(run);
+        REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+        *run.now += 5000;
+        REQUIRE(run.call("entity.create", R"({"id": "saved_one"})").ok);
+        *run.now += 5000;
+        REQUIRE(run.call("scene.new").ok);
+        *run.now += 5000;
+        REQUIRE(run.call("entity.create", R"({"id": "unsaved_one"})").ok);
+        const std::string last = last_entry_id(run);
+        const command::Reply diff =
+            run.session->call("history.diff", json::Object{{"from", first}, {"to", last}});
+        REQUIRE_MESSAGE(diff.ok, diff.message);
+        CHECK(at_key(diff.value, "scene_count")->as_int() == 2);
+        const json::Value* scenes = at_key(diff.value, "scenes");
+        CHECK(scenes->as_object().size() == 2);
+        CHECK(scenes->find("yard.scene.json") != nullptr);
+        CHECK(scenes->find("") != nullptr);
     }
 }
 
@@ -2131,7 +2420,7 @@ TEST_CASE("history.diff sums files over an entry range") {
     REQUIRE(changed != nullptr);
     REQUIRE(changed->as_array().size() == 1);
     CHECK(changed->as_array()[0] == parse(R"({"path": "notes.txt", "lines": "+2 -1"})"));
-    CHECK(files.find("counts")->find("changed")->as_int() == 1);
+    CHECK(at_key(at_key(&files, "counts"), "changed")->as_int() == 1);
     CHECK(json::write(diff.value, json::Style::Compact).find("temp.txt") == std::string::npos);
 
     const command::Reply newest = run.session->call("history.diff", json::Object{{"from", first}});
@@ -2259,30 +2548,23 @@ TEST_CASE("history.diff caps lists and reports counts") {
     const command::Reply entries =
         run.session->call("history.diff", json::Object{{"from", first_id}, {"to", second_id}});
     REQUIRE_MESSAGE(entries.ok, entries.message);
-    CHECK(entries.value.find("entries")->as_int() == 1);
-    const json::Value* unsaved = entries.value.find("scenes")->find("");
-    REQUIRE(unsaved != nullptr);
-    const json::Value* counts = unsaved->find("counts");
-    REQUIRE(counts != nullptr);
-    CHECK(counts->find("changed")->as_int() == 150);
-    const json::Value* changed = unsaved->find("changed");
-    REQUIRE(changed != nullptr);
+    CHECK(at_key(entries.value, "entries")->as_int() == 1);
+    const json::Value* unsaved = at_key(at_key(entries.value, "scenes"), "");
+    const json::Value* counts = at_key(unsaved, "counts");
+    CHECK(at_key(counts, "changed")->as_int() == 150);
+    const json::Value* changed = at_key(unsaved, "changed");
     CHECK(changed->as_object().size() == 100);
 
     const command::Reply snapshot_diff =
         run.session->call("history.diff", json::Object{{"from", before_short}});
     REQUIRE_MESSAGE(snapshot_diff.ok, snapshot_diff.message);
-    const json::Value* world = snapshot_diff.value.find("world");
-    REQUIRE(world != nullptr);
-    const json::Value* entities = world->find("entities");
-    REQUIRE(entities != nullptr);
-    const json::Value* added = entities->find("added");
-    REQUIRE(added != nullptr);
+    const json::Value* world = at_key(snapshot_diff.value, "world");
+    const json::Value* entities = at_key(world, "entities");
+    const json::Value* added = at_key(entities, "added");
     CHECK(added->as_array().size() == 100);
-    const json::Value* entity_counts = entities->find("counts");
-    REQUIRE(entity_counts != nullptr);
-    CHECK(entity_counts->find("added")->as_int() == 150);
-    CHECK(entity_counts->find("changed")->as_int() == 0);
+    const json::Value* entity_counts = at_key(entities, "counts");
+    CHECK(at_key(entity_counts, "added")->as_int() == 150);
+    CHECK(at_key(entity_counts, "changed")->as_int() == 0);
 }
 
 TEST_CASE("history.diff reports no files for a dropped world") {
@@ -2298,10 +2580,8 @@ TEST_CASE("history.diff reports no files for a dropped world") {
     const json::Value* files = diff.value.find("files");
     REQUIRE(files != nullptr);
     CHECK(files->is_null());
-    const json::Value* world = diff.value.find("world");
-    REQUIRE(world != nullptr);
-    const json::Value* from_world = world->find("from");
-    REQUIRE(from_world != nullptr);
+    const json::Value* world = at_key(diff.value, "world");
+    const json::Value* from_world = at_key(world, "from");
     CHECK(from_world->is_object());
 }
 
@@ -2343,8 +2623,8 @@ TEST_CASE("history.diff reports missing objects instead of failing") {
     REQUIRE_MESSAGE(snap_a.ok, snap_a.message);
     const std::string a_id = json::string_at(snap_a.value, "id");
     const json::Value manifest_a = manifest_of(run, a_id);
-    const std::string notes_hash = manifest_a.find("files")->find("notes.txt")->as_string();
-    const std::string world_hash = manifest_a.find("world")->find("object")->as_string();
+    const std::string notes_hash = at_key(at_key(manifest_a, "files"), "notes.txt")->as_string();
+    const std::string world_hash = at_key(at_key(manifest_a, "world"), "object")->as_string();
     *run.now += 5000;
     REQUIRE(run.call("component.set",
                      R"({"id": "crate", "components": {"Transform2D": {"position": [2, 0]}}})")
@@ -2366,12 +2646,9 @@ TEST_CASE("history.diff reports missing objects instead of failing") {
     REQUIRE(changed != nullptr);
     REQUIRE(changed->as_array().size() == 1);
     CHECK(changed->as_array()[0] == parse(R"({"path": "notes.txt", "lines": "missing"})"));
-    const json::Value* world = diff.value.find("world");
-    REQUIRE(world != nullptr);
-    const json::Value* from_world = world->find("from");
-    REQUIRE(from_world != nullptr);
-    const json::Value* missing = from_world->find("missing");
-    REQUIRE(missing != nullptr);
+    const json::Value* world = at_key(diff.value, "world");
+    const json::Value* from_world = at_key(world, "from");
+    const json::Value* missing = at_key(from_world, "missing");
     CHECK(missing->as_string() == world_hash);
     CHECK(world->find("entities") == nullptr);
 }
@@ -2394,10 +2671,9 @@ TEST_CASE("history.diff resolves and cuts large values with values true") {
         "history.diff", json::Object{{"from", first}, {"to", second}, {"values", true}});
     REQUIRE_MESSAGE(diff.ok, diff.message);
     const json::Value* label =
-        diff.value.find("scenes")->find("")->find("changed")->find("sign")->find("Label");
-    REQUIRE(label != nullptr);
-    const json::Value* span = label->find("/text");
-    REQUIRE(span != nullptr);
+        at_key(at_key(at_key(at_key(diff.value, "scenes"), ""), "changed"), "sign");
+    label = at_key(label, "Label");
+    const json::Value* span = at_key(label, "/text");
     REQUIRE(span->is_array());
     REQUIRE(span->as_array().size() == 2);
     CHECK(span->as_array()[0].as_string() == "small");

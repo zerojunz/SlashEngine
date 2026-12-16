@@ -7372,12 +7372,15 @@ dropped world (which holds no files). `files.counts` gives the totals; only the 
 paths (sorted) are read. `world` gives each side's `{"scene", "unsaved"}` or null, with
 `"missing"` on a side whose world object is gone (and then no `entities`); when both hold a world
 and differ, `entities` has `added`, `removed` and `changed` (`{id: {Component: [pointers]}}`, no
-values) plus `counts`. Between entries the reply has `from`, `to`, `entries` (how many entries
-were summed), `files` as above, `scenes` and `scene_count`; each scene has `added` and `removed`
-entity IDs, `changed` entity IDs by component and pointers, and `counts` of its entity totals;
-with `values: true` a component is an object mapping each pointer to `[before, after]` instead of
-an array of pointers. Every list and map is cut to 100 items, with counts or `scene_count` giving
-the totals.
+values) plus `counts`; a component only one side's entity has is listed as `[""]`. A snapshot
+whose stored file list object is missing fails the diff. Between entries the reply has `from`,
+`to`, `entries` (how many entries were summed), `files` as above, `scenes` and `scene_count`;
+each scene has `added` and `removed` entity IDs, `changed` entity IDs by component and pointers,
+and `counts` of its entity totals; each component is netted from its edits and whole-component
+adds and removes (an entity whose needed object is missing is `{"missing": "<hash>"}` in place of
+its components), and with `values: true` a component is an object mapping each pointer to
+`[before, after]` instead of an array of pointers. Every list and map is cut to 100 items, with
+counts or `scene_count` giving the totals.
 
 ```json
 {"files":{"added":[],"changed":[{"lines":"+1 -2","path":"notes.txt"}],"counts":{"added":0,"changed":1,"removed":0},"removed":[]},"from":"75ec0b49","to":"now","world":{"entities":{"changed":{"crate":{"Transform2D":["/position"]}},"counts":{"added":0,"changed":1,"removed":0}},"from":{"scene":"main.scene.json","unsaved":true},"to":{"scene":"main.scene.json","unsaved":true}}}
