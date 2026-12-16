@@ -507,7 +507,8 @@ Reply list_snapshot_infos(history::Recorder& recorder, const json::Value& params
     std::size_t start = 0;
     if (const json::Value* before = params.find("before");
         before != nullptr && before->is_string()) {
-        SnapshotStart resolved = snapshot_page_start(listed.value(), ids, before->as_string());
+        const SnapshotStart resolved =
+            snapshot_page_start(listed.value(), ids, before->as_string());
         if (!resolved.ok) {
             return resolved.failure;
         }
@@ -554,7 +555,7 @@ Reply list_snapshot_infos(history::Recorder& recorder, const json::Value& params
             }
             item["checkpoint"] = std::move(checkpoint);
         }
-        items.push_back(std::move(item));
+        items.emplace_back(std::move(item));
     }
     json::Object result;
     result["snapshots"] = std::move(items);

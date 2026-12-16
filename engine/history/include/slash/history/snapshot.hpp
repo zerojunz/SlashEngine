@@ -41,6 +41,7 @@ struct SnapshotInput {
     std::string client;
     std::optional<SnapshotWorld> world;
     std::optional<SnapshotFrame> frame;
+    // NOLINTNEXTLINE(readability-redundant-member-init): an object, not null
     json::Value extra = json::Object{}; // keys added to the manifest, such as "checkpoint"
 };
 

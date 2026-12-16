@@ -87,7 +87,6 @@ Result<std::vector<SnapshotInfo>> list_snapshots(const Store& store) {
     if (!writers) {
         return writers.error();
     }
-    std::set<std::string, std::less<>> seen;
     for (const Writer& writer : writers.value()) {
         auto lines = store.read_log(writer);
         if (!lines) {
