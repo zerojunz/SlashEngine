@@ -733,7 +733,8 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
         after = save();
         world_changed = !same_world(before.saved, *after);
     }
-    const bool outer_history = outermost_call && options_.history != nullptr && !watching_;
+    const bool outer_history =
+        outermost_call && options_.history != nullptr && !watching_ && !options_.history->paused();
     json::Value touched;
     if ((edited_ || replaced_) && world_changed &&
         (wants("command") || journaling_ || (edited_ && outer_history))) {
@@ -811,10 +812,6 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
         redo_.clear();
         // A batch that edits, then saves, leaves nothing unsaved.
         unsaved_ = next_unsaved;
-    }
-    if (outermost_call && reply.ok && !watching_ && options_.history != nullptr &&
-        (name == "scene.save" || name == "work.checkpoint" || name == "work.plan")) {
-        options_.history->close_change();
     }
     return reply;
 }
@@ -939,7 +936,8 @@ Reply Session::undo() {
                      target.restores_world,
                      std::move(target.files),
                      target.history_id};
-    const bool record_history = options_.history != nullptr && !watching_ && depth_ <= 1;
+    const bool record_history =
+        options_.history != nullptr && !watching_ && depth_ <= 1 && !options_.history->paused();
     const bool publish =
         target.restores_world &&
         (wants("command") || (options_.journal != nullptr && !watching_ && journaling_));
@@ -1008,7 +1006,8 @@ Reply Session::redo() {
                      target.restores_world,
                      std::move(target.files),
                      target.history_id};
-    const bool record_history = options_.history != nullptr && !watching_ && depth_ <= 1;
+    const bool record_history =
+        options_.history != nullptr && !watching_ && depth_ <= 1 && !options_.history->paused();
     const bool publish =
         target.restores_world &&
         (wants("command") || (options_.journal != nullptr && !watching_ && journaling_));
@@ -1078,6 +1077,10 @@ void Session::merge_undo(std::size_t steps, std::string label) {
         if (step->restores_world && !merged.restores_world) {
             merged.saved = std::move(step->saved);
             merged.restores_world = true;
+        }
+        // Undoing the merged step reverts from its first recorded entry on, so it names that one.
+        if (merged.history_id.empty()) {
+            merged.history_id = step->history_id;
         }
         std::ranges::move(step->calls, std::back_inserter(merged.calls));
         std::ranges::move(step->files, std::back_inserter(merged.files));

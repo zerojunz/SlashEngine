@@ -289,6 +289,53 @@ TEST_CASE("undo and redo are entries that name the step") {
     CHECK(entries[2].find("world")->find("added")->find("crate") != nullptr);
 }
 
+TEST_CASE("undoing merged steps names their first entry") {
+    HistorySession run("merged");
+    REQUIRE(run.call("entity.create", R"({"id": "crate"})").ok);
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [5, 5]}}})")
+                .ok);
+    std::vector<json::Value> entries = run.entries();
+    REQUIRE(entries.size() == 2);
+    const std::string first = entries[0].find("id")->as_string();
+
+    run.session->merge_undo(2, "place a crate");
+    REQUIRE(run.call("undo").ok);
+    entries = run.entries();
+    REQUIRE(entries.size() == 3);
+    REQUIRE(entries[2].find("reverts") != nullptr);
+    CHECK(entries[2].find("reverts")->as_string() == first);
+    CHECK(entries[2].find("world")->find("removed")->find("crate") != nullptr);
+
+    REQUIRE(run.call("redo").ok);
+    entries = run.entries();
+    REQUIRE(entries.size() == 4);
+    REQUIRE(entries[3].find("reapplies") != nullptr);
+    CHECK(entries[3].find("reapplies")->as_string() == first);
+}
+
+TEST_CASE("undos in a row name their own steps and a new edit leaves nothing to redo") {
+    HistorySession run("undos");
+    REQUIRE(run.call("entity.create", R"({"id": "a"})").ok);
+    REQUIRE(run.call("entity.create", R"({"id": "b"})").ok);
+    std::vector<json::Value> entries = run.entries();
+    REQUIRE(entries.size() == 2);
+    const std::string made_a = entries[0].find("id")->as_string();
+    const std::string made_b = entries[1].find("id")->as_string();
+
+    REQUIRE(run.call("undo").ok);
+    REQUIRE(run.call("undo").ok);
+    entries = run.entries();
+    REQUIRE(entries.size() == 4);
+    CHECK(entries[2].find("reverts")->as_string() == made_b);
+    CHECK(entries[3].find("reverts")->as_string() == made_a);
+    CHECK(entries[3].find("world")->find("removed")->find("a") != nullptr);
+
+    REQUIRE(run.call("entity.create", R"({"id": "c"})").ok);
+    CHECK_FALSE(run.call("redo").ok);
+    CHECK(run.entries().size() == 5);
+}
+
 TEST_CASE("undoing a file edit reverses its file pair") {
     HistorySession run("undo_files");
     REQUIRE(run.call("storyboard.edit",
@@ -340,6 +387,22 @@ TEST_CASE("commands while the editor plays record nothing") {
                      R"({"id": "crate", "components": {"Transform2D": {"position": [6, 6]}}})")
                 .ok);
     CHECK(run.entries().size() == before + 1);
+}
+
+TEST_CASE("nothing is written while the editor plays, not even a dropped world") {
+    HistorySession run("aside_dropped");
+    REQUIRE(run.call("entity.create", R"({"id": "crate"})").ok);
+    REQUIRE(run.call("scene.save", R"({"path": "levels/yard.scene.json"})").ok);
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [9, 9]}}})")
+                .ok);
+    const std::size_t lines_before = run.lines().size();
+
+    run.session->set_aside_history();
+    REQUIRE(run.call("scene.open", R"({"path": "levels/yard.scene.json"})").ok);
+    run.session->merge_undo(1, "while playing");
+    CHECK(run.lines().size() == lines_before);
+    run.session->bring_back_history();
 }
 
 TEST_CASE("opening a scene over unsaved edits keeps a dropped line") {

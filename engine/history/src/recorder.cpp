@@ -334,6 +334,9 @@ void Recorder::close_change() noexcept {
 }
 
 Result<void> Recorder::label(std::string text) {
+    if (paused_) {
+        return {};
+    }
     if (!open_change_.has_value()) {
         return make_error(ErrorCode::InvalidArgument, "no history change is open to label");
     }
@@ -356,6 +359,9 @@ void Recorder::resume() noexcept {
 }
 
 Result<void> Recorder::dropped(std::string scene, const json::Value& world, std::string client) {
+    if (paused_) {
+        return {};
+    }
     const std::string compact = json::write(world, json::Style::Compact);
     auto hash = store_.put(compact);
     if (!hash) {

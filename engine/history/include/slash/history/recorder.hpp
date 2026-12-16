@@ -53,8 +53,10 @@ public:
     void close_change() noexcept;
     // Appends {"label": {"change": <n>, "text": text}}; fails when no change is open.
     [[nodiscard]] Result<void> label(std::string text);
+    // While paused (the editor playing its game), record, label and dropped write nothing.
     void pause() noexcept;
     void resume() noexcept;
+    [[nodiscard]] bool paused() const noexcept { return paused_; }
     // Appends {"dropped": {"scene", "world": {"$object": hash}}, "time", "client"}.
     [[nodiscard]] Result<void> dropped(std::string scene, const json::Value& world,
                                        std::string client);
