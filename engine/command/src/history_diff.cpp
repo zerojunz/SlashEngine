@@ -208,7 +208,7 @@ json::Value files_diff_json(const std::vector<std::string>& added,
     files["removed"] = std::move(removed_out);
     files["changed"] = std::move(changed_out);
     files["counts"] = std::move(counts);
-    return json::Value(std::move(files));
+    return files;
 }
 
 namespace {
@@ -362,7 +362,7 @@ Result<std::string> changed_sides_lines(const SnapshotSide& from, const Snapshot
         }
         return before.error();
     }
-    const std::optional<std::string> before_opt = before.value();
+    const std::optional<std::string>& before_opt = before.value();
     if (!before_opt.has_value()) {
         return std::string("missing");
     }
@@ -373,7 +373,7 @@ Result<std::string> changed_sides_lines(const SnapshotSide& from, const Snapshot
         }
         return after.error();
     }
-    const std::optional<std::string> after_opt = after.value();
+    const std::optional<std::string>& after_opt = after.value();
     if (!after_opt.has_value()) {
         return std::string("missing");
     }
@@ -393,7 +393,7 @@ json::Value side_world_json(const SnapshotSide& side) {
     if (missing.has_value()) {
         out["missing"] = missing.value();
     }
-    return json::Value(std::move(out));
+    return out;
 }
 
 Result<json::Value> diff_side_files(const SnapshotSide& from, const SnapshotSide& to) {
@@ -513,7 +513,7 @@ json::Value scene_changes_json(const json::Value& raw) {
     counts["removed"] = static_cast<std::int64_t>(removed.size());
     counts["changed"] = static_cast<std::int64_t>(changed_total);
     scene["counts"] = json::Value(std::move(counts));
-    return json::Value(std::move(scene));
+    return scene;
 }
 
 bool scene_changes_empty(const json::Value& scene) {
@@ -716,10 +716,10 @@ Result<json::Value> sum_entries(const history::Store& store,
                             if (!resolved_added) {
                                 return resolved_added.error();
                             }
-                            json::Value before_scene(json::Object{
+                            const json::Value before_scene(json::Object{
                                 {"entities",
                                  json::Object{{id, std::move(resolved_removed).value()}}}});
-                            json::Value after_scene(json::Object{
+                            const json::Value after_scene(json::Object{
                                 {"entities",
                                  json::Object{{id, std::move(resolved_added).value()}}}});
                             const history::WorldChange change = history::diff_worlds(
