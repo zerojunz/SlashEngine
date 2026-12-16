@@ -1,0 +1,389 @@
+#include "slash/history/store.hpp"
+
+#include "slash/core/log.hpp"
+#include "slash/core/sha256.hpp"
+#include "slash/platform/file.hpp"
+
+#include <algorithm>
+#include <cstddef>
+#include <random>
+#include <utility>
+
+namespace slash::history {
+namespace {
+
+constexpr int kFormat = 1;
+constexpr std::size_t kHashLength = 64;
+constexpr char kCodecIdentity = '0';
+
+std::string join_path(std::string_view folder, std::string_view name) {
+    std::string path(folder);
+    if (!path.empty() && path.back() != '/' && path.back() != '\\') {
+        path += '/';
+    }
+    path += name;
+    return path;
+}
+
+bool is_hash(std::string_view hash) {
+    if (hash.size() != kHashLength) {
+        return false;
+    }
+    for (const char c : hash) {
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string random_hex(std::size_t digits) {
+    static constexpr std::string_view kHex = "0123456789abcdef";
+    std::random_device device;
+    std::string out;
+    out.reserve(digits);
+    while (out.size() < digits) {
+        const unsigned value = device();
+        for (int i = 0; i < 8 && out.size() < digits; ++i) {
+            out.push_back(kHex[(value >> (i * 4)) & 0xFU]);
+        }
+    }
+    return out;
+}
+
+// Writes a file whole to a temporary name in the same folder, then moves it into place.
+Result<void> write_atomic(const std::string& path, std::string_view contents) {
+    const std::size_t separator = path.find_last_of('/');
+    const std::string folder =
+        separator == std::string::npos ? std::string() : path.substr(0, separator);
+    const std::string temporary = join_path(folder, ".tmp-" + random_hex(16));
+    auto written = platform::write_file(temporary, contents);
+    if (!written) {
+        (void)platform::remove_file(temporary);
+        return written;
+    }
+    auto moved = platform::rename_file(temporary, path);
+    if (!moved) {
+        (void)platform::remove_file(temporary);
+        return moved;
+    }
+    return {};
+}
+
+Result<void> ensure_folder(const std::string& path) {
+    auto created = platform::create_directories(path);
+    if (!created) {
+        return created;
+    }
+    return {};
+}
+
+} // namespace
+
+std::string Writer::key() const {
+    return machine + "/" + session;
+}
+
+Result<Store> Store::open(std::string dir) {
+    auto made = platform::create_directories(dir);
+    if (!made) {
+        return made.error();
+    }
+    Store store(std::move(dir));
+    const std::string format_path = join_path(store.dir_, "format.json");
+    if (platform::exists(format_path)) {
+        auto text = platform::read_file(format_path);
+        if (!text) {
+            return text.error();
+        }
+        auto document = json::parse(text.value());
+        if (!document) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "history store format.json is not valid JSON: " +
+                                  document.error().message);
+        }
+        const json::Value* format = document.value().find("format");
+        if (format == nullptr || !format->is_int()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "history store format.json has no integer \"format\"");
+        }
+        if (format->as_int() != kFormat) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "history store format " + json::write(*format, json::Style::Compact) +
+                                  " is not supported; expected format " + std::to_string(kFormat));
+        }
+    } else {
+        auto written = platform::write_file(
+            format_path,
+            json::write(json::Value(json::Object{{"format", kFormat}}), json::Style::Compact) +
+                "\n");
+        if (!written) {
+            return written.error();
+        }
+    }
+    for (const char* folder : {"objects", "logs", "snapshots"}) {
+        if (auto ensured = ensure_folder(join_path(store.dir_, folder)); !ensured) {
+            return ensured.error();
+        }
+    }
+    return store;
+}
+
+Result<std::string> Store::put(std::string_view bytes) {
+    const std::string hash = sha256_hex(bytes);
+    const std::size_t first = 2;
+    const std::string folder = join_path(dir_, "objects/" + hash.substr(0, first));
+    const std::string path = join_path(folder, hash.substr(first));
+    if (platform::exists(path)) {
+        return hash;
+    }
+    if (auto ensured = ensure_folder(folder); !ensured) {
+        return ensured.error();
+    }
+    std::string contents;
+    contents.reserve(1 + bytes.size());
+    contents.push_back(kCodecIdentity);
+    contents.append(bytes);
+    if (auto written = write_atomic(path, contents); !written) {
+        return written.error();
+    }
+    return hash;
+}
+
+Result<std::string> Store::get(std::string_view hash) const {
+    if (!is_hash(hash)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "\"" + std::string(hash) + "\" is not a SHA-256 hash");
+    }
+    const std::string path = join_path(join_path(dir_, "objects/" + std::string(hash.substr(0, 2))),
+                                       std::string(hash.substr(2)));
+    auto contents = platform::read_file(path);
+    if (!contents) {
+        return contents.error();
+    }
+    const std::string& data = contents.value();
+    if (data.empty() || data.front() != kCodecIdentity) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "history object " + std::string(hash) + " has an unknown codec");
+    }
+    return data.substr(1);
+}
+
+bool Store::has(std::string_view hash) const {
+    if (!is_hash(hash)) {
+        return false;
+    }
+    const std::string path = join_path(join_path(dir_, "objects/" + std::string(hash.substr(0, 2))),
+                                       std::string(hash.substr(2)));
+    return platform::exists(path);
+}
+
+Result<void> Store::append(const Writer& writer, const json::Value& line) {
+    if (writer.machine.empty() || writer.session.empty()) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a history writer needs a machine and a session");
+    }
+    const std::string folder = join_path(dir_, "logs/" + writer.machine);
+    if (auto ensured = ensure_folder(folder); !ensured) {
+        return ensured.error();
+    }
+    const std::string path = join_path(folder, writer.session + ".jsonl");
+    std::string chunk;
+    if (platform::exists(path)) {
+        auto contents = platform::read_file(path);
+        if (!contents) {
+            return contents.error();
+        }
+        if (!contents.value().empty() && contents.value().back() != '\n') {
+            chunk += '\n';
+        }
+    }
+    chunk += json::write(line, json::Style::Compact);
+    chunk += '\n';
+    return platform::append_file(path, chunk);
+}
+
+Result<std::vector<json::Value>> Store::read_log(const Writer& writer) const {
+    const std::string path =
+        join_path(join_path(dir_, "logs/" + writer.machine), writer.session + ".jsonl");
+    if (!platform::exists(path)) {
+        return std::vector<json::Value>{};
+    }
+    auto text = platform::read_file(path);
+    if (!text) {
+        return text.error();
+    }
+    const std::string& data = text.value();
+    std::vector<json::Value> lines;
+    std::size_t start = 0;
+    std::size_t number = 0;
+    while (start < data.size()) {
+        const std::size_t end = data.find('\n', start);
+        if (end == std::string::npos) {
+            break; // A last line still being written, without its newline.
+        }
+        ++number;
+        const std::string_view line(data.data() + start, end - start);
+        auto parsed = json::parse(line);
+        if (parsed) {
+            lines.push_back(std::move(parsed).value());
+        } else if (end + 1 < data.size()) {
+            log::warn("skipping bad history log line",
+                      {{"path", path}, {"line", number}, {"error", parsed.error().message}});
+        }
+        start = end + 1;
+    }
+    return lines;
+}
+
+Result<std::vector<Writer>> Store::writers() const {
+    const std::string folder = join_path(dir_, "logs");
+    if (!platform::exists(folder)) {
+        return std::vector<Writer>{};
+    }
+    auto files = platform::list_files(folder);
+    if (!files) {
+        return files.error();
+    }
+    std::vector<Writer> out;
+    for (const std::string& file : files.value()) {
+        if (!file.ends_with(".jsonl")) {
+            continue;
+        }
+        const std::size_t separator = file.find('/');
+        if (separator == std::string::npos || separator == 0) {
+            continue;
+        }
+        const std::string machine = file.substr(0, separator);
+        const std::string rest = file.substr(separator + 1);
+        if (rest.find('/') != std::string::npos) {
+            continue;
+        }
+        const std::string session = rest.substr(0, rest.size() - 6);
+        if (session.empty()) {
+            continue;
+        }
+        out.push_back(Writer{machine, session});
+    }
+    std::ranges::sort(out, {}, &Writer::key);
+    return out;
+}
+
+Result<void> Store::put_snapshot(std::string_view id, const json::Value& manifest) {
+    if (id.empty() || id.find('/') != std::string_view::npos ||
+        id.find('\\') != std::string_view::npos) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "\"" + std::string(id) + "\" is not a snapshot ID");
+    }
+    const std::string folder = join_path(dir_, "snapshots");
+    if (auto ensured = ensure_folder(folder); !ensured) {
+        return ensured.error();
+    }
+    return write_atomic(join_path(folder, std::string(id) + ".json"),
+                        json::write(manifest, json::Style::Compact));
+}
+
+Result<std::vector<json::Value>> Store::snapshots() const {
+    const std::string folder = join_path(dir_, "snapshots");
+    if (!platform::exists(folder)) {
+        return std::vector<json::Value>{};
+    }
+    auto files = platform::list_files(folder, [](std::string_view) { return false; });
+    if (!files) {
+        return files.error();
+    }
+    struct Snapshot {
+        std::string id;
+        std::string time;
+        json::Value manifest;
+    };
+    std::vector<Snapshot> found;
+    for (const std::string& file : files.value()) {
+        if (!file.ends_with(".json")) {
+            continue;
+        }
+        auto text = platform::read_file(join_path(folder, file));
+        if (!text) {
+            return text.error();
+        }
+        auto parsed = json::parse(text.value());
+        if (!parsed) {
+            log::warn("skipping bad history snapshot",
+                      {{"file", file}, {"error", parsed.error().message}});
+            continue;
+        }
+        Snapshot snapshot;
+        snapshot.id = file.substr(0, file.size() - 5);
+        snapshot.time = json::string_at(parsed.value(), "time");
+        snapshot.manifest = std::move(parsed).value();
+        found.push_back(std::move(snapshot));
+    }
+    std::ranges::sort(found, [](const Snapshot& a, const Snapshot& b) {
+        if (a.time != b.time) {
+            return a.time < b.time;
+        }
+        return a.id < b.id;
+    });
+    std::vector<json::Value> out;
+    out.reserve(found.size());
+    for (Snapshot& snapshot : found) {
+        out.push_back(std::move(snapshot.manifest));
+    }
+    return out;
+}
+
+std::uint64_t Store::bytes() const {
+    if (!platform::exists(dir_)) {
+        return 0;
+    }
+    auto files = platform::list_files(dir_);
+    if (!files) {
+        return 0;
+    }
+    std::uint64_t total = 0;
+    for (const std::string& file : files.value()) {
+        if (const auto stamp = platform::file_stamp(join_path(dir_, file))) {
+            total += stamp->size;
+        }
+    }
+    return total;
+}
+
+const std::string& Store::dir() const noexcept {
+    return dir_;
+}
+
+Result<std::string> machine_id(std::string_view slash_home) {
+    const std::string path = join_path(slash_home, "machine.json");
+    if (platform::exists(path)) {
+        auto text = platform::read_file(path);
+        if (!text) {
+            return text.error();
+        }
+        auto document = json::parse(text.value());
+        if (!document) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "machine.json is not valid JSON: " + document.error().message);
+        }
+        const json::Value* machine = document.value().find("machine");
+        if (machine == nullptr || !machine->is_string() || machine->as_string().empty()) {
+            return make_error(ErrorCode::InvalidArgument, "machine.json has no machine ID");
+        }
+        return machine->as_string();
+    }
+    const std::string id = random_hex(16);
+    if (!slash_home.empty()) {
+        auto made = platform::create_directories(slash_home);
+        if (!made) {
+            return made.error();
+        }
+    }
+    auto written = platform::write_file(
+        path, json::write(json::Value(json::Object{{"machine", id}}), json::Style::Compact) + "\n");
+    if (!written) {
+        return written.error();
+    }
+    return id;
+}
+
+} // namespace slash::history

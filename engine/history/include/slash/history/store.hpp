@@ -1,0 +1,54 @@
+#pragma once
+
+#include "slash/core/json.hpp"
+#include "slash/core/result.hpp"
+
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+// Project history's store: file contents kept once by SHA-256, one append-only JSON-lines log
+// per writer (machine/session), and snapshot manifests.
+namespace slash::history {
+
+using Clock = std::function<std::int64_t()>; // milliseconds since 1970
+
+struct Writer {
+    std::string machine;
+    std::string session;
+    [[nodiscard]] std::string key() const; // "machine/session"
+    bool operator==(const Writer&) const = default;
+};
+
+class Store {
+public:
+    // Opens or creates the store folder; writes format.json {"format": 1}; refuses other formats.
+    [[nodiscard]] static Result<Store> open(std::string dir);
+    [[nodiscard]] Result<std::string>
+    put(std::string_view bytes); // 64-hex SHA-256; no-op when present
+    [[nodiscard]] Result<std::string> get(std::string_view hash) const;
+    [[nodiscard]] bool has(std::string_view hash) const;
+    // Appends one '\n'-terminated line of compact JSON to logs/<machine>/<session>.jsonl, first
+    // ending a last line that has no '\n'.
+    [[nodiscard]] Result<void> append(const Writer& writer, const json::Value& line);
+    // Every whole line; a last line without '\n' or that isn't JSON is skipped.
+    [[nodiscard]] Result<std::vector<json::Value>> read_log(const Writer& writer) const;
+    [[nodiscard]] Result<std::vector<Writer>> writers() const; // sorted by key
+    [[nodiscard]] Result<void> put_snapshot(std::string_view id, const json::Value& manifest);
+    [[nodiscard]] Result<std::vector<json::Value>> snapshots() const; // sorted by "time"
+    [[nodiscard]] std::uint64_t bytes() const;
+    [[nodiscard]] const std::string& dir() const noexcept;
+
+private:
+    explicit Store(std::string dir) : dir_(std::move(dir)) {}
+
+    std::string dir_;
+};
+
+// ~/.slash/machine.json's "machine" (16 hex digits), made on first use. `slash_home` is the
+// ~/.slash folder (use the same resolution the asset library uses for ~/.slash/library).
+[[nodiscard]] Result<std::string> machine_id(std::string_view slash_home);
+
+} // namespace slash::history
