@@ -4,7 +4,7 @@ This is the plan for SlashEngine from today to launch and beyond. It has no date
 order is the plan, and each item carries a status instead. It is drawn from the approved
 [design](design.md), whose milestone list and feature parity table it tracks.
 
-Status: current · Updated: 2026-12-09
+Status: current · Updated: 2026-12-16
 
 ## Status words
 
@@ -1577,6 +1577,15 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
               editor opens any time from Headless Mode on a running agent's session
               (`slash-cli edit --attach`, `editor.open`), mirroring its world as the agent's
               edits land and sending it the person's; a Scenes tab checks any project scene
+30. [ ] Project history: the engine's own field-level version control for a project, local or
+        shared ([design](project-history.md), [reference](reference/history.md)):
+        - [x] The store and recording (local): entries, changes, outside edits, `history.log`,
+              `history.show`, `history.status`, `history.label`, and the `start` snapshot
+        - [ ] Revert and the merge module
+        - [ ] Snapshots and restore; checkpoints moved onto the store; `slash-cli history`
+        - [ ] The editor's History tab
+        - [ ] Shared history through files: applying teammates' entries, conflicts and `resolve`
+        - [ ] The history server, `history::Remote` and `history.sync`
 
 Console ports are not on this roadmap and never will be in this repository.
 PlayStation, Xbox and Switch support comes from licensed porting partners as private backends.
@@ -1635,6 +1644,7 @@ are in [design.md](design.md#feature-coverage).
 | Procedural generation | FastNoiseLite noise, noise and gradient textures, scatter rules agents write, and procedural content imported from other tools | 8 | Done |
 | Texture authoring | Texture graphs baked or live, mesh map bakes and layer stacks agents write, after Substance Designer and Painter | Launch | Done: graphs, live graphs, mesh maps, layer stacks, weathering, text stamps, variants, wear from damage, drafts and Blender node import |
 | Watching agents work | A journal of every session, a live window and page, checkpoints, pausing and notes, and remote viewing through agents | Launch | Done: the journal, `slash-cli watch`, the watch page, checkpoints, steering and remote viewing through agents (`work.view`, `work.timeline`, `work.report`, `slash-mcp --watch`) |
+| Project history | Git for files, built-in undo only | The engine's own field-level log of every edit to scenes and project files, grouping a client's edits into changes, with outside edits, revert, snapshots and local or shared history | Launch | In progress: phase 1 done |
 | Store publishing | Exports uploaded to Steam, the Epic Games Store, GOG and itch.io, with Steamworks, Epic Online Services and GOG Galaxy behind the services API | Launch | Done: `slash-cli publish` to itch.io, Steam, the Epic Games Store and GOG, and the `steamworks`, `eos` and `galaxy` packages |
 | Vendor frame generation | Hooks for DLSS, XeSS and FSR frame generation, Reflex, Anti-Lag 2 and XeLL latency markers and DLSS Ray Reconstruction, filled by a game's SDK packages | Launch | Done: `rendering.frame_generator`, `rendering.latency_reduction` and `rendering.ray_tracing.denoiser`, each filled by `add_frame_generator`, `add_latency_reducer` or `add_denoiser` |
 | Large worlds | Double-precision transforms, world streaming | After launch | Done: the double-precision build, camera-relative 3D drawing and world streaming |

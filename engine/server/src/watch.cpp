@@ -1,13 +1,24 @@
 #include "slash/server/watch.hpp"
 
 #include "slash/command/session.hpp"
+#include "slash/command/work.hpp"
 #include "slash/core/log.hpp"
+#include "slash/core/time.hpp"
+#include "slash/history/recorder.hpp"
+#include "slash/history/settings.hpp"
+#include "slash/history/store.hpp"
+#include "slash/platform/file.hpp"
 #include "slash/platform/process.hpp"
 #include "slash/server/client.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <cstdint>
 #include <iostream>
+#include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
 
 namespace slash::server {
@@ -56,29 +67,159 @@ void Watched::poll(std::chrono::milliseconds wait) {
     server_->poll(wait);
 }
 
+namespace {
+
+std::string new_history_session() {
+    const std::int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                 std::chrono::system_clock::now().time_since_epoch())
+                                 .count();
+    return command::work::make_session_id(now);
+}
+
+// `slash-cli call`'s writer: the session call-writer.json names, under call-writer.lock, which
+// the recorder keeps while it lives. nullopt when another call holds the lock.
+struct CallWriter {
+    std::string session;
+    platform::FileLock lock;
+};
+
+Result<std::optional<CallWriter>> take_call_writer(std::string_view project_root,
+                                                   const history::Settings& settings,
+                                                   const std::string& machine) {
+    const std::string state = std::string(project_root) + "/.slash/history-state";
+    auto lock = platform::try_lock_file(state + "/call-writer.lock");
+    if (!lock) {
+        return lock.error();
+    }
+    std::optional<platform::FileLock>& held = lock.value();
+    if (!held.has_value()) {
+        return std::optional<CallWriter>{};
+    }
+    CallWriter writer{.session = {}, .lock = std::move(*held)};
+    const std::string kept = state + "/call-writer.json";
+    if (auto text = platform::read_file(kept)) {
+        if (auto parsed = json::parse(text.value()); parsed && parsed.value().is_object()) {
+            writer.session = json::string_at(parsed.value(), "session");
+        }
+    }
+    // Opening a writer reads its whole log, so one grown long is left for a new one.
+    if (!writer.session.empty()) {
+        const std::string log = std::string(project_root) + "/" + settings.dir + "/logs/" +
+                                machine + "/" + writer.session + ".jsonl";
+        if (const auto stamp = platform::file_stamp(log);
+            stamp.has_value() && stamp->size >= kCallWriterMaxBytes) {
+            writer.session.clear();
+        }
+    }
+    if (writer.session.empty() || writer.session.find('/') != std::string::npos ||
+        writer.session.find('\\') != std::string::npos) {
+        writer.session = new_history_session();
+        json::Object file;
+        file["session"] = writer.session;
+        if (auto written = platform::write_file(
+                kept, json::write(json::Value(std::move(file)), json::Style::Compact) + "\n");
+            !written) {
+            return written.error();
+        }
+    }
+    return std::optional<CallWriter>(std::move(writer));
+}
+
+} // namespace
+
+Result<std::unique_ptr<history::Recorder>> open_history_recorder(std::string_view project_root,
+                                                                 std::string_view session,
+                                                                 HistoryWriter writer) {
+    // Only a project has a history: a folder with no project.json (a home folder `slash-cli call`
+    // was run in) has none, and recording it would copy every file under it.
+    if (!platform::exists(std::string(project_root) + "/project.json")) {
+        return std::unique_ptr<history::Recorder>{};
+    }
+    auto settings = history::read_settings(project_root);
+    if (!settings) {
+        return settings.error();
+    }
+    if (settings.value().mode == history::Settings::Mode::Off) {
+        return std::unique_ptr<history::Recorder>{};
+    }
+    // The machine's ID lives in ~/.slash (SLASH_HOME), shared by its projects. Where that can't
+    // be read or made (a sandbox that lets only the project be written), the project keeps one,
+    // so history still records.
+    const std::string home = platform::slash_home();
+    Result<std::string> machine =
+        make_error(ErrorCode::PlatformFailure, "no home folder (set HOME or SLASH_HOME)");
+    if (!home.empty()) {
+        machine = history::machine_id(home);
+    }
+    if (!machine) {
+        const std::string state = std::string(project_root) + "/.slash/history-state";
+        log::info("the history keeps this machine's ID in the project",
+                  {{"folder", state}, {"detail", machine.error().message}});
+        machine = history::machine_id(state);
+        if (!machine) {
+            return machine.error();
+        }
+    }
+    history::RecorderOptions options;
+    options.project_root = std::string(project_root);
+    options.settings = std::move(settings).value();
+    options.writer.machine = machine.value();
+    options.writer.session = std::string(session);
+    std::optional<CallWriter> call;
+    if (writer == HistoryWriter::Call && session.empty()) {
+        auto taken = take_call_writer(project_root, options.settings, machine.value());
+        if (!taken) {
+            return taken.error();
+        }
+        call = std::move(taken).value();
+        if (call.has_value()) {
+            options.writer.session = call->session;
+        }
+    }
+    if (options.writer.session.empty()) {
+        options.writer.session = new_history_session();
+    }
+    auto recorder = history::Recorder::open(std::move(options));
+    if (recorder && call.has_value()) {
+        recorder.value()->keep_lock(std::move(call->lock));
+    }
+    return recorder;
+}
+
 Work::Work(std::string project_root, std::string host)
     : project_root_(std::move(project_root)), host_(std::move(host)),
       settings_(command::work::read_settings(project_root_)) {
-    if (!settings_.journal) {
-        return;
+    if (settings_.journal) {
+        command::work::JournalOptions options;
+        options.project_root = project_root_;
+        options.host = host_;
+        options.max_bytes = settings_.max_bytes;
+        options.checkpoints = settings_.checkpoints;
+        auto opened = command::work::Journal::open(std::move(options));
+        if (!opened) {
+            log::warn("no work journal for this session", {{"detail", opened.error().message}});
+        } else {
+            journal_ = std::move(opened).value();
+        }
     }
-    command::work::JournalOptions options;
-    options.project_root = project_root_;
-    options.host = host_;
-    options.max_bytes = settings_.max_bytes;
-    options.checkpoints = settings_.checkpoints;
-    auto opened = command::work::Journal::open(std::move(options));
+    auto opened =
+        open_history_recorder(project_root_, journal_ != nullptr ? journal_->id() : std::string());
     if (!opened) {
-        log::warn("no work journal for this session", {{"detail", opened.error().message}});
-        return;
+        log::warn("no project history for this session", {{"detail", opened.error().message}});
+    } else if (opened.value() != nullptr) {
+        history_ = std::move(opened).value();
     }
-    journal_ = std::move(opened).value();
 }
 
 Work::~Work() {
     // The server first, as it runs requests on the session the journal belongs to.
     watched_.reset();
     journal_.reset();
+    history_.reset();
+}
+
+history::Recorder* Work::history() const noexcept {
+    return history_.get();
 }
 
 void Work::watch(command::Session& session) {

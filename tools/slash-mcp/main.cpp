@@ -293,6 +293,7 @@ int main(int argc, char** argv) {
     // The work journal, and the read-only server watchers attach to (slash-cli watch).
     slash::server::Work work(options.project_root, "slash-mcp");
     options.journal = work.journal();
+    options.history = work.history();
     command::Session session(components, commands, options);
     work.watch(session);
     // editor.open: the person opens the editor on this session whenever they ask.

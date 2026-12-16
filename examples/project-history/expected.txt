@@ -1,0 +1,6 @@
+history.log {}
+{"changes":[{"added":0,"changed":0,"client":"outside","entities":[],"entries":1,"files":["notes.txt"],"id":"2bffa3b4","label":"outside","removed":0,"time":"2026-11-22T13:05:06.000Z","until":"2026-11-22T13:05:06.000Z"},{"added":1,"changed":1,"client":"claude-code","entities":["crate"],"entries":3,"files":[],"id":"bd2eedbe","label":"entity.create","removed":0,"time":"2026-11-22T13:05:01.000Z","until":"2026-11-22T13:05:02.500Z"}]}
+history.show {"id":"2bffa3b4"}
+{"change":{"added":0,"changed":0,"client":"outside","entities":[],"entries":1,"files":["notes.txt"],"id":"2bffa3b4","label":"outside","removed":0,"time":"2026-11-22T13:05:06.000Z","until":"2026-11-22T13:05:06.000Z"},"entries":[{"command":"outside","files":{"notes.txt":{"after_bytes":30,"before_bytes":23,"diff":"--- before\n+++ after\n@@ -1,2 +1,2 @@\n first line\n-second line\n+second line edited\n"}},"id":"2bffa3b4","n":4,"params":{},"time":"2026-11-22T13:05:06.000Z"}]}
+history.status {}
+{"bytes":2107,"changes":2,"dir":".slash/history","entries":4,"mode":"local","open_change":{"entries":1,"id":"2bffa3b4","label":"outside"},"snapshots":1,"writers":1}

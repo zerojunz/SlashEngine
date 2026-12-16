@@ -52,6 +52,10 @@ struct Settings {
 // project.json or no block, or where a value is wrong (project validate reports those).
 [[nodiscard]] Settings read_settings(std::string_view project_root);
 
+// A short form of a command's params, as journal lines and history entries write them: long
+// strings, arrays and objects cut, deep parts elided, and secret-named params "[left out]".
+[[nodiscard]] json::Value short_params(const json::Value& params);
+
 // Unix time in milliseconds.
 using Clock = std::function<std::int64_t()>;
 
@@ -224,6 +228,9 @@ struct SessionEntry {
 [[nodiscard]] Result<std::int64_t> parse_since(std::string_view text);
 // Unix milliseconds of a journal line's "time", or nullopt.
 [[nodiscard]] std::optional<std::int64_t> line_time(const json::Value& line);
+// A new session ID for the given Unix time in milliseconds: "yyyymmdd-hhmmss-xxxx" (UTC and four
+// random hex digits), so IDs sort by age. The work journal and the project history share it.
+[[nodiscard]] std::string make_session_id(std::int64_t unix_milliseconds);
 // A time as a journal writes it: "2026-11-22T13:05:03.120Z".
 [[nodiscard]] std::string format_time(std::int64_t unix_milliseconds);
 

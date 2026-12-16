@@ -131,6 +131,12 @@ add_executable(slash_tests
     test_subtitles.cpp
     test_gamepad.cpp
     test_http.cpp
+    test_history_commands.cpp
+    test_history_diff.cpp
+    test_history_outside.cpp
+    test_history_recorder.cpp
+    test_history_session.cpp
+    test_history_store.cpp
     test_skeleton2d.cpp
     test_library.cpp
     test_library_music.cpp
@@ -284,7 +290,7 @@ add_executable(slash_tests
     test_voxel_gi.cpp
     test_world.cpp)
 target_link_libraries(slash_tests PRIVATE
-    slash::ai slash::ai_commands slash::animation slash::asset slash::audio slash::autopilot slash::bench slash::canvas slash::command slash::core slash::debug slash::editor slash::exporter slash::importer slash::input slash::l10n slash::library slash::library_commands slash::navigation slash::net slash::npc slash::physics2d slash::physics3d slash::plugin
+    slash::ai slash::ai_commands slash::animation slash::asset slash::audio slash::autopilot slash::bench slash::canvas slash::command slash::core slash::debug slash::editor slash::exporter slash::history slash::importer slash::input slash::l10n slash::library slash::library_commands slash::navigation slash::net slash::npc slash::physics2d slash::physics3d slash::plugin
     slash::platform slash::procedural slash::render slash::runtime slash::scene3d slash::server slash::services slash::shader_compiler slash::soundtrack slash::soundtrack_commands slash::storyboard slash::text slash::texture_encoder slash::ui slash::video slash::video_commands slash::video_encoder slash::world slash::xr doctest::doctest SDL3::SDL3-static
     slash_httplib # a stand-in model server for the AI provider tests
     webp) # WebP textures for the Godot unpacking tests
@@ -818,9 +824,15 @@ if(SLASH_BUILD_TOOLS)
     set_tests_properties(cli_schema_storyboard PROPERTIES
         PASS_REGULAR_EXPRESSION "\"title\": \"SlashEngine storyboard file\"")
 
+    # On a copy: a call records the project's history, which must not land in the source tree.
+    set(storyboard_game ${CMAKE_CURRENT_BINARY_DIR}/storyboard_game)
+    add_test(NAME cli_storyboard_copy
+        COMMAND ${CMAKE_COMMAND} -E copy_directory ${scenes}/game ${storyboard_game})
+    set_tests_properties(cli_storyboard_copy PROPERTIES FIXTURES_SETUP storyboard_game)
     add_test(NAME cli_storyboard_query COMMAND slash-cli call storyboard.query
-        "{\"linked\": \"prefabs/marker.prefab.json\"}" --project ${scenes}/game)
+        "{\"linked\": \"prefabs/marker.prefab.json\"}" --project ${storyboard_game})
     set_tests_properties(cli_storyboard_query PROPERTIES
+        FIXTURES_REQUIRED storyboard_game
         PASS_REGULAR_EXPRESSION "\"id\":\"place/landing_pad\",\"version\":\"[0-9a-f]+\"")
 
     add_test(NAME cli_scene_validate_invalid
@@ -1115,4 +1127,12 @@ if(SLASH_BUILD_TOOLS)
     # reference slash-cli docs writes has no holes. It prints what lacks one.
     add_test(NAME cli_docs_strict
         COMMAND slash-cli docs --strict --out ${CMAKE_CURRENT_BINARY_DIR}/api-docs)
+endif()
+
+# No test writes the person's own ~/.slash (the machine's history ID): SLASH_HOME points into the
+# build tree for every test here.
+get_property(slash_home_tests DIRECTORY PROPERTY TESTS)
+if(slash_home_tests)
+    set_property(TEST ${slash_home_tests} APPEND PROPERTY ENVIRONMENT
+        "SLASH_HOME=${CMAKE_BINARY_DIR}/slash-home")
 endif()

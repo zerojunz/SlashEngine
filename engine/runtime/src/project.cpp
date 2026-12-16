@@ -1096,6 +1096,46 @@ json::Value project_schema() {
         "The most the project's journals and checkpoints hold together, in MiB; the oldest "
         "sessions' go first.";
     properties["work"] = std::move(work);
+    json::Value history;
+    history["type"] = "object";
+    history["additionalProperties"] = false;
+    history["description"] =
+        "Project history: a field-level log of the edits that changed the project, kept per "
+        "project or shared with a team.";
+    json::Value& mode = history["properties"]["mode"];
+    mode["type"] = "string";
+    mode["enum"] = json::Array{"local", "shared", "off"};
+    mode["default"] = "local";
+    mode["description"] =
+        "Where history is kept: in this project's .slash/history (local), in the shared folder "
+        "or server (shared), or not recorded (off).";
+    json::Value& dir = history["properties"]["dir"];
+    dir["type"] = "string";
+    dir["description"] =
+        "Folder the history store is kept in, relative to the project; .slash/history for local "
+        "and history for shared unless set.";
+    json::Value& ignore = history["properties"]["ignore"];
+    ignore["type"] = "array";
+    ignore["items"]["type"] = "string";
+    ignore["description"] =
+        "Project path prefixes whose files history does not track, such as .slash/, build/ and "
+        ".git/.";
+    json::Value& history_max_mb = history["properties"]["max_mb"];
+    history_max_mb["type"] = "integer";
+    history_max_mb["minimum"] = 1;
+    history_max_mb["default"] = 1024;
+    history_max_mb["description"] = "The most the history store holds, in MiB.";
+    json::Value& server = history["properties"]["server"];
+    server["type"] = "string";
+    server["description"] =
+        "URL of the shared history server, when shared history is kept on one; empty for a "
+        "shared folder.";
+    json::Value& token_env = history["properties"]["token_env"];
+    token_env["type"] = "string";
+    token_env["default"] = "SLASH_HISTORY_TOKEN";
+    token_env["description"] =
+        "Name of the environment variable that holds the shared history server's bearer token.";
+    properties["history"] = std::move(history);
     return schema;
 }
 

@@ -29,6 +29,7 @@
 #include "slash/command/crash.hpp"
 #include "slash/command/creature.hpp"
 #include "slash/command/face.hpp"
+#include "slash/command/history.hpp"
 #include "slash/command/hlod.hpp"
 #include "slash/command/l10n.hpp"
 #include "slash/command/lighting.hpp"
@@ -9168,6 +9169,7 @@ void register_builtin_commands(Registry& registry) {
     register_net_commands(registry);
     register_xr_commands(registry);
     register_face_capture_commands(registry);
+    register_history_commands(registry);
     work::register_work_commands(registry);
 }
 

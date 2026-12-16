@@ -3,7 +3,7 @@
 Every command the engine registers, with its params, the capabilities it needs and a real example.
 The same commands are available everywhere:
 
-Status: current · Updated: 2026-12-07
+Status: current · Updated: 2026-12-16
 
 | Front end | How to call `entity.create` |
 | --- | --- |
@@ -108,7 +108,7 @@ as `entity.get`, reject it as an unknown param.
 | Run | [`step`](#step), [`run.until`](#rununtil), [`play`](#play), [`pause`](#pause) |
 | Replays | [`replay.record`](#replayrecord), [`replay.stop`](#replaystop), [`replay.run`](#replayrun), [`replay.seek`](#replayseek) |
 | Tests | [`test.run`](#testrun), [`playtest.run`](#playtestrun) |
-| History | [`undo`](#undo), [`redo`](#redo), [`history.get`](#historyget) |
+| History | [`undo`](#undo), [`redo`](#redo), [`history.get`](#historyget), [`history.log`](#historylog), [`history.show`](#historyshow), [`history.status`](#historystatus), [`history.label`](#historylabel) |
 | Work | [`work.feed`](#workfeed), [`work.digest`](#workdigest), [`work.checkpoint`](#workcheckpoint), [`work.checkpoints`](#workcheckpoints), [`work.compare`](#workcompare), [`work.view`](#workview), [`work.timeline`](#worktimeline), [`work.report`](#workreport), [`work.plan`](#workplan), [`work.pause`](#workpause), [`work.resume`](#workresume), [`work.note`](#worknote) |
 | Several at once | [`batch`](#batch) |
 | Observe | [`events.subscribe`](#eventssubscribe), [`events.read`](#eventsread), [`events.unsubscribe`](#eventsunsubscribe), [`log.tail`](#logtail), [`frame.capture`](#framecapture), [`frame.summary`](#framesummary), [`canvas.convert`](#canvasconvert) |
@@ -7280,6 +7280,84 @@ entry and the first `redo` entry are next. No params. Needs: `read`.
 
 ```json
 {"redo":[],"undo":["batch","component.remove","entity.destroy"]}
+```
+
+### history.log
+
+The project's [history](history.md) changes newest first: each change's short `id`, first entry's
+`time`, last entry's `until`, `client`, `label`, number of `entries`, entities `added`, `removed`
+and `changed` (distinct entity IDs over the change), and up to 20 `entities` and `files` touched,
+sorted. The scanning session's waiting outside edits are recorded first. Needs: `read`.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `client` | string | every client | Only changes from this client, such as `claude-code`, `editor` or `outside` |
+| `entity` | string | every entity | Only changes that added, removed or changed this entity |
+| `path` | string | every file | Only changes that touched this project file path |
+| `since` | string | | Only changes whose last entry is at or after this duration (`45s`, `90m`, `3h`, `2d`) or UTC time (`2026-11-22T13:05:00Z`) |
+| `limit` | integer, 1 to 200 | `20` | The most changes to return |
+| `before` | string | | A change ID from a previous reply's `next`, to page past it |
+
+```json
+{"changes":[{"added":0,"changed":0,"client":"outside","entities":[],"entries":1,"files":["notes.txt"],"id":"2bffa3b4","label":"outside","removed":0,"time":"2026-11-22T13:05:06.000Z","until":"2026-11-22T13:05:06.000Z"},{"added":1,"changed":1,"client":"claude-code","entities":["crate"],"entries":3,"files":[],"id":"bd2eedbe","label":"entity.create","removed":0,"time":"2026-11-22T13:05:01.000Z","until":"2026-11-22T13:05:02.500Z"}]}
+```
+
+`next` is present when more changes match after this page: pass it as `before` to get the older
+ones. Without a recorder for the session it fails with `history is off for this session`.
+
+### history.show
+
+One change (all its entries) or one entry, by its ID or any unique prefix of 4 or more hex
+digits. `change` is the change summary as `history.log` gives it; each entry has its `id`, `n`,
+`time`, `command`, `params`, `world` changes (with stored `{"$object": h}` values read back and,
+over 4,096 bytes, cut to 4,096 bytes ending in `…(<n> bytes)`; one whose object is gone from the
+store becomes `{"missing": "<hash>"}` and the rest still shows) and `files`: each path's unified
+`diff` with 3 lines of context, or `"binary"` (a NUL byte or non-UTF-8), `"too_large"` (over
+256 KiB) or `"missing"` (a side's stored bytes are gone), and `before_bytes` and `after_bytes`
+(null for a side that doesn't exist, as for a file created or removed). The sides themselves are
+left out: a diff of a text file holds every changed line, and a recorded image or model would
+fill the reply with bytes. Needs: `read`.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `id` | string, required | | A change's or entry's ID, or any unique prefix of 4 or more hex digits |
+| `values` | boolean | `true` | Read large values back and give each file's diff and sizes; `false` leaves `$object` references and makes `files` a sorted array of paths |
+| `full` | boolean | `false` | Also give each file's `before` and `after` text, only for a side that is UTF-8 with no NUL and at most 256 KiB; any other side stays out (its `*_bytes` says how big it is) |
+
+```json
+{"change":{"added":0,"changed":0,"client":"outside","entities":[],"entries":1,"files":["notes.txt"],"id":"2bffa3b4","label":"outside","removed":0,"time":"2026-11-22T13:05:06.000Z","until":"2026-11-22T13:05:06.000Z"},"entries":[{"command":"outside","files":{"notes.txt":{"after_bytes":30,"before_bytes":23,"diff":"--- before\n+++ after\n@@ -1,2 +1,2 @@\n first line\n-second line\n+second line edited\n"}},"id":"2bffa3b4","n":4,"params":{},"time":"2026-11-22T13:05:06.000Z"}]}
+```
+
+An unknown or ambiguous ID fails with `-32002`, listing up to 5 matching IDs. Showing an entry
+returns the same change summary and only that entry; showing the change's ID returns all its
+entries.
+
+### history.status
+
+What the project's history store holds: `mode` (`local` or `shared`), the project-relative store
+folder `dir`, counts of `writers`, `changes`, `entries` and `snapshots`, `bytes` the store holds,
+and `open_change` (`id`, `label`, `entries`) or null when the session has no open change. No
+params. Needs: `read`. In `slash-cli call`, whose calls share one writer, `open_change` is that
+writer's change while its last entry is under 3 seconds old.
+
+```json
+{"bytes":2107,"changes":2,"dir":".slash/history","entries":4,"mode":"local","open_change":{"entries":1,"id":"2bffa3b4","label":"outside"},"snapshots":1,"writers":1}
+```
+
+### history.label
+
+Names the calling client's latest change in this session (the client that sent the command, or
+`agent`), open or closed, 1 to 200 characters; the last label wins. A pending outside edit is
+recorded first, as its own change, and is not the one named. Needs: `edit`. Fails with `-32002`
+when the client has recorded nothing in this session (in `slash-cli call`, in the writer its
+calls share).
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `text` | string, required | | The change's new label, 1 to 200 characters |
+
+```json
+{"change":"bd2eedbe","label":"crate placed"}
 ```
 
 ## Work

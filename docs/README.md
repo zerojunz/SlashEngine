@@ -4,13 +4,14 @@ SlashEngine is a lightweight, free and open-source C++20 game engine whose prima
 agent. These docs are written for both people and agents: plain Markdown, one topic per file,
 real commands and real output, and no screenshots.
 
-Status: current · Updated: 2026-12-07
+Status: current · Updated: 2026-12-16
 
 ## Where to start
 
 | You want to | Read |
 | --- | --- |
 | Know where the engine is headed and what is done | [roadmap.md](roadmap.md) |
+| Read the design for project history: recording, revert, snapshots and sharing (draft) | [project-history.md](project-history.md) |
 | Build the engine and drive your first scene | [getting-started.md](getting-started.md) |
 | Understand how the pieces fit together | [concepts.md](concepts.md) |
 | Look up a command, its params and what it returns | [reference/commands.md](reference/commands.md) |
@@ -48,6 +49,7 @@ Status: current · Updated: 2026-12-07
 | Call the engine over HTTP, JSON-RPC or MCP | [reference/protocols.md](reference/protocols.md) |
 | See, select, edit and tune a game in a window, or tell the editor from Headless Mode | [reference/editor.md](reference/editor.md) |
 | See what any agent is doing in a project, or did | [reference/watching-agents.md](reference/watching-agents.md) |
+| See what changed in a project, who changed it, and when, with file diffs | [reference/history.md](reference/history.md) |
 | Measure what agent tasks cost in calls and tokens | [reference/benchmark.md](reference/benchmark.md) |
 | Check that each coding agent edits a scene over MCP | [exit-check/README.md](exit-check/README.md) |
 | Read the full design and the reasons behind it | [design.md](design.md) |
@@ -81,6 +83,7 @@ Every doc in this folder. Each new doc gets a row in the same PR ([DOCS-STANDARD
 | [reference/gameplay-code.md](reference/gameplay-code.md) | Writing and reloading a game's own C++ code. | current |
 | [reference/gaussian-splats.md](reference/gaussian-splats.md) | Research: scenery captured from photos as Gaussian splats. | current |
 | [reference/godot-import.md](reference/godot-import.md) | Importing a Godot 4 project. | current |
+| [reference/history.md](reference/history.md) | Project history: every command recorded field by field and file by file, outside edits, and the history commands. | current |
 | [reference/importing.md](reference/importing.md) | How the Godot, Unity and Unreal importers work (engine notes). | current |
 | [reference/input.md](reference/input.md) | Input events, action maps and input state. | current |
 | [reference/jobs.md](reference/jobs.md) | The job system. | current |

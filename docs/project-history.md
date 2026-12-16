@@ -1,0 +1,370 @@
+# Project history
+
+The design for the engine's own version control: every change to a project recorded field by
+field and file by file, any change reverted in one call or click, snapshots restored in one step,
+and the history kept on one machine or shared with a team. For people and agents building it.
+
+Status: draft · Updated: 2026-12-16
+
+## Why
+
+Agents make most of a project's changes. A person must see each one and take back any of them,
+without losing what came after. Today:
+
+| Piece | What it keeps | What it can't do |
+| --- | --- | --- |
+| Undo and redo (`Session::undo_`) | A `SavedWorld` and the file and undo calls of each command, in memory | Only the last step goes back; it is gone when the session ends |
+| `world.snapshot` | Up to 100 copies of the entities, in memory | No files; gone with the session |
+| Checkpoints (`engine/command/src/checkpoints.cpp`) | Files, the world and a frame, in `.slash/work/checkpoints/` | Pruned at `work.max_mb`; `slash-cli work restore` runs only while no session does |
+
+Decisions (owner, 16 Dec 2026):
+
+- The history is the engine's own, not git.
+- Each project picks local or shared.
+- Shared history moves as plain files first (git, a sync service or a network share), then also
+  through a history server, on one storage format (option C).
+- Teammates get a scene's edits when it is saved, not live.
+- The editor and history work should be as versatile as three.js and as detail-oriented as
+  Unreal.
+
+## Goals
+
+1. Record every command that changes the world or a project file, durably and across sessions:
+   who, when, and each field's and file's value before and after.
+2. Revert any change, or one command in it, in one call or click, with later changes kept. A
+   revert that would undo a later change refuses and names it, or reverts it too when asked.
+3. Snapshots: the whole project (files and the open world) under a label, restored in one step
+   while a session runs, and the restore itself revertable.
+4. Local or shared per project. Shared history merges teammates' changes field by field.
+5. Cheap for agents: summaries first, values on request, paged.
+6. One History panel in the editor where each change has a Revert button.
+
+## Non-goals
+
+- Replacing git for anything outside the project folder, or reading git's history.
+- Named branches a person creates and switches between. Each writer's changes form its own line,
+  and snapshots mark points; branches can come later on the same format.
+- Live co-editing across machines: teammates get a scene's edits when it is saved. The history
+  server could carry unsaved edits later.
+- Versioning runtime state that isn't in scenes or files (physics bodies, particles, audio).
+- Recording ticks of a playing game. History records commands, not the simulation.
+
+## Anti-goals
+
+- Commands that feel slower. Recording must stay under 1 ms a command for a 1,000-entity scene.
+- A store that breaks when a sync service copies half a file.
+- Merges that silently drop a person's work.
+
+## Words
+
+| Word | Meaning |
+| --- | --- |
+| Entry | One recorded command: who, when, the command and what it changed |
+| Change | A run of entries from one client, shown and reverted as one |
+| Snapshot | The whole project at one moment, under a label |
+| Writer | One session on one machine; each writes its own log |
+| Store | The folder holding the history |
+
+## Settings
+
+`project.json`'s `history` (added to `$cli schema project`):
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `mode` | `"local"` | `"local"`, `"shared"` or `"off"` |
+| `dir` | `.slash/history` local, `history` shared | Where the store is, inside the project |
+| `ignore` | `[".slash/", "build/", ".git/", "node_modules/"]` | Paths never tracked, plus the store itself |
+| `max_mb` | `1024` | Local only: past this, old entries lose their values (summaries and snapshots stay) |
+| `server` | none | A history server's URL (phase 6) |
+| `token_env` | `"SLASH_HISTORY_TOKEN"` | The variable holding the server's token |
+
+Games made by `slash-cli init` start with local history on.
+
+## Store
+
+One format for both modes. Nothing in it is ever changed after it is written, so any file sync
+merges two copies by taking both.
+
+```text
+<store>/
+  format.json                 {"format": 1}
+  objects/ab/cdef….z          content by SHA-256 (slash/core/sha256.hpp), compressed
+  logs/<machine>/<session>.jsonl   one writer's entries, appended only
+  snapshots/<id>.json         one snapshot's manifest
+```
+
+- **Objects:** file contents, large values and snapshot worlds, named by the SHA-256 of their
+  bytes. Written whole to a temporary name and moved into place (`platform::rename_file`).
+  Compression uses a permissive library pinned in `cmake/dependencies.json` (none is pinned
+  today; zstd or miniz, the builder's pick, with a `licenses` test entry).
+- **Logs:** one per writer, so two sessions never append to one file. A reader skips a last line
+  with no newline or bad JSON (a sync still copying it). `<machine>` is a random ID kept in
+  `~/.slash/machine.json` (`SLASH_HOME` moves the folder; a project whose host can't use it keeps
+  one in `.slash/history-state/`); `<session>` is the work journal's session ID.
+- **Snapshots:** a manifest names each tracked file's object, the open world's object, a frame's
+  object, the label, the writer and the last entry it includes.
+- **Machine state** (never shared, in `.slash/history-state/`): the index of tracked files
+  (path, size, modified time, hash), which other writers' entries are applied here, and open
+  conflicts.
+
+### An entry
+
+One line of a log:
+
+```json
+{"id": "9f2c41d0", "n": 12, "time": "2026-12-16T10:04:05.120Z", "client": "claude-code",
+ "change": 4, "command": "component.set", "params": {"id": "crate"},
+ "seen": {"m1/20261216-100000-a1b2": 11},
+ "world": {"scene": "levels/yard.scene.json",
+           "changed": {"crate": {"Transform2D": {"/position": [[64, 180], [96, 180]]}}},
+           "added": {}, "removed": {}},
+ "files": {"textures/crate.png": ["<before hash>", "<after hash>"]}}
+```
+
+- `id`: the first 8 hex digits of the SHA-256 of the line, longer when needed to be unique.
+- `change`: the change it belongs to, numbered within the writer.
+- `seen`: the other writers whose last entry this writer saw move since its previous entry,
+  each with that entry's `n`, so merges know the order. A writer's first entry (and its first
+  after it reopens) names every writer it sees; an entry for which none moved has no `seen`. A
+  reader wanting the whole view at an entry carries each writer's highest `n` forward along the
+  log up to it. Each other log is read from its end (`platform::read_file_tail`), back past
+  labels and a line still being written, at most once a second.
+- `world.changed`: by entity, component and JSON Pointer, `[before, after]`. A value over 4 KiB
+  is an object hash. Arrays and strings are one value each (a tile layer's rows, `children`).
+- `world.added` and `removed`: each entity's whole scene form, inline or as an object.
+- `world.scene`: the scene file the world belongs to, or `""` for an unsaved one.
+- `files`: path to `[before, after]` hashes, `null` for no file. Params are shortened as the
+  work journal shortens them, secrets left out.
+
+Entries are computed from what each command already has: the `SavedWorld` before it, the world
+after it and `world::diff_scenes`, which names the entities and components to diff field by
+field, plus the files it staged or recorded (`stage_file`, `add_undo_file`,
+`record_file_step`). Only the entities `diff_scenes` names are diffed, which keeps recording
+cheap.
+
+### What gets recorded
+
+| Source | Recorded as |
+| --- | --- |
+| A command that changed the world or a file | An entry under its client |
+| `undo`, `redo` | An entry with what they changed, `reverts` or `reapplies` naming the entry |
+| A tracked file changed outside a command (an IDE, git, an export from Blender) | An entry under the client `outside`, found when the session starts and before each outermost command, history commands included (at most once a second, and never waiting for another session's lock) |
+| Hot reloads (`asset.reload`, `gameplay.reload`) | Nothing new: the outside entry already holds the file |
+| Commands while the editor plays (between `set_aside_history` and `bring_back_history`) | Nothing |
+| `scene.open`, `scene.new`, `world.restore` | Nothing, as they change no project content; when they throw away unsaved edits, a `dropped` line keeps that world as an object, which `history.restore` can reopen. A batch with one of them is an entry of the files it writes |
+| Commands that change only session state (`input.inject`, `work.plan`, the editor's selection and camera) | Nothing |
+| Appends to a tracked file (the storyboard journal) | A file entry, as any file change |
+
+`history.revert` and `history.restore` promise to put back tracked files and scene content,
+nothing else.
+
+Outside edits are found once per machine (my call):
+
+- The machine's sessions share one index of tracked files, updated under a lock file
+  (`.slash/history-state/index.lock`).
+- Writes the history makes itself (revert, restore, applying teammates' entries) update the index
+  as they write, so no session sees them as outside edits.
+- An outside entry is keyed by its path and before and after hashes; a session that finds the
+  index already moved on records nothing.
+- Each machine records its own outside edits. A teammate's outside entry whose after the file
+  already holds (both ran the same `git pull`) is marked applied.
+
+The first time a project's history opens, a snapshot named `start` records every tracked file.
+
+### Open worlds and scene files
+
+The scene file is the saved truth; an open world's unsaved edits are drafts of the session that
+made them (owner, 16 Dec 2026: teammates get edits at save).
+
+- An entry made while the world has unsaved edits is marked `draft`. `scene.save`'s entry carries
+  the file change, which is what teammates apply.
+- Reverting an entry whose scene this session has open acts on the open world, as an unsaved
+  edit. When no session has it open, it acts on the file. When another session has it open, it
+  refuses and names that session (my call).
+- Applying a teammate's saved scene writes the file, and each session here that has the scene open
+  applies the same fields to its world, so its next save keeps them. A field that session changed
+  without saving is a conflict.
+
+### Changes
+
+An entry joins the open change of its client unless one of these closed it first:
+
+- the agent ticked a `work.plan` step (the step's text names the change);
+- `history.snapshot`, `work.checkpoint` or `scene.save` ran;
+- 3 seconds passed with no edit from that client;
+- another client edited;
+- the session ended.
+
+An editor prompt is one change labelled `prompt: <first words>`: the recorder holds it for the
+prompt's client (`Recorder::hold` and `release`), so every round's entries join it however long the
+model takes, and an outside edit or another client's entry meanwhile is a change of its own. A
+change's entries need not sit together in the log; readers group them by number. `history.label` names the calling
+client's latest change in the session, open or closed, by appending a line of its own to the log
+(`{"label": {"change": 4, "text": "…"}}`); the last such line wins (my call). It names the
+client's change rather than the open one because an outside edit found just before the label
+would otherwise take it. A change's label otherwise comes from its first command.
+
+## Revert
+
+`history.revert` takes an entry or a change, and reverses its edits on the project as it is now.
+For each edit:
+
+| Edit | Reverted when | Otherwise |
+| --- | --- | --- |
+| A field set | Its value now equals the entry's after | Conflict |
+| An entity added | It still exists and no later entry changed it | Conflict |
+| An entity removed | No entity has its ID now | Conflict |
+| A file changed | The file now equals the entry's after | Merge (below), else conflict |
+
+- The world's edits go where [Open worlds and scene files](#open-worlds-and-scene-files) says; a
+  scene file is read, changed field by field and written in canonical form.
+- A conflict names the later entries that touched the same thing: their IDs, clients and labels.
+  With `"include_later": true`, those are reverted first, newest first, as one revert.
+- A revert is one entry (`reverts: [ids]`) and one undo step. Reverting a revert puts the change
+  back.
+- `dry_run` returns what it would do and the conflicts.
+
+### Merging
+
+One module (`engine/history/src/merge.cpp`) merges three versions (base, mine, theirs), used by
+revert and by shared history:
+
+| Kind | Merges by |
+| --- | --- |
+| Scene and prefab files | Entity ID, then component, then field |
+| Other `.json` files | JSON Pointer, objects key by key, arrays whole |
+| Other text files | Lines (diff3); a conflict when both changed the same lines |
+| Anything else | Whole file; a conflict when both changed it |
+
+## Snapshots
+
+- `history.snapshot {"label"}` records every tracked file (unchanged files reuse their objects),
+  the open world even unsaved, and a frame drawn on the CPU (480 pixels wide, `"frame": false` to
+  skip). Returns its ID.
+- `history.restore {"snapshot"}` writes every tracked file back as it was (adding, changing and
+  removing), and opens the snapshot's world. It is one entry and one undo step, so it can be
+  reverted. `paths` limits it to some files; `dry_run` lists what would change.
+- Other sessions in the project see the restored files as outside changes, through their hot
+  reload.
+- Checkpoints become snapshots. `work.checkpoint`, the automatic ones at `scene.save` and at a
+  passing `test.run`, `work.checkpoints`, `work.compare` and `slash-cli work restore` keep
+  working, reading the store. `work.max_mb` stops covering them.
+
+## Shared history
+
+`mode: "shared"` keeps the store in the project (`history/` by default), so whatever moves the
+project moves it. Project files stay a working copy; the history carries what changed.
+
+1. A session appends only to its own log, so syncing the store never conflicts.
+2. On start and on each poll, the session reads other writers' new lines, in the order their
+   views give (each entry's `seen` carried forward along its log, as above), and applies each
+   to this machine's files and open world with the merge module.
+3. An edit already present (the file or field equals its after) is marked applied.
+4. Order decides, not values (my call). An entry whose view (its `seen` carried forward)
+   covers the entry that last set a field or file applies over it, whatever the value now. Two
+   entries that haven't seen each other and change the same thing conflict: each machine keeps
+   its own value, and `history.conflicts` lists it.
+5. `history.resolve {"conflict", "take": "mine" | "theirs" | <value>}` settles it, as an entry
+   that has seen both sides, so it applies on every machine. Two resolutions made without seeing
+   each other: the later by time, then by writer ID, wins everywhere, and the other is listed as
+   superseded. Every machine ends with the same value whatever order logs arrive in.
+6. Teams that also commit project files to git: after `git pull`, the files usually already hold
+   teammates' edits and step 3 marks them applied. `slash-cli history resolve <file>` rebuilds a
+   file git left in conflict from the merged history.
+7. Shared stores are never thinned. `slash-cli history compact` (a person's command, never an
+   agent's) drops values older than a date.
+
+Paths in teammates' entries are checked like any command's: they must stay inside the project.
+
+### History server (phase 6)
+
+`slash-cli history serve --dir <folder>` serves a store as `slash-cli library serve` serves a
+library, with a bearer token, answering `POST /v1/history/<op>`:
+
+| Op | Body | Reply |
+| --- | --- | --- |
+| `heads` | `{}` | Each writer's line count |
+| `lines` | `{"writer", "after", "limit"}` | Lines of one writer's log |
+| `missing` | `{"objects": [hashes]}` | The hashes the server lacks |
+| `put` | `{"writer", "lines", "objects"}` | Appends lines and stores objects |
+| `object` | `{"hash"}` | One object |
+
+`history::Remote` is one interface over a folder outside the project (a network share) and a
+server, as `library::Team` is. With `server` set, sessions send their lines and objects as each
+change closes and fetch others' on each poll, then apply them as in step 2. `history.sync` runs
+both at once. A server that can't be reached is reported and work goes on locally.
+
+## Commands
+
+All in a new `engine/history` module (`slash::history`), registered with the builtins.
+`history.snapshot` and `history.restore` join `kCoreCommands`, so agents can undo big changes
+without loading tools; the rest load with `tools_load`'s `history` group. The bench baseline is
+updated for the two.
+
+| Command | Does | Needs |
+| --- | --- | --- |
+| `history.log` | Changes newest first: ID, time, client, label, counts, entities and files touched. Filters: `client`, `entity`, `path`, `since`; `limit` (20), `before` to page | `read` |
+| `history.show` | One change or entry: each field's and file's before and after, line diffs for text; `values: false` for paths only | `read` |
+| `history.diff` | What differs between two snapshots or entries | `read` |
+| `history.status` | Mode, writers, size, outside edits found, teammates' entries waiting, open conflicts | `read` |
+| `history.label` | Names the calling client's latest change | `edit` |
+| `history.revert` | Above | `edit`, `filesystem` |
+| `history.snapshot` | Above | `edit` |
+| `history.restore` | Above | `edit`, `filesystem` |
+| `history.conflicts`, `history.resolve` | Shared conflicts | `read` / `edit`, `filesystem` |
+| `history.sync` | Sends and fetches through the server | `network` |
+
+`history.get` stays as it is (the session's undo and redo labels). `slash-cli history` gets
+`log`, `show`, `snapshot`, `restore`, `resolve`, `compact` and `serve` (my call on how they meet
+running sessions):
+
+- `slash-cli history snapshot` records the files on disk only, with no world or frame, and names
+  any running session that has unsaved edits.
+- `slash-cli history restore` refuses while a session runs in the project, naming it, as
+  `slash-cli work restore` does today; inside a session, `history.restore` does it.
+
+## Editor
+
+A History tab beside Scenes and Assets (`engine/editor/src/history_panel.cpp`), built only from
+the commands above:
+
+- The feed: each change with its client's color, label, time and counts; teammates' with their
+  machine's name. Click to open its entries and each field's before and after.
+- A Revert button on each change and each entry. A conflict opens a list of what blocks it with
+  "Revert those too".
+- A Snapshot button with a label field, and a strip of snapshots with their frames and Restore.
+- Conflicts in shared mode, each with Mine, Theirs and a field to type a value.
+
+Undo and Redo stay as they are; each is also an entry, so the feed shows them.
+
+## Phases
+
+One roadmap item a PR, each with tests, `docs/reference/history.md` and an example
+(`examples/project-history`) growing as it goes:
+
+1. The store and recording (local): entries, changes, outside edits, `history.log`, `show`,
+   `status`, `label`, and the `start` snapshot.
+2. Revert and the merge module.
+3. Snapshots and restore; checkpoints moved onto the store; `slash-cli history`.
+4. The editor's History tab.
+5. Shared history through files: applying teammates' entries, conflicts and `resolve`.
+6. The history server, `history::Remote` and `history.sync`.
+
+## Tests
+
+- Recording: every builtin command that changes the world or a file makes exactly one entry with
+  the right before and after values; reads make none; failed commands and dry runs make none.
+- Revert: a change in the middle of ten, with and without conflicts, `include_later`, reverting
+  a revert, a scene that isn't open.
+- Store: a log cut mid-line, two writers appending at once, objects written by two processes.
+- Shared: two project copies in temporary folders exchanging stores, merges of each file kind,
+  conflicts and resolutions, the same result whatever order logs arrive in.
+- Speed: 1,000 entries on a 1,000-entity scene, under 1 ms each on CI's runners.
+- Server: a store served on `127.0.0.1` with a port the OS picks.
+
+## Left to the builder
+
+- The compression library, and how objects are packed if a project's object count gets large.
+- How outside edits are found quickly in large projects (stat scans or the OS's file events).
+- Where these items land in `docs/roadmap.md` (the editor milestone) and the row in
+  `docs/design.md`.

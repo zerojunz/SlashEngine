@@ -7,6 +7,7 @@
 #include "slash/ai/config.hpp"
 #include "slash/command/mcp.hpp"
 #include "slash/editor/editor.hpp"
+#include "slash/history/recorder.hpp"
 #include "slash/platform/file.hpp"
 
 #include <algorithm>
@@ -123,7 +124,15 @@ void trim_conversation(std::vector<ai::Message>& messages) {
 
 } // namespace
 
-Editor::~Editor() = default;
+Editor::~Editor() {
+    // A prompt still running holds its history change open; closing the editor lets go of it, so
+    // the session's later edits make changes of their own.
+    if (prompting()) {
+        if (history::Recorder* recorder = session_->options().history; recorder != nullptr) {
+            recorder->release();
+        }
+    }
+}
 
 void Editor::prompt_note(PromptLine::Kind kind, std::string text) {
     prompt_log_.push_back({.kind = kind, .text = std::move(text)});
@@ -272,6 +281,10 @@ Result<void> Editor::prompt(const std::string& text, PromptOptions options) {
     p.history_before = session_->history_changes();
     p.view_frames = 0;
     p.label = "prompt: " + cut(text, 60);
+    // Every round's edits are one history change, however long the model takes between them.
+    if (history::Recorder* recorder = session_->options().history; recorder != nullptr) {
+        recorder->hold(session_->history_client());
+    }
     // The view is drawn by the window: in Headless Mode there is none.
     p.waiting_for_view = options.view && drawn_;
     if (options.view && !drawn_) {
@@ -427,6 +440,9 @@ void Editor::finish_prompt(std::string note) {
     } else if (steps > 0) {
         prompt_note(PromptLine::Kind::Note,
                     "the history changed while the prompt ran: its edits stay separate steps");
+    }
+    if (history::Recorder* recorder = session_->options().history; recorder != nullptr) {
+        recorder->release();
     }
     // A conversation cut off mid-call can't go on: the model's calls have no results. It ends
     // with the model's turn, so the next prompt follows the person's last one.

@@ -140,7 +140,8 @@ selection.
 - Mention a project image as `@textures/ref.png` to send it (a file in the project, 20 MB at
   most); View sends a picture of the viewport as the next frame draws it, or the text alone if no
   frame comes within 120. Both need a model that takes images.
-- Everything one prompt changed is one undo step, labelled `prompt: ` and its first words. Undo,
+- Everything one prompt changed is one undo step and one [history](history.md#changes-and-labels)
+  change, labelled `prompt: ` and its first words. Undo,
   Redo, Play and the editor's own edits wait while a prompt runs. If the history moves anyway,
   such as by an agent's `undo`, the prompt's edits stay separate steps.
 - A tool's result is cut to 24,000 characters for the model. The conversation keeps 80 messages,

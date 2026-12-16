@@ -1,0 +1,791 @@
+#include "slash/history/recorder.hpp"
+
+#include "paths.hpp"
+
+#include "slash/core/log.hpp"
+#include "slash/core/sha256.hpp"
+#include "slash/core/time.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <set>
+#include <string_view>
+#include <utility>
+
+namespace slash::history {
+namespace {
+
+using detail::join_path;
+
+std::int64_t system_now() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+// Days since 1970-01-01 of a civil date, after Howard Hinnant's algorithm (public domain).
+std::int64_t days_from_civil(std::int64_t year, std::int64_t month, std::int64_t day) {
+    year -= month <= 2 ? 1 : 0;
+    const std::int64_t era = (year >= 0 ? year : year - 399) / 400;
+    const std::int64_t yoe = year - (era * 400);
+    const std::int64_t doy = (((153 * (month + (month > 2 ? -3 : 9))) + 2) / 5) + day - 1;
+    const std::int64_t doe = (yoe * 365) + (yoe / 4) - (yoe / 100) + doy;
+    return (era * 146097) + doe - 719468;
+}
+
+// Parses "YYYY-MM-DDTHH:MM:SS.mmmZ" back to Unix milliseconds, for reopening a writer's log.
+std::optional<std::int64_t> parse_utc_time(std::string_view text) {
+    if (text.size() != 24 || text[4] != '-' || text[7] != '-' || text[10] != 'T' ||
+        text[13] != ':' || text[16] != ':' || text[19] != '.' || text[23] != 'Z') {
+        return std::nullopt;
+    }
+    const auto number = [&](std::size_t at, std::size_t length) -> std::optional<std::int64_t> {
+        std::int64_t value = 0;
+        for (std::size_t i = at; i < at + length; ++i) {
+            if (std::isdigit(static_cast<unsigned char>(text[i])) == 0) {
+                return std::nullopt;
+            }
+            value = (value * 10) + (text[i] - '0');
+        }
+        return value;
+    };
+    const auto year = number(0, 4);
+    const auto month = number(5, 2);
+    const auto day = number(8, 2);
+    const auto hour = number(11, 2);
+    const auto minute = number(14, 2);
+    const auto second = number(17, 2);
+    const auto millis = number(20, 3);
+    if (!year || !month || !day || !hour || !minute || !second || !millis || *month < 1 ||
+        *month > 12 || *day < 1 || *day > 31 || *hour > 23 || *minute > 59 || *second > 60) {
+        return std::nullopt;
+    }
+    const std::int64_t seconds =
+        (days_from_civil(*year, *month, *day) * 86400) + (*hour * 3600) + (*minute * 60) + *second;
+    return (seconds * 1000) + *millis;
+}
+
+} // namespace
+
+Result<std::unique_ptr<Recorder>> Recorder::open(RecorderOptions options) {
+    if (options.writer.machine.empty() || options.writer.session.empty()) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a history writer needs a machine and a session");
+    }
+    if (options.settings.dir.empty()) {
+        options.settings.dir =
+            options.settings.mode == Settings::Mode::Shared ? "history" : ".slash/history";
+    }
+    auto opened = Store::open(join_path(options.project_root, options.settings.dir));
+    if (!opened) {
+        return opened.error();
+    }
+    std::unique_ptr<Recorder> recorder(new Recorder(std::move(options), std::move(opened).value()));
+    auto lines = recorder->store_.read_log(recorder->options_.writer);
+    if (!lines) {
+        return lines.error();
+    }
+    bool has_entry = false;
+    std::int64_t last_change = 0;
+    std::int64_t last_entry_change = 0;
+    std::string last_client;
+    std::int64_t last_ms = 0;
+    bool parsed_time = false;
+    for (const json::Value& line : lines.value()) {
+        if (!line.is_object()) {
+            continue;
+        }
+        if (const json::Value* n = line.find("n"); n != nullptr && n->is_int()) {
+            recorder->next_n_ = std::max(recorder->next_n_, n->as_int());
+        }
+        const json::Value* id = line.find("id");
+        if (id != nullptr && id->is_string() && !id->as_string().empty()) {
+            has_entry = true;
+            last_client = json::string_at(line, "client");
+            last_entry_change = 0;
+            if (const json::Value* change = line.find("change");
+                change != nullptr && change->is_int()) {
+                last_change = std::max(last_change, change->as_int());
+                last_entry_change = change->as_int();
+                recorder->client_latest_[last_client] = change->as_int();
+            }
+            if (const auto parsed = parse_utc_time(json::string_at(line, "time"))) {
+                last_ms = *parsed;
+                parsed_time = true;
+            } else {
+                parsed_time = false;
+            }
+        }
+    }
+    recorder->last_change_ = last_change;
+    // The last change stays open only while it would for a session that never closed (a burst of
+    // `slash-cli call`s from one agent is one change); after the idle time the next entry starts
+    // a new one. A log ending on a held change that isn't the last written (a prompt's, after an
+    // outside edit) leaves none open, as release() does.
+    if (has_entry && parsed_time && recorder->now() - last_ms <= kChangeIdleMs &&
+        last_entry_change == last_change && last_change > 0) {
+        recorder->open_change_ = last_change;
+        recorder->open_client_ = std::move(last_client);
+        recorder->last_entry_ms_ = last_ms;
+    }
+
+    // The first open stores every tracked file as the "start" snapshot; a machine that has none
+    // of its own index (a teammate's synced store) indexes the files as they are. Storing the
+    // files can take a while in a large project, so it runs without the index lock (objects are
+    // written whole, so two sessions storing one at once is harmless); the manifest and index are
+    // written under it, each only if no other session wrote one meanwhile.
+    const std::string index_file = join_path(recorder->state_dir(), "index.json");
+    const bool has_start = recorder->store_.has_snapshot("start");
+    if (!has_start || !platform::exists(index_file)) {
+        FileIndex index(recorder->state_dir());
+        auto hashes = recorder->index_all(index, !has_start);
+        if (!hashes) {
+            return hashes.error();
+        }
+        auto lock = platform::lock_file(join_path(recorder->state_dir(), "index.lock"));
+        if (!lock) {
+            return lock.error();
+        }
+        if (!recorder->store_.has_snapshot("start")) {
+            json::Object files;
+            for (auto& [path, hash] : hashes.value()) {
+                files[path] = std::move(hash);
+            }
+            json::Object manifest;
+            manifest["id"] = "start";
+            manifest["label"] = "start";
+            manifest["time"] = slash::format_utc_time(recorder->now());
+            manifest["writer"] = recorder->options_.writer.key();
+            manifest["files"] = json::Value(std::move(files));
+            manifest["world"] = json::Value();
+            manifest["frame"] = json::Value();
+            if (auto put = recorder->store_.put_snapshot("start", json::Value(std::move(manifest)));
+                !put) {
+                return put.error();
+            }
+        }
+        if (!platform::exists(index_file)) {
+            if (auto saved = index.save(); !saved) {
+                return saved.error();
+            }
+        }
+        recorder->last_scan_ms_ = recorder->now();
+    }
+    return recorder;
+}
+
+std::string Recorder::state_dir() const {
+    return join_path(options_.project_root.empty() ? std::string(".") : options_.project_root,
+                     ".slash/history-state");
+}
+
+std::string Recorder::project_path(std::string_view path) const {
+    return join_path(options_.project_root.empty() ? std::string(".") : options_.project_root,
+                     path);
+}
+
+bool Recorder::ignored(std::string_view path) const {
+    std::string folder(path);
+    if (folder.empty() || folder.back() != '/') {
+        folder += '/';
+    }
+    const auto under = [&](std::string_view prefix) {
+        std::string normal(prefix);
+        if (normal.empty()) {
+            return false;
+        }
+        if (normal.back() != '/') {
+            normal += '/';
+        }
+        return folder.starts_with(normal);
+    };
+    return std::ranges::any_of(options_.settings.ignore, under) || under(options_.settings.dir);
+}
+
+Result<std::vector<std::string>> Recorder::tracked_files() const {
+    auto listed = platform::list_files(
+        options_.project_root.empty() ? std::string(".") : options_.project_root,
+        [this](std::string_view folder) { return !ignored(folder); });
+    if (!listed) {
+        return listed.error();
+    }
+    std::vector<std::string> out;
+    out.reserve(listed.value().size());
+    for (std::string& path : listed.value()) {
+        if (!ignored(path)) {
+            out.push_back(std::move(path));
+        }
+    }
+    return out;
+}
+
+Result<std::map<std::string, std::string>> Recorder::index_all(FileIndex& index,
+                                                               bool start_snapshot) {
+    auto files = tracked_files();
+    if (!files) {
+        return files.error();
+    }
+    if (start_snapshot && files.value().size() > kAnnouncedFiles) {
+        log::info("history: storing files for the start snapshot",
+                  {{"files", files.value().size()}});
+    }
+    index = FileIndex(state_dir());
+    std::map<std::string, std::string> hashes;
+    for (const std::string& path : files.value()) {
+        const std::string full = project_path(path);
+        // The stamp comes before the bytes, so a file changed in between looks changed next scan.
+        const auto stamp = platform::file_stamp(full);
+        if (!stamp) {
+            continue;
+        }
+        auto bytes = platform::read_file(full);
+        if (!bytes) {
+            log::warn("the project history could not read a file", {{"path", path}});
+            continue;
+        }
+        auto hash = store_.put(bytes.value());
+        if (!hash) {
+            return hash.error();
+        }
+        index.files()[path] = {stamp->modified, stamp->size, hash.value()};
+        hashes[path] = std::move(hash).value();
+    }
+    return hashes;
+}
+
+std::int64_t Recorder::now() const {
+    return options_.clock ? options_.clock() : system_now();
+}
+
+Result<json::Value> Recorder::take_seen() {
+    // Listing the store's logs and statting each costs more the more sessions there are, so it is
+    // done at most once a second; a "seen" that lags by a second only claims less than was seen.
+    const std::int64_t time = now();
+    if (seen_checked_ && time >= seen_checked_ms_ && time - seen_checked_ms_ < kSeenRefreshMs) {
+        return seen_;
+    }
+    auto writers = store_.writers();
+    if (!writers) {
+        return writers.error();
+    }
+    json::Object seen;
+    std::map<std::string, SeenCache, std::less<>> listed;
+    for (const Writer& writer : writers.value()) {
+        const std::string key = writer.key();
+        if (key == options_.writer.key()) {
+            continue;
+        }
+        if (auto cached = seen_cache_.find(key); cached != seen_cache_.end()) {
+            listed.emplace(key, cached->second);
+        }
+        const std::string path =
+            join_path(join_path(store_.dir(), "logs/" + writer.machine), writer.session + ".jsonl");
+        const auto stamp = platform::file_stamp(path);
+        SeenCache& cache = listed[key];
+        if (!stamp) {
+            cache.stamp.reset();
+            cache.n.reset();
+            continue;
+        }
+        if (!cache.stamp.has_value() || !(*cache.stamp == *stamp)) {
+            // Only the end of the log: logs only grow, and the last numbered line is near it.
+            auto last = store_.last_n(writer);
+            if (!last) {
+                return last.error();
+            }
+            cache.stamp = stamp;
+            cache.n = last.value();
+        }
+        if (cache.n.has_value()) {
+            seen[key] = *cache.n;
+        }
+    }
+    seen_cache_ = std::move(listed); // Writers no longer listed are dropped.
+    seen_ = json::Value(std::move(seen));
+    seen_checked_ = true;
+    seen_checked_ms_ = time;
+    return seen_;
+}
+
+Result<json::Value> Recorder::inline_world(const WorldChange& world) {
+    json::Value root = world.to_json();
+    const auto inline_value = [this](json::Value& value) -> Result<void> {
+        const std::string compact = json::write(value, json::Style::Compact);
+        if (compact.size() <= kInlineValueBytes) {
+            return {};
+        }
+        auto hash = store_.put(compact);
+        if (!hash) {
+            return hash.error();
+        }
+        json::Object reference;
+        reference["$object"] = hash.value();
+        value = json::Value(std::move(reference));
+        return {};
+    };
+
+    if (json::Value* changed = root.find("changed"); changed != nullptr && changed->is_object()) {
+        for (auto& [entity_id, entity] : changed->as_object()) {
+            if (!entity.is_object()) {
+                continue;
+            }
+            for (auto& [component, component_object] : entity.as_object()) {
+                if (!component_object.is_object()) {
+                    continue;
+                }
+                for (auto& [pointer, entry] : component_object.as_object()) {
+                    if (!entry.is_object()) {
+                        continue;
+                    }
+                    for (const char* side : {"before", "after"}) {
+                        json::Value* value = entry.find(side);
+                        if (value != nullptr) {
+                            if (auto result = inline_value(*value); !result) {
+                                return result.error();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (const char* part : {"added", "removed"}) {
+        json::Value* section = root.find(part);
+        if (section == nullptr || !section->is_object()) {
+            continue;
+        }
+        for (auto& [entity_id, entity] : section->as_object()) {
+            if (auto result = inline_value(entity); !result) {
+                return result.error();
+            }
+        }
+    }
+    return root;
+}
+
+Result<std::string> Recorder::record_entry(const EntryInput& input,
+                                           std::map<std::string, std::string>* after_hashes) {
+    const std::int64_t now_ms = now();
+    const bool held = held_client_.has_value() && input.client == *held_client_;
+    std::int64_t change_no = 0;
+    if (held) {
+        change_no = held_change_.has_value() ? *held_change_ : last_change_ + 1;
+    } else {
+        const bool starts_new = !open_change_.has_value() || input.client != open_client_ ||
+                                (now_ms - last_entry_ms_ > kChangeIdleMs);
+        change_no = starts_new ? last_change_ + 1 : *open_change_;
+    }
+    const std::int64_t n = next_n_ + 1;
+
+    json::Object body;
+    body["n"] = n;
+    body["time"] = slash::format_utc_time(now_ms);
+    body["client"] = input.client;
+    body["change"] = change_no;
+    body["command"] = input.command;
+    body["params"] = input.params;
+    auto seen = take_seen();
+    if (!seen) {
+        return seen.error();
+    }
+    // Only the writers that moved since this writer's last entry (every one, for its first since
+    // it opened), so an entry's size doesn't grow with the writers that sit still.
+    json::Object moved;
+    for (const auto& [key, last] : seen.value().as_object()) {
+        const auto written = seen_written_.find(key);
+        if (written == seen_written_.end() || written->second != last.as_int()) {
+            moved[key] = last;
+        }
+    }
+    if (!moved.empty()) {
+        body["seen"] = json::Value(moved);
+    }
+    if (!input.world.empty()) {
+        auto world = inline_world(input.world);
+        if (!world) {
+            return world.error();
+        }
+        body["world"] = std::move(world).value();
+    }
+    json::Object files;
+    for (const FileEdit& edit : input.files) {
+        if (ignored(edit.path)) {
+            continue;
+        }
+        json::Array pair;
+        if (edit.before.has_value()) {
+            auto hash = store_.put(edit.before.value());
+            if (!hash) {
+                return hash.error();
+            }
+            pair.emplace_back(hash.value());
+        } else {
+            pair.emplace_back(nullptr);
+        }
+        if (edit.after.has_value()) {
+            auto hash = store_.put(edit.after.value());
+            if (!hash) {
+                return hash.error();
+            }
+            if (after_hashes != nullptr) {
+                (*after_hashes)[edit.path] = hash.value();
+            }
+            pair.emplace_back(hash.value());
+        } else {
+            pair.emplace_back(nullptr);
+        }
+        files[edit.path] = json::Value(std::move(pair));
+    }
+    if (!files.empty()) {
+        body["files"] = json::Value(std::move(files));
+    }
+    if (input.draft) {
+        body["draft"] = true;
+    }
+    if (!input.extra.is_null()) {
+        if (!input.extra.is_object()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "an entry's extra fields must be an object");
+        }
+        for (const auto& [key, value] : input.extra.as_object()) {
+            if (key == "id") {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "an entry's extra fields cannot set \"id\"");
+            }
+            body[key] = value;
+        }
+    }
+    json::Value body_value(std::move(body));
+    const std::string digest = sha256_hex(json::write(body_value, json::Style::Compact));
+    json::Object line = body_value.as_object();
+    line["id"] = digest;
+    auto appended = store_.append(options_.writer, json::Value(std::move(line)));
+    if (!appended) {
+        return appended.error();
+    }
+    for (const auto& [key, last] : moved) {
+        seen_written_[key] = last.as_int();
+    }
+    next_n_ = n;
+    // A held change can be older than changes written meanwhile, so the newest number is kept.
+    last_change_ = std::max(last_change_, change_no);
+    if (held) {
+        held_change_ = change_no;
+    }
+    open_change_ = change_no;
+    open_client_ = input.client;
+    client_latest_[input.client] = change_no;
+    last_entry_ms_ = now_ms;
+    return digest;
+}
+
+Result<std::string> Recorder::record(const EntryInput& input) {
+    if (paused_) {
+        return std::string{};
+    }
+    // Edits to ignored paths (build output, captures under .slash/) are left out, so an entry
+    // that held only those, with no change to the world, has nothing to keep.
+    const bool any_file = std::ranges::any_of(
+        input.files, [this](const FileEdit& edit) { return !ignored(edit.path); });
+    if (!any_file && !input.files.empty() && input.world.empty()) {
+        return std::string{};
+    }
+    if (!any_file) {
+        return record_entry(input, nullptr);
+    }
+    // The entry and the index move together, so a scan never finds a recorded edit.
+    auto lock = platform::lock_file(join_path(state_dir(), "index.lock"));
+    if (!lock) {
+        return lock.error();
+    }
+    std::map<std::string, std::string> after_hashes;
+    auto recorded = record_entry(input, &after_hashes);
+    if (recorded) {
+        update_index(input.files, after_hashes);
+    }
+    return recorded;
+}
+
+Result<FileIndex> Recorder::load_index() {
+    // open() always leaves an index, so one gone since (a cleaned .slash folder) is made again
+    // from the files as they are rather than read as empty, which would make every file new.
+    std::string problem = "the file index is missing";
+    if (platform::exists(join_path(state_dir(), "index.json"))) {
+        auto loaded = FileIndex::load(state_dir());
+        if (loaded) {
+            return loaded;
+        }
+        problem = loaded.error().message;
+    }
+    log::warn("the project history's file index was unreadable and is made again; edits made "
+              "outside the engine since the last look are not recorded",
+              {{"detail", problem}});
+    FileIndex index(state_dir());
+    auto hashes = index_all(index);
+    if (!hashes) {
+        return hashes.error();
+    }
+    if (auto saved = index.save(); !saved) {
+        return saved.error();
+    }
+    return index;
+}
+
+void Recorder::update_index(const std::vector<FileEdit>& edits,
+                            const std::map<std::string, std::string>& after_hashes) {
+    auto index = load_index();
+    if (!index) {
+        log::warn("the project history could not update its file index",
+                  {{"detail", index.error().message}});
+        return;
+    }
+    for (const FileEdit& edit : edits) {
+        if (ignored(edit.path)) {
+            continue;
+        }
+        const auto hash = after_hashes.find(edit.path);
+        if (!edit.after.has_value() || hash == after_hashes.end()) {
+            index.value().files().erase(edit.path);
+            continue;
+        }
+        const auto stamp = platform::file_stamp(project_path(edit.path));
+        if (!stamp) {
+            index.value().files().erase(edit.path);
+            continue;
+        }
+        // The stamp is trusted only for the bytes the entry holds: another writer may have
+        // replaced the file since, even at the same size. The stamp comes before the bytes, so
+        // a write after the read changes the stamp; a stamp that matches nothing has the next
+        // scan look.
+        IndexedFile entry{stamp->modified, stamp->size, hash->second};
+        bool same = stamp->size == edit.after->size();
+        if (same) {
+            auto bytes = platform::read_file(project_path(edit.path));
+            same = bytes && sha256_hex(bytes.value()) == hash->second;
+        }
+        if (!same) {
+            entry.modified = 0;
+            entry.size = 0;
+        }
+        index.value().files()[edit.path] = std::move(entry);
+    }
+    if (auto saved = index.value().save(); !saved) {
+        log::warn("the project history could not save its file index",
+                  {{"detail", saved.error().message}});
+    }
+}
+
+Result<std::vector<std::string>> Recorder::scan_outside() {
+    last_scan_ms_ = now();
+    if (paused_) {
+        return std::vector<std::string>{};
+    }
+    // A scan runs before a command, so it never waits: when another session holds the lock
+    // (recording, scanning or storing a start snapshot), this look finds nothing and the next,
+    // a second later, tries again.
+    auto lock = platform::try_lock_file(join_path(state_dir(), "index.lock"));
+    if (!lock) {
+        return lock.error();
+    }
+    if (!lock.value().has_value()) {
+        return std::vector<std::string>{};
+    }
+    // Loaded inside the lock: another session may have moved it on.
+    auto loaded = load_index();
+    if (!loaded) {
+        return loaded.error();
+    }
+    FileIndex index = std::move(loaded).value();
+    auto listed = tracked_files();
+    if (!listed) {
+        return listed.error();
+    }
+    const std::set<std::string, std::less<>> present(listed.value().begin(), listed.value().end());
+    std::vector<FileEdit> edits;
+    bool dirty = false;
+    const auto stored = [&](const std::string& hash) -> std::optional<std::string> {
+        auto bytes = store_.get(hash);
+        if (!bytes) {
+            log::warn("the project history lacks an earlier version of a file",
+                      {{"hash", hash}, {"detail", bytes.error().message}});
+            return std::nullopt;
+        }
+        return std::move(bytes).value();
+    };
+    for (const std::string& path : listed.value()) {
+        const std::string full = project_path(path);
+        const auto stamp = platform::file_stamp(full);
+        if (!stamp) {
+            continue;
+        }
+        const auto indexed = index.files().find(path);
+        if (indexed != index.files().end() && indexed->second.modified == stamp->modified &&
+            indexed->second.size == stamp->size) {
+            continue;
+        }
+        auto bytes = platform::read_file(full);
+        if (!bytes) {
+            log::warn("the project history could not read a file", {{"path", path}});
+            continue;
+        }
+        const std::string hash = sha256_hex(bytes.value());
+        if (indexed != index.files().end() && indexed->second.hash == hash) {
+            // Touched, not changed.
+            indexed->second.modified = stamp->modified;
+            indexed->second.size = stamp->size;
+            dirty = true;
+            continue;
+        }
+        std::optional<std::string> before;
+        if (indexed != index.files().end()) {
+            before = stored(indexed->second.hash);
+        }
+        edits.push_back({path, std::move(before), std::move(bytes).value()});
+        index.files()[path] = {stamp->modified, stamp->size, hash};
+        dirty = true;
+    }
+    for (auto it = index.files().begin(); it != index.files().end();) {
+        if (present.contains(it->first)) {
+            ++it;
+            continue;
+        }
+        if (!ignored(it->first)) {
+            edits.push_back({it->first, stored(it->second.hash), std::nullopt});
+        }
+        it = index.files().erase(it);
+        dirty = true;
+    }
+    std::vector<std::string> paths;
+    if (!edits.empty()) {
+        EntryInput input;
+        input.client = "outside";
+        input.command = "outside";
+        input.files = std::move(edits);
+        auto recorded = record_entry(input, nullptr);
+        if (!recorded) {
+            return recorded.error();
+        }
+        for (const FileEdit& edit : input.files) {
+            paths.push_back(edit.path);
+        }
+    }
+    if (dirty) {
+        if (auto saved = index.save(); !saved) {
+            return saved.error();
+        }
+    }
+    return paths;
+}
+
+Result<std::vector<std::string>> Recorder::maybe_scan() {
+    const std::int64_t time = now();
+    if (last_scan_ms_.has_value() && time >= *last_scan_ms_ &&
+        time - *last_scan_ms_ < kScanIntervalMs) {
+        return std::vector<std::string>{};
+    }
+    return scan_outside();
+}
+
+void Recorder::close_change() noexcept {
+    open_change_.reset();
+    open_client_.clear();
+    last_entry_ms_ = 0;
+}
+
+namespace {
+
+json::Value label_line(std::int64_t change, const std::string& text, std::int64_t now_ms,
+                       const std::string& client) {
+    json::Object label_object;
+    label_object["change"] = change;
+    label_object["text"] = text;
+    json::Object line;
+    line["label"] = json::Value(std::move(label_object));
+    line["time"] = slash::format_utc_time(now_ms);
+    line["client"] = client;
+    return {std::move(line)};
+}
+
+} // namespace
+
+Result<std::int64_t> Recorder::label_client(const std::string& text, std::string_view client) {
+    const auto found = client_latest_.find(client);
+    if (found == client_latest_.end()) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "no history change of " + std::string(client) + " to label");
+    }
+    const std::int64_t change = found->second;
+    if (paused_) {
+        return change;
+    }
+    auto appended =
+        store_.append(options_.writer, label_line(change, text, now(), std::string(client)));
+    if (!appended) {
+        return appended.error();
+    }
+    return change;
+}
+
+void Recorder::hold(std::string client) {
+    held_client_ = std::move(client);
+    held_change_.reset();
+}
+
+void Recorder::release() noexcept {
+    // open_change_ is already the last change written (the held one, if it was), or none.
+    held_client_.reset();
+    held_change_.reset();
+}
+
+void Recorder::keep_lock(platform::FileLock lock) {
+    kept_locks_.push_back(std::move(lock));
+}
+
+void Recorder::pause() noexcept {
+    paused_ = true;
+}
+
+void Recorder::resume() noexcept {
+    paused_ = false;
+}
+
+Result<void> Recorder::dropped(const std::string& scene, const json::Value& world,
+                               const std::string& client) {
+    if (paused_) {
+        return {};
+    }
+    const std::string compact = json::write(world, json::Style::Compact);
+    auto hash = store_.put(compact);
+    if (!hash) {
+        return hash.error();
+    }
+    json::Object reference;
+    reference["$object"] = hash.value();
+    json::Object dropped_object;
+    dropped_object["scene"] = scene;
+    dropped_object["world"] = json::Value(std::move(reference));
+    json::Object line;
+    line["dropped"] = json::Value(std::move(dropped_object));
+    line["time"] = slash::format_utc_time(now());
+    line["client"] = client;
+    return store_.append(options_.writer, json::Value(std::move(line)));
+}
+
+Store& Recorder::store() noexcept {
+    return store_;
+}
+
+const Writer& Recorder::writer() const noexcept {
+    return options_.writer;
+}
+
+const RecorderOptions& Recorder::options() const noexcept {
+    return options_;
+}
+
+std::optional<std::int64_t> Recorder::open_change() const noexcept {
+    return open_change_;
+}
+
+} // namespace slash::history

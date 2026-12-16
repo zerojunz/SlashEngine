@@ -6,6 +6,7 @@
 #include "slash/command/session.hpp"
 #include "slash/core/log.hpp"
 #include "slash/core/text.hpp"
+#include "slash/core/time.hpp"
 #include "slash/core/version.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/platform/process.hpp"
@@ -259,22 +260,6 @@ json::Value summarize_changes(const json::Value& changes) {
     return out;
 }
 
-std::string make_id(std::int64_t now) {
-    const std::int64_t seconds = now / 1000;
-    const Civil date = civil_from_days(seconds / 86400);
-    const std::int64_t of_day = seconds % 86400;
-    std::random_device device;
-    constexpr std::uint32_t kSuffix = 0x10000;
-    const std::uint32_t random = device() % kSuffix;
-    static constexpr std::string_view kHex = "0123456789abcdef";
-    std::string suffix;
-    for (int shift = 12; shift >= 0; shift -= 4) {
-        suffix += kHex[(random >> static_cast<unsigned>(shift)) & 0xFU];
-    }
-    return pad(date.year, 4) + pad(date.month, 2) + pad(date.day, 2) + "-" + pad(of_day / 3600, 2) +
-           pad((of_day / 60) % 60, 2) + pad(of_day % 60, 2) + "-" + suffix;
-}
-
 std::string time_of_day(const json::Value& line) {
     const json::Value* time = line.find("time");
     if (time == nullptr || !time->is_string() || time->as_string().size() < 19) {
@@ -391,6 +376,26 @@ std::string result_gist(const json::Value& line) {
 
 } // namespace
 
+std::string make_session_id(std::int64_t unix_milliseconds) {
+    const std::int64_t seconds = unix_milliseconds / 1000;
+    const Civil date = civil_from_days(seconds / 86400);
+    const std::int64_t of_day = seconds % 86400;
+    std::random_device device;
+    constexpr std::uint32_t kSuffix = 0x10000;
+    const std::uint32_t random = device() % kSuffix;
+    static constexpr std::string_view kHex = "0123456789abcdef";
+    std::string suffix;
+    for (int shift = 12; shift >= 0; shift -= 4) {
+        suffix += kHex[(random >> static_cast<unsigned>(shift)) & 0xFU];
+    }
+    return pad(date.year, 4) + pad(date.month, 2) + pad(date.day, 2) + "-" + pad(of_day / 3600, 2) +
+           pad((of_day / 60) % 60, 2) + pad(of_day % 60, 2) + "-" + suffix;
+}
+
+json::Value short_params(const json::Value& params) {
+    return brief(params);
+}
+
 // Settings ---------------------------------------------------------------------------------------
 
 Settings read_settings(std::string_view project_root) {
@@ -428,22 +433,7 @@ Settings read_settings(std::string_view project_root) {
 // Times ------------------------------------------------------------------------------------------
 
 std::string format_time(std::int64_t unix_milliseconds) {
-    std::int64_t seconds = unix_milliseconds / 1000;
-    std::int64_t millis = unix_milliseconds % 1000;
-    if (millis < 0) {
-        millis += 1000;
-        --seconds;
-    }
-    std::int64_t days = seconds / 86400;
-    std::int64_t of_day = seconds % 86400;
-    if (of_day < 0) {
-        of_day += 86400;
-        --days;
-    }
-    const Civil date = civil_from_days(days);
-    return pad(date.year, 4) + "-" + pad(date.month, 2) + "-" + pad(date.day, 2) + "T" +
-           pad(of_day / 3600, 2) + ":" + pad((of_day / 60) % 60, 2) + ":" + pad(of_day % 60, 2) +
-           "." + pad(millis, 3) + "Z";
+    return slash::format_utc_time(unix_milliseconds);
 }
 
 std::optional<std::int64_t> line_time(const json::Value& line) {
@@ -571,10 +561,10 @@ Result<std::unique_ptr<Journal>> Journal::open(JournalOptions options) {
 
     auto journal = std::unique_ptr<Journal>(new Journal(std::move(options)));
     const std::int64_t now = journal->now();
-    std::string id = journal->options_.id.empty() ? make_id(now) : journal->options_.id;
+    std::string id = journal->options_.id.empty() ? make_session_id(now) : journal->options_.id;
     if (journal->options_.id.empty()) {
         while (platform::exists(join(folder, id + std::string(kJournalSuffix)))) {
-            id = make_id(now);
+            id = make_session_id(now);
         }
     }
     journal->id_ = std::move(id);
@@ -665,7 +655,7 @@ void Journal::record(const Call& call) {
     json::Value line;
     line["command"] = std::string(call.command);
     if (call.params.is_object() && !call.params.as_object().empty()) {
-        line["params"] = brief(call.params);
+        line["params"] = short_params(call.params);
     }
     if (!call.client.empty()) {
         line["client"] = std::string(call.client);

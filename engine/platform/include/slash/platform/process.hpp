@@ -41,6 +41,12 @@ struct ProcessResult {
 // case-sensitive on every platform.
 [[nodiscard]] std::string environment_variable(const std::string& name);
 
+// The folder SlashEngine keeps a person's own files in, across projects (the project history's
+// machine ID; the asset library, autopilot and exports still find theirs under $HOME/.slash
+// themselves): $SLASH_HOME, else .slash in the home folder ($HOME, %USERPROFILE% on Windows),
+// with '/' separators and no trailing one. "" when neither variable is set.
+[[nodiscard]] std::string slash_home();
+
 // This process's ID, as the system numbers it.
 [[nodiscard]] std::int64_t process_id();
 // Whether a process with this ID is running on this machine. Always false on the web, which has

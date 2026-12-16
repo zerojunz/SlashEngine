@@ -243,6 +243,102 @@ TEST_CASE("files round-trip through write_file and read_file") {
     CHECK(missing.error().code == slash::ErrorCode::NotFound);
 }
 
+namespace {
+
+// Sets an environment variable for one test and puts back what it was.
+struct SwappedVariable {
+    std::string name;
+    std::string old;
+    SwappedVariable(std::string variable, const char* value)
+        : name(std::move(variable)), old(slash::platform::environment_variable(name)) {
+        if (value == nullptr) {
+            SDL_unsetenv_unsafe(name.c_str());
+        } else {
+            REQUIRE(SDL_setenv_unsafe(name.c_str(), value, 1) == 0);
+        }
+    }
+    SwappedVariable(const SwappedVariable&) = delete;
+    SwappedVariable& operator=(const SwappedVariable&) = delete;
+    SwappedVariable(SwappedVariable&&) = delete;
+    SwappedVariable& operator=(SwappedVariable&&) = delete;
+    ~SwappedVariable() {
+        if (old.empty()) {
+            SDL_unsetenv_unsafe(name.c_str());
+        } else {
+            SDL_setenv_unsafe(name.c_str(), old.c_str(), 1);
+        }
+    }
+};
+
+} // namespace
+
+TEST_CASE("slash_home is SLASH_HOME, else .slash in the home folder") {
+#if defined(_WIN32)
+    const char* const home_variable = "USERPROFILE";
+#else
+    const char* const home_variable = "HOME";
+#endif
+    {
+        const SwappedVariable slash_home("SLASH_HOME", "/elsewhere/slash/");
+        CHECK(slash::platform::slash_home() == "/elsewhere/slash");
+    }
+    {
+        const SwappedVariable slash_home("SLASH_HOME", nullptr);
+        const SwappedVariable home(home_variable, "C:\\Users\\Player");
+        CHECK(slash::platform::slash_home() == "C:/Users/Player/.slash");
+    }
+    {
+        const SwappedVariable slash_home("SLASH_HOME", nullptr);
+        const SwappedVariable home(home_variable, "/home/player/");
+        CHECK(slash::platform::slash_home() == "/home/player/.slash");
+    }
+    {
+        const SwappedVariable slash_home("SLASH_HOME", nullptr);
+        const SwappedVariable home(home_variable, nullptr);
+        CHECK(slash::platform::slash_home().empty());
+    }
+}
+
+TEST_CASE("read_file_tail reads a file's last bytes") {
+    const std::string path = "slash_test_tail.txt";
+    REQUIRE(slash::platform::write_file(path, "0123456789").ok());
+    const auto tail = [&](std::size_t bytes) {
+        auto read = slash::platform::read_file_tail(path, bytes);
+        REQUIRE_MESSAGE(read.ok(), (read.ok() ? std::string() : read.error().message));
+        return read.value();
+    };
+    CHECK(tail(4) == "6789");
+    CHECK(tail(10) == "0123456789");
+    CHECK(tail(100) == "0123456789");
+    CHECK(tail(0).empty());
+    std::remove(path.c_str());
+
+    auto missing = slash::platform::read_file_tail("no/such/file.jsonl", 4);
+    REQUIRE_FALSE(missing.ok());
+    CHECK(missing.error().code == slash::ErrorCode::NotFound);
+}
+
+TEST_CASE("a file lock keeps a second holder out until released") {
+    const std::filesystem::path folder = std::filesystem::absolute("slash_test_lock");
+    std::filesystem::remove_all(folder);
+    const std::string path = (folder / "nested" / "a.lock").string();
+    auto first = slash::platform::lock_file(path);
+    REQUIRE(first);
+    CHECK(first.value().held());
+    auto blocked = slash::platform::try_lock_file(path);
+    REQUIRE(blocked);
+    CHECK_FALSE(blocked.value().has_value());
+    first.value().release();
+    CHECK_FALSE(first.value().held());
+    auto second = slash::platform::try_lock_file(path);
+    REQUIRE(second);
+    REQUIRE(second.value().has_value());
+    CHECK(second.value()->held());
+    second.value()->release();
+    CHECK_FALSE(second.value()->held());
+    std::filesystem::remove_all(folder);
+}
+
 TEST_CASE("list_files walks subfolders, skipping hidden names and refused folders") {
     const std::string root = "slash_test_list";
     std::filesystem::remove_all(root);

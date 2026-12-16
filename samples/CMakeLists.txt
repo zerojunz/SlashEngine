@@ -18,3 +18,11 @@ foreach(name IN LISTS samples)
             -DWORKDIR=${CMAKE_CURRENT_BINARY_DIR}/${name} -DCLI=$<TARGET_FILE:slash-cli>
             -P ${CMAKE_CURRENT_SOURCE_DIR}/run_sample.cmake)
 endforeach()
+
+# No test writes the person's own ~/.slash (the machine's history ID): SLASH_HOME points into the
+# build tree for every test here.
+get_property(slash_home_tests DIRECTORY PROPERTY TESTS)
+if(slash_home_tests)
+    set_property(TEST ${slash_home_tests} APPEND PROPERTY ENVIRONMENT
+        "SLASH_HOME=${CMAKE_BINARY_DIR}/slash-home")
+endif()
