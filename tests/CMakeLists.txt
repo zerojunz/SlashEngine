@@ -136,6 +136,7 @@ add_executable(slash_tests
     test_history_merge.cpp
     test_history_outside.cpp
     test_history_recorder.cpp
+    test_history_revert.cpp
     test_history_session.cpp
     test_history_store.cpp
     test_skeleton2d.cpp

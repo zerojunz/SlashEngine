@@ -1,0 +1,677 @@
+#include "slash/history/revert.hpp"
+
+#include "pointer.hpp"
+
+#include "slash/core/sha256.hpp"
+#include "slash/history/merge.hpp"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace slash::history {
+namespace {
+
+// A value with object references resolved; `missing` is the first missing object's hash.
+struct Loaded {
+    json::Value value;
+    std::optional<std::string> missing;
+};
+
+Result<Loaded> resolve_value(const Store& store, const json::Value& value) {
+    if (value.is_object()) {
+        const json::Object& object = value.as_object();
+        if (object.size() == 1) {
+            const auto found = object.find("$object");
+            if (found != object.end() && found->second.is_string()) {
+                const std::string& hash = found->second.as_string();
+                if (!store.has(hash)) {
+                    return Loaded{json::Value(), hash};
+                }
+                auto stored = store.get(hash);
+                if (!stored) {
+                    return stored.error();
+                }
+                auto parsed = json::parse(stored.value());
+                if (!parsed) {
+                    return make_error(ErrorCode::InvalidArgument,
+                                      "history object " + hash +
+                                          " is not JSON: " + parsed.error().message);
+                }
+                return Loaded{std::move(parsed).value(), std::nullopt};
+            }
+        }
+        json::Object out;
+        for (const auto& [key, item] : object) {
+            auto loaded = resolve_value(store, item);
+            if (!loaded) {
+                return loaded.error();
+            }
+            if (loaded.value().missing.has_value()) {
+                return Loaded{json::Value(), loaded.value().missing};
+            }
+            out[key] = std::move(loaded).value().value;
+        }
+        return Loaded{json::Value(std::move(out)), std::nullopt};
+    }
+    if (value.is_array()) {
+        json::Array out;
+        for (const json::Value& item : value.as_array()) {
+            auto loaded = resolve_value(store, item);
+            if (!loaded) {
+                return loaded.error();
+            }
+            if (loaded.value().missing.has_value()) {
+                return Loaded{json::Value(), loaded.value().missing};
+            }
+            out.push_back(std::move(loaded).value().value);
+        }
+        return Loaded{json::Value(std::move(out)), std::nullopt};
+    }
+    return Loaded{value, std::nullopt};
+}
+
+struct ParsedEntry {
+    const Entry* entry = nullptr;
+    std::string id;
+    std::string client;
+    std::string label;
+    std::string scene;
+    const json::Value* changed = nullptr;
+    const json::Value* added = nullptr;
+    const json::Value* removed = nullptr;
+    const json::Value* files = nullptr;
+};
+
+const json::Value* object_member(const json::Value* object, std::string_view key) {
+    if (object == nullptr) {
+        return nullptr;
+    }
+    const json::Value* value = object->find(key);
+    return value != nullptr && value->is_object() ? value : nullptr;
+}
+
+ParsedEntry parse_entry(const Entry& entry, std::string label) {
+    ParsedEntry parsed;
+    parsed.entry = &entry;
+    parsed.id = entry.id;
+    parsed.client = json::string_at(entry.line, "client");
+    parsed.label = std::move(label);
+    const json::Value* world = entry.line.find("world");
+    if (world != nullptr && world->is_object()) {
+        parsed.scene = json::string_at(*world, "scene");
+        parsed.changed = object_member(world, "changed");
+        parsed.added = object_member(world, "added");
+        parsed.removed = object_member(world, "removed");
+    }
+    parsed.files = object_member(&entry.line, "files");
+    return parsed;
+}
+
+bool pointers_overlap(std::string_view a, std::string_view b) {
+    if (a.empty() || b.empty() || a == b) {
+        return true;
+    }
+    const auto at_boundary = [](std::string_view prefix, std::string_view whole) {
+        return whole.size() > prefix.size() && whole.starts_with(prefix) &&
+               whole[prefix.size()] == '/';
+    };
+    return at_boundary(a, b) || at_boundary(b, a);
+}
+
+bool touches_world(const ParsedEntry& entry, std::string_view scene, std::string_view entity,
+                   std::string_view component, std::string_view pointer, bool whole_entity) {
+    if (entry.scene != scene) {
+        return false;
+    }
+    if (entry.added != nullptr && entry.added->find(entity) != nullptr) {
+        return true;
+    }
+    if (entry.removed != nullptr && entry.removed->find(entity) != nullptr) {
+        return true;
+    }
+    if (entry.changed == nullptr) {
+        return false;
+    }
+    const json::Value* entity_changes = entry.changed->find(entity);
+    if (entity_changes == nullptr || !entity_changes->is_object()) {
+        return false;
+    }
+    if (whole_entity) {
+        return true;
+    }
+    for (const auto& [name, pointers] : entity_changes->as_object()) {
+        if (name != component) {
+            continue;
+        }
+        if (!pointers.is_object()) {
+            return true;
+        }
+        for (const auto& [other, change] : pointers.as_object()) {
+            (void)change;
+            if (pointers_overlap(pointer, other)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool touches_file(const ParsedEntry& entry, std::string_view path) {
+    return entry.files != nullptr && entry.files->find(path) != nullptr;
+}
+
+struct LaterQuery {
+    enum class Kind : std::uint8_t { World, File };
+    Kind kind = Kind::World;
+    std::string scene;
+    std::string entity;
+    std::string component;
+    std::string pointer;
+    std::string path;
+    bool whole_entity = false;
+};
+
+std::vector<LaterEntry> later_entries(const std::vector<ParsedEntry>& ordered, std::size_t index,
+                                      const std::set<std::string, std::less<>>& targets,
+                                      const LaterQuery& query) {
+    std::vector<LaterEntry> later;
+    for (std::size_t j = ordered.size(); j > index + 1; --j) {
+        const ParsedEntry& other = ordered[j - 1];
+        if (targets.contains(other.id)) {
+            continue;
+        }
+        const bool touches = query.kind == LaterQuery::Kind::World
+                                 ? touches_world(other, query.scene, query.entity, query.component,
+                                                 query.pointer, query.whole_entity)
+                                 : touches_file(other, query.path);
+        if (touches) {
+            later.push_back(LaterEntry{other.id, other.client, other.label});
+        }
+    }
+    return later;
+}
+
+struct SceneState {
+    bool read = false;
+    bool failed = false;
+    bool dirty = false;
+    json::Value value;
+};
+
+struct FileState {
+    bool read = false;
+    bool failed = false;
+    std::optional<std::string> bytes;
+};
+
+} // namespace
+
+std::vector<const Entry*> ordered_entries(const std::vector<Change>& changes) {
+    std::vector<const Entry*> entries;
+    for (const Change& change : changes) {
+        for (const Entry& entry : change.entries) {
+            entries.push_back(&entry);
+        }
+    }
+    std::stable_sort(entries.begin(), entries.end(), [](const Entry* a, const Entry* b) {
+        const std::string a_time = json::string_at(a->line, "time");
+        const std::string b_time = json::string_at(b->line, "time");
+        if (a_time != b_time) {
+            return a_time < b_time;
+        }
+        const std::string a_key = a->writer.key();
+        const std::string b_key = b->writer.key();
+        if (a_key != b_key) {
+            return a_key < b_key;
+        }
+        const json::Value* a_n = a->line.find("n");
+        const json::Value* b_n = b->line.find("n");
+        const std::int64_t an = a_n != nullptr && a_n->is_int() ? a_n->as_int() : 0;
+        const std::int64_t bn = b_n != nullptr && b_n->is_int() ? b_n->as_int() : 0;
+        return an < bn;
+    });
+    return entries;
+}
+
+Result<json::Value> load_objects(const Store& store, const json::Value& value) {
+    auto loaded = resolve_value(store, value);
+    if (!loaded) {
+        return loaded.error();
+    }
+    if (loaded.value().missing.has_value()) {
+        return make_error(ErrorCode::NotFound,
+                          "history object " + *loaded.value().missing + " is missing");
+    }
+    return std::move(loaded).value().value;
+}
+
+Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& changes,
+                               std::vector<std::string> targets, bool include_later,
+                               const RevertSource& now) {
+    const std::vector<const Entry*> order = ordered_entries(changes);
+    std::map<std::string, std::string, std::less<>> labels;
+    for (const Change& change : changes) {
+        for (const Entry& entry : change.entries) {
+            labels[entry.id] = change.label;
+        }
+    }
+    std::map<std::string, std::size_t, std::less<>> index_by_id;
+    std::vector<ParsedEntry> ordered;
+    ordered.reserve(order.size());
+    for (const Entry* entry : order) {
+        const auto found = labels.find(entry->id);
+        index_by_id.emplace(entry->id, ordered.size());
+        ordered.push_back(
+            parse_entry(*entry, found == labels.end() ? std::string() : found->second));
+    }
+
+    std::set<std::string, std::less<>> selected;
+    for (const std::string& target : targets) {
+        if (!index_by_id.contains(target)) {
+            return make_error(ErrorCode::NotFound, "no history entry has the id " + target);
+        }
+        selected.insert(target);
+    }
+    if (selected.size() > kMaxRevertEntries) {
+        return make_error(ErrorCode::InvalidArgument, "a revert can include at most " +
+                                                          std::to_string(kMaxRevertEntries) +
+                                                          " entries");
+    }
+
+    const auto plan_once =
+        [&](const std::set<std::string, std::less<>>& selected_now) -> Result<RevertPlan> {
+        RevertPlan plan;
+        std::map<std::string, SceneState, std::less<>> scenes;
+        std::map<std::string, FileState, std::less<>> files;
+
+        const auto ensure_scene = [&](const std::string& scene) {
+            SceneState& state = scenes[scene];
+            if (state.read) {
+                return;
+            }
+            state.read = true;
+            if (!now.scene) {
+                state.failed = true;
+                return;
+            }
+            auto loaded = now.scene(scene);
+            if (!loaded) {
+                state.failed = true;
+                return;
+            }
+            state.value = std::move(loaded).value();
+        };
+        const auto ensure_file = [&](const std::string& path) {
+            FileState& state = files[path];
+            if (state.read) {
+                return;
+            }
+            state.read = true;
+            if (!now.file) {
+                state.failed = true;
+                return;
+            }
+            auto loaded = now.file(path);
+            if (!loaded) {
+                state.failed = true;
+                return;
+            }
+            state.bytes = std::move(loaded).value();
+        };
+
+        for (std::size_t index = ordered.size(); index-- > 0;) {
+            const ParsedEntry& entry = ordered[index];
+            if (!selected_now.contains(entry.id)) {
+                continue;
+            }
+            plan.entries.push_back(entry.id);
+
+            const auto later_world = [&](const std::string& scene, const std::string& entity,
+                                         const std::string& component, const std::string& pointer,
+                                         bool whole_entity) {
+                LaterQuery query;
+                query.kind = LaterQuery::Kind::World;
+                query.scene = scene;
+                query.entity = entity;
+                query.component = component;
+                query.pointer = pointer;
+                query.whole_entity = whole_entity;
+                return later_entries(ordered, index, selected_now, query);
+            };
+            const auto later_file = [&](const std::string& path) {
+                LaterQuery query;
+                query.kind = LaterQuery::Kind::File;
+                query.path = path;
+                return later_entries(ordered, index, selected_now, query);
+            };
+
+            const bool has_changed =
+                entry.changed != nullptr && !entry.changed->as_object().empty();
+            const bool has_added = entry.added != nullptr && !entry.added->as_object().empty();
+            const bool has_removed =
+                entry.removed != nullptr && !entry.removed->as_object().empty();
+            if (has_changed || has_added || has_removed) {
+                ensure_scene(entry.scene);
+                SceneState& state = scenes[entry.scene];
+                if (state.failed) {
+                    RevertConflict conflict;
+                    conflict.kind = "scene";
+                    conflict.entry = entry.id;
+                    conflict.scene = entry.scene;
+                    plan.conflicts.push_back(std::move(conflict));
+                } else {
+                    if (has_changed) {
+                        for (const auto& [entity_id, entity_changes] : entry.changed->as_object()) {
+                            if (!entity_changes.is_object()) {
+                                return make_error(
+                                    ErrorCode::InvalidArgument,
+                                    "a history entry's changed entity is not an object");
+                            }
+                            for (const auto& [component, fields] : entity_changes.as_object()) {
+                                if (!fields.is_object()) {
+                                    return make_error(
+                                        ErrorCode::InvalidArgument,
+                                        "a history entry's changed component is not an object");
+                                }
+                                for (const auto& [pointer, change] : fields.as_object()) {
+                                    if (!change.is_object()) {
+                                        return make_error(
+                                            ErrorCode::InvalidArgument,
+                                            "a history field change is not an object");
+                                    }
+                                    std::optional<json::Value> before;
+                                    std::optional<json::Value> after;
+                                    std::optional<std::string> missing;
+                                    for (const char* side : {"before", "after"}) {
+                                        const json::Value* raw = change.find(side);
+                                        if (raw == nullptr) {
+                                            continue;
+                                        }
+                                        auto loaded = resolve_value(store, *raw);
+                                        if (!loaded) {
+                                            return loaded.error();
+                                        }
+                                        if (loaded.value().missing.has_value()) {
+                                            missing = loaded.value().missing;
+                                            break;
+                                        }
+                                        if (std::string_view(side) == "before") {
+                                            before = std::move(loaded).value().value;
+                                        } else {
+                                            after = std::move(loaded).value().value;
+                                        }
+                                    }
+                                    if (missing.has_value()) {
+                                        RevertConflict conflict;
+                                        conflict.kind = "missing";
+                                        conflict.entry = entry.id;
+                                        conflict.scene = entry.scene;
+                                        conflict.id = entity_id;
+                                        conflict.component = component;
+                                        conflict.pointer = pointer;
+                                        conflict.later = later_world(entry.scene, entity_id,
+                                                                     component, pointer, false);
+                                        plan.conflicts.push_back(std::move(conflict));
+                                        continue;
+                                    }
+                                    const std::string entity_base =
+                                        "/entities/" + json::pointer_escape(entity_id);
+                                    std::string target_pointer;
+                                    if (component == "$entity") {
+                                        target_pointer = entity_base + pointer;
+                                    } else {
+                                        target_pointer = entity_base + "/components/" +
+                                                         json::pointer_escape(component) + pointer;
+                                    }
+                                    const json::Value* current =
+                                        detail::value_at(state.value, target_pointer);
+                                    std::optional<json::Value> current_value;
+                                    if (current != nullptr) {
+                                        current_value = *current;
+                                    }
+                                    if (current_value == after) {
+                                        if (before.has_value()) {
+                                            detail::set_at(state.value, target_pointer,
+                                                           std::move(*before));
+                                        } else {
+                                            detail::remove_at(state.value, target_pointer);
+                                        }
+                                        state.dirty = true;
+                                    } else {
+                                        RevertConflict conflict;
+                                        conflict.kind = "field";
+                                        conflict.entry = entry.id;
+                                        conflict.scene = entry.scene;
+                                        conflict.id = entity_id;
+                                        conflict.component = component;
+                                        conflict.pointer = pointer;
+                                        conflict.expected = after;
+                                        conflict.now = current_value;
+                                        conflict.later = later_world(entry.scene, entity_id,
+                                                                     component, pointer, false);
+                                        plan.conflicts.push_back(std::move(conflict));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (has_added) {
+                        for (const auto& [entity_id, added_value] : entry.added->as_object()) {
+                            auto loaded = resolve_value(store, added_value);
+                            if (!loaded) {
+                                return loaded.error();
+                            }
+                            if (loaded.value().missing.has_value()) {
+                                RevertConflict conflict;
+                                conflict.kind = "missing";
+                                conflict.entry = entry.id;
+                                conflict.scene = entry.scene;
+                                conflict.id = entity_id;
+                                conflict.later = later_world(entry.scene, entity_id, {}, {}, true);
+                                plan.conflicts.push_back(std::move(conflict));
+                                continue;
+                            }
+                            const std::string target_pointer =
+                                "/entities/" + json::pointer_escape(entity_id);
+                            const json::Value* current =
+                                detail::value_at(state.value, target_pointer);
+                            if (current != nullptr && *current == loaded.value().value) {
+                                detail::remove_at(state.value, target_pointer);
+                                state.dirty = true;
+                            } else {
+                                RevertConflict conflict;
+                                conflict.kind = "added";
+                                conflict.entry = entry.id;
+                                conflict.scene = entry.scene;
+                                conflict.id = entity_id;
+                                conflict.later = later_world(entry.scene, entity_id, {}, {}, true);
+                                plan.conflicts.push_back(std::move(conflict));
+                            }
+                        }
+                    }
+                    if (has_removed) {
+                        for (const auto& [entity_id, removed_value] : entry.removed->as_object()) {
+                            auto loaded = resolve_value(store, removed_value);
+                            if (!loaded) {
+                                return loaded.error();
+                            }
+                            if (loaded.value().missing.has_value()) {
+                                RevertConflict conflict;
+                                conflict.kind = "missing";
+                                conflict.entry = entry.id;
+                                conflict.scene = entry.scene;
+                                conflict.id = entity_id;
+                                conflict.later = later_world(entry.scene, entity_id, {}, {}, true);
+                                plan.conflicts.push_back(std::move(conflict));
+                                continue;
+                            }
+                            const std::string target_pointer =
+                                "/entities/" + json::pointer_escape(entity_id);
+                            const json::Value* current =
+                                detail::value_at(state.value, target_pointer);
+                            if (current == nullptr) {
+                                detail::set_at(state.value, target_pointer,
+                                               std::move(loaded).value().value);
+                                state.dirty = true;
+                            } else {
+                                RevertConflict conflict;
+                                conflict.kind = "removed";
+                                conflict.entry = entry.id;
+                                conflict.scene = entry.scene;
+                                conflict.id = entity_id;
+                                conflict.later = later_world(entry.scene, entity_id, {}, {}, true);
+                                plan.conflicts.push_back(std::move(conflict));
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (entry.files != nullptr) {
+                for (const auto& [path, pair] : entry.files->as_object()) {
+                    if (!pair.is_array() || pair.as_array().size() != 2) {
+                        return make_error(ErrorCode::InvalidArgument,
+                                          "a history file edit is not [before, after]");
+                    }
+                    const auto parse_hash =
+                        [](const json::Value& side) -> Result<std::optional<std::string>> {
+                        if (side.is_null()) {
+                            return std::optional<std::string>{};
+                        }
+                        if (!side.is_string()) {
+                            return make_error(ErrorCode::InvalidArgument,
+                                              "a history file's hash is not a string");
+                        }
+                        return std::optional<std::string>(side.as_string());
+                    };
+                    auto before_hash = parse_hash(pair.as_array()[0]);
+                    if (!before_hash) {
+                        return before_hash.error();
+                    }
+                    auto after_hash = parse_hash(pair.as_array()[1]);
+                    if (!after_hash) {
+                        return after_hash.error();
+                    }
+                    ensure_file(path);
+                    FileState& file = files[path];
+                    if (file.failed) {
+                        RevertConflict conflict;
+                        conflict.kind = "file";
+                        conflict.entry = entry.id;
+                        conflict.path = path;
+                        conflict.later = later_file(path);
+                        plan.conflicts.push_back(std::move(conflict));
+                        continue;
+                    }
+                    std::optional<std::string> before_bytes;
+                    std::optional<std::string> after_bytes;
+                    std::optional<std::string> missing;
+                    for (const auto& [hash, out] : {std::pair{&before_hash.value(), &before_bytes},
+                                                    std::pair{&after_hash.value(), &after_bytes}}) {
+                        if (missing.has_value() || !hash->has_value()) {
+                            continue;
+                        }
+                        if (!store.has(**hash)) {
+                            missing = **hash;
+                            continue;
+                        }
+                        auto bytes = store.get(**hash);
+                        if (!bytes) {
+                            return bytes.error();
+                        }
+                        *out = std::move(bytes).value();
+                    }
+                    if (missing.has_value()) {
+                        RevertConflict conflict;
+                        conflict.kind = "missing";
+                        conflict.entry = entry.id;
+                        conflict.path = path;
+                        conflict.later = later_file(path);
+                        plan.conflicts.push_back(std::move(conflict));
+                        continue;
+                    }
+                    bool equal = false;
+                    if (!after_hash.value().has_value()) {
+                        equal = !file.bytes.has_value();
+                    } else {
+                        equal = file.bytes.has_value() &&
+                                slash::sha256_hex(*file.bytes) == *after_hash.value();
+                    }
+                    if (equal) {
+                        if (before_bytes != file.bytes) {
+                            plan.files.push_back(FileEdit{path, file.bytes, before_bytes});
+                        }
+                        file.bytes = std::move(before_bytes);
+                    } else {
+                        MergeResult merged =
+                            merge_files(path, after_bytes, file.bytes, before_bytes);
+                        if (merged.clean()) {
+                            if (merged.bytes != file.bytes) {
+                                plan.files.push_back(FileEdit{path, file.bytes, merged.bytes});
+                            }
+                            file.bytes = std::move(merged.bytes);
+                        } else {
+                            const std::vector<LaterEntry> later = later_file(path);
+                            for (const MergeConflict& merge_conflict : merged.conflicts) {
+                                RevertConflict conflict;
+                                conflict.kind = "file";
+                                conflict.entry = entry.id;
+                                conflict.path = path;
+                                conflict.at = merge_conflict.at;
+                                conflict.later = later;
+                                plan.conflicts.push_back(std::move(conflict));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for (auto& [scene, state] : scenes) {
+            if (state.dirty) {
+                plan.scenes.emplace(scene, std::move(state.value));
+            }
+        }
+        return plan;
+    };
+
+    for (;;) {
+        auto planned = plan_once(selected);
+        if (!planned) {
+            return planned.error();
+        }
+        if (!include_later) {
+            return std::move(planned).value();
+        }
+        std::vector<std::string> add;
+        for (const RevertConflict& conflict : planned.value().conflicts) {
+            for (const LaterEntry& later : conflict.later) {
+                if (!selected.contains(later.id) &&
+                    std::find(add.begin(), add.end(), later.id) == add.end()) {
+                    add.push_back(later.id);
+                }
+            }
+        }
+        if (add.empty()) {
+            return std::move(planned).value();
+        }
+        if (selected.size() + add.size() > kMaxRevertEntries) {
+            return make_error(ErrorCode::InvalidArgument, "a revert can include at most " +
+                                                              std::to_string(kMaxRevertEntries) +
+                                                              " entries");
+        }
+        for (const std::string& id : add) {
+            selected.insert(id);
+        }
+    }
+}
+
+} // namespace slash::history

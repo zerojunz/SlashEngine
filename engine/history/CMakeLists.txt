@@ -10,6 +10,7 @@ add_library(slash_history
     src/log.cpp
     src/merge.cpp
     src/recorder.cpp
+    src/revert.cpp
     src/settings.cpp
     src/store.cpp
     src/text_diff.cpp)
