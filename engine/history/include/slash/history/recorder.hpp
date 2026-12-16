@@ -84,6 +84,11 @@ private:
         std::optional<std::int64_t> n;
     };
     std::map<std::string, SeenCache, std::less<>> seen_cache_;
+    // The last "seen" worked out, and when: it is worked out again at most every kSeenRefreshMs.
+    static constexpr std::int64_t kSeenRefreshMs = 1000;
+    json::Value seen_;
+    bool seen_checked_ = false;
+    std::int64_t seen_checked_ms_ = 0;
 };
 
 } // namespace slash::history

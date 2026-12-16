@@ -1,5 +1,7 @@
 #include "slash/history/settings.hpp"
 
+#include "paths.hpp"
+
 #include "slash/core/json.hpp"
 #include "slash/platform/file.hpp"
 
@@ -9,14 +11,7 @@
 namespace slash::history {
 namespace {
 
-std::string join_path(std::string_view folder, std::string_view name) {
-    std::string path(folder);
-    if (!path.empty() && path.back() != '/' && path.back() != '\\') {
-        path += '/';
-    }
-    path += name;
-    return path;
-}
+using detail::join_path;
 
 Error setting_error(std::string_view pointer, std::string_view message) {
     return make_error(ErrorCode::InvalidArgument,

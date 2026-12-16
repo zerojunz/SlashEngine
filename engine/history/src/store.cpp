@@ -1,5 +1,7 @@
 #include "slash/history/store.hpp"
 
+#include "paths.hpp"
+
 #include "slash/core/sha256.hpp"
 #include "slash/platform/file.hpp"
 
@@ -15,14 +17,7 @@ constexpr int kFormat = 1;
 constexpr std::size_t kHashLength = 64;
 constexpr char kCodecIdentity = '0';
 
-std::string join_path(std::string_view folder, std::string_view name) {
-    std::string path(folder);
-    if (!path.empty() && path.back() != '/' && path.back() != '\\') {
-        path += '/';
-    }
-    path += name;
-    return path;
-}
+using detail::join_path;
 
 bool is_hash(std::string_view hash) {
     if (hash.size() != kHashLength) {

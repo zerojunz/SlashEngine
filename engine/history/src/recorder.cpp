@@ -1,5 +1,7 @@
 #include "slash/history/recorder.hpp"
 
+#include "paths.hpp"
+
 #include "slash/core/sha256.hpp"
 #include "slash/core/time.hpp"
 
@@ -12,14 +14,7 @@
 namespace slash::history {
 namespace {
 
-std::string join_path(std::string_view folder, std::string_view name) {
-    std::string path(folder);
-    if (!path.empty() && path.back() != '/' && path.back() != '\\') {
-        path += '/';
-    }
-    path += name;
-    return path;
-}
+using detail::join_path;
 
 std::int64_t system_now() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -131,20 +126,30 @@ std::int64_t Recorder::now() const {
 }
 
 Result<json::Value> Recorder::take_seen() {
+    // Listing the store's logs and statting each costs more the more sessions there are, so it is
+    // done at most once a second; a "seen" that lags by a second only claims less than was seen.
+    const std::int64_t time = now();
+    if (seen_checked_ && time - seen_checked_ms_ < kSeenRefreshMs) {
+        return seen_;
+    }
     auto writers = store_.writers();
     if (!writers) {
         return writers.error();
     }
     json::Object seen;
+    std::map<std::string, SeenCache, std::less<>> listed;
     for (const Writer& writer : writers.value()) {
         const std::string key = writer.key();
         if (key == options_.writer.key()) {
             continue;
         }
+        if (auto cached = seen_cache_.find(key); cached != seen_cache_.end()) {
+            listed.emplace(key, std::move(cached->second));
+        }
         const std::string path =
             join_path(join_path(store_.dir(), "logs/" + writer.machine), writer.session + ".jsonl");
         const auto stamp = platform::file_stamp(path);
-        SeenCache& cache = seen_cache_[key];
+        SeenCache& cache = listed[key];
         if (!stamp) {
             cache.stamp.reset();
             cache.n.reset();
@@ -172,7 +177,11 @@ Result<json::Value> Recorder::take_seen() {
             seen[key] = *cache.n;
         }
     }
-    return json::Value(std::move(seen));
+    seen_cache_ = std::move(listed); // Writers no longer listed are dropped.
+    seen_ = json::Value(std::move(seen));
+    seen_checked_ = true;
+    seen_checked_ms_ = time;
+    return seen_;
 }
 
 Result<json::Value> Recorder::inline_world(const WorldChange& world) {

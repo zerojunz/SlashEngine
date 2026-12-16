@@ -292,24 +292,27 @@ TEST_CASE("seen names other writers' last entries") {
     REQUIRE(store.append({"m1", "s2"}, parse(R"({"id":"a","n":1})")).ok());
     REQUIRE(store.append({"m1", "s2"}, parse(R"({"id":"b","n":2})")).ok());
 
-    *now = 100;
+    *now = 500; // Other writers are looked at again only after a second.
+    REQUIRE(recorder->record(entry("claude-code", "component.set")).ok());
+    *now = 1000;
     REQUIRE(recorder->record(entry("claude-code", "component.set")).ok());
     lines = store.read_log({"m1", "s1"});
     REQUIRE(lines.ok());
-    REQUIRE(lines.value().size() == 2);
-    const json::Value* seen = lines.value()[1].find("seen");
+    REQUIRE(lines.value().size() == 3);
+    CHECK(lines.value()[1].find("seen")->size() == 0);
+    const json::Value* seen = lines.value()[2].find("seen");
     REQUIRE(seen != nullptr);
     REQUIRE(seen->find("m1/s2") != nullptr);
     CHECK(seen->find("m1/s2")->as_int() == 2);
     CHECK(seen->size() == 1);
 
     REQUIRE(store.append({"m1", "s2"}, parse(R"({"id":"c","n":3})")).ok());
-    *now = 200;
+    *now = 2000;
     REQUIRE(recorder->record(entry("claude-code", "component.set")).ok());
     lines = store.read_log({"m1", "s1"});
     REQUIRE(lines.ok());
-    REQUIRE(lines.value().size() == 3);
-    CHECK(lines.value()[2].find("seen")->find("m1/s2")->as_int() == 3);
+    REQUIRE(lines.value().size() == 4);
+    CHECK(lines.value()[3].find("seen")->find("m1/s2")->as_int() == 3);
 }
 
 TEST_CASE("short IDs grow until unique") {
