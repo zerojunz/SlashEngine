@@ -3,6 +3,7 @@ add_library(slash_editor
     src/commands.cpp
     src/editor.cpp
     src/frame.cpp
+    src/history_panel.cpp
     src/palette.cpp
     src/prompt.cpp
     src/scenes.cpp

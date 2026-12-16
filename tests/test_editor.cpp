@@ -1,3 +1,5 @@
+#include "../engine/editor/src/colors.hpp"
+
 #include "slash/ai/provider.hpp"
 #include "slash/canvas/canvas.hpp"
 #include "slash/command/builtin.hpp"
@@ -1899,4 +1901,284 @@ TEST_CASE("a refused file click needs a second click only while the same edits a
         CHECK(editing.panels->code_path() == "src/b.cpp");
     }
     std::filesystem::remove_all(root);
+}
+
+namespace {
+
+// A project folder with a history recorder, whose clock moves four seconds on at each look: past
+// the quiet time that ends a change, so each command is a change of its own.
+struct Recording {
+    std::string root;
+    std::shared_ptr<std::int64_t> now = std::make_shared<std::int64_t>(1795352703120);
+    std::unique_ptr<slash::history::Recorder> recorder;
+
+    explicit Recording(std::string folder) : root(std::move(folder)) {
+        std::filesystem::remove_all(root);
+        REQUIRE(slash::platform::create_directories(root).ok());
+        recorder = open({"m1", "s1"});
+    }
+    ~Recording() {
+        recorder.reset();
+        std::filesystem::remove_all(root);
+    }
+    Recording(const Recording&) = delete;
+    Recording& operator=(const Recording&) = delete;
+    Recording(Recording&&) = delete;
+    Recording& operator=(Recording&&) = delete;
+
+    [[nodiscard]] std::unique_ptr<slash::history::Recorder>
+    open(slash::history::Writer writer) const {
+        slash::history::RecorderOptions options;
+        options.project_root = root;
+        options.writer = std::move(writer);
+        const std::shared_ptr<std::int64_t> clock = now;
+        options.clock = [clock] { return *clock += 4000; };
+        auto opened = slash::history::Recorder::open(std::move(options));
+        REQUIRE_MESSAGE(opened.ok(), (opened.ok() ? std::string() : opened.error().message));
+        return std::move(opened).value();
+    }
+};
+
+bool shown(const Editing& editing, std::string_view id) {
+    const world::World& panels = *editing.panels->world();
+    return panels.ecs().get<world::Widget>(panels.find(id)).visible;
+}
+
+std::string text_of(const Editing& editing, std::string_view id) {
+    const world::World& panels = *editing.panels->world();
+    return panels.ecs().get<world::Button>(panels.find(id)).text;
+}
+
+void open_history(Editing& editing) {
+    REQUIRE(editing.click(editing.center_of("history_tab")));
+    editing.tick();
+    REQUIRE(editing.panels->history_shown());
+}
+
+} // namespace
+
+TEST_CASE("the History tab lists changes newest first with their clients") {
+    Recording recording("editor_history_tab");
+    Editing editing(recording.root, recording.recorder.get());
+    editing.session->set_client("editor");
+    editing.ok("entity.create", R"({"id": "crate"})");
+    editing.ok("entity.create", R"({"id": "barrel"})");
+    REQUIRE(slash::platform::write_file(recording.root + "/notes.txt", "hello").ok());
+    editing.tick();
+    CHECK_FALSE(editing.panels->history_shown());
+    CHECK_FALSE(shown(editing, "history_scroll"));
+    CHECK(editing.panels->history_rows().empty());
+
+    open_history(editing);
+    CHECK_FALSE(editing.panels->scenes_shown());
+    CHECK_FALSE(editing.panels->assets_shown());
+    CHECK(shown(editing, "history_scroll"));
+    CHECK_FALSE(shown(editing, "scene_scroll"));
+    CHECK_FALSE(shown(editing, "scene_add"));
+    CHECK_FALSE(shown(editing, "scenes_scroll"));
+    CHECK_FALSE(shown(editing, "assets_scroll"));
+    const auto& rows = editing.panels->history_rows();
+    REQUIRE(rows.size() == 3);
+    CHECK(rows[0].client == "outside");
+    CHECK(rows[0].files == 1);
+    CHECK(rows[1].client == "editor");
+    CHECK(rows[1].label == "entity.create");
+    CHECK(rows[1].added == 1);
+    CHECK(rows[2].client == "editor");
+    // Times are HH:MM:SS, and the row says who, when and how much.
+    REQUIRE(rows[0].time.size() == 8);
+    CHECK(rows[0].time[2] == ':');
+    CHECK(rows[0].time[5] == ':');
+    const std::string outside = text_of(editing, "history_row_0");
+    CHECK(outside.find("outside \xC2\xB7 " + rows[0].time + " \xC2\xB7 1 entry") !=
+          std::string::npos);
+    CHECK(outside.find("1 file") != std::string::npos);
+    const std::string made = text_of(editing, "history_row_1");
+    CHECK(made.starts_with("entity.create\n"));
+    CHECK(made.find("editor \xC2\xB7 ") != std::string::npos);
+    CHECK(made.find("+1 \xE2\x88\x92"
+                    "0 ~0") != std::string::npos);
+    CHECK(editing.panels->history_note().empty());
+    CHECK_FALSE(shown(editing, "history_more_row"));
+    // The four tabs and the rows fit the 240 px column.
+    {
+        const world::World& shown_world = *editing.panels->world();
+        const ui::Layout placed = ui::layout(shown_world, *ui::fonts(shown_world), kWindow);
+        for (const char* id : {"scene_tabs", "history_tab", "history_row_0", "history_line_1"}) {
+            const ui::Placed* control = placed.find(shown_world.find(id));
+            REQUIRE_MESSAGE(control != nullptr, id);
+            CHECK_MESSAGE(control->transform.apply(control->size).x <= 240.0F, id);
+        }
+    }
+    const world::World& panels = *editing.panels->world();
+    CHECK(panels.ecs().get<world::ColorFill>(panels.find("history_strip_1")).color ==
+          editor::client_color("editor"));
+    CHECK(panels.ecs().get<world::ColorFill>(panels.find("history_strip_0")).color ==
+          editor::kOutsideClient);
+
+    // Another tab hides it.
+    CHECK(editing.click(editing.center_of("scenes_tab")));
+    editing.tick();
+    CHECK_FALSE(editing.panels->history_shown());
+    CHECK(editing.panels->scenes_shown());
+    CHECK_FALSE(shown(editing, "history_scroll"));
+    CHECK(shown(editing, "scenes_scroll"));
+    // And the tab again, and then Entities, which gives the entity list back.
+    open_history(editing);
+    CHECK_FALSE(editing.panels->scenes_shown());
+    CHECK(editing.click(editing.center_of("scene_tab")));
+    editing.tick();
+    CHECK_FALSE(editing.panels->history_shown());
+    CHECK(shown(editing, "scene_scroll"));
+    CHECK_FALSE(shown(editing, "history_scroll"));
+}
+
+TEST_CASE("the History tab shows another session's change without a refresh") {
+    Recording recording("editor_history_other");
+    Editing editing(recording.root, recording.recorder.get());
+    editing.session->set_client("editor");
+    editing.ok("entity.create", R"({"id": "crate"})");
+    open_history(editing);
+    REQUIRE(editing.panels->history_rows().size() == 1);
+
+    // An agent's session on the same project makes a change of its own.
+    const std::unique_ptr<slash::history::Recorder> other_recorder = recording.open({"m1", "s2"});
+    command::SessionOptions options;
+    options.project_root = recording.root;
+    options.capture_logs = false;
+    options.history = other_recorder.get();
+    command::Session other(editing.components, editing.commands, options);
+    other.set_client("claude-code");
+    REQUIRE(other.call("entity.create", parse(R"({"id": "lamp"})")).ok);
+    const std::uint64_t revision = editing.session->revision();
+
+    for (std::uint64_t i = 0; i + 1 < editor::kHistoryPollTicks; ++i) {
+        editing.tick();
+    }
+    CHECK(editing.panels->history_rows().size() == 1);
+    editing.tick();
+    const auto& rows = editing.panels->history_rows();
+    REQUIRE(rows.size() == 2);
+    CHECK(rows[0].client == "claude-code");
+    CHECK(rows[0].added == 1);
+    CHECK(editing.session->revision() == revision);
+}
+
+TEST_CASE("the History tab asks for the log only when the history changes") {
+    Recording recording("editor_history_calls");
+    Editing editing(recording.root, recording.recorder.get());
+    editing.session->set_client("editor");
+    editing.ok("entity.create", R"({"id": "crate"})");
+    open_history(editing);
+
+    int statuses = 0;
+    int logs = 0;
+    editing.session->set_call_listener(
+        [&](std::string_view name, const json::Value& /*params*/, std::uint64_t /*tick*/) {
+            statuses += name == "history.status" ? 1 : 0;
+            logs += name == "history.log" ? 1 : 0;
+        });
+    for (int i = 0; i < 120; ++i) {
+        editing.tick();
+    }
+    CHECK(statuses == 4);
+    CHECK(logs == 0);
+
+    // A change of the editor's own asks for the log at once.
+    editing.ok("entity.create", R"({"id": "barrel"})");
+    statuses = 0;
+    logs = 0;
+    editing.tick();
+    CHECK(logs == 1);
+    CHECK(editing.panels->history_rows().size() == 2);
+
+    // With the tab hidden, nothing is asked.
+    CHECK(editing.click(editing.center_of("scene_tab")));
+    editing.tick();
+    statuses = 0;
+    logs = 0;
+    const std::uint64_t calls = editing.panels->history_calls();
+    for (int i = 0; i < 120; ++i) {
+        editing.tick();
+    }
+    CHECK(statuses == 0);
+    CHECK(logs == 0);
+    CHECK(editing.panels->history_calls() == calls);
+}
+
+TEST_CASE("the History tab pages with More") {
+    Recording recording("editor_history_more");
+    Editing editing(recording.root, recording.recorder.get());
+    editing.session->set_client("editor");
+    for (int i = 0; i < 60; ++i) {
+        editing.ok("entity.create", "{\"id\": \"e" + std::to_string(i) + "\"}");
+    }
+    open_history(editing);
+    CHECK(editing.panels->history_rows().size() == editor::kHistoryRows);
+    REQUIRE(shown(editing, "history_more_row"));
+    const std::string newest = editing.panels->history_rows().front().id;
+
+    CHECK(editing.click(editing.center_of("history_more_row")));
+    editing.tick();
+    const auto& rows = editing.panels->history_rows();
+    CHECK(rows.size() == 60);
+    CHECK(rows.front().id == newest);
+    CHECK_FALSE(shown(editing, "history_more_row"));
+    // No change is listed twice.
+    std::vector<std::string> ids;
+    for (const editor::HistoryRow& row : rows) {
+        ids.push_back(row.id);
+    }
+    std::ranges::sort(ids);
+    CHECK(std::ranges::adjacent_find(ids) == ids.end());
+}
+
+TEST_CASE("the History tab says when history is off") {
+    Editing editing;
+    const command::Reply status = editing.session->call("history.status", json::Object{});
+    REQUIRE_FALSE(status.ok);
+    open_history(editing);
+    CHECK(editing.panels->history_note() == status.message);
+    CHECK(editing.panels->history_rows().empty());
+    CHECK_FALSE(shown(editing, "history_scroll"));
+    CHECK(shown(editing, "history_note"));
+    const world::World& panels = *editing.panels->world();
+    CHECK(panels.ecs().get<world::Button>(panels.find("history_snapshot")).disabled);
+    const std::uint64_t calls = editing.panels->history_calls();
+    CHECK(calls == 1);
+
+    // Nothing more is asked while it stays shown, whatever the editor does.
+    editing.ok("entity.create", R"({"id": "crate"})");
+    for (int i = 0; i < 120; ++i) {
+        editing.tick();
+    }
+    CHECK(editing.panels->history_calls() == calls);
+    CHECK(editing.panels->history_note() == status.message);
+
+    // Shown again, it asks again.
+    editing.panels->show_history(true);
+    CHECK(editing.panels->history_calls() == calls + 1);
+}
+
+TEST_CASE("client colors are fixed for editor, outside and slash-cli and stable for agents") {
+    CHECK(editor::client_color("editor") == editor::kEditorClient);
+    CHECK(editor::client_color("outside") == editor::kOutsideClient);
+    CHECK(editor::client_color("slash-cli") == editor::kCliClient);
+    CHECK(editor::kEditorClient == slash::Vec4{0.45F, 0.75F, 1.0F, 1.0F});
+    CHECK(editor::kOutsideClient == slash::Vec4{0.6F, 0.6F, 0.6F, 1.0F});
+    CHECK(editor::kCliClient == slash::Vec4{0.85F, 0.85F, 0.5F, 1.0F});
+
+    // Another client's color is its name's FNV-1a hash (32 bits) modulo the palette, the same on
+    // every machine and in every run.
+    CHECK(editor::client_color("claude-code") == editor::kClientColors.at(1926766163U % 8U));
+    CHECK(editor::client_color("agent") == editor::kClientColors.at(1340600742U % 8U));
+    CHECK(editor::client_color("codex") == editor::kClientColors.at(3570262116U % 8U));
+    CHECK(editor::client_color("claude-code") == editor::client_color("claude-code"));
+    CHECK_FALSE(editor::client_color("claude-code") == editor::client_color("agent"));
+    // The hashed ones never take a fixed client's color.
+    for (const slash::Vec4& color : editor::kClientColors) {
+        CHECK_FALSE(color == editor::kEditorClient);
+        CHECK_FALSE(color == editor::kOutsideClient);
+        CHECK_FALSE(color == editor::kCliClient);
+    }
 }

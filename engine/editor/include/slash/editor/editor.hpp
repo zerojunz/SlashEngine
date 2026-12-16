@@ -17,6 +17,7 @@
 #include "slash/world/tree2d.hpp"
 #include "slash/world/world.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -54,6 +55,11 @@ inline constexpr std::string_view kViewportTarget = "viewport";
 inline constexpr std::string_view kPlaySnapshot = "editor.play";
 // Lines the console keeps.
 inline constexpr std::size_t kConsoleLines = 200;
+// While the History tab is shown, the editor asks history.status this often, in ticks, and asks
+// history.log again only when the counts it gives (or the session's own revision) change.
+inline constexpr std::uint64_t kHistoryPollTicks = 30;
+// The most changes the History tab lists at once; More shows the next page.
+inline constexpr std::size_t kHistoryRows = 50;
 
 // Where something is in the window, in window pixels.
 struct Rect {
@@ -127,6 +133,14 @@ struct CodeProblem {
     bool error = true;
 
     bool operator==(const CodeProblem&) const = default;
+};
+
+// One change of the History tab's feed, as history.log gives it.
+struct HistoryRow {
+    std::string id, client, label, time; // time is HH:MM:SS
+    std::int64_t entries = 0, added = 0, removed = 0, changed = 0, files = 0;
+
+    bool operator==(const HistoryRow&) const = default;
 };
 
 // A field of the command palette's form: one param of the command picked, and the editor
@@ -340,6 +354,24 @@ public:
     using WindowOpener = std::function<Result<void>(const std::string& path)>;
     void set_window_opener(WindowOpener opener) { window_opener_ = std::move(opener); }
 
+    // The scene panel's History tab: every change to the project (history.log), newest first, each
+    // with the color of the client that made it. While it is shown the editor asks history.status
+    // every kHistoryPollTicks ticks, so a change another session makes shows within that many
+    // ticks, and asks for the log again only when the tab opens, a count in the status or the
+    // session's revision changes, or More is clicked. A page is kHistoryRows changes; More asks
+    // for the next. Without a history (history.status fails) the note says why and nothing is
+    // asked until the tab is shown again.
+    void show_history(bool shown);
+    [[nodiscard]] bool history_shown() const noexcept { return history_shown_; }
+    [[nodiscard]] const std::vector<HistoryRow>& history_rows() const noexcept {
+        return history_rows_;
+    }
+    [[nodiscard]] const std::string& history_note() const noexcept { return history_note_; }
+    // The next page, from history.log's next; nothing when there is none.
+    void history_more();
+    // How many history.status and history.log calls the tab has made, failed ones too.
+    [[nodiscard]] std::uint64_t history_calls() const noexcept { return history_calls_; }
+
     // Places the asset at a point of the viewport, in its pixels: an image's sprite on the 2D
     // world there, a model on the 3D ground (y = 0) under it, then selects what it made.
     Result<PlacedAsset> place_asset(const std::string& id, Vec2 point);
@@ -397,6 +429,12 @@ private:
 
     void sync_palette();
     void sync_scenes();
+    void sync_history();
+    // Asks history.status; true when its counts moved, false too when history is off.
+    bool poll_history();
+    // Asks history.log for the first page, or for the one after history_next_, and keeps its rows.
+    void read_history(bool more);
+    void show_history_rows();
     void apply_palette_events();
     void sync_assets();
     [[nodiscard]] Vec2 world_point(Vec2 point) const;
@@ -497,6 +535,19 @@ private:
     bool assets_dirty_ = true;
     bool scenes_shown_ = false;
     bool scenes_dirty_ = true;
+    bool history_shown_ = false;
+    bool history_dirty_ = true;      // read the log again
+    bool history_rows_dirty_ = true; // make the rows again
+    bool history_off_ = false;       // history.status failed: ask nothing until shown again
+    std::vector<HistoryRow> history_rows_;
+    std::vector<std::string> history_tips_; // each row's tooltip
+    std::string history_note_;
+    std::string history_next_; // history.log's next: the page after the rows
+    // The last history.status's entries, snapshots, changes and bytes.
+    std::array<std::int64_t, 4> history_counts_{-1, -1, -1, -1};
+    std::uint64_t history_revision_ = ~std::uint64_t{0}; // the session's when the log was read
+    std::uint64_t history_poll_ = 0;                     // ticks since the last history.status
+    std::uint64_t history_calls_ = 0;
 };
 
 // Draws the editor's frames: the game into a render target the size of the viewport (at the
