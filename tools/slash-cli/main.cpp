@@ -3427,7 +3427,8 @@ int cmd_history(const std::vector<std::string>& args) {
     if (have_name && name.empty() && what == "snapshot") {
         return usage_error("history snapshot needs a label that is not empty");
     }
-    if (have_name && name.size() > command::kMaxSnapshotLabel && what == "snapshot") {
+    if (have_name && command::label_length(name) > command::kMaxSnapshotLabel &&
+        what == "snapshot") {
         return usage_error("history snapshot's label is at most 200 characters");
     }
     if (!have_name && what != "log") {

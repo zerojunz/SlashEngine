@@ -134,7 +134,7 @@ its previous checkpoint, and `entries`, `{"<machine>": n, ...}`: for each machin
 wrote from, the number of its last history log line then, which is where the next checkpoint's
 "since" starts. The session's writes are read from the logs of every machine that wrote under its
 ID, merged with each machine's lines kept in log order (by `seen`, then time), since a session can go on from another machine (another `SLASH_HOME`).
-The snapshot's label is `checkpoint <n> of <session ID>: <label or reason>`.
+The snapshot's label is `checkpoint <n> of <session ID>: <label or reason>`, cut to 200 characters.
 
 Each is a line in the journal too (`checkpoint 2: crate on the shelf`). The snapshots live in the
 history store, not in the journals' room, so they no longer count toward `work.max_mb`, and
@@ -164,9 +164,9 @@ files-only checkpoint (reason `restore`) first, then has
 [`history.restore`](commands.md#historyrestore) write each file the session touched back as it was
 at the checkpoint (removing those it made after), and refuses while any session in the project
 runs. With history off it prints `project history is off; checkpoints are kept in it` and exits
-1; a session that wrote no files in the history fails with `-32001`. Its reply says `files`
+1; so does a session that wrote no files in the history, logging code `not_found`. Its reply says `files`
 (`history.restore`'s `written` and `removed` counts and the first 50 `paths`) and `overwritten`
-(`count` and up to 50 `paths` of files whose bytes now differ from the session's last write of
+(only when there are some: `count` and up to 50 `paths` of files whose bytes now differ from the session's last write of
 them and from the checkpoint's version, such as an edit someone else made since, which this
 restore puts the session's version back over; the checkpoint it kept first holds them; files
 the restore writes nothing to, and what an earlier restore of the session's own checkpoints

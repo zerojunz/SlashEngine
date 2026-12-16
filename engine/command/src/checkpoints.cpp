@@ -3,6 +3,7 @@
 #include "history_diff.hpp"
 #include "thumbnail.hpp"
 
+#include "slash/command/history.hpp"
 #include "slash/command/session.hpp"
 #include "slash/command/work.hpp"
 #include "slash/core/sha256.hpp"
@@ -467,8 +468,9 @@ Result<Checkpoint> keep_checkpoint(Session& session, history::Recorder& recorder
     block["entries"] = entries_json(checkpoint.entries);
 
     history::SnapshotInput input;
-    input.label = "checkpoint " + std::to_string(n) + " of " + std::string(journal_session) + ": " +
-                  std::string(label.empty() ? reason : label);
+    input.label = fit_snapshot_label("checkpoint " + std::to_string(n) + " of " +
+                                     std::string(journal_session) + ": " +
+                                     std::string(label.empty() ? reason : label));
     input.client = session.history_client();
     input.extra = json::Object{{"checkpoint", json::Value(std::move(block))}};
     if (world) {

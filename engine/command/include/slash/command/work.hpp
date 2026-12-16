@@ -91,13 +91,13 @@ struct Call {
     std::string_view client;
 };
 
+// How many lines of each machine's log (by machine ID) a count covers.
+using EntryCounts = std::map<std::string, std::int64_t, std::less<>>;
+
 // A moment of a session's work to look back at and go back to: a project history snapshot (every
 // tracked file, the world and a frame) whose manifest has a "checkpoint" block naming the session,
 // its number and the files the session's history writer wrote since the checkpoint before. Taken
 // at each scene.save, each test.run that passes and each work.checkpoint.
-// How many lines of each machine's log (by machine ID) a count covers.
-using EntryCounts = std::map<std::string, std::int64_t, std::less<>>;
-
 struct Checkpoint {
     std::int64_t n = 0;
     std::string time;

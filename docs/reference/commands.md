@@ -7568,8 +7568,8 @@ It fails in a session that keeps no checkpoints (no journal, or `project.json`'s
 `work.checkpoints` off), for watchers, inside a [`batch`](#batch) (as `history.snapshot` does:
 the snapshot would hold a world the batch may undo) and, with `project history is off;
 checkpoints are kept in it`, when the session has no history recorder. The snapshot's label is
-`checkpoint <n> of <session ID>: <label or reason>`, so a label names one checkpoint of one
-session.
+`checkpoint <n> of <session ID>: <label or reason>`, cut to 200 characters, so a label names
+one checkpoint of one session.
 
 ### work.checkpoints
 

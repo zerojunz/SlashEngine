@@ -2886,6 +2886,13 @@ TEST_CASE("snapshot_files records files only and names sessions with unsaved edi
     // history.restore names snapshots by labels of at most 200 characters.
     CHECK_FALSE(command::snapshot_files(*other.recorder, std::string(201, 'x')).ok());
     CHECK(command::snapshot_files(*other.recorder, std::string(200, 'x')).ok());
+    // Characters count, not bytes, as history.restore's schema counts them.
+    std::string wide;
+    for (int i = 0; i < 200; ++i) {
+        wide += "\xC3\xA9";
+    }
+    CHECK(command::snapshot_files(*other.recorder, wide).ok());
+    CHECK_FALSE(command::snapshot_files(*other.recorder, wide + "x").ok());
     const Result<json::Value> taken = command::snapshot_files(*other.recorder, "from a terminal");
     REQUIRE_MESSAGE(taken.ok(), (taken.ok() ? std::string() : taken.error().message));
     const std::string id = json::string_at(taken.value(), "id");
@@ -3004,6 +3011,60 @@ TEST_CASE("restore_project refuses while a session runs and restores when none d
     REQUIRE(changes->as_array().size() == 1);
     CHECK(json::string_at(changes->as_array()[0], "label") == "history.restore");
     CHECK(json::string_at(changes->as_array()[0], "client") == "slash-cli");
+}
+
+TEST_CASE("labels the engine makes are cut to 200 characters, never inside one") {
+    CHECK(command::label_length("") == 0);
+    CHECK(command::label_length("abc") == 3);
+    CHECK(command::label_length("\xC3\xA9\xF0\x9F\x98\x80") == 2);
+    CHECK(command::fit_snapshot_label("short") == "short");
+    // 199 letters and a four-byte character fit; one more letter is cut whole.
+    const std::string fits = std::string(199, 'a') + "\xF0\x9F\x98\x80";
+    CHECK(command::fit_snapshot_label(fits) == fits);
+    CHECK(command::fit_snapshot_label(fits + "b") == fits);
+    const std::string over = std::string(199, 'a') + "b\xF0\x9F\x98\x80";
+    CHECK(command::fit_snapshot_label(over) == std::string(199, 'a') + "b");
+}
+
+TEST_CASE("restore_project keeps a snapshot whose label restores it, even for a long label") {
+    HistorySession run("restore_project_long");
+    REQUIRE(platform::write_file(run.root + "/notes.txt", "one").ok());
+    // 200 characters of two bytes each: the longest label a snapshot takes.
+    std::string label;
+    for (int i = 0; i < 200; ++i) {
+        label += "\xC3\xA9";
+    }
+    const command::Reply one =
+        run.session->call("history.snapshot", json::Object{{"label", label}, {"frame", false}});
+    REQUIRE_MESSAGE(one.ok, one.message);
+    *run.now += 10000;
+    REQUIRE(platform::write_file(run.root + "/notes.txt", "two").ok());
+    run.session.reset();
+    run.recorder.reset();
+
+    OtherSession later(run, history::Writer{"m1", "s3"});
+    later.session->set_client("slash-cli");
+    const command::Reply restored = command::restore_project(*later.session, label, {}, false);
+    REQUIRE_MESSAGE(restored.ok, restored.message);
+    CHECK(platform::read_file(run.root + "/notes.txt").value() == "one");
+    const std::string kept = json::string_at(restored.value, "kept");
+    auto snapshots = history::list_snapshots(later.recorder->store());
+    REQUIRE(snapshots.ok());
+    std::string kept_label;
+    for (const history::SnapshotInfo& info : snapshots.value()) {
+        if (info.id.starts_with(kept)) {
+            kept_label = info.label;
+        }
+    }
+    // "before restoring " and the first 183 characters of the label: 200 in all.
+    CHECK(command::label_length(kept_label) == 200);
+    CHECK(kept_label == "before restoring " + label.substr(0, 183 * 2));
+
+    // The kept snapshot restores by its label, as any snapshot does.
+    *run.now += 10000;
+    const command::Reply back = command::restore_project(*later.session, kept_label, {}, false);
+    REQUIRE_MESSAGE(back.ok, back.message);
+    CHECK(platform::read_file(run.root + "/notes.txt").value() == "two");
 }
 
 TEST_CASE("restore_project refuses a dropped world before keeping anything") {

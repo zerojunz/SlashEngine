@@ -790,6 +790,29 @@ TEST_CASE("a restore puts back files the session removed and leaves ones it crea
     CHECK(restored.value().find("overwritten") == nullptr);
 }
 
+TEST_CASE("a checkpoint's snapshot label is cut to 200 characters, so it names the snapshot") {
+    const std::string root = fresh_project("checkpoint_long_label");
+    const std::string agent = "20261122-130000-aaaa";
+    Journaled a(root, work::Settings{}.max_bytes, agent);
+    const std::string label(200, 'x');
+    REQUIRE(a.call("work.checkpoint", "{\"label\": \"" + label + "\"}").ok);
+    const auto snapshots = history::list_snapshots(a.recorder->store());
+    REQUIRE(snapshots.ok());
+    const auto named =
+        std::ranges::find_if(snapshots.value(), [](const history::SnapshotInfo& info) {
+            return info.checkpoint.is_object();
+        });
+    REQUIRE(named != snapshots.value().end());
+    const std::string prefix = "checkpoint 1 of " + agent + ": ";
+    CHECK(named->label == prefix + label.substr(0, 200 - prefix.size()));
+    // The label names it for history.restore.
+    json::Value params;
+    params["snapshot"] = named->label;
+    params["dry_run"] = true;
+    const command::Reply named_restore = a.session->call("history.restore", params);
+    CHECK_MESSAGE(named_restore.ok, named_restore.message);
+}
+
 TEST_CASE("a restore says what someone else changed and fails for a session that wrote nothing") {
     const std::string root = fresh_project("restore_overwritten");
     const std::string agent = "20261122-130000-aaaa";

@@ -251,7 +251,7 @@ session's checkpoints; `files` and `removed` are the paths the session's entries
 previous checkpoint, read from the logs of every writer of that session ID on any machine and
 merged with each machine's lines kept in log order (the next taken is the earliest by time among those whose writer had seen only lines already merged, by their `seen`, so an edit made after seeing another machine's comes after it whatever the clocks say); `line` is the work journal's line; `entries` is
 `{"<machine>": n}`, each machine's last log line then, where the next "since" starts. The
-snapshot's label is `checkpoint <n> of <session ID>: <label or reason>`.
+snapshot's label is `checkpoint <n> of <session ID>: <label or reason>`, cut to 200 characters.
 Checkpoints are listed from the snapshots' manifests alone (`list_snapshots(store, false)` leaves
 the logs unread), once per command, and the open journal remembers its last one, so an automatic
 checkpoint lists nothing after the first. With history off or no recorder none is taken, and
@@ -498,7 +498,7 @@ keep. `restore <snapshot>` refuses (`-32005`, naming the session and its client)
 session runs in the project, and refuses a dropped world (`-32002` at `/snapshot`: a dropped world
 has no files, and a terminal's session ends with the command, so only a running session can keep it
 open with `history.restore`), both before keeping anything. Otherwise it keeps the project as it is
-as a files-only snapshot labelled `before restoring <label>` and runs `history.restore` in a session
+as a files-only snapshot labelled `before restoring <label>` (cut to 200 characters) and runs `history.restore` in a session
 of its own, so the reply is `history.restore`'s plus `kept`, the short ID of that snapshot, and its
 entry is recorded under the client `slash-cli`. A failure is the failing command's own code and
 `data`; one after the snapshot was kept names it in the message and `data.kept`. `--dry-run` keeps

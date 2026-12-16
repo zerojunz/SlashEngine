@@ -9,6 +9,7 @@
 #include "slash/command/work.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/result.hpp"
+#include "slash/core/text.hpp"
 #include "slash/history/log.hpp"
 #include "slash/history/open_scenes.hpp"
 #include "slash/history/recorder.hpp"
@@ -2030,11 +2031,27 @@ Result<std::string> short_snapshot(const history::Store& store, std::string_view
 
 } // namespace
 
+std::size_t label_length(std::string_view label) {
+    std::size_t length = 0;
+    for (std::size_t at = 0; at < label.size(); ++length) {
+        (void)next_utf8(label, at);
+    }
+    return length;
+}
+
+std::string fit_snapshot_label(std::string_view label) {
+    std::size_t at = 0;
+    for (std::size_t kept = 0; kept < kMaxSnapshotLabel && at < label.size(); ++kept) {
+        (void)next_utf8(label, at);
+    }
+    return std::string(label.substr(0, at));
+}
+
 Result<json::Value> snapshot_files(history::Recorder& recorder, std::string label) {
     if (label.empty()) {
         return make_error(ErrorCode::InvalidArgument, "a snapshot needs a label");
     }
-    if (label.size() > kMaxSnapshotLabel) {
+    if (label_length(label) > kMaxSnapshotLabel) {
         return make_error(ErrorCode::InvalidArgument,
                           "a snapshot's label is at most 200 characters, as history.restore names "
                           "snapshots by labels that long");
@@ -2132,7 +2149,7 @@ Reply restore_project(Session& session, std::string_view snapshot,
         label = std::string(snapshot);
     }
     history::SnapshotInput input;
-    input.label = "before restoring " + label;
+    input.label = fit_snapshot_label("before restoring " + label);
     input.client = "slash-cli";
     const auto kept = recorder->snapshot(input);
     if (!kept) {

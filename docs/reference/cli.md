@@ -716,7 +716,7 @@ Build the boss room, 2 of 3 steps done; next: Run the tests
 ```
 
 ```json
-{"files":["main.scene.json"],"kept":5,"restored":3,"session":"20261122-150646-d839","snapshot":"b7d2e901"}
+{"files":{"paths":["main.scene.json"],"removed":0,"written":1},"kept":5,"restored":3,"session":"20261122-150646-d839","snapshot":"b7d2e901"}
 ```
 
 | Flag | Meaning |
@@ -747,7 +747,7 @@ the machine's call writer, as [`call`](#call) does. Each prints JSON on stdout. 
   whose worlds hold edits no file has, which it can't keep. Each is also a warning on stderr.
 - `history restore <snapshot>` puts a snapshot's files back (its full ID, a unique hex prefix, `start`
   or an exact label), first keeping the project as it is as a files-only snapshot labelled
-  `before restoring <label>`, so a restore can be restored. `--path` limits it to some files
+  `before restoring <label>` (cut to 200 characters), so a restore can be restored. `--path` limits it to some files
   (repeat it for more) and `--dry-run` says what would change and changes nothing: it prints the
   session's dry-run wrapper, `{"changes":…,"dry_run":true,"result":…}`, with `history.restore`'s
   reply as `result`, keeps no snapshot and writes no file. Otherwise it prints
@@ -773,7 +773,7 @@ $ slash-cli history restore "before the boss room"
 $ slash-cli history restore "before the boss room" --dry-run
 {"changes":{},"dry_run":true,"result":{"files":{"paths":["notes.txt"],"removed":0,"written":1},"label":"before the boss room","snapshot":"d1ff37cf","world":null}}
 $ slash-cli history restore start
-{"error":{"code":-32005,"data":{"client":"claude-code","host":"studio-mac","session":"20261216-212650-4f2a"},"message":"session 20261216-212650-4f2a (claude-code) is running; restore once no agent is working in the project"}}
+{"error":{"code":-32005,"data":{"client":"claude-code","host":"slash-mcp","session":"20261216-212650-4f2a"},"message":"session 20261216-212650-4f2a (claude-code) is running; restore once no agent is working in the project"}}
 ```
 
 `resolve`, `compact` and `serve` are not there yet and exit 2, as does any other subcommand.
