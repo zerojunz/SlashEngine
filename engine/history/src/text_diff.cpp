@@ -286,6 +286,10 @@ std::string unified(const std::vector<Op>& ops) {
 
 } // namespace
 
+bool is_diffable_text(std::string_view text) {
+    return text.size() <= kMaxTextBytes && valid_utf8(text);
+}
+
 std::string line_diff(std::string_view before, std::string_view after) {
     if (before.size() > kMaxTextBytes || after.size() > kMaxTextBytes) {
         return "too_large";

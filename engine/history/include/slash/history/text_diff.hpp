@@ -11,4 +11,7 @@ namespace slash::history {
 // either has a NUL byte or is not valid UTF-8.
 [[nodiscard]] std::string line_diff(std::string_view before, std::string_view after);
 
+// Whether line_diff would diff `text` as one side: at most 256 KiB, valid UTF-8 and no NUL byte.
+[[nodiscard]] bool is_diffable_text(std::string_view text);
+
 } // namespace slash::history

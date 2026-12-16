@@ -263,6 +263,9 @@ Result<json::Value> resolve_object_refs(const history::Store& store, const json:
             const auto found = object.find("$object");
             if (found != object.end() && found->second.is_string() &&
                 found->second.as_string().size() == 64) {
+                if (!store.has(found->second.as_string())) {
+                    return json::Value(json::Object{{"missing", found->second.as_string()}});
+                }
                 auto stored = store.get(found->second.as_string());
                 if (!stored) {
                     return stored.error();
@@ -310,8 +313,43 @@ Result<json::Value> resolve_object_refs(const history::Store& store, const json:
     return value;
 }
 
+// One side of a file edit: the bytes, or why there are none.
+struct FileSide {
+    enum class State { Absent, Missing, Present };
+    State state = State::Absent;
+    std::string bytes;
+};
+
+Result<FileSide> read_file_side(const history::Store& store, const json::Value& side) {
+    FileSide out;
+    if (side.is_null()) {
+        return out;
+    }
+    if (!side.is_string()) {
+        return make_error(ErrorCode::InvalidArgument, "a history file's hash is not a string");
+    }
+    if (!store.has(side.as_string())) {
+        out.state = FileSide::State::Missing;
+        return out;
+    }
+    auto bytes = store.get(side.as_string());
+    if (!bytes) {
+        return bytes.error();
+    }
+    out.state = FileSide::State::Present;
+    out.bytes = std::move(bytes).value();
+    return out;
+}
+
+// A file's size, or null where the side doesn't exist or its object is gone.
+json::Value side_bytes(const FileSide& side) {
+    return side.state == FileSide::State::Present
+               ? json::Value(static_cast<std::int64_t>(side.bytes.size()))
+               : json::Value();
+}
+
 Result<json::Value> entry_json(const history::Store& store, const history::Entry& entry,
-                               const std::vector<std::string>& all_ids, bool values) {
+                               const std::vector<std::string>& all_ids, bool values, bool full) {
     json::Object out;
     out["id"] = history::short_id(entry.id, all_ids);
     const json::Value& line = entry.line;
@@ -339,45 +377,49 @@ Result<json::Value> entry_json(const history::Store& store, const history::Entry
         }
     }
     if (const json::Value* files = line.find("files"); files != nullptr && files->is_object()) {
+        if (!values) {
+            json::Array paths;
+            for (const auto& [path, pair] : files->as_object()) {
+                (void)pair;
+                paths.emplace_back(path);
+            }
+            out["files"] = json::Value(std::move(paths));
+            return json::Value(std::move(out));
+        }
         json::Object file_out;
         for (const auto& [path, pair] : files->as_object()) {
-            if (!values) {
-                file_out[path] = json::Object{};
-                continue;
-            }
             if (!pair.is_array() || pair.as_array().size() != 2) {
                 file_out[path] = json::Object{};
                 continue;
             }
-            const auto read_side =
-                [&](const json::Value& side) -> Result<std::optional<std::string>> {
-                if (side.is_null()) {
-                    return std::optional<std::string>{};
-                }
-                if (!side.is_string()) {
-                    return make_error(ErrorCode::InvalidArgument,
-                                      "a history file's hash is not a string");
-                }
-                auto bytes = store.get(side.as_string());
-                if (!bytes) {
-                    return bytes.error();
-                }
-                return std::optional<std::string>(std::move(bytes).value());
-            };
-            auto before = read_side(pair.as_array()[0]);
+            auto before = read_file_side(store, pair.as_array()[0]);
             if (!before) {
                 return before.error();
             }
-            auto after = read_side(pair.as_array()[1]);
+            auto after = read_file_side(store, pair.as_array()[1]);
             if (!after) {
                 return after.error();
             }
             json::Object info;
-            info["before"] =
-                before.value().has_value() ? json::Value(*before.value()) : json::Value();
-            info["after"] = after.value().has_value() ? json::Value(*after.value()) : json::Value();
-            info["diff"] =
-                history::line_diff(before.value().value_or(""), after.value().value_or(""));
+            if (before.value().state == FileSide::State::Missing ||
+                after.value().state == FileSide::State::Missing) {
+                info["diff"] = "missing";
+            } else {
+                info["diff"] = history::line_diff(before.value().bytes, after.value().bytes);
+            }
+            info["before_bytes"] = side_bytes(before.value());
+            info["after_bytes"] = side_bytes(after.value());
+            if (full) {
+                // Only a side line_diff would read as text: never raw binary or a huge file.
+                if (before.value().state == FileSide::State::Present &&
+                    history::is_diffable_text(before.value().bytes)) {
+                    info["before"] = before.value().bytes;
+                }
+                if (after.value().state == FileSide::State::Present &&
+                    history::is_diffable_text(after.value().bytes)) {
+                    info["after"] = after.value().bytes;
+                }
+            }
             file_out[path] = json::Value(std::move(info));
         }
         out["files"] = json::Value(std::move(file_out));
@@ -518,10 +560,14 @@ Reply history_show(Session& session, const json::Value& params) {
     if (const json::Value* given = params.find("values"); given != nullptr && given->is_bool()) {
         values = given->as_bool();
     }
+    bool full = false;
+    if (const json::Value* given = params.find("full"); given != nullptr && given->is_bool()) {
+        full = given->as_bool();
+    }
     Summary summary = summarize(*resolved.change, ids);
     json::Array entries;
     for (const history::Entry* entry : resolved.entries) {
-        auto built = entry_json(recorder->store(), *entry, ids, values);
+        auto built = entry_json(recorder->store(), *entry, ids, values, full);
         if (!built) {
             return Reply::failure(built.error());
         }
@@ -593,14 +639,14 @@ Reply history_label(Session& session, const json::Value& params) {
     const json::Value* text_value = params.find("text");
     const std::string text =
         text_value != nullptr && text_value->is_string() ? text_value->as_string() : std::string();
-    const std::optional<std::int64_t> open = recorder->open_change();
-    if (!open.has_value()) {
-        return Reply::failure(code::kInvalidArgument, "no history change is open to label");
-    }
-    auto labeled = recorder->label(text);
+    // The calling client's latest change, as the session records its entries: an outside edit
+    // scanned just now may be the open change, and is not what the agent means.
+    const std::string client = session.client().empty() ? std::string("agent") : session.client();
+    auto labeled = recorder->label_client(text, client);
     if (!labeled) {
         return Reply::failure(labeled.error());
     }
+    const std::int64_t number = labeled.value();
     auto changes = history::read_changes(recorder->store());
     if (!changes) {
         return Reply::failure(changes.error());
@@ -608,7 +654,7 @@ Reply history_label(Session& session, const json::Value& params) {
     const std::vector<history::Change>& all = changes.value();
     const std::vector<std::string> ids = all_entry_ids(all);
     for (const history::Change& change : all) {
-        if (change.writer == recorder->writer() && change.number == *open) {
+        if (change.writer == recorder->writer() && change.number == number) {
             const Summary summary = summarize(change, ids);
             json::Object out;
             out["change"] = summary.id;
@@ -630,8 +676,14 @@ void register_history_commands(Registry& registry) {
     values_param["type"] = "boolean";
     values_param["default"] = true;
     values_param["description"] =
-        "Read large values back (cut to 4,096 bytes) and include file before and after texts "
-        "with a line diff; false leaves $object references and lists file paths only.";
+        "Read large values back (cut to 4,096 bytes) and give each file's line diff and sizes; "
+        "false leaves $object references and lists file paths only.";
+    json::Value full_param;
+    full_param["type"] = "boolean";
+    full_param["default"] = false;
+    full_param["description"] =
+        "Also give each file's before and after text, for a side that is UTF-8 text of at most "
+        "256 KiB; other sides stay out.";
     registry.add({
         .name = "history.log",
         .description =
@@ -671,8 +723,9 @@ void register_history_commands(Registry& registry) {
         .name = "history.show",
         .description =
             "One change, with all its entries, or one entry: the change's summary as history.log "
-            "gives it, and each entry's command, params, world changes and file before/after "
-            "with a unified line diff (3 lines of context; binary or too_large when not diffable).",
+            "gives it, and each entry's command, params, world changes and each file's unified "
+            "line diff (3 lines of context; binary, too_large or missing when not diffable) with "
+            "before/after sizes.",
         .capabilities = {Capability::Read},
         .effect = Effect::Read,
         .params =
@@ -680,6 +733,7 @@ void register_history_commands(Registry& registry) {
                 json::Value schema = no_params_schema();
                 schema["properties"]["id"] = std::move(id_param);
                 schema["properties"]["values"] = std::move(values_param);
+                schema["properties"]["full"] = std::move(full_param);
                 schema["required"] = json::Array{"id"};
                 return schema;
             }(),
@@ -698,15 +752,14 @@ void register_history_commands(Registry& registry) {
     });
 
     json::Value label_text =
-        string_param("The open change's new label, 1 to 200 characters; the last label wins.");
+        string_param("The change's new label, 1 to 200 characters; the last label wins.");
     label_text["minLength"] = 1;
     label_text["maxLength"] = 200;
     registry.add({
         .name = "history.label",
         .description =
-            "Names the calling session's open history change, as history.log and history.show "
-            "show it. Fails when no change is open (after 3 seconds with no edit, another "
-            "client's edit, scene.save or the session's end).",
+            "Names the calling client's latest history change in this session, as history.log and "
+            "history.show show it. Fails when the client has recorded nothing in this session.",
         .capabilities = {Capability::Edit},
         .effect = Effect::Read,
         .params =

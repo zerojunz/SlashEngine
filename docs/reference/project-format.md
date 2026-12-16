@@ -144,7 +144,7 @@ Status: current · Updated: 2026-12-16
 | `history.mode` | No | `"local"` | Where [project history](history.md) is kept: `"local"` in this project's `.slash/history`, `"shared"` in the shared folder or server, or `"off"` to record none |
 | `history.dir` | No | `.slash/history` local, `history` shared | Folder the history store is kept in, relative to the project |
 | `history.ignore` | No | `[".slash/", "build/", ".git/", "node_modules/"]` | Path prefixes whose files history does not track, plus the store's own folder |
-| `history.max_mb` | No | `1024` | Local only: the most the history store holds, in MiB; past it, old entries lose their values |
+| `history.max_mb` | No | `1024` | Local only: the most the history store should hold, in MiB; not enforced yet (phase 3 trims old values) |
 | `history.server` | No | | URL of the shared history server, when shared history is kept on one; empty for a shared folder |
 | `history.token_env` | No | `"SLASH_HISTORY_TOKEN"` | Name of the environment variable holding the shared history server's bearer token |
 | `input` | No | The built-in `ui_*` actions | [Input actions](#input-actions) by name, each with the events that press it |

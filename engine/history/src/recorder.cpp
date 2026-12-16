@@ -442,6 +442,7 @@ Result<std::string> Recorder::record_entry(const EntryInput& input,
     last_change_ = change_no;
     open_change_ = change_no;
     open_client_ = input.client;
+    client_latest_[input.client] = change_no;
     last_entry_ms_ = now_ms;
     return digest;
 }
@@ -646,6 +647,22 @@ void Recorder::close_change() noexcept {
     last_entry_ms_ = 0;
 }
 
+namespace {
+
+json::Value label_line(std::int64_t change, const std::string& text, std::int64_t now_ms,
+                       const std::string& client) {
+    json::Object label_object;
+    label_object["change"] = change;
+    label_object["text"] = text;
+    json::Object line;
+    line["label"] = json::Value(std::move(label_object));
+    line["time"] = slash::format_utc_time(now_ms);
+    line["client"] = client;
+    return json::Value(std::move(line));
+}
+
+} // namespace
+
 Result<void> Recorder::label(std::string text) {
     if (paused_) {
         return {};
@@ -653,14 +670,25 @@ Result<void> Recorder::label(std::string text) {
     if (!open_change_.has_value()) {
         return make_error(ErrorCode::InvalidArgument, "no history change is open to label");
     }
-    json::Object label_object;
-    label_object["change"] = *open_change_;
-    label_object["text"] = text;
-    json::Object line;
-    line["label"] = json::Value(std::move(label_object));
-    line["time"] = slash::format_utc_time(now());
-    line["client"] = open_client_;
-    return store_.append(options_.writer, json::Value(std::move(line)));
+    return store_.append(options_.writer, label_line(*open_change_, text, now(), open_client_));
+}
+
+Result<std::int64_t> Recorder::label_client(std::string text, std::string_view client) {
+    const auto found = client_latest_.find(client);
+    if (found == client_latest_.end()) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "no history change of " + std::string(client) + " to label");
+    }
+    const std::int64_t change = found->second;
+    if (paused_) {
+        return change;
+    }
+    auto appended =
+        store_.append(options_.writer, label_line(change, text, now(), std::string(client)));
+    if (!appended) {
+        return appended.error();
+    }
+    return change;
 }
 
 void Recorder::pause() noexcept {

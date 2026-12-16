@@ -81,8 +81,8 @@ private:
 void install_work_forwarder();
 
 // Opens a project history recorder for a host's session by project.json's history settings:
-// null when history is off. session names the writer's session; empty makes a new one in the
-// journal's format.
+// null when history is off or the folder has no project.json (no warning). session names the
+// writer's session; empty makes a new one in the journal's format.
 [[nodiscard]] Result<std::unique_ptr<history::Recorder>>
 open_history_recorder(std::string_view project_root, std::string_view session = {});
 

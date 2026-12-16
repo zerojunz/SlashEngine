@@ -4,7 +4,7 @@ SlashEngine is a lightweight, free and open-source C++20 game engine whose prima
 agent. These docs are written for both people and agents: plain Markdown, one topic per file,
 real commands and real output, and no screenshots.
 
-Status: current · Updated: 2026-12-07
+Status: current · Updated: 2026-12-16
 
 ## Where to start
 

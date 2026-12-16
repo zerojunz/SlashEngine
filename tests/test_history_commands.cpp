@@ -1,7 +1,9 @@
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
 #include "slash/command/session.hpp"
+#include "slash/command/work.hpp"
 #include "slash/core/json.hpp"
+#include "slash/core/sha256.hpp"
 #include "slash/core/time.hpp"
 #include "slash/history/log.hpp"
 #include "slash/history/recorder.hpp"
@@ -15,9 +17,11 @@
 
 #include <doctest/doctest.h>
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -290,19 +294,28 @@ TEST_CASE("test_history_commands history.show opens changes, entries, values and
     CHECK(after->as_string().find("…(") != std::string::npos);
     CHECK(after->as_string().find("bytes)") != std::string::npos);
 
-    // File values and diffs.
+    // File diffs and sizes; the raw sides stay out unless asked for.
     const json::Value& files = *entries[2].find("files");
     const json::Value& text_file = *files.find("notes.txt");
-    CHECK(text_file.find("before")->as_string() == "one\ntwo\nthree\n");
-    CHECK(text_file.find("after")->as_string() == "one\nTWO\nthree\n");
+    CHECK(text_file.find("before") == nullptr);
+    CHECK(text_file.find("after") == nullptr);
+    CHECK(text_file.find("before_bytes")->as_int() == 14);
+    CHECK(text_file.find("after_bytes")->as_int() == 14);
     const std::string& diff = text_file.find("diff")->as_string();
     CHECK(diff.find("--- before\n+++ after\n") == 0);
     CHECK(diff.find("@@ -1,3 +1,3 @@") != std::string::npos);
     CHECK(diff.find(" one\n-two\n+TWO\n three\n") != std::string::npos);
     const json::Value& binary_file = *files.find("image.bin");
     CHECK(binary_file.find("diff")->as_string() == "binary");
-    CHECK(binary_file.find("before")->as_string() == std::string("abc\0def", 7));
-    CHECK(files.find("big.txt")->find("diff")->as_string() == "too_large");
+    CHECK(binary_file.find("before") == nullptr);
+    CHECK(binary_file.find("after") == nullptr);
+    CHECK(binary_file.find("before_bytes")->as_int() == 7);
+    CHECK(binary_file.find("after_bytes")->as_int() == 3);
+    const json::Value& big_file = *files.find("big.txt");
+    CHECK(big_file.find("diff")->as_string() == "too_large");
+    CHECK(big_file.find("before") == nullptr);
+    CHECK(big_file.find("before_bytes")->as_int() == 300 * 1024);
+    CHECK(big_file.find("after_bytes")->as_int() == 5);
 
     // Showing one entry returns the same change summary and only that entry.
     const std::string entry_id = entries[1].find("id")->as_string();
@@ -333,10 +346,110 @@ TEST_CASE("test_history_commands history.show opens changes, entries, values and
     CHECK(reference->find("$object")->as_string().size() == 64);
     const json::Value* bare_files = bare_entries[2].find("files");
     REQUIRE(bare_files != nullptr);
-    REQUIRE(bare_files->find("notes.txt") != nullptr);
-    CHECK(bare_files->find("notes.txt")->find("before") == nullptr);
-    CHECK(bare_files->find("notes.txt")->find("after") == nullptr);
-    CHECK(bare_files->find("notes.txt")->find("diff") == nullptr);
+    REQUIRE(bare_files->is_array());
+    CHECK(*bare_files == json::Value(json::Array{"big.txt", "image.bin", "notes.txt"}));
+}
+
+TEST_CASE("test_history_commands history.show full adds a file side only when it is text") {
+    HistoryRun run("show_full");
+    run.session->set_client("alice");
+    history::EntryInput input;
+    input.client = "alice";
+    input.command = "notes.save";
+    input.files.push_back({"notes.txt", std::string("one\ntwo\n"), std::string("one\nTWO\n")});
+    input.files.push_back({"made.txt", std::nullopt, std::string("new\n")});
+    input.files.push_back({"image.bin", std::string("\xFF\0\x01", 3), std::string("ok\n")});
+    input.files.push_back({"big.txt", std::string(300 * 1024, 'a'), std::string("small\n")});
+    REQUIRE(run.recorder->record(std::move(input)).ok());
+    const std::string id =
+        run.call("history.log").value.find("changes")->as_array()[0].find("id")->as_string();
+
+    // By default no side is in the reply, binary or not.
+    const command::Reply plain = session_call(run, "history.show", json::Object{{"id", id}});
+    REQUIRE_MESSAGE(plain.ok, plain.message);
+    const json::Value& plain_files = *plain.value.find("entries")->as_array()[0].find("files");
+    for (const char* path : {"notes.txt", "made.txt", "image.bin", "big.txt"}) {
+        CHECK(plain_files.find(path)->find("before") == nullptr);
+        CHECK(plain_files.find(path)->find("after") == nullptr);
+    }
+    CHECK(plain_files.find("made.txt")->find("before_bytes")->is_null());
+    CHECK(plain_files.find("made.txt")->find("after_bytes")->as_int() == 4);
+    CHECK(plain_files.find("image.bin")->find("before_bytes")->as_int() == 3);
+
+    const command::Reply full =
+        session_call(run, "history.show", json::Object{{"id", id}, {"full", true}});
+    REQUIRE_MESSAGE(full.ok, full.message);
+    const json::Value& full_files = *full.value.find("entries")->as_array()[0].find("files");
+    CHECK(full_files.find("notes.txt")->find("before")->as_string() == "one\ntwo\n");
+    CHECK(full_files.find("notes.txt")->find("after")->as_string() == "one\nTWO\n");
+    // A side that doesn't exist has no text and null bytes; a file made has only its after.
+    CHECK(full_files.find("made.txt")->find("before") == nullptr);
+    CHECK(full_files.find("made.txt")->find("after")->as_string() == "new\n");
+    // Binary and over-large sides never come back, but a small text side next to one does.
+    CHECK(full_files.find("image.bin")->find("before") == nullptr);
+    CHECK(full_files.find("image.bin")->find("after")->as_string() == "ok\n");
+    CHECK(full_files.find("big.txt")->find("before") == nullptr);
+    CHECK(full_files.find("big.txt")->find("after")->as_string() == "small\n");
+    CHECK(full_files.find("big.txt")->find("diff")->as_string() == "too_large");
+    // The reply is valid UTF-8 through and through: no raw 0xFF byte in it.
+    const std::string written = json::write(full.value, json::Style::Compact);
+    CHECK(written.find('\xFF') == std::string::npos);
+}
+
+TEST_CASE("test_history_commands history.show names a missing object and shows the rest") {
+    HistoryRun run("show_missing");
+    run.session->set_client("alice");
+    json::Value params;
+    params["id"] = "crate";
+    params["components"]["Label"]["text"] = std::string(5000, 'a');
+    REQUIRE(run.call("entity.create", R"({"id": "crate"})").ok);
+    REQUIRE(run.session->call("component.set", params).ok);
+    history::EntryInput input;
+    input.client = "alice";
+    input.command = "notes.save";
+    input.files.push_back({"gone.txt", std::string("was\n"), std::string("is\n")});
+    input.files.push_back({"kept.txt", std::string("a\n"), std::string("b\n")});
+    REQUIRE(run.recorder->record(std::move(input)).ok());
+
+    const std::string id =
+        run.call("history.log").value.find("changes")->as_array()[0].find("id")->as_string();
+    const auto object_path = [&](std::string_view hash) {
+        return run.recorder->store().dir() + "/objects/" + std::string(hash.substr(0, 2)) + "/" +
+               std::string(hash.substr(2));
+    };
+    REQUIRE(std::filesystem::remove(object_path(slash::sha256_hex("was\n"))));
+    // Find the hash of the big world value in the plain (unresolved) reply.
+    const command::Reply bare =
+        session_call(run, "history.show", json::Object{{"id", id}, {"values", false}});
+    REQUIRE(bare.ok);
+    const std::string object = bare.value.find("entries")
+                                   ->as_array()[1]
+                                   .find("world")
+                                   ->find("changed")
+                                   ->find("crate")
+                                   ->find("Label")
+                                   ->find("")
+                                   ->find("after")
+                                   ->find("$object")
+                                   ->as_string();
+    REQUIRE(std::filesystem::remove(object_path(object)));
+
+    const command::Reply shown = session_call(run, "history.show", json::Object{{"id", id}});
+    REQUIRE_MESSAGE(shown.ok, shown.message);
+    const json::Array& entries = shown.value.find("entries")->as_array();
+    REQUIRE(entries.size() == 3);
+    const json::Value* world_after =
+        entries[1].find("world")->find("changed")->find("crate")->find("Label")->find("")->find(
+            "after");
+    REQUIRE(world_after != nullptr);
+    REQUIRE(world_after->is_object());
+    CHECK(world_after->find("missing")->as_string() == object);
+    const json::Value& gone = *entries[2].find("files")->find("gone.txt");
+    CHECK(gone.find("diff")->as_string() == "missing");
+    CHECK(gone.find("before_bytes")->is_null());
+    CHECK(gone.find("after_bytes")->as_int() == 3);
+    const json::Value& kept = *entries[2].find("files")->find("kept.txt");
+    CHECK(kept.find("diff")->as_string().find("-a\n+b\n") != std::string::npos);
 }
 
 TEST_CASE("test_history_commands history.show resolves prefixes and rejects ambiguous ones") {
@@ -438,23 +551,174 @@ TEST_CASE("test_history_commands history.status counts the store and history.lab
     REQUIRE(closed.ok);
     REQUIRE(closed.value.find("open_change") != nullptr);
     CHECK(closed.value.find("open_change")->is_null());
-    const command::Reply no_open =
-        session_call(run, "history.label", json::Object{{"text", "too late"}});
-    CHECK_FALSE(no_open.ok);
-    CHECK(no_open.code == command::code::kInvalidArgument);
-    CHECK(no_open.message.find("open") != std::string::npos);
+    // A closed change can still be labeled: the label names the client's latest change.
+    const command::Reply after_close =
+        session_call(run, "history.label", json::Object{{"text", "closed but mine"}});
+    REQUIRE_MESSAGE(after_close.ok, after_close.message);
+    CHECK(after_close.value.find("change")->as_string() == change_id);
 
     HistoryRun fresh("status_empty");
     const command::Reply never =
         session_call(fresh, "history.label", json::Object{{"text", "nothing yet"}});
     CHECK_FALSE(never.ok);
     CHECK(never.code == command::code::kInvalidArgument);
+    CHECK(never.message.find("agent") != std::string::npos);
     const command::Reply empty_status = fresh.call("history.status");
     REQUIRE(empty_status.ok);
     REQUIRE(empty_status.value.find("open_change") != nullptr);
     CHECK(empty_status.value.find("open_change")->is_null());
     CHECK(empty_status.value.find("changes")->as_int() == 0);
     CHECK(empty_status.value.find("entries")->as_int() == 0);
+}
+
+namespace {
+
+// The changes in the store whose client is "outside".
+std::size_t outside_changes(HistoryRun& run) {
+    auto changes = history::read_changes(run.recorder->store());
+    REQUIRE(changes.ok());
+    std::size_t count = 0;
+    for (const history::Change& change : changes.value()) {
+        if (!change.entries.empty() &&
+            json::string_at(change.entries.front().line, "client") == "outside") {
+            ++count;
+        }
+    }
+    return count;
+}
+
+} // namespace
+
+TEST_CASE("test_history_commands show, status and label record a pending outside edit first") {
+    for (const std::string_view name : {"history.show", "history.status", "history.label"}) {
+        HistoryRun run("outside_" + std::string(name).substr(8));
+        run.session->set_client("alice");
+        REQUIRE(run.call("entity.create", R"({"id": "crate"})").ok);
+        const std::string id =
+            run.call("history.log").value.find("changes")->as_array()[0].find("id")->as_string();
+        REQUIRE(platform::write_file(run.root + "/notes.txt", "outside\n").ok());
+        *run.now += 1100;
+        REQUIRE(outside_changes(run) == 0);
+        command::Reply reply;
+        if (name == "history.show") {
+            reply = session_call(run, name, json::Object{{"id", id}});
+        } else if (name == "history.label") {
+            reply = session_call(run, name, json::Object{{"text", "mine"}});
+        } else {
+            reply = run.call(name);
+        }
+        CHECK_MESSAGE(reply.ok, reply.message);
+        CHECK_MESSAGE(outside_changes(run) == 1, name);
+    }
+}
+
+TEST_CASE("test_history_commands history.label names the calling client's change, not an outside "
+          "edit's") {
+    HistoryRun run("label_client");
+    run.session->set_client("alice");
+    REQUIRE(run.call("entity.create", R"({"id": "crate"})").ok);
+    const std::string mine =
+        run.call("history.log").value.find("changes")->as_array()[0].find("id")->as_string();
+    REQUIRE(platform::write_file(run.root + "/notes.txt", "outside\n").ok());
+    *run.now += 1100;
+
+    const command::Reply labeled =
+        session_call(run, "history.label", json::Object{{"text", "crate placed"}});
+    REQUIRE_MESSAGE(labeled.ok, labeled.message);
+    CHECK(labeled.value.find("change")->as_string() == mine);
+    CHECK(labeled.value.find("label")->as_string() == "crate placed");
+    CHECK(outside_changes(run) == 1);
+
+    const command::Reply log = run.call("history.log");
+    REQUIRE(log.ok);
+    const json::Array& listed = log.value.find("changes")->as_array();
+    REQUIRE(listed.size() == 2);
+    CHECK(listed[0].find("client")->as_string() == "outside");
+    CHECK(listed[0].find("label")->as_string() == "outside");
+    CHECK(listed[1].find("id")->as_string() == mine);
+    CHECK(listed[1].find("label")->as_string() == "crate placed");
+
+    // A client that has recorded nothing in this session has nothing to label.
+    run.session->set_client("bob");
+    const command::Reply none = session_call(run, "history.label", json::Object{{"text", "x"}});
+    CHECK_FALSE(none.ok);
+    CHECK(none.code == command::code::kInvalidArgument);
+    CHECK(none.message.find("bob") != std::string::npos);
+}
+
+TEST_CASE("test_history_commands a cut value ends on a character boundary") {
+    HistoryRun run("cut_utf8");
+    run.session->set_client("alice");
+    // "é" is two bytes, so with a leading "a" or none, the 4,096th byte of the value's JSON
+    // falls between the two bytes of one on one of the two passes.
+    for (int shift = 0; shift < 2; ++shift) {
+        const std::string entity = "crate" + std::to_string(shift);
+        REQUIRE(session_call(run, "entity.create", json::Object{{"id", entity}}).ok);
+        json::Value params;
+        params["id"] = entity;
+        std::string text(static_cast<std::size_t>(shift), 'a');
+        for (int i = 0; i < 3000; ++i) {
+            text += "\xC3\xA9";
+        }
+        params["components"]["Label"]["text"] = text;
+        REQUIRE(run.session->call("component.set", params).ok);
+        const std::string id =
+            run.call("history.log").value.find("changes")->as_array()[0].find("id")->as_string();
+        const command::Reply shown = session_call(run, "history.show", json::Object{{"id", id}});
+        REQUIRE_MESSAGE(shown.ok, shown.message);
+        const json::Value& entries = *shown.value.find("entries");
+        const json::Value* after = entries.as_array()
+                                       .back()
+                                       .find("world")
+                                       ->find("changed")
+                                       ->find(entity)
+                                       ->find("Label")
+                                       ->find("")
+                                       ->find("after");
+        REQUIRE(after != nullptr);
+        REQUIRE(after->is_string());
+        const std::string& cut = after->as_string();
+        const std::size_t suffix = cut.find("\xE2\x80\xA6(");
+        REQUIRE(suffix != std::string::npos);
+        // Every byte before the suffix belongs to a whole character: no lone continuation byte
+        // at the end, and "é" pairs are intact.
+        const std::string kept = cut.substr(0, suffix);
+        REQUIRE_FALSE(kept.empty());
+        CHECK(kept.size() <= history::kInlineValueBytes);
+        CHECK(kept.size() >= history::kInlineValueBytes - 3);
+        CHECK(history::line_diff("", kept) != "binary");
+        CHECK(cut.ends_with(" bytes)"));
+        *run.now += 4000;
+    }
+}
+
+TEST_CASE("test_history_commands history.log takes a duration for since and bounds limit") {
+    HistoryRun run("log_since");
+    run.session->set_client("alice");
+    // A duration counts back from the real clock, so the test's clock starts ten minutes ago.
+    *run.now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::system_clock::now().time_since_epoch())
+                   .count() -
+               600000;
+    REQUIRE(run.call("entity.create", R"({"id": "old"})").ok);
+    *run.now += 4000;
+    REQUIRE(run.call("entity.create", R"({"id": "new"})").ok);
+    const command::Reply wide = run.call("history.log", R"({"since": "20m"})");
+    REQUIRE_MESSAGE(wide.ok, wide.message);
+    CHECK(wide.value.find("changes")->as_array().size() == 2);
+    const command::Reply narrow = run.call("history.log", R"({"since": "5m"})");
+    REQUIRE_MESSAGE(narrow.ok, narrow.message);
+    CHECK(narrow.value.find("changes")->as_array().empty());
+
+    const command::Reply zero = run.call("history.log", R"({"limit": 0})");
+    CHECK_FALSE(zero.ok);
+    CHECK(zero.code == command::code::kInvalidParams);
+    CHECK(zero.message.find("/limit") != std::string::npos);
+    const command::Reply over = run.call("history.log", R"({"limit": 201})");
+    CHECK_FALSE(over.ok);
+    CHECK(over.code == command::code::kInvalidParams);
+    const command::Reply top = run.call("history.log", R"({"limit": 200})");
+    CHECK(top.ok);
 }
 
 TEST_CASE("test_history_commands every history command says when history is off") {
@@ -507,6 +771,209 @@ TEST_CASE("test_history_commands line_diff unifies lines with three lines of con
     CHECK(line_diff(std::string(256 * 1024 + 1, 'a'), "a") == "too_large");
     CHECK(line_diff("a", std::string(256 * 1024 + 1, 'a')) == "too_large");
     CHECK(line_diff("caf\xC3\xA9\n", "caf\xC3\xA8\n").find("-caf\xC3\xA9") != std::string::npos);
+}
+
+namespace {
+
+// A unified diff applied to `before`: each hunk's context and deleted lines must match, and the
+// result is what the diff says the text became. Fails the test when a hunk doesn't fit.
+std::string apply_diff(const std::string& before, const std::string& diff) {
+    // Lines with their newline, as the diff counts them.
+    std::vector<std::string> old_lines;
+    for (std::size_t start = 0; start < before.size();) {
+        const std::size_t nl = before.find('\n', start);
+        const std::size_t end = nl == std::string::npos ? before.size() : nl + 1;
+        old_lines.push_back(before.substr(start, end - start));
+        start = end;
+    }
+    std::vector<std::string> diff_lines;
+    for (std::size_t start = 0; start < diff.size();) {
+        const std::size_t nl = diff.find('\n', start);
+        diff_lines.push_back(diff.substr(start, nl - start));
+        start = nl + 1;
+    }
+    REQUIRE(diff_lines.size() >= 2);
+    REQUIRE(diff_lines[0] == "--- before");
+    REQUIRE(diff_lines[1] == "+++ after");
+    std::string out;
+    std::size_t next_old = 0; // index of the next old line not yet copied
+    std::size_t i = 2;
+    while (i < diff_lines.size()) {
+        const std::string& header = diff_lines[i];
+        REQUIRE(header.starts_with("@@ -"));
+        // "@@ -a[,b] +c[,d] @@"
+        const std::size_t old_start_at = 4;
+        const std::size_t comma_or_space = header.find_first_of(", ", old_start_at);
+        const std::size_t old_start = std::stoul(header.substr(old_start_at));
+        std::size_t old_count = 1;
+        if (header[comma_or_space] == ',') {
+            old_count = std::stoul(header.substr(comma_or_space + 1));
+        }
+        // With no old lines the start names the line before; otherwise the first line.
+        const std::size_t first = old_count == 0 ? old_start : old_start - 1;
+        REQUIRE(first >= next_old);
+        while (next_old < first) {
+            out += old_lines[next_old++];
+        }
+        ++i;
+        while (i < diff_lines.size() && !diff_lines[i].starts_with("@@ -")) {
+            const std::string& line = diff_lines[i];
+            REQUIRE_FALSE(line.empty());
+            const char kind = line[0];
+            std::string text = line.substr(1);
+            const bool no_newline =
+                i + 1 < diff_lines.size() && diff_lines[i + 1] == "\\ No newline at end of file";
+            if (!no_newline) {
+                text += "\n";
+            }
+            if (kind == ' ' || kind == '-') {
+                REQUIRE(next_old < old_lines.size());
+                REQUIRE(old_lines[next_old] == text);
+                ++next_old;
+                if (kind == ' ') {
+                    out += text;
+                }
+            } else {
+                REQUIRE(kind == '+');
+                out += text;
+            }
+            i += no_newline ? 2 : 1;
+        }
+    }
+    while (next_old < old_lines.size()) {
+        out += old_lines[next_old++];
+    }
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("test_history_commands line_diff keeps CRLF, final newlines and bad UTF-8 straight") {
+    using history::line_diff;
+    // The \r is part of a line: turning CRLF into LF changes every line.
+    const std::string crlf = "a\r\nb\r\n";
+    const std::string lf = "a\nb\n";
+    const std::string crlf_diff = line_diff(crlf, lf);
+    CHECK(crlf_diff == "--- before\n+++ after\n@@ -1,2 +1,2 @@\n-a\r\n-b\r\n+a\n+b\n");
+    CHECK(apply_diff(crlf, crlf_diff) == lf);
+    CHECK(line_diff(crlf, crlf).empty());
+
+    // Two texts that differ only in the final newline are different.
+    const std::string with_newline = line_diff("a\nb\n", "a\nb");
+    CHECK_FALSE(with_newline.empty());
+    CHECK(with_newline.find("\\ No newline at end of file") != std::string::npos);
+    CHECK(apply_diff("a\nb\n", with_newline) == "a\nb");
+    CHECK(apply_diff("a\nb", line_diff("a\nb", "a\nb\n")) == "a\nb\n");
+
+    // Malformed UTF-8 is "binary" on either side: overlong, surrogate, past U+10FFFF, truncated.
+    for (const std::string& bad :
+         {std::string("\xC0\x80", 2), std::string("\xE0\x80\x80", 3),
+          std::string("\xED\xA0\x80", 3), std::string("\xF4\x90\x80\x80", 4),
+          std::string("\xF8\x88\x80\x80\x80", 5), std::string("ab\xC3", 3),
+          std::string("ab\xE2\x82", 4), std::string("\x80", 1)}) {
+        CHECK_MESSAGE(line_diff(bad, "a") == "binary", bad.size());
+        CHECK_MESSAGE(line_diff("a", bad) == "binary", bad.size());
+    }
+    // Well-formed ones of every length are text.
+    CHECK(line_diff("", "\xC3\xA9\xE2\x82\xAC\xF0\x9F\x99\x82\n") != "binary");
+}
+
+TEST_CASE("test_history_commands line_diff past the edit limit still turns before into after") {
+    std::string before;
+    std::string after;
+    for (int i = 0; i < 3000; ++i) {
+        before += "old " + std::to_string(i) + "\n";
+        after += "new " + std::to_string(i) + "\n";
+    }
+    const std::string diff = history::line_diff(before, after);
+    REQUIRE_FALSE(diff.empty());
+    REQUIRE(diff != "binary");
+    REQUIRE(diff != "too_large");
+    CHECK(apply_diff(before, diff) == after);
+    // Some common lines are kept, so the fallback is still only a block: shared head and tail.
+    const std::string head = "same head\n";
+    const std::string tail = "same tail\n";
+    const std::string diff_with_shared =
+        history::line_diff(head + before + tail, head + after + tail);
+    CHECK(apply_diff(head + before + tail, diff_with_shared) == head + after + tail);
+}
+
+TEST_CASE("test_history_commands applying line_diff's hunks to before always gives after") {
+    // A small linear congruential generator, so a failure repeats.
+    std::uint64_t state = 0x9E3779B97F4A7C15ULL;
+    const auto next = [&state](std::uint32_t below) {
+        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+        return static_cast<std::uint32_t>((state >> 33U) % below);
+    };
+    const std::vector<std::string> alphabet = {"a", "b", "c", "d", "e", ""};
+    const auto make_text = [&] {
+        std::string text;
+        const std::uint32_t count = next(14);
+        for (std::uint32_t i = 0; i < count; ++i) {
+            text += alphabet[next(static_cast<std::uint32_t>(alphabet.size()))];
+            if (i + 1 < count || next(4) != 0) {
+                text += "\n";
+            }
+        }
+        return text;
+    };
+    for (int round = 0; round < 250; ++round) {
+        const std::string before = make_text();
+        std::string after = make_text();
+        if (round % 2 == 1) {
+            // Edits that overlap: change a few lines of before in place.
+            after = before;
+            for (int edits = 0; edits < 3 && !after.empty(); ++edits) {
+                const std::size_t at = next(static_cast<std::uint32_t>(after.size()));
+                switch (next(3)) {
+                case 0:
+                    after.erase(at, 1);
+                    break;
+                case 1:
+                    after.insert(at, "x\n");
+                    break;
+                default:
+                    after[at] = 'z';
+                    break;
+                }
+            }
+        }
+        const std::string diff = history::line_diff(before, after);
+        INFO("round " << round << " before=" << before << " after=" << after);
+        if (before == after) {
+            CHECK(diff.empty());
+            continue;
+        }
+        REQUIRE_FALSE(diff.empty());
+        CHECK(apply_diff(before, diff) == after);
+    }
+}
+
+TEST_CASE(
+    "test_history_commands a host's Work opens no recorder in a folder that isn't a project") {
+    const std::string root = "history_commands_not_a_project";
+    std::filesystem::remove_all(root);
+    REQUIRE(platform::create_directories(root).ok());
+    REQUIRE(platform::write_file(root + "/notes.txt", "hello\n").ok());
+    {
+        slash::server::Work work(root, "test");
+        CHECK(work.history() == nullptr);
+        auto direct = slash::server::open_history_recorder(root);
+        REQUIRE(direct.ok());
+        CHECK(direct.value() == nullptr);
+    }
+    CHECK_FALSE(std::filesystem::exists(root + "/.slash/history"));
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("test_history_commands a session ID has the work journal's format") {
+    const std::string id = command::work::make_session_id(kStart);
+    // yyyymmdd-hhmmss-xxxx, sorting by age.
+    REQUIRE(id.size() == 20);
+    CHECK(id.substr(0, 16) == "20261122-130500-");
+    for (const char c : id.substr(16)) {
+        CHECK(std::string("0123456789abcdef").find(c) != std::string::npos);
+    }
 }
 
 TEST_CASE("test_history_commands a host's Work opens a recorder unless history is off") {

@@ -33,7 +33,7 @@ world as an object.
 An entry joins its client's open change until the client edits after 3 seconds of quiet, another
 client edits, `scene.save`, `work.checkpoint` or `work.plan` runs, or the session ends. A change's
 label is its last label line, else its first entry's command. `history.label` names the calling
-session's open change by appending `{"label": {"change": <n>, "text": "…"}}` to its log; the last
+client's latest change in this session, open or closed, by appending `{"label": {"change": <n>, "text": "…"}}` to its log; the last
 label wins.
 
 ## Outside edits
@@ -62,7 +62,7 @@ the write and its record.
 | `mode` | `"local"` | `"local"`, `"shared"` or `"off"`; off opens no recorder and the history commands fail |
 | `dir` | `.slash/history` local, `history` shared | Folder the store is kept in, relative to the project |
 | `ignore` | `[".slash/", "build/", ".git/", "node_modules/"]` | Path prefixes never tracked, plus the store itself |
-| `max_mb` | `1024` | Local only: past this, old entries lose their values |
+| `max_mb` | `1024` | Local only: the most the store should hold; not enforced yet (phase 3 trims old values) |
 | `server` | | A history server's URL (phase 6) |
 | `token_env` | `"SLASH_HISTORY_TOKEN"` | The variable holding the server's token |
 
@@ -97,18 +97,23 @@ off for this session" when the session has no recorder.
 | Command | Does | Needs |
 | --- | --- | --- |
 | [`history.log`](commands.md#historylog) | Changes newest first, with ID, time, until, client, label, entry and entity counts, and up to 20 entities and files. Filters: `client`, `entity`, `path`, `since`; pages with `limit` (20) and `before` | `read` |
-| [`history.show`](commands.md#historyshow) | One change or entry by a unique prefix of 4 or more hex digits: the change summary, and each entry's command, params, world change and file before, after and line diff. `values: false` leaves `$object` references and lists file paths only | `read` |
+| [`history.show`](commands.md#historyshow) | One change or entry by a unique prefix of 4 or more hex digits: the change summary, and each entry's command, params, world change and each file's line diff with its before and after sizes (`full: true` adds the text of a side that is small UTF-8 text). `values: false` leaves `$object` references and lists file paths only | `read` |
 | [`history.status`](commands.md#historystatus) | Mode, folder, writers, changes, entries, snapshots, bytes and the open change (`id`, `label`, `entries`) or null | `read` |
-| [`history.label`](commands.md#historylabel) | Names the open change (1 to 200 characters); fails when no change is open | `edit` |
+| [`history.label`](commands.md#historylabel) | Names the calling client's latest change in this session (1 to 200 characters); fails when the client has recorded nothing in this session | `edit` |
 
 `history.show`'s `diff` is a unified diff with 3 lines of context over text, else `"binary"`
 (when a side has a NUL byte or isn't UTF-8) or `"too_large"` (a side over 256 KiB). A stored
 `{"$object": h}` value is read back under `values: true` and, when its JSON is over 4,096 bytes,
 cut to 4,096 bytes with `"…(<n> bytes)"` at the end, where `n` is its full JSON size. An unknown or
-ambiguous ID fails with code `-32002`, listing up to 5 matching IDs.
+ambiguous ID fails with code `-32002`, listing up to 5 matching IDs. A file side is never put in
+the reply unless `full` asks and it is text, so a recorded image or model costs two numbers; a
+`$object` value or file whose stored bytes are gone shows as `{"missing": "<hash>"}` or
+`"diff": "missing"` and the rest of the change still reads. Each `slash-cli call` is a writer
+session of its own: `history.status`'s `open_change` is null there and `history.label` has nothing
+to label.
 
 ## Example
 
 [examples/project-history](../../examples/project-history/) opens a two-entity project, creates a
 crate and moves and turns it, then an outside edit changes a text file, and prints `history.log`,
-`history.show` of the first change and `history.status`.
+`history.show` of the newest change (the outside edit) and `history.status`.

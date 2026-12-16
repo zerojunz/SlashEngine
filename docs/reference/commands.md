@@ -7310,17 +7310,22 @@ ones. Without a recorder for the session it fails with `history is off for this 
 One change (all its entries) or one entry, by its ID or any unique prefix of 4 or more hex
 digits. `change` is the change summary as `history.log` gives it; each entry has its `id`, `n`,
 `time`, `command`, `params`, `world` changes (with stored `{"$object": h}` values read back and,
-over 4,096 bytes, cut to 4,096 bytes ending in `…(<n> bytes)`) and `files`: each path's `before`
-and `after` text and a unified `diff` with 3 lines of context, or `"binary"` (a NUL byte or
-non-UTF-8) or `"too_large"` (over 256 KiB). Needs: `read`.
+over 4,096 bytes, cut to 4,096 bytes ending in `…(<n> bytes)`; one whose object is gone from the
+store becomes `{"missing": "<hash>"}` and the rest still shows) and `files`: each path's unified
+`diff` with 3 lines of context, or `"binary"` (a NUL byte or non-UTF-8), `"too_large"` (over
+256 KiB) or `"missing"` (a side's stored bytes are gone), and `before_bytes` and `after_bytes`
+(null for a side that doesn't exist, as for a file created or removed). The sides themselves are
+left out: a diff of a text file holds every changed line, and a recorded image or model would
+fill the reply with bytes. Needs: `read`.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `id` | string, required | | A change's or entry's ID, or any unique prefix of 4 or more hex digits |
-| `values` | boolean | `true` | Read large values back and include file before and after texts with their diff; `false` leaves `$object` references and lists file paths only |
+| `values` | boolean | `true` | Read large values back and give each file's diff and sizes; `false` leaves `$object` references and makes `files` a sorted array of paths |
+| `full` | boolean | `false` | Also give each file's `before` and `after` text, only for a side that is UTF-8 with no NUL and at most 256 KiB; any other side stays out (its `*_bytes` says how big it is) |
 
 ```json
-{"change":{"added":0,"changed":0,"client":"outside","entities":[],"entries":1,"files":["notes.txt"],"id":"7f04b1fb","label":"outside","removed":0,"time":"2026-11-22T13:05:06.000Z","until":"2026-11-22T13:05:06.000Z"},"entries":[{"command":"outside","files":{"notes.txt":{"after":"first line\nsecond line edited\n","before":"first line\nsecond line\n","diff":"--- before\n+++ after\n@@ -1,2 +1,2 @@\n first line\n-second line\n+second line edited\n"}},"id":"7f04b1fb","n":4,"params":{},"time":"2026-11-22T13:05:06.000Z"}]}
+{"change":{"added":0,"changed":0,"client":"outside","entities":[],"entries":1,"files":["notes.txt"],"id":"7f04b1fb","label":"outside","removed":0,"time":"2026-11-22T13:05:06.000Z","until":"2026-11-22T13:05:06.000Z"},"entries":[{"command":"outside","files":{"notes.txt":{"after_bytes":30,"before_bytes":23,"diff":"--- before\n+++ after\n@@ -1,2 +1,2 @@\n first line\n-second line\n+second line edited\n"}},"id":"7f04b1fb","n":4,"params":{},"time":"2026-11-22T13:05:06.000Z"}]}
 ```
 
 An unknown or ambiguous ID fails with `-32002`, listing up to 5 matching IDs. Showing an entry
@@ -7332,27 +7337,28 @@ entries.
 What the project's history store holds: `mode` (`local` or `shared`), the project-relative store
 folder `dir`, counts of `writers`, `changes`, `entries` and `snapshots`, `bytes` the store holds,
 and `open_change` (`id`, `label`, `entries`) or null when the session has no open change. No
-params. Needs: `read`.
+params. Needs: `read`. Each `slash-cli call` is a writer session of its own, so there
+`open_change` is null.
 
 ```json
-{"bytes":2202,"changes":2,"dir":".slash/history","entries":4,"mode":"local","open_change":{"entries":1,"id":"7f04b1fb","label":"outside"},"snapshots":1,"writers":1}
+{"bytes":2139,"changes":2,"dir":".slash/history","entries":4,"mode":"local","open_change":{"entries":1,"id":"7f04b1fb","label":"outside"},"snapshots":1,"writers":1}
 ```
 
 ### history.label
 
-Names the calling session's open change, 1 to 200 characters; the last label wins. Needs: `edit`.
-Fails with `-32002` when no change is open.
+Names the calling client's latest change in this session (the client that sent the command, or
+`agent`), open or closed, 1 to 200 characters; the last label wins. A pending outside edit is
+recorded first, as its own change, and is not the one named. Needs: `edit`. Fails with `-32002`
+when the client has recorded nothing in this session, as in every `slash-cli call`, which is a
+writer session of its own.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `text` | string, required | | The open change's new label, 1 to 200 characters |
+| `text` | string, required | | The change's new label, 1 to 200 characters |
 
 ```json
 {"change":"890d56dd","label":"crate placed"}
 ```
-
-A change stays open until its client edits after 3 seconds of quiet, another client edits,
-`scene.save`, `work.checkpoint` or `work.plan` runs, or the session ends.
 
 ## Work
 

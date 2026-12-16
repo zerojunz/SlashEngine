@@ -14,6 +14,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // Project history's recorder: turns changes into one JSON line per recorded command, grouped
@@ -55,6 +56,10 @@ public:
     void close_change() noexcept;
     // Appends {"label": {"change": <n>, "text": text}}; fails when no change is open.
     [[nodiscard]] Result<void> label(std::string text);
+    // Appends the same label line for `client`'s latest change in this writer's log, open or
+    // closed, and returns its number; fails when the client has recorded nothing in this writer.
+    // While paused it writes nothing and returns the number.
+    [[nodiscard]] Result<std::int64_t> label_client(std::string text, std::string_view client);
     // While paused (the editor playing its game), record, label and dropped write nothing.
     void pause() noexcept;
     void resume() noexcept;
@@ -104,6 +109,8 @@ private:
     std::int64_t last_change_ = 0;
     std::optional<std::int64_t> open_change_;
     std::string open_client_;
+    // Each client's latest change number in this writer, kept as entries are written.
+    std::map<std::string, std::int64_t, std::less<>> client_latest_;
     std::int64_t last_entry_ms_ = 0;
     bool paused_ = false;
     std::optional<std::int64_t> last_scan_ms_;

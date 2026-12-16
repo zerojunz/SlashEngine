@@ -1,6 +1,7 @@
 #include "slash/server/watch.hpp"
 
 #include "slash/command/session.hpp"
+#include "slash/command/work.hpp"
 #include "slash/core/log.hpp"
 #include "slash/core/time.hpp"
 #include "slash/history/recorder.hpp"
@@ -15,7 +16,6 @@
 #include <chrono>
 #include <cstdint>
 #include <iostream>
-#include <random>
 #include <string_view>
 #include <utility>
 
@@ -67,6 +67,11 @@ void Watched::poll(std::chrono::milliseconds wait) {
 
 Result<std::unique_ptr<history::Recorder>> open_history_recorder(std::string_view project_root,
                                                                  std::string_view session) {
+    // Only a project has a history: a folder with no project.json (a home folder `slash-cli call`
+    // was run in) has none, and recording it would copy every file under it.
+    if (!platform::exists(std::string(project_root) + "/project.json")) {
+        return std::unique_ptr<history::Recorder>{};
+    }
     auto settings = history::read_settings(project_root);
     if (!settings) {
         return settings.error();
@@ -99,17 +104,7 @@ Result<std::unique_ptr<history::Recorder>> open_history_recorder(std::string_vie
         const std::int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
                                      std::chrono::system_clock::now().time_since_epoch())
                                      .count();
-        const std::string time = slash::format_utc_time(now);
-        std::random_device device;
-        static constexpr std::string_view kHex = "0123456789abcdef";
-        const unsigned value = device() & 0xFFFFU;
-        std::string suffix;
-        for (int shift = 12; shift >= 0; shift -= 4) {
-            suffix += kHex[(value >> static_cast<unsigned>(shift)) & 0xFU];
-        }
-        options.writer.session = time.substr(0, 4) + time.substr(5, 2) + time.substr(8, 2) + "-" +
-                                 time.substr(11, 2) + time.substr(14, 2) + time.substr(17, 2) +
-                                 "-" + suffix;
+        options.writer.session = command::work::make_session_id(now);
     } else {
         options.writer.session = std::string(session);
     }
