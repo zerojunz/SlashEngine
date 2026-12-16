@@ -1,7 +1,9 @@
 #include "slash/command/history.hpp"
 
 #include "params.hpp"
+#include "thumbnail.hpp"
 
+#include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/command/work.hpp"
 #include "slash/core/json.hpp"
@@ -11,6 +13,7 @@
 #include "slash/history/recorder.hpp"
 #include "slash/history/revert.hpp"
 #include "slash/history/settings.hpp"
+#include "slash/history/snapshot.hpp"
 #include "slash/history/store.hpp"
 #include "slash/history/text_diff.hpp"
 #include "slash/world/scene.hpp"
@@ -406,11 +409,94 @@ std::string mode_name(history::Settings::Mode mode) {
     return "off";
 }
 
+// history.log with snapshots: the snapshots and dropped worlds, newest first. The change filters
+// don't apply to them.
+Reply list_snapshot_infos(history::Recorder& recorder, const json::Value& params) {
+    for (const char* filter : {"client", "entity", "path", "before"}) {
+        if (params.find(filter) != nullptr) {
+            return param_error(code::kInvalidArgument, std::string("/") + filter,
+                               std::string(filter) +
+                                   " filters or pages changes; it can't be used with snapshots");
+        }
+    }
+    auto listed = history::list_snapshots(recorder.store());
+    if (!listed) {
+        return Reply::failure(listed.error());
+    }
+    std::optional<std::int64_t> since_ms;
+    if (const json::Value* since = params.find("since"); since != nullptr && since->is_string()) {
+        auto parsed = work::parse_since(since->as_string());
+        if (!parsed) {
+            return Reply::failure(code::kInvalidParams, "/since: " + parsed.error().message,
+                                  path_data("/since"));
+        }
+        since_ms = parsed.value();
+    }
+    std::size_t limit = 20;
+    if (const json::Value* given = params.find("limit"); given != nullptr && given->is_number()) {
+        limit = static_cast<std::size_t>(given->as_int());
+    }
+    std::vector<std::string> all_ids;
+    all_ids.reserve(listed.value().size());
+    for (const history::SnapshotInfo& info : listed.value()) {
+        all_ids.push_back(info.id);
+    }
+    const history::ShortIds ids(std::move(all_ids));
+    json::Array items;
+    bool more = false;
+    for (const history::SnapshotInfo& info : listed.value()) {
+        if (since_ms.has_value()) {
+            const std::optional<std::int64_t> time =
+                work::line_time(json::Object{{"time", info.time}});
+            if (!time.has_value() || *time < *since_ms) {
+                continue;
+            }
+        }
+        if (items.size() == limit) {
+            more = true;
+            break;
+        }
+        json::Object item;
+        item["id"] = ids.of(info.id);
+        item["label"] = info.label;
+        item["time"] = info.time;
+        item["client"] = info.client;
+        item["files"] = static_cast<std::int64_t>(info.files);
+        if (info.scene.has_value()) {
+            item["scene"] = *info.scene;
+            item["unsaved"] = info.unsaved;
+        }
+        item["frame"] = info.frame;
+        if (info.dropped) {
+            item["dropped"] = true;
+        }
+        if (info.checkpoint.is_object()) {
+            json::Object checkpoint;
+            checkpoint["session"] = json::string_at(info.checkpoint, "session");
+            if (const json::Value* n = info.checkpoint.find("n"); n != nullptr) {
+                checkpoint["n"] = *n;
+            }
+            item["checkpoint"] = std::move(checkpoint);
+        }
+        items.push_back(std::move(item));
+    }
+    json::Object result;
+    result["snapshots"] = std::move(items);
+    if (more) {
+        result["more"] = true;
+    }
+    return Reply::success(json::Value(std::move(result)));
+}
+
 Reply history_log(Session& session, const json::Value& params) {
     Reply failure;
     history::Recorder* recorder = require_recorder(session, failure);
     if (recorder == nullptr) {
         return failure;
+    }
+    if (const json::Value* snapshots = params.find("snapshots");
+        snapshots != nullptr && snapshots->is_bool() && snapshots->as_bool()) {
+        return list_snapshot_infos(*recorder, params);
     }
     auto changes = history::read_changes(recorder->store());
     if (!changes) {
@@ -614,6 +700,57 @@ Reply history_label(Session& session, const json::Value& params) {
         }
     }
     return Reply::failure(code::kNotFound, "the labeled change could not be read back");
+}
+
+Reply history_snapshot(Session& session, const json::Value& params) {
+    if (session.depth() > 1) {
+        return Reply::failure(code::kInvalidArgument, "history.snapshot can't run inside a batch");
+    }
+    Reply failure;
+    history::Recorder* recorder = require_recorder(session, failure);
+    if (recorder == nullptr) {
+        return failure;
+    }
+    const json::Value* label = params.find("label");
+    history::SnapshotInput input;
+    input.label = label != nullptr && label->is_string() ? label->as_string() : std::string();
+    input.client = session.history_client();
+    bool with_frame = true;
+    if (const json::Value* given = params.find("frame"); given != nullptr && given->is_bool()) {
+        with_frame = given->as_bool();
+    }
+    input.world =
+        history::SnapshotWorld{session.scene_path(), session.unsaved(), session.save().scene};
+    if (with_frame) {
+        input.frame = draw_thumbnail(session);
+    }
+    auto taken = recorder->snapshot(input);
+    if (!taken) {
+        return Reply::failure(taken.error());
+    }
+    auto listed = history::list_snapshots(recorder->store());
+    if (!listed) {
+        return Reply::failure(listed.error());
+    }
+    std::vector<std::string> all_ids;
+    for (const history::SnapshotInfo& info : listed.value()) {
+        all_ids.push_back(info.id);
+    }
+    const history::ShortIds ids(std::move(all_ids));
+    json::Object out;
+    out["id"] = ids.of(taken.value().id);
+    out["label"] = input.label;
+    out["files"] = static_cast<std::int64_t>(taken.value().files);
+    out["stored"] = static_cast<std::int64_t>(taken.value().stored);
+    out["scene"] = session.scene_path();
+    out["unsaved"] = session.unsaved();
+    json::Value frame;
+    if (input.frame.has_value()) {
+        frame["width"] = static_cast<std::int64_t>(input.frame->width);
+        frame["height"] = static_cast<std::int64_t>(input.frame->height);
+    }
+    out["frame"] = std::move(frame);
+    return Reply::success(json::Value(std::move(out)));
 }
 
 constexpr std::string_view kEarlierUnsavedScene = "<an earlier unsaved world>";
@@ -1080,7 +1217,8 @@ void register_history_commands(Registry& registry) {
         .description =
             "Project history: changes newest first, each with its ID, time, until, client, label, "
             "counts of entries and entities added, removed and changed, and up to 20 entities and "
-            "files touched. Filter by client, entity, path or since; page with limit and before.",
+            "files touched. Filter by client, entity, path or since; page with limit and before. "
+            "snapshots: true lists snapshots instead.",
         .capabilities = {Capability::Read},
         .effect = Effect::Read,
         .params =
@@ -1105,6 +1243,13 @@ void register_history_commands(Registry& registry) {
                 schema["properties"]["before"] = string_param(
                     "A change ID from a previous reply's next, to page past it: returns changes "
                     "older than that one.");
+                json::Value snapshots;
+                snapshots["type"] = "boolean";
+                snapshots["default"] = false;
+                snapshots["description"] =
+                    "List snapshots and dropped worlds, newest first, in place of changes; limit "
+                    "and since apply, client, entity, path and before don't.";
+                schema["properties"]["snapshots"] = std::move(snapshots);
                 return schema;
             }(),
         .handler = history_log,
@@ -1161,6 +1306,31 @@ void register_history_commands(Registry& registry) {
                 return schema;
             }(),
         .handler = history_label,
+    });
+
+    json::Value snapshot_label =
+        string_param("What the snapshot is for, 1 to 200 characters, such as before the refactor.");
+    snapshot_label["minLength"] = 1;
+    snapshot_label["maxLength"] = 200;
+    json::Value snapshot_frame;
+    snapshot_frame["type"] = "boolean";
+    snapshot_frame["default"] = true;
+    snapshot_frame["description"] = "Keep a small picture of the world (at most 480 px wide).";
+    registry.add({
+        .name = "history.snapshot",
+        .description = "Keeps the whole project (files, the open world even unsaved, a frame) in "
+                       "the history; history.restore puts it back.",
+        .capabilities = {Capability::Edit},
+        .effect = Effect::Read,
+        .params =
+            [&] {
+                json::Value schema = no_params_schema();
+                schema["properties"]["label"] = std::move(snapshot_label);
+                schema["properties"]["frame"] = std::move(snapshot_frame);
+                schema["required"] = json::Array{"label"};
+                return schema;
+            }(),
+        .handler = history_snapshot,
     });
 
     json::Value include_later;

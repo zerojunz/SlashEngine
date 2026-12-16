@@ -57,7 +57,8 @@ add_library(slash_command
     src/test.cpp
     src/work.cpp
     src/work_view.cpp
-    src/checkpoints.cpp)
+    src/checkpoints.cpp
+    src/thumbnail.cpp)
 add_library(slash::command ALIAS slash_command)
 
 target_include_directories(slash_command PUBLIC include)

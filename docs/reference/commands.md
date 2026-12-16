@@ -108,7 +108,7 @@ as `entity.get`, reject it as an unknown param.
 | Run | [`step`](#step), [`run.until`](#rununtil), [`play`](#play), [`pause`](#pause) |
 | Replays | [`replay.record`](#replayrecord), [`replay.stop`](#replaystop), [`replay.run`](#replayrun), [`replay.seek`](#replayseek) |
 | Tests | [`test.run`](#testrun), [`playtest.run`](#playtestrun) |
-| History | [`undo`](#undo), [`redo`](#redo), [`history.get`](#historyget), [`history.log`](#historylog), [`history.show`](#historyshow), [`history.status`](#historystatus), [`history.label`](#historylabel), [`history.revert`](#historyrevert) |
+| History | [`undo`](#undo), [`redo`](#redo), [`history.get`](#historyget), [`history.log`](#historylog), [`history.show`](#historyshow), [`history.status`](#historystatus), [`history.label`](#historylabel), [`history.snapshot`](#historysnapshot), [`history.revert`](#historyrevert) |
 | Work | [`work.feed`](#workfeed), [`work.digest`](#workdigest), [`work.checkpoint`](#workcheckpoint), [`work.checkpoints`](#workcheckpoints), [`work.compare`](#workcompare), [`work.view`](#workview), [`work.timeline`](#worktimeline), [`work.report`](#workreport), [`work.plan`](#workplan), [`work.pause`](#workpause), [`work.resume`](#workresume), [`work.note`](#worknote) |
 | Several at once | [`batch`](#batch) |
 | Observe | [`events.subscribe`](#eventssubscribe), [`events.read`](#eventsread), [`events.unsubscribe`](#eventsunsubscribe), [`log.tail`](#logtail), [`frame.capture`](#framecapture), [`frame.summary`](#framesummary), [`canvas.convert`](#canvasconvert) |
@@ -7297,6 +7297,7 @@ sorted. The scanning session's waiting outside edits are recorded first. Needs: 
 | `since` | string | | Only changes whose last entry is at or after this duration (`45s`, `90m`, `3h`, `2d`) or UTC time (`2026-11-22T13:05:00Z`) |
 | `limit` | integer, 1 to 200 | `20` | The most changes to return |
 | `before` | string | | A change ID from a previous reply's `next`, to page past it |
+| `snapshots` | boolean | `false` | List [snapshots](history.md#snapshots) and dropped worlds instead of changes |
 
 ```json
 {"changes":[{"added":0,"changed":0,"client":"outside","entities":[],"entries":1,"files":["notes.txt"],"id":"2bffa3b4","label":"outside","removed":0,"time":"2026-11-22T13:05:06.000Z","until":"2026-11-22T13:05:06.000Z"},{"added":1,"changed":1,"client":"claude-code","entities":["crate"],"entries":3,"files":[],"id":"bd2eedbe","label":"entity.create","removed":0,"time":"2026-11-22T13:05:01.000Z","until":"2026-11-22T13:05:02.500Z"}]}
@@ -7304,6 +7305,14 @@ sorted. The scanning session's waiting outside edits are recorded first. Needs: 
 
 `next` is present when more changes match after this page: pass it as `before` to get the older
 ones. Without a recorder for the session it fails with `history is off for this session`.
+
+With `snapshots: true` it returns `{"snapshots": [...]}` instead, newest first (ties by ID): each
+item has its short `id`, `label`, `time`, `client`, the number of `files`, `frame` (whether it
+keeps a picture), `scene` and `unsaved` when it keeps a world, `dropped: true` for a world a
+session threw away (its `label` is `dropped: <scene>`, or `dropped: unsaved world`), and
+`checkpoint` (`{"session", "n"}`) for a checkpoint. `limit` and `since` apply, and `more: true`
+says there are more. `client`, `entity`, `path` and `before` filter or page changes, so with
+`snapshots` they fail with `-32002` at their own pointer.
 
 ### history.show
 
@@ -7359,6 +7368,30 @@ calls share).
 ```json
 {"change":"bd2eedbe","label":"crate placed"}
 ```
+
+### history.snapshot
+
+Keeps the whole project in the [history](history.md#snapshots) under a label: every tracked file,
+the open world (even when it was never saved, with the scene it was opened from) and, unless
+`frame` is false, a picture of it at most 480 px wide drawn on the CPU. Waiting outside edits are
+recorded first, as their own entry, and the open change is closed. It writes only to the history
+store: no entry, no undo step and no file in the project, and a snapshot of an unchanged project
+stores nothing new. It fails with `-32002` inside a `batch`, while the editor plays, and without
+a recorder (`history is off for this session`). Needs: `edit`.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `label` | string, required | | What the snapshot is for, 1 to 200 characters |
+| `frame` | boolean | `true` | Keep a picture of the world |
+
+```json
+{"files":2,"frame":{"height":270,"width":480},"id":"5f1c0a97","label":"before cleanup","scene":"","stored":1,"unsaved":true}
+```
+
+`id` is the shortest form of the snapshot's SHA-256 that no other snapshot shares (8 hex digits or
+more), `files` how many tracked files it holds, `stored` how many objects it added to the store
+(files, world and frame), `scene` the open scene's path (`""` for an unsaved world) and `frame` its
+size, or null.
 
 ### history.revert
 

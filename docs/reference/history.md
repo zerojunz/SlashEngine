@@ -193,16 +193,17 @@ that don't parse or whose process is gone.
 
 ## Commands
 
-The five commands are served like every other command; full params and examples are in
+The six commands are served like every other command; full params and examples are in
 [commands.md](commands.md#history). Every one calls `maybe_scan()` first and fails with "history is
 off for this session" when the session has no recorder.
 
 | Command | Does | Needs |
 | --- | --- | --- |
-| [`history.log`](commands.md#historylog) | Changes newest first, with ID, time, until, client, label, entry and entity counts, and up to 20 entities and files. Filters: `client`, `entity`, `path`, `since`; pages with `limit` (20) and `before` | `read` |
+| [`history.log`](commands.md#historylog) | Changes newest first, with ID, time, until, client, label, entry and entity counts, and up to 20 entities and files. Filters: `client`, `entity`, `path`, `since`; pages with `limit` (20) and `before`. `snapshots: true` lists snapshots and dropped worlds instead | `read` |
 | [`history.show`](commands.md#historyshow) | One change or entry by a unique prefix of 4 or more hex digits: the change summary, and each entry's command, params, world change and each file's line diff with its before and after sizes (`full: true` adds the text of a side that is small UTF-8 text). `values: false` leaves `$object` references and lists file paths only | `read` |
 | [`history.status`](commands.md#historystatus) | Mode, folder, writers, changes, entries, snapshots, bytes and the open change (`id`, `label`, `entries`) or null | `read` |
 | [`history.label`](commands.md#historylabel) | Names the calling client's latest change in this session (1 to 200 characters); fails when the client has recorded nothing in this session | `edit` |
+| [`history.snapshot`](commands.md#historysnapshot) | Keeps the project (tracked files, the open world even when unsaved, and a frame at most 480 px wide unless `frame` is false) under a 1 to 200 character `label`; refused inside a batch | `edit` |
 | [`history.revert`](commands.md#historyrevert) | Reverses a change or entry on the project as it is now, as one undo step; refuses with conflicts and the later entries that block them (`include_later` reverts those first); `dry_run` reports what it would do | `edit`, `filesystem` |
 
 `history.show`'s `diff` is a unified diff with 3 lines of context over text, else `"binary"`
@@ -215,6 +216,22 @@ the reply unless `full` asks and it is text, so a recorded image or model costs 
 `"diff": "missing"` and the rest of the change still reads. In `slash-cli call`,
 `history.status`'s `open_change` is the call writer's change while its last entry is under 3
 seconds old, and `history.label` names the calling client's latest change in the call writer.
+
+## Snapshots
+
+`history.snapshot` keeps the whole project in the store (`Recorder::snapshot`; the manifest is
+described under [Store](#store)). It is a read command that needs the `edit` capability, because it
+writes only to the store: it makes no entry, no undo step and no project file, and takes no
+`dry_run`. It first records waiting outside edits as an `outside` entry, so the snapshot holds no
+bytes an entry doesn't explain, then closes the open change, so the next edit starts a new one.
+The world is always recorded, as it is now: its scene path (`""` for an unsaved world), whether it
+has edits the file lacks, and its scene-file form. The frame is the world drawn on the CPU with
+`canvas::capture` at most 480 px wide (`draw_thumbnail`, which checkpoints use too); when it can't
+be drawn, the snapshot is kept with `frame: null` and a warning is logged. A snapshot is refused
+inside a `batch`, while the editor plays and when history is off.
+
+`history.log` with `snapshots: true` lists snapshots and the worlds sessions dropped, newest first,
+in place of changes; a dropped world is listed as `dropped: <scene>` with `dropped: true`.
 
 ## Revert
 

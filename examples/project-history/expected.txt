@@ -11,7 +11,7 @@ history.revert {"id":"306839a6","include_later":true}
 {"files":[],"reverted":["619e93b2","306839a6"],"scenes":["main.scene.json"]}
 history.revert {"id":"96512331"}
 {"files":[],"reverted":["96512331"],"scenes":["main.scene.json"]}
-snapshot before cleanup
-{"files":3,"id":"97e7519c","stored":0}
-snapshots
+history.snapshot {"label": "before cleanup"}
+{"files":3,"frame":{"height":270,"width":480},"stored":2,"unsaved":true}
+history.log {"snapshots": true}
 ["before cleanup","start"]

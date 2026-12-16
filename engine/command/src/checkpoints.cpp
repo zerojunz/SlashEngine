@@ -1,12 +1,12 @@
 #include "checkpoints.hpp"
 
-#include "slash/canvas/canvas.hpp"
+#include "thumbnail.hpp"
+
 #include "slash/command/session.hpp"
 #include "slash/command/work.hpp"
 #include "slash/core/log.hpp"
+#include "slash/history/snapshot.hpp"
 #include "slash/platform/file.hpp"
-#include "slash/render/image.hpp"
-#include "slash/ui/ui.hpp"
 #include "slash/world/scene.hpp"
 
 #include <algorithm>
@@ -40,8 +40,6 @@ constexpr std::string_view kManifest = "manifest.json";
 constexpr std::string_view kCheckpointFile = "checkpoint.json";
 constexpr std::string_view kWorldFile = "world.scene.json";
 constexpr std::string_view kFrameFile = "frame.png";
-// A frame's width at most, in pixels: enough for a timeline.
-constexpr double kFrameWidth = 480.0;
 
 std::string join(std::string_view root, std::string_view relative) {
     std::string path(root);
@@ -552,14 +550,8 @@ Result<Checkpoint> take_checkpoint(Session& session, std::string_view reason,
     }
     const json::Value world = world::save_scene(session.world());
     std::string png;
-    const Vec2 viewport = ui::settings(session.world()).viewport;
-    const double scale = viewport.x > kFrameWidth ? kFrameWidth / viewport.x : 1.0;
-    if (auto captured = canvas::capture(session.world(), session.assets(),
-                                        {.scale = static_cast<float>(scale)});
-        captured) {
-        if (auto encoded = render::encode_png(captured.value().image); encoded) {
-            png = std::move(encoded).value();
-        }
+    if (std::optional<history::SnapshotFrame> frame = draw_thumbnail(session); frame.has_value()) {
+        png = std::move(frame->png);
     }
     return journal->checkpoint(reason, label, world, png);
 }

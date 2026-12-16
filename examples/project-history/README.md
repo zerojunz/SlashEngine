@@ -8,8 +8,8 @@ the engine. `history.log` lists both changes newest first, `history.show` opens 
 outside edit) with its file's unified line diff and sizes, and `history.status` says what the store holds.
 The crate is then moved twice more in separate changes: reverting the first move fails with a
 conflict naming the later move, `include_later` reverts both, and reverting that revert puts both
-moves back. Last, the recorder keeps a snapshot of the project's files under a label and lists the
-snapshots (`start` and the new one). The clock and writer are fixed, so [expected.txt](expected.txt) repeats.
+moves back. Last, `history.snapshot` keeps the project (its files, the open world and a small frame) under
+a label, and `history.log` with `snapshots` lists the snapshots (the new one and `start`). The clock and writer are fixed, so [expected.txt](expected.txt) repeats.
 
 ```text
 history.log {}
@@ -25,9 +25,9 @@ history.revert {"id":"...","include_later":true}
 {"files":[],"reverted":["...","..."],"scenes":["main.scene.json"]}
 history.revert {"id":"..."}
 {"files":[],"reverted":["..."],"scenes":["main.scene.json"]}
-snapshot before cleanup
-{"files":3,"id":"...","stored":0}
-snapshots
+history.snapshot {"label": "before cleanup"}
+{"files":3,"frame":{"height":270,"width":480},"stored":2,"unsaved":true}
+history.log {"snapshots": true}
 ["before cleanup","start"]
 ```
 
@@ -48,6 +48,9 @@ snapshots
   canonical form. It refuses with the conflicts and the later entries that block them, or reverts
   those first with `include_later`; a dry run reports what it would do. Reverting a revert puts
   the change back.
+- `history.snapshot` keeps every tracked file, the open world (even unsaved) and a frame at most
+  480 px wide under a label, writing only to the store; `history.log`'s `snapshots` lists them,
+  with the worlds sessions dropped. It is refused inside a batch.
 - `project.json`'s `history` object turns recording off (`"mode": "off"`) or keeps it in a shared
   folder (`"mode": "shared"`). Every host that serves a session opens a recorder unless its mode
   is off.
