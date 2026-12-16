@@ -23,6 +23,7 @@ Decisions (owner, 16 Dec 2026):
 - Each project picks local or shared.
 - Shared history moves as plain files first (git, a sync service or a network share), then also
   through a history server, on one storage format (option C).
+- Teammates get a scene's edits when it is saved, not live.
 - The editor and history work should be as versatile as three.js and as detail-oriented as
   Unreal.
 
@@ -43,6 +44,8 @@ Decisions (owner, 16 Dec 2026):
 - Replacing git for anything outside the project folder, or reading git's history.
 - Named branches a person creates and switches between. Each writer's changes form its own line,
   and snapshots mark points; branches can come later on the same format.
+- Live co-editing across machines: teammates get a scene's edits when it is saved. The history
+  server could carry unsaved edits later.
 - Versioning runtime state that isn't in scenes or files (physics bodies, particles, audio).
 - Recording ticks of a playing game. History records commands, not the simulation.
 
@@ -143,8 +146,39 @@ cheap.
 | A tracked file changed outside a command (an IDE, git, an export from Blender) | An entry under the client `outside`, found when the session starts, on each poll (at most once a second) and before each history command |
 | Hot reloads (`asset.reload`, `gameplay.reload`) | Nothing new: the outside entry already holds the file |
 | Commands while the editor plays (between `set_aside_history` and `bring_back_history`) | Nothing |
+| `scene.open`, `scene.new`, `world.restore` | Nothing, as they change no project content; when they throw away unsaved edits, a `dropped` line keeps that world as an object, which `history.restore` can reopen |
+| Commands that change only session state (`input.inject`, `work.plan`, the editor's selection and camera) | Nothing |
+| Appends to a tracked file (the storyboard journal) | A file entry, as any file change |
+
+`history.revert` and `history.restore` promise to put back tracked files and scene content,
+nothing else.
+
+Outside edits are found once per machine (my call):
+
+- The machine's sessions share one index of tracked files, updated under a lock file
+  (`.slash/history-state/index.lock`).
+- Writes the history makes itself (revert, restore, applying teammates' entries) update the index
+  as they write, so no session sees them as outside edits.
+- An outside entry is keyed by its path and before and after hashes; a session that finds the
+  index already moved on records nothing.
+- Each machine records its own outside edits. A teammate's outside entry whose after the file
+  already holds (both ran the same `git pull`) is marked applied.
 
 The first time a project's history opens, a snapshot named `start` records every tracked file.
+
+### Open worlds and scene files
+
+The scene file is the saved truth; an open world's unsaved edits are drafts of the session that
+made them (owner, 16 Dec 2026: teammates get edits at save).
+
+- An entry made while the world has unsaved edits is marked `draft`. `scene.save`'s entry carries
+  the file change, which is what teammates apply.
+- Reverting an entry whose scene this session has open acts on the open world, as an unsaved
+  edit. When no session has it open, it acts on the file. When another session has it open, it
+  refuses and names that session (my call).
+- Applying a teammate's saved scene writes the file, and each session here that has the scene open
+  applies the same fields to its world, so its next save keeps them. A field that session changed
+  without saving is a conflict.
 
 ### Changes
 
@@ -157,7 +191,8 @@ An entry joins the open change of its client unless one of these closed it first
 - the session ended.
 
 An editor prompt is one change labelled `prompt: <first words>`. `history.label` names the open
-change. A change's label otherwise comes from its first command.
+change by appending a line of its own to the log (`{"label": {"change": 4, "text": "…"}}`); the
+last such line wins (my call). A change's label otherwise comes from its first command.
 
 ## Revert
 
@@ -171,8 +206,8 @@ For each edit:
 | An entity removed | No entity has its ID now | Conflict |
 | A file changed | The file now equals the entry's after | Merge (below), else conflict |
 
-- The world's edits go to the open world when the entry's scene is open, otherwise to the scene
-  file (read, changed field by field, written in canonical form).
+- The world's edits go where [Open worlds and scene files](#open-worlds-and-scene-files) says; a
+  scene file is read, changed field by field and written in canonical form.
 - A conflict names the later entries that touched the same thing: their IDs, clients and labels.
   With `"include_later": true`, those are reverted first, newest first, as one revert.
 - A revert is one entry (`reverts: [ids]`) and one undo step. Reverting a revert puts the change
@@ -214,12 +249,18 @@ project moves it. Project files stay a working copy; the history carries what ch
 2. On start and on each poll, the session reads other writers' new lines, in the order their
    `seen` gives, and applies each to this machine's files and open world with the merge module.
 3. An edit already present (the file or field equals its after) is marked applied.
-4. A real conflict keeps this machine's value and is listed by `history.conflicts`.
-   `history.resolve {"conflict", "take": "mine" | "theirs" | <value>}` settles it, as an entry.
-5. Teams that also commit project files to git: after `git pull`, the files usually already hold
+4. Order decides, not values (my call). An entry whose `seen` covers the entry that last set a
+   field or file applies over it, whatever the value now. Two entries that haven't seen each
+   other and change the same thing conflict: each machine keeps its own value, and
+   `history.conflicts` lists it.
+5. `history.resolve {"conflict", "take": "mine" | "theirs" | <value>}` settles it, as an entry
+   that has seen both sides, so it applies on every machine. Two resolutions made without seeing
+   each other: the later by time, then by writer ID, wins everywhere, and the other is listed as
+   superseded. Every machine ends with the same value whatever order logs arrive in.
+6. Teams that also commit project files to git: after `git pull`, the files usually already hold
    teammates' edits and step 3 marks them applied. `slash-cli history resolve <file>` rebuilds a
    file git left in conflict from the merged history.
-6. Shared stores are never thinned. `slash-cli history compact` (a person's command, never an
+7. Shared stores are never thinned. `slash-cli history compact` (a person's command, never an
    agent's) drops values older than a date.
 
 Paths in teammates' entries are checked like any command's: they must stay inside the project.
@@ -263,8 +304,13 @@ updated for the two.
 | `history.sync` | Sends and fetches through the server | `network` |
 
 `history.get` stays as it is (the session's undo and redo labels). `slash-cli history` gets
-`log`, `show`, `snapshot`, `restore`, `resolve`, `compact` and `serve`, working with or without a
-running session.
+`log`, `show`, `snapshot`, `restore`, `resolve`, `compact` and `serve` (my call on how they meet
+running sessions):
+
+- `slash-cli history snapshot` records the files on disk only, with no world or frame, and names
+  any running session that has unsaved edits.
+- `slash-cli history restore` refuses while a session runs in the project, naming it, as
+  `slash-cli work restore` does today; inside a session, `history.restore` does it.
 
 ## Editor
 
