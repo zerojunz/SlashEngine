@@ -29,6 +29,10 @@ namespace slash::plugin {
 class Plugins;
 } // namespace slash::plugin
 
+namespace slash::history {
+class Recorder;
+} // namespace slash::history
+
 namespace slash::command {
 
 // The client name of a person's editor attached to a session (slash-cli edit --attach): its edits
@@ -75,6 +79,9 @@ struct SessionOptions {
     // The work journal (slash/command/work.hpp) the session writes each command it runs to, with
     // the entities and files it changed; null for none. It must outlive the session.
     work::Journal* journal = nullptr;
+    // The project history recorder (slash/history/recorder.hpp) the session gives each command
+    // that changed the world or a project file; null for none. It must outlive the session.
+    history::Recorder* history = nullptr;
 };
 
 // One editing session: a world, the commands that act on it, undo history and recent logs.
@@ -322,6 +329,7 @@ private:
         std::vector<UndoCall> calls;
         bool restores_world = true; // false when the step changed only files
         std::vector<UndoFile> files;
+        std::string history_id; // the history entry the step's command wrote, or ""
     };
 
     struct StagedFile {
@@ -348,7 +356,7 @@ private:
     void publish(const world::Event& event);
     // Queues a command event if a subscription wants one.
     void publish_changes(std::string_view command, const SavedWorld& before,
-                         const SavedWorld& after);
+                         const SavedWorld& after, const json::Value* precomputed = nullptr);
     [[nodiscard]] bool wants(std::string_view kind) const;
     void deliver(std::string_view kind, const std::vector<std::string>& ids, json::Value event);
     void remember(std::deque<Snapshot>& stack, Snapshot snapshot) const;
@@ -399,6 +407,8 @@ private:
     bool staging_ = false;
     std::vector<UndoCall> undo_calls_; // from the command running now
     std::vector<UndoFile> undo_files_;
+    // Files the command running now committed through stage_file/stage_remove, for the history.
+    std::vector<UndoFile> written_files_;
     bool replaying_ = false; // undo or redo is running a step's calls
     bool watching_ = false;
     bool journaling_ = false; // the outermost command running now goes in the journal

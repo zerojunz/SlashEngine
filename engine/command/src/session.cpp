@@ -14,6 +14,8 @@
 #include "slash/core/profile.hpp"
 #include "slash/core/text.hpp"
 #include "slash/gameplay/host.hpp"
+#include "slash/history/diff.hpp"
+#include "slash/history/recorder.hpp"
 #include "slash/input/input.hpp"
 #include "slash/l10n/l10n.hpp"
 #include "slash/navigation/navigation.hpp"
@@ -429,6 +431,9 @@ Session::Session(const world::ComponentRegistry& component_registry,
 }
 
 Session::~Session() {
+    if (options_.history != nullptr) {
+        options_.history->close_change();
+    }
     if (options_.plugins != nullptr) {
         options_.plugins->detach(world_);
     }
@@ -519,6 +524,7 @@ Reply Session::call(std::string_view name, const json::Value& params) {
 }
 
 Reply Session::call_command(std::string_view name, const json::Value& params) {
+    const bool outermost_call = depth_ == 0;
     const Command* command = commands_->find(name);
     if (command == nullptr) {
         std::vector<std::string_view> names;
@@ -633,10 +639,15 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
                               std::move(data));
     }
     if (depth_ > 0 || !snapshots) {
-        return run(*command, *command_args);
+        Reply reply = run(*command, *command_args);
+        if (outermost_call && reply.ok && !watching_ && options_.history != nullptr &&
+            (name == "scene.save" || name == "work.checkpoint" || name == "work.plan")) {
+            options_.history->close_change();
+        }
+        return reply;
     }
 
-    Snapshot before{command->name, save(), {}, true, {}};
+    Snapshot before{command->name, save(), {}, true, {}, {}};
     // Input events a failed command or dry run stepped through wait for the next tick again,
     // focus, hover and buttons being pressed are as they were, and so are the world's events.
     // Requests to models asked meanwhile are cancelled, and agents' paths are as they were.
@@ -660,6 +671,7 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
     dry_running_ = dry_run;
     undo_calls_.clear();
     undo_files_.clear();
+    written_files_.clear();
     begin_files();
     const std::vector<world::TreeProblem> tree_before = world::check_tree(world_);
     Reply reply = run(*command, *command_args);
@@ -721,25 +733,88 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
         after = save();
         world_changed = !same_world(before.saved, *after);
     }
-    if ((edited_ || replaced_) && world_changed && (wants("command") || journaling_)) {
-        publish_changes(command->name, before.saved, after ? *after : save());
+    const bool outer_history = outermost_call && options_.history != nullptr && !watching_;
+    json::Value touched;
+    if ((edited_ || replaced_) && world_changed &&
+        (wants("command") || journaling_ || (edited_ && outer_history))) {
+        if (!after) {
+            after = save();
+        }
+        touched = world::diff_scenes(components(), before.saved.scene, after->scene,
+                                     before.saved.links, after->links);
+        publish_changes(command->name, before.saved, *after, &touched);
     }
     if (history_returned_) {
         history_returned_ = false;
     } else if (replaced_) {
         clear_history();
+        if (outer_history && unsaved_before) {
+            const std::string client = client_.empty() ? std::string("agent") : client_;
+            if (auto dropped = options_.history->dropped(path_before, before.saved.scene, client);
+                !dropped) {
+                log::warn("the project history could not record a dropped world",
+                          {{"detail", dropped.error().message}});
+            }
+        }
     } else if (edited_) {
+        const bool next_unsaved = (unsaved_ || world_changed) && !saved_in_call_;
+        std::string history_id;
+        if (outer_history) {
+            std::vector<history::FileEdit> file_edits;
+            const auto add_files = [&](const std::vector<UndoFile>& source) {
+                for (const UndoFile& file : source) {
+                    if (file.before == file.after) {
+                        continue;
+                    }
+                    const bool already =
+                        std::ranges::any_of(file_edits, [&](const history::FileEdit& edit) {
+                            return edit.path == file.path;
+                        });
+                    if (!already) {
+                        file_edits.push_back({file.path, file.before, file.after});
+                    }
+                }
+            };
+            add_files(files);
+            add_files(written_files_);
+            history::WorldChange change;
+            if (world_changed && after) {
+                change = history::diff_worlds(before.saved.scene, after->scene, touched);
+                change.scene = scene_path_;
+            }
+            if (!change.empty() || !file_edits.empty()) {
+                history::EntryInput input;
+                input.client = client_.empty() ? std::string("agent") : client_;
+                input.command = std::string(command->name);
+                input.params = work::short_params(args);
+                input.world = std::move(change);
+                input.files = std::move(file_edits);
+                input.draft = next_unsaved;
+                if (auto recorded = options_.history->record(std::move(input)); !recorded) {
+                    log::warn("the project history could not record a command",
+                              {{"command", std::string(command->name)},
+                               {"detail", recorded.error().message}});
+                } else {
+                    history_id = std::move(recorded).value();
+                }
+            }
+        }
         before.calls = std::move(calls);
         before.files = std::move(files);
         before.restores_world = world_changed;
         if (!world_changed) {
             before.saved = {};
         }
+        before.history_id = std::move(history_id);
         remember(undo_, std::move(before));
         ++recorded_steps_;
         redo_.clear();
         // A batch that edits, then saves, leaves nothing unsaved.
-        unsaved_ = (unsaved_ || world_changed) && !saved_in_call_;
+        unsaved_ = next_unsaved;
+    }
+    if (outermost_call && reply.ok && !watching_ && options_.history != nullptr &&
+        (name == "scene.save" || name == "work.checkpoint" || name == "work.plan")) {
+        options_.history->close_change();
     }
     return reply;
 }
@@ -852,19 +927,63 @@ Reply Session::undo() {
         return Reply::failure(code::kInvalidArgument, "nothing to undo");
     }
     ++history_changes_;
+    written_files_.clear();
     if (Reply replayed = replay(undo_.back(), true); !replayed.ok) {
         return replayed;
     }
     Snapshot target = std::move(undo_.back());
     undo_.pop_back();
-    Snapshot current{target.label, target.restores_world ? save() : SavedWorld{},
-                     std::move(target.calls), target.restores_world, std::move(target.files)};
+    Snapshot current{target.label,
+                     target.restores_world ? save() : SavedWorld{},
+                     std::move(target.calls),
+                     target.restores_world,
+                     std::move(target.files),
+                     target.history_id};
+    const bool record_history = options_.history != nullptr && !watching_ && depth_ <= 1;
+    const bool publish =
+        target.restores_world &&
+        (wants("command") || (options_.journal != nullptr && !watching_ && journaling_));
+    json::Value touched;
+    history::WorldChange change;
+    if (target.restores_world && (publish || record_history)) {
+        touched = world::diff_scenes(components(), current.saved.scene, target.saved.scene,
+                                     current.saved.links, target.saved.links);
+    }
+    if (record_history && target.restores_world) {
+        change = history::diff_worlds(current.saved.scene, target.saved.scene, touched);
+        change.scene = scene_path_;
+    }
     if (target.restores_world) {
         restore(target.saved);
-        publish_changes("undo", current.saved, target.saved);
+        if (publish) {
+            publish_changes("undo", current.saved, target.saved, &touched);
+        }
         unsaved_ = true;
     }
     remember(redo_, std::move(current));
+    if (record_history) {
+        std::vector<history::FileEdit> edits;
+        for (const UndoFile& file : written_files_) {
+            if (file.before != file.after) {
+                edits.push_back({file.path, file.before, file.after});
+            }
+        }
+        history::EntryInput input;
+        input.client = client_.empty() ? std::string("agent") : client_;
+        input.command = "undo";
+        input.world = std::move(change);
+        input.files = std::move(edits);
+        input.draft = unsaved_;
+        json::Value extra = json::Object{};
+        if (!target.history_id.empty()) {
+            extra["reverts"] = target.history_id;
+        }
+        input.extra = std::move(extra);
+        if (auto recorded = options_.history->record(std::move(input)); !recorded) {
+            log::warn("the project history could not record an undo",
+                      {{"detail", recorded.error().message}});
+        }
+    }
     json::Value result;
     result["undone"] = target.label;
     result["can_undo"] = undo_.size();
@@ -877,19 +996,63 @@ Reply Session::redo() {
         return Reply::failure(code::kInvalidArgument, "nothing to redo");
     }
     ++history_changes_;
+    written_files_.clear();
     if (Reply replayed = replay(redo_.back(), false); !replayed.ok) {
         return replayed;
     }
     Snapshot target = std::move(redo_.back());
     redo_.pop_back();
-    Snapshot current{target.label, target.restores_world ? save() : SavedWorld{},
-                     std::move(target.calls), target.restores_world, std::move(target.files)};
+    Snapshot current{target.label,
+                     target.restores_world ? save() : SavedWorld{},
+                     std::move(target.calls),
+                     target.restores_world,
+                     std::move(target.files),
+                     target.history_id};
+    const bool record_history = options_.history != nullptr && !watching_ && depth_ <= 1;
+    const bool publish =
+        target.restores_world &&
+        (wants("command") || (options_.journal != nullptr && !watching_ && journaling_));
+    json::Value touched;
+    history::WorldChange change;
+    if (target.restores_world && (publish || record_history)) {
+        touched = world::diff_scenes(components(), current.saved.scene, target.saved.scene,
+                                     current.saved.links, target.saved.links);
+    }
+    if (record_history && target.restores_world) {
+        change = history::diff_worlds(current.saved.scene, target.saved.scene, touched);
+        change.scene = scene_path_;
+    }
     if (target.restores_world) {
         restore(target.saved);
-        publish_changes("redo", current.saved, target.saved);
+        if (publish) {
+            publish_changes("redo", current.saved, target.saved, &touched);
+        }
         unsaved_ = true;
     }
     remember(undo_, std::move(current));
+    if (record_history) {
+        std::vector<history::FileEdit> edits;
+        for (const UndoFile& file : written_files_) {
+            if (file.before != file.after) {
+                edits.push_back({file.path, file.before, file.after});
+            }
+        }
+        history::EntryInput input;
+        input.client = client_.empty() ? std::string("agent") : client_;
+        input.command = "redo";
+        input.world = std::move(change);
+        input.files = std::move(edits);
+        input.draft = unsaved_;
+        json::Value extra = json::Object{};
+        if (!target.history_id.empty()) {
+            extra["reapplies"] = target.history_id;
+        }
+        input.extra = std::move(extra);
+        if (auto recorded = options_.history->record(std::move(input)); !recorded) {
+            log::warn("the project history could not record a redo",
+                      {{"detail", recorded.error().message}});
+        }
+    }
     json::Value result;
     result["redone"] = target.label;
     result["can_undo"] = undo_.size();
@@ -901,6 +1064,10 @@ void Session::merge_undo(std::size_t steps, std::string label) {
     steps = std::min(steps, undo_.size());
     if (steps == 0) {
         return;
+    }
+    const bool record_history = options_.history != nullptr && !watching_;
+    if (record_history) {
+        (void)options_.history->label(label);
     }
     // The world as it was before the first step that changed it, and every step's calls and
     // files in order.
@@ -917,6 +1084,9 @@ void Session::merge_undo(std::size_t steps, std::string label) {
     }
     undo_.erase(first, undo_.end());
     undo_.push_back(std::move(merged));
+    if (record_history) {
+        options_.history->close_change();
+    }
 }
 
 std::vector<std::string> Session::undo_labels() const {
@@ -1090,6 +1260,8 @@ Result<void> Session::commit_files() {
         if (journaling_) {
             options_.journal->before_write(path);
         }
+        std::optional<std::string> before = file.seen;
+        std::optional<std::string> after;
         if (file.remove) {
             if (auto removed = platform::remove_file(resolved.value()); !removed) {
                 return removed.error();
@@ -1097,22 +1269,27 @@ Result<void> Session::commit_files() {
             if (journaling_ && std::ranges::find(journal_files_, path) == journal_files_.end()) {
                 journal_files_.push_back(path);
             }
-            continue;
-        }
-        std::string text;
-        if (file.text) {
-            text = *file.text;
         } else {
-            // Logs are appended to what is on disk now, whoever else wrote to them.
-            auto now = read_disk(path);
-            if (!now) {
-                return now.error();
+            std::string text;
+            if (file.text) {
+                text = *file.text;
+            } else {
+                // Logs are appended to what is on disk now, whoever else wrote to them.
+                auto now = read_disk(path);
+                if (!now) {
+                    return now.error();
+                }
+                before = std::move(now).value();
+                text = before.value_or(std::string());
             }
-            text = now.value().value_or(std::string());
+            text += file.append;
+            if (auto written = write_file(resolved.value(), text); !written) {
+                return written.error();
+            }
+            after = std::move(text);
         }
-        text += file.append;
-        if (auto written = write_file(resolved.value(), text); !written) {
-            return written.error();
+        if (before != after) {
+            written_files_.push_back({path, std::move(before), std::move(after)});
         }
     }
     return {};
@@ -1424,15 +1601,17 @@ void Session::publish(const world::Event& event) {
 }
 
 void Session::publish_changes(std::string_view command, const SavedWorld& before,
-                              const SavedWorld& after) {
+                              const SavedWorld& after, const json::Value* precomputed) {
     // Hot reloads go in the journal as lines of their own, and a command's changes with it.
     const bool reload = command == "asset.reload" || command == "gameplay.reload";
     const bool journal = options_.journal != nullptr && !watching_ && (journaling_ || reload);
     if (!wants("command") && !journal) {
         return;
     }
-    json::Value changes =
-        world::diff_scenes(components(), before.scene, after.scene, before.links, after.links);
+    json::Value changes = precomputed != nullptr
+                              ? *precomputed
+                              : world::diff_scenes(components(), before.scene, after.scene,
+                                                   before.links, after.links);
     if (journal) {
         if (reload) {
             options_.journal->record_event(command, changes);
@@ -1502,6 +1681,9 @@ void Session::deliver(std::string_view kind, const std::vector<std::string>& ids
 
 void Session::set_aside_history() {
     ++history_changes_;
+    if (options_.history != nullptr) {
+        options_.history->pause();
+    }
     // Play's edits are undone by Stop, so the scene is as saved after it as before.
     unsaved_aside_ = unsaved_;
     undo_aside_ = std::move(undo_);
@@ -1512,6 +1694,9 @@ void Session::set_aside_history() {
 
 void Session::bring_back_history() {
     ++history_changes_;
+    if (options_.history != nullptr) {
+        options_.history->resume();
+    }
     unsaved_ = unsaved_aside_;
     // The command running now, such as editor.stop, leaves no step on the history brought back.
     history_returned_ = depth_ > 0;

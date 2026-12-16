@@ -133,6 +133,7 @@ add_executable(slash_tests
     test_http.cpp
     test_history_diff.cpp
     test_history_recorder.cpp
+    test_history_session.cpp
     test_history_store.cpp
     test_skeleton2d.cpp
     test_library.cpp

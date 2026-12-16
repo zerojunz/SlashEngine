@@ -52,6 +52,10 @@ struct Settings {
 // project.json or no block, or where a value is wrong (project validate reports those).
 [[nodiscard]] Settings read_settings(std::string_view project_root);
 
+// A short form of a command's params, as journal lines and history entries write them: long
+// strings, arrays and objects cut, deep parts elided, and secret-named params "[left out]".
+[[nodiscard]] json::Value short_params(const json::Value& params);
+
 // Unix time in milliseconds.
 using Clock = std::function<std::int64_t()>;
 

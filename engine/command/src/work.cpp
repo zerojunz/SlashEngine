@@ -392,6 +392,10 @@ std::string result_gist(const json::Value& line) {
 
 } // namespace
 
+json::Value short_params(const json::Value& params) {
+    return brief(params);
+}
+
 // Settings ---------------------------------------------------------------------------------------
 
 Settings read_settings(std::string_view project_root) {
@@ -651,7 +655,7 @@ void Journal::record(const Call& call) {
     json::Value line;
     line["command"] = std::string(call.command);
     if (call.params.is_object() && !call.params.as_object().empty()) {
-        line["params"] = brief(call.params);
+        line["params"] = short_params(call.params);
     }
     if (!call.client.empty()) {
         line["client"] = std::string(call.client);
