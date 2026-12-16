@@ -612,41 +612,32 @@ void Recorder::update_index(const std::vector<FileEdit>& edits,
 }
 
 Result<std::vector<std::string>> Recorder::scan_outside() {
-    return scan(false, nullptr);
-}
-
-Result<std::vector<std::string>> Recorder::scan(bool wait, std::size_t* new_objects) {
     last_scan_ms_ = now();
     if (paused_) {
         return std::vector<std::string>{};
     }
     // A scan before a command never waits: when another session holds the lock (recording,
     // scanning or storing a start snapshot), this look finds nothing and the next, a second
-    // later, tries again. A snapshot waits, since bytes no entry explains would be kept in it.
-    const std::string lock_path = join_path(state_dir(), "index.lock");
-    std::optional<platform::FileLock> lock;
-    if (wait) {
-        auto locked = platform::lock_file(lock_path);
-        if (!locked) {
-            return locked.error();
-        }
-        lock = std::move(locked).value();
-    } else {
-        auto tried = platform::try_lock_file(lock_path);
-        if (!tried) {
-            return tried.error();
-        }
-        if (!tried.value().has_value()) {
-            return std::vector<std::string>{};
-        }
-        lock = std::move(tried).value();
+    // later, tries again. A snapshot waits (and holds the lock to its end), since bytes no
+    // entry explains would be kept in it.
+    auto tried = platform::try_lock_file(join_path(state_dir(), "index.lock"));
+    if (!tried) {
+        return tried.error();
     }
+    if (!tried.value().has_value()) {
+        return std::vector<std::string>{};
+    }
+    const platform::FileLock lock = std::move(tried).value().value();
     // Loaded inside the lock: another session may have moved it on.
     auto loaded = load_index();
     if (!loaded) {
         return loaded.error();
     }
     FileIndex index = std::move(loaded).value();
+    return scan_locked(index, nullptr);
+}
+
+Result<std::vector<std::string>> Recorder::scan_locked(FileIndex& index, std::size_t* new_objects) {
     auto listed = tracked_files();
     if (!listed) {
         return listed.error();

@@ -121,18 +121,41 @@ A snapshot's manifest extends `start`'s:
 `id` is the SHA-256 of the manifest's compact JSON written without `"id"`, so a snapshot's name
 follows from its content (`start` keeps its own name and has no `count`). `files` maps each
 tracked path to its object, up to 256 paths; past that it is `{"$object": hash}` of that map, and
-`count` always says how many files there are. `world` is the scene file's form (`scene` is `""`
-for an unsaved world) and `frame` a PNG, each null when the snapshot has none. A checkpoint adds
-a `checkpoint` block. `Recorder::snapshot` first scans for outside edits (waiting for the index
-lock), so they land as an `outside` entry before it and the snapshot holds no bytes no entry
-explains; then it stores the files whose index stamp changed, the world and the frame, writes the
-manifest and closes the open change. It fails while the recorder is paused. A name given for a
-snapshot (`history::find_snapshot`) is its full ID, a unique hex prefix of 4 or more digits,
-`start`, or an exact label (the newest wins). A world a session dropped
-(`Recorder::dropped`) is listed with the snapshots under its object's hash, as
-`dropped: <scene>`. `history::plan_restore` turns a snapshot and the files now into the edits that
-put its files back, sorted by path, optionally limited to some paths and folders
-(`restore_path_problem` refuses absolute paths, `..` and anything under `.slash/`).
+`count` always says how many files there are. A manifest's list is stored only when `count` is over
+256 and `files` is exactly one `$object` key, so a project file named `$object` in a small
+snapshot is an ordinary file. `world` is the scene file the world was opened from or saved to
+(`scene` is `""` for a world never saved to a file; `unsaved` says the world has edits the file
+lacks), in the scene file's form, and `frame` a PNG, each null when the snapshot has none. A
+checkpoint adds a `checkpoint` block; `extra` can add any key but the ones the snapshot writes
+itself (`id`, `label`, `time`, `writer`, `client`, `files`, `count`, `world`, `frame`), and a bad
+`extra` is refused before anything is written, as is a snapshot while the recorder is paused: a
+refused snapshot records no entry, stores no object and writes no manifest.
+
+`Recorder::snapshot` takes the index lock and holds it from the scan for outside edits until the
+manifest is written, waiting for it where a command's scan never does. The outside edits land as
+an `outside` entry before the snapshot, and no other session records or scans in between, so the
+snapshot holds no bytes no entry explains. Then it stores the files whose index stamp changed, the
+world and the frame, writes the manifest and closes the open change. A tracked file that can't be
+read fails the snapshot (and `Recorder::tracked_hashes`), naming it; a file that has gone is
+skipped. `tracked_hashes` also waits for the index lock, and makes a missing index again from the
+files and saves it, as every read of the index does.
+
+A name given for a snapshot (`history::find_snapshot`) is its full ID, a unique hex prefix of 4 or
+more digits (in either case), `start`, or an exact label (the newest wins), tried in that order: a
+label that looks like hex (`cafe`, `2026`) is found only when no snapshot ID starts with it. A world
+a session dropped (`Recorder::dropped`) is listed with the snapshots under its object's hash, as
+`dropped: <scene>`, or `dropped: unsaved world` when the world had no file; the same world dropped
+twice is listed once, at its newest time.
+
+`history::plan_restore` turns a snapshot and the files now into the edits that put its files
+back, sorted by path, optionally limited to some paths and folders (`d` and `d/` limit it to what
+is under `d`, not to `dd`). The edit's `before` is the file as `read_now` returns it, for every
+path planned, so a file the recorder ignores now still has its bytes put back by an undo.
+`restore_path_problem` refuses an empty path, an absolute one (`/x`, `\x`, `C:x`), one with a `..`
+segment, one under `.slash/` (in any case), and one that is not a project path: it must be
+relative, with `/` between names and no empty or `.` segments, no `\` and no `:`; one trailing `/`
+is allowed. `plan_restore` runs it on every path in the snapshot's own `files` and fails, naming
+the path, when the snapshot lists one it refuses, or when a `files` value is not a hash string.
 
 An object's name is the SHA-256 of its raw bytes whatever its codec. Its first byte is the codec:
 `'0'` is followed by the raw bytes, and `'z'` by the raw size (8 bytes, little-endian) and a zlib

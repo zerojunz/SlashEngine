@@ -78,7 +78,8 @@ struct SnapshotMatch {
     std::string suggestion;                      // the closest label when nothing matched
 };
 
-// Resolves a full ID, a unique hex prefix of 4+, "start", or an exact label (newest wins).
+// Resolves a full ID, a unique hex prefix of 4+ (either case), "start", or an exact label
+// (newest wins), in that order.
 [[nodiscard]] SnapshotMatch find_snapshot(const std::vector<SnapshotInfo>& snapshots,
                                           std::string_view name);
 
@@ -87,7 +88,9 @@ struct SnapshotMatch {
 // "count": 0, "world": {"scene", "unsaved": true, "object"}, "frame": null, "dropped": true}.
 [[nodiscard]] Result<json::Value> load_snapshot(const Store& store, const SnapshotInfo& info);
 
-// Why a restore path is refused ("" when it is fine): absolute, a ".." segment, or under .slash/.
+// Why a restore path is refused ("" when it is fine): empty, absolute, a ".." segment, under
+// .slash/ (any case), or not a project path (empty or "." segments, "\\", ":"). One trailing "/"
+// is allowed.
 [[nodiscard]] std::string restore_path_problem(std::string_view path);
 
 // Files that differ between a snapshot and now, as edits putting the snapshot's back: before is

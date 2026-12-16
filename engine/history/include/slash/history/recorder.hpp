@@ -100,11 +100,13 @@ public:
     [[nodiscard]] Result<std::vector<std::string>> maybe_scan();
     // The hash of every tracked file now, reusing the index's where the file's stamp matches;
     // with `store`, the bytes of the others are written as objects (counted in *stored when
-    // given). The index is left alone: scan_outside() owns it.
+    // given). Waits for the index lock. A missing index is made again from the files and saved,
+    // as every read of it does. A tracked file that can't be read fails the call, naming it.
     [[nodiscard]] Result<std::map<std::string, std::string, std::less<>>>
     tracked_hashes(bool store, std::size_t* stored = nullptr);
-    // Runs scan_outside() (waiting for the index lock), records every tracked file, the world and
-    // the frame as a snapshot, closes the open change and returns the snapshot. The manifest is
+    // Records outside edits (waiting for the index lock, which it keeps until the manifest is
+    // written), then every tracked file, the world and the frame as a snapshot, closes the open
+    // change and returns the snapshot. The manifest is
     // the start snapshot's with the world and frame filled in and an ID that is the SHA-256 of
     // its compact JSON without "id". Fails while paused.
     [[nodiscard]] Result<SnapshotResult> snapshot(const SnapshotInput& input);
@@ -138,9 +140,14 @@ private:
     [[nodiscard]] Result<FileIndex> load_index();
     void update_index(const std::vector<FileEdit>& edits,
                       const std::map<std::string, std::string>& after_hashes);
-    // scan_outside(), waiting for the index lock when `wait` (else a held lock finds nothing).
-    // `new_objects`, when given, counts the distinct objects the recorded edits newly stored.
-    [[nodiscard]] Result<std::vector<std::string>> scan(bool wait, std::size_t* new_objects);
+    // scan_outside()'s work with the index lock held by the caller, who loaded `index` inside
+    // it; `index` is updated in place (and saved when it changed). `new_objects`, when given,
+    // counts the distinct objects the recorded edits newly stored.
+    [[nodiscard]] Result<std::vector<std::string>> scan_locked(FileIndex& index,
+                                                               std::size_t* new_objects);
+    // tracked_hashes() over an index the caller loaded under the lock.
+    [[nodiscard]] Result<std::map<std::string, std::string, std::less<>>>
+    hashes_from(const FileIndex& index, bool store, std::size_t* stored);
     [[nodiscard]] Result<json::Value> take_seen();
     // Replaces each value in a world change's JSON (WorldChange::to_json) whose compact JSON is
     // over kInlineValueBytes with {"$object": hash}, storing it.

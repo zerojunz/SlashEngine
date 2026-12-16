@@ -9,6 +9,7 @@
 #include "slash/platform/file.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <set>
 #include <utility>
@@ -22,6 +23,22 @@ bool is_hex(std::string_view text) {
     return !text.empty() && std::ranges::all_of(text, [](char c) {
         return std::isxdigit(static_cast<unsigned char>(c)) != 0;
     });
+}
+
+// True when the manifest keeps its file list in an object: a count over what is kept inline and
+// "files" as {"$object": hash}. A project file named "$object" in a small snapshot is just a file.
+bool stored_file_list(const json::Value& manifest) {
+    const json::Value* count = manifest.find("count");
+    if (count == nullptr || !count->is_int() ||
+        count->as_int() <= static_cast<std::int64_t>(kInlineSnapshotFiles)) {
+        return false;
+    }
+    const json::Value* files = manifest.find("files");
+    if (files == nullptr || !files->is_object() || files->as_object().size() != 1) {
+        return false;
+    }
+    const json::Value* object = files->find("$object");
+    return object != nullptr && object->is_string();
 }
 
 std::size_t files_count(const json::Value& manifest) {
@@ -120,16 +137,24 @@ Result<std::vector<SnapshotInfo>> list_snapshots(const Store& store) {
 
 SnapshotMatch find_snapshot(const std::vector<SnapshotInfo>& snapshots, std::string_view name) {
     SnapshotMatch match;
+    // IDs are lower-case hex, so hex typed in capitals finds them; labels are compared as given.
+    std::string lowered(name);
+    const bool hex = is_hex(name);
+    if (hex) {
+        std::ranges::transform(lowered, lowered.begin(), [](char c) {
+            return static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        });
+    }
     for (const SnapshotInfo& info : snapshots) {
-        if (info.id == name) {
+        if (info.id == (hex ? std::string_view(lowered) : name)) {
             match.found = &info;
             return match;
         }
     }
-    if (name.size() >= 4 && name.size() <= 64 && is_hex(name)) {
+    if (name.size() >= 4 && name.size() <= 64 && hex) {
         std::vector<const SnapshotInfo*> matches;
         for (const SnapshotInfo& info : snapshots) {
-            if (info.id.starts_with(name)) {
+            if (info.id.starts_with(lowered)) {
                 matches.push_back(&info);
             }
         }
@@ -190,10 +215,8 @@ Result<json::Value> load_snapshot(const Store& store, const SnapshotInfo& info) 
                           "the snapshot " + info.id + " is damaged: " + parsed.error().message);
     }
     json::Value manifest = std::move(parsed).value();
-    const json::Value* files = manifest.find("files");
-    const std::string object =
-        files != nullptr && files->is_object() ? json::string_at(*files, "$object") : "";
-    if (!object.empty()) {
+    if (stored_file_list(manifest)) {
+        const std::string object = json::string_at(*manifest.find("files"), "$object");
         auto bytes = store.get(object);
         if (!bytes) {
             return make_error(ErrorCode::NotFound,
@@ -219,6 +242,9 @@ std::string restore_path_problem(std::string_view path) {
          std::isalpha(static_cast<unsigned char>(path[0])) != 0)) {
         return "the path is absolute; give it relative to the project";
     }
+    if (path.back() == '/') {
+        path.remove_suffix(1);
+    }
     std::size_t start = 0;
     bool first = true;
     while (start <= path.size()) {
@@ -230,11 +256,17 @@ std::string restore_path_problem(std::string_view path) {
         if (segment == "..") {
             return "the path has a \"..\" segment; it must stay inside the project";
         }
-        if (first && segment == ".slash") {
+        if (first && segment.size() == 6 &&
+            std::ranges::equal(segment, std::string_view(".slash"), [](char a, char b) {
+                return std::tolower(static_cast<unsigned char>(a)) == b;
+            })) {
             return "the path is under .slash/, which holds the engine's own state";
         }
         first = false;
         start = end + 1;
+    }
+    if (!slash::is_project_path(path)) {
+        return "the path must be relative, with \"/\" between names and no empty or \".\" segments";
     }
     return {};
 }
@@ -245,9 +277,21 @@ Result<RestorePlan> plan_restore(
     const std::vector<std::string>& paths,
     const std::function<Result<std::optional<std::string>>(const std::string& path)>& read_now) {
     const json::Value* files = manifest.find("files");
-    if (files == nullptr || !files->is_object() || files->find("$object") != nullptr) {
+    if (files == nullptr || !files->is_object() || stored_file_list(manifest)) {
         return make_error(ErrorCode::InvalidArgument,
                           "the snapshot's file list is not loaded (use load_snapshot)");
+    }
+    // Every entry is checked before planning, so the result doesn't depend on `paths`.
+    for (const auto& [path, hash] : files->as_object()) {
+        if (!hash.is_string()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "the snapshot's entry for " + path + " is damaged");
+        }
+        if (const std::string problem = restore_path_problem(path); !problem.empty()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "the snapshot lists a path it can't restore: " + path + " (" +
+                                  problem + ")");
+        }
     }
     std::vector<std::string> limits;
     for (const std::string& path : paths) {
@@ -280,19 +324,19 @@ Result<RestorePlan> plan_restore(
         }
         const json::Value* wanted = files->find(path);
         const auto now = now_hashes.find(path);
-        const bool wanted_here = wanted != nullptr && wanted->is_string();
+        const bool wanted_here = wanted != nullptr;
         if (wanted_here && now != now_hashes.end() && now->second == wanted->as_string()) {
             continue;
         }
         FileEdit edit;
         edit.path = path;
-        if (now != now_hashes.end()) {
-            auto bytes = read_now(path);
-            if (!bytes) {
-                return bytes.error();
-            }
-            edit.before = std::move(bytes).value();
+        // The file as it is now, even where the recorder tracks nothing (an ignored or
+        // unreadable path), so undoing the restore puts its bytes back.
+        auto current = read_now(path);
+        if (!current) {
+            return current.error();
         }
+        edit.before = std::move(current).value();
         if (wanted_here) {
             auto bytes = store.get(wanted->as_string());
             if (!bytes) {
@@ -301,6 +345,9 @@ Result<RestorePlan> plan_restore(
                                                            bytes.error().message);
             }
             edit.after = std::move(bytes).value();
+        }
+        if (edit.before == edit.after) {
+            continue;
         }
         plan.files.push_back(std::move(edit));
     }
@@ -321,11 +368,7 @@ Result<std::string> put_counted(Store& store, std::string_view bytes, std::size_
 } // namespace
 
 Result<std::map<std::string, std::string, std::less<>>>
-Recorder::tracked_hashes(bool store, std::size_t* stored) {
-    auto index = load_index();
-    if (!index) {
-        return index.error();
-    }
+Recorder::hashes_from(const FileIndex& index, bool store, std::size_t* stored) {
     auto files = tracked_files();
     if (!files) {
         return files.error();
@@ -336,18 +379,18 @@ Recorder::tracked_hashes(bool store, std::size_t* stored) {
         const std::string full = project_path(path);
         const auto stamp = platform::file_stamp(full);
         if (!stamp) {
-            continue;
+            continue; // gone since it was listed
         }
-        const auto indexed = index.value().files().find(path);
-        if (indexed != index.value().files().end() && indexed->second.modified == stamp->modified &&
+        const auto indexed = index.files().find(path);
+        if (indexed != index.files().end() && indexed->second.modified == stamp->modified &&
             indexed->second.size == stamp->size) {
             hashes[path] = indexed->second.hash;
             continue;
         }
         auto bytes = platform::read_file(full);
         if (!bytes) {
-            log::warn("the project history could not read a file", {{"path", path}});
-            continue;
+            return make_error(bytes.error().code, "the project history could not read " + path +
+                                                      ": " + bytes.error().message);
         }
         if (store) {
             auto hash = put_counted(store_, bytes.value(), count);
@@ -365,19 +408,60 @@ Recorder::tracked_hashes(bool store, std::size_t* stored) {
     return hashes;
 }
 
+Result<std::map<std::string, std::string, std::less<>>>
+Recorder::tracked_hashes(bool store, std::size_t* stored) {
+    auto lock = platform::lock_file(join_path(state_dir(), "index.lock"));
+    if (!lock) {
+        return lock.error();
+    }
+    auto index = load_index();
+    if (!index) {
+        return index.error();
+    }
+    return hashes_from(index.value(), store, stored);
+}
+
 Result<SnapshotResult> Recorder::snapshot(const SnapshotInput& input) {
     if (paused_) {
         return make_error(ErrorCode::InvalidArgument,
                           "snapshots wait until the game stops playing");
     }
+    // The keys snapshot() writes itself; "extra" adds others, such as "checkpoint". Checked
+    // before anything is written, so a refused snapshot leaves no entry, object or manifest.
+    static constexpr std::array<std::string_view, 9> kReservedKeys = {
+        "id", "label", "time", "writer", "client", "files", "count", "world", "frame"};
+    if (!input.extra.is_null()) {
+        if (!input.extra.is_object()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "a snapshot's extra fields must be an object");
+        }
+        for (const auto& [key, value] : input.extra.as_object()) {
+            if (std::ranges::find(kReservedKeys, key) != kReservedKeys.end()) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "a snapshot's extra fields cannot set \"" + key + "\"");
+            }
+        }
+    }
     SnapshotResult result;
-    // Outside edits land as their own entry first, so the snapshot holds nothing no entry
-    // explains; the objects that entry stored count as this snapshot's.
-    auto scanned = scan(true, &result.stored);
+    // The index lock is held from the look for outside edits to the end, and a snapshot waits
+    // for it where a command's scan doesn't, so what the snapshot keeps is explained by entries:
+    // outside edits land as their own entry first (the objects it stored count as this
+    // snapshot's), and no other session records or scans in between.
+    last_scan_ms_ = now();
+    auto lock = platform::lock_file(join_path(state_dir(), "index.lock"));
+    if (!lock) {
+        return lock.error();
+    }
+    auto loaded = load_index();
+    if (!loaded) {
+        return loaded.error();
+    }
+    FileIndex index = std::move(loaded).value();
+    auto scanned = scan_locked(index, &result.stored);
     if (!scanned) {
         return scanned.error();
     }
-    auto hashes = tracked_hashes(true, &result.stored);
+    auto hashes = hashes_from(index, true, &result.stored);
     if (!hashes) {
         return hashes.error();
     }
@@ -432,16 +516,8 @@ Result<SnapshotResult> Recorder::snapshot(const SnapshotInput& input) {
     } else {
         manifest["frame"] = json::Value();
     }
-    if (!input.extra.is_null()) {
-        if (!input.extra.is_object()) {
-            return make_error(ErrorCode::InvalidArgument,
-                              "a snapshot's extra fields must be an object");
-        }
+    if (input.extra.is_object()) {
         for (const auto& [key, value] : input.extra.as_object()) {
-            if (manifest.contains(key) || key == "id") {
-                return make_error(ErrorCode::InvalidArgument,
-                                  "a snapshot's extra fields cannot set \"" + key + "\"");
-            }
             manifest[key] = value;
         }
     }
