@@ -301,29 +301,54 @@ with `-32002`, listing up to 5 of them.
 `history.diff` compares two snapshots or two history entries/changes (`from` and `to`). `from` is
 resolved as a snapshot name first (full ID, unique hex prefix of 4 or more digits, `start` or
 exact label, newest label wins), then as a change or entry ID (any unique prefix of 4 or more hex
-digits): a prefix that matches both a snapshot and a change or entry fails with `-32002`, listing
-both. `to` is the other side of the same kind; a snapshot's missing `to` means the project now
-(`tracked_hashes(false)` and the open world, reported as `"now"`), and an entry's means the newest
-entry. Mixing a snapshot and an entry fails with `-32002` at `/to`, with "compare a snapshot with
-a snapshot, or an entry with an entry"; an entry older than `from` also fails with `-32002` at
-`/to`.
+digits): a hex-looking label resolves as a snapshot before entry IDs, and a prefix that matches
+both a snapshot ID and a change or entry fails with `-32002`, listing both. A name that matches
+no snapshot, change or entry fails with `-32001` at its pointer ("no snapshot, change or entry is
+named or numbered ..."), with "did you mean" over the labels when one is close; an ambiguous
+prefix stays `-32002`, listing up to 5 matches. `to` is the other side of the same kind; a
+snapshot's missing `to` means the project now (`tracked_hashes(false)` and the open world,
+reported as `"now"`), and `"to": "now"` is accepted for snapshots too. An entry's missing `to`
+means the newest entry, and `"now"` is refused for entries with `-32002` at `/to`. A change ID
+as `from` starts after the whole change. Mixing a snapshot and an entry fails with `-32002` at
+`/to`, with "compare a snapshot with a snapshot, or an entry with an entry"; an entry older than
+`from` also fails with `-32002` at `/to`.
 
 Two snapshots compare their file maps: paths only in `to` are `added`, paths only in `from` are
-`removed`, and paths whose hashes differ are `changed`, each with line counts `"+a -b"` counted as
-multisets of lines by `history::line_counts`. `counts` gives each list's total, as every list is
-cut to 100 items (`kDiffListLimit`). `world` gives each side's `{"scene", "unsaved"}` or null,
-and when both have a world and differ, `entities` as `world::diff_scenes` returns it.
+`removed`, and paths whose hashes differ are `changed`, each with `"+a -b"` line counts counted as
+multisets of lines by `history::line_counts`, or `"binary"` or `"too_large"` when either side is
+not diffable text (a NUL byte or invalid UTF-8, or over 256 KiB), or `"missing"` when an object
+is gone from the store. Only the first 100 changed paths (sorted) are read and counted; the rest
+count only toward `counts.changed`. `counts` gives each list's total, as every list is cut to 100
+items (`kDiffListLimit`). `world` gives each side's `{"scene", "unsaved"}` or null, with
+`"missing"` when its world object is gone (and no `entities`); when both have a world and differ,
+`entities` has the same scene shape as an entry range's scene below, with no field values and
+prefab instances compared by their overrides (the prefab file shows under `files`). A side that
+is a dropped world holds no files (Decision 7), so `files` is `null` and only the worlds are
+compared. `values` applies to entry ranges only.
 
 Two entries or changes sum the entries after `from` through `to` in `history::ordered_entries`
 order (a change ID's entries all belong to it). Each field pointer `(scene, entity, component,
 pointer)` keeps its first `before` and last `after`; each file keeps its first `before` and last
-`after`. A pair whose before equals its after is dropped, and entities added and later removed
-within the range cancel. The reply has `from`, `to`, `entries` (how many entries were summed),
-`files` as above, and `scenes`, each scene's `added` and `removed` entity IDs and `changed` by
-entity, component and pointer list. With `values: true`, a component's pointer list becomes an
-object mapping each pointer to `[before, after]`, with `$object` values resolved and cut to
-4,096 bytes as `history.show` does (null for a side that doesn't exist). Like the other history
-commands it fails with "history is off for this session" without a recorder.
+`after` (only the first 100 changed paths are read and counted, as for snapshots). Per entity the
+net change is from whether it existed before the range (its first event is a removal or field
+change, not an addition) to whether it exists after (its last event is an addition or field
+change): an entity added and destroyed within the range cancels; one that existed before and is
+gone after is `removed`; one added and still there is `added` and lists no `changed` pointers
+(nor do `removed` ones); one that existed at both ends and was removed and re-created in between
+is `changed`, its kept removed form diffed against its added form and fed into the same pairs. A
+pair whose first `before` equals its last `after` is dropped, and an entity whose pointers all
+cancel is left out. The reply has `from`, `to`, `entries` (how many entries were summed), `files`
+as above, `scenes`, and `scene_count` (the total number of scenes with changes). Each scene has
+`counts` of its entity totals (`added`, `removed`, `changed`), `added` and `removed` entity ID
+lists, and `changed` by entity, component and pointer list; the unsaved world is keyed `""` and
+an entity may also be listed under the scene it was saved as. With `values: true`, a component's
+pointer list becomes an object mapping each pointer to `[before, after]`, with `$object` values
+resolved and cut to 4,096 bytes as `history.show` does (null for a side that doesn't exist, and a
+missing object stays `{"missing": hash}`). Every list and map in the reply is cut to 100 items,
+with `counts` or `scene_count` giving the totals: at most 100 scenes (by path), 100 entities per
+list or `changed` map (in ID order), 100 components per entity and 100 pointers per component.
+Like the other history commands it fails with "history is off for this session" without a
+recorder.
 
 ## Revert
 

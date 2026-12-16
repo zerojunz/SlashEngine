@@ -7349,29 +7349,38 @@ Compares two [history](history.md#diff) snapshots, or two history entries or cha
 
 `from` is resolved as a snapshot name first (full ID, unique prefix of 4 or more hex digits,
 `start` or exact label, newest label wins) and then as a change or entry ID (any unique prefix of
-4 or more hex digits). A prefix that matches both a snapshot and a change or entry fails with
-`-32002` listing both. `to` is the other side; a snapshot's default is the project now, and an
-entry's default is the newest entry. Comparing a snapshot with an entry fails with `-32002` at
-`/to` ("compare a snapshot with a snapshot, or an entry with an entry"), and an entry older than
-`from` fails with `-32002` at `/to`. Needs: `read`.
+4 or more hex digits). A hex-looking label resolves as a snapshot before entry IDs, and a prefix
+that matches both a snapshot and a change or entry fails with `-32002` listing both. A name that
+matches no snapshot, change or entry fails with `-32001` at its pointer ("no snapshot, change or
+entry is named or numbered ...") with "did you mean" over the labels when one is close; an
+ambiguous prefix stays `-32002`. `to` is the other side; a snapshot's default is the project now
+(`"now"` is accepted explicitly too), and an entry's default is the newest entry (`"now"` is
+refused for entries with `-32002` at `/to`). Comparing a snapshot with an entry fails with
+`-32002` at `/to` ("compare a snapshot with a snapshot, or an entry with an entry"), and an
+entry older than `from` fails with `-32002` at `/to`. Needs: `read`.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `from` | string, required | | A snapshot's ID, prefix, `start` or label, or a change's or entry's ID or prefix |
-| `to` | string | now, or the newest entry | The other side, of the same kind |
-| `values` | boolean | `false` | For entries, give each changed pointer's `[before, after]` values instead of only the pointer |
+| `to` | string | now, or the newest entry | The other side, of the same kind (for snapshots `"now"` too) |
+| `values` | boolean | `false` | For entries only, give each changed pointer's `[before, after]` values instead of only the pointer |
 
-Between two snapshots the reply has `from` and `to` (short IDs, or `"now"`), `files` with `added`,
-`removed` and `changed` path lists (`changed` entries are `{"path", "lines": "+a -b"}`),
-`counts` of the totals, and `world`: each side's `{"scene", "unsaved"}` or null, plus `entities`
-when both hold a world and differ by `world::diff_scenes`. Between entries the reply has `from`,
-`to`, `entries` (how many entries were summed), `files` as above, and `scenes`: each scene's
-`added` and `removed` entity IDs and `changed` entity IDs by component and pointers; with
-`values: true` a component is an object mapping each pointer to `[before, after]` instead of an
-array of pointers. Every list is cut to 100 items, with counts giving the totals.
+Between two snapshots the reply has `from` and `to` (short IDs, or `"now"`), and `files` with
+`added`, `removed` and `changed` path lists (`changed` entries are `{"path", "lines"}`, where
+`lines` is `"+a -b"`, `"binary"`, `"too_large"` or `"missing"`), or `null` when either side is a
+dropped world (which holds no files). `files.counts` gives the totals; only the first 100 changed
+paths (sorted) are read. `world` gives each side's `{"scene", "unsaved"}` or null, with
+`"missing"` on a side whose world object is gone (and then no `entities`); when both hold a world
+and differ, `entities` has `added`, `removed` and `changed` (`{id: {Component: [pointers]}}`, no
+values) plus `counts`. Between entries the reply has `from`, `to`, `entries` (how many entries
+were summed), `files` as above, `scenes` and `scene_count`; each scene has `added` and `removed`
+entity IDs, `changed` entity IDs by component and pointers, and `counts` of its entity totals;
+with `values: true` a component is an object mapping each pointer to `[before, after]` instead of
+an array of pointers. Every list and map is cut to 100 items, with counts or `scene_count` giving
+the totals.
 
 ```json
-{"files":{"added":[],"changed":[{"lines":"+1 -2","path":"notes.txt"}],"counts":{"added":0,"changed":1,"removed":0},"removed":[]},"from":"75ec0b49","to":"now","world":{"entities":{"changed":{"crate":{"Transform2D":{"position":[0.0,0.0]}}}},"from":{"scene":"main.scene.json","unsaved":true},"to":{"scene":"main.scene.json","unsaved":true}}}
+{"files":{"added":[],"changed":[{"lines":"+1 -2","path":"notes.txt"}],"counts":{"added":0,"changed":1,"removed":0},"removed":[]},"from":"75ec0b49","to":"now","world":{"entities":{"changed":{"crate":{"Transform2D":["/position"]}},"counts":{"added":0,"changed":1,"removed":0}},"from":{"scene":"main.scene.json","unsaved":true},"to":{"scene":"main.scene.json","unsaved":true}}}
 ```
 
 ### history.status

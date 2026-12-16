@@ -14,7 +14,7 @@
 namespace slash::history {
 namespace {
 
-constexpr std::size_t kMaxTextBytes = std::size_t{256} * 1024;
+constexpr std::size_t kMaxTextBytes = kMaxDiffBytes;
 constexpr std::size_t kContext = 3;
 
 bool valid_utf8(std::string_view text) {

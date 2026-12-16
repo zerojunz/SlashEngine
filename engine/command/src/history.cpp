@@ -1571,23 +1571,15 @@ DiffTarget resolve_diff_target(const std::vector<history::SnapshotInfo>& snapsho
             return out;
         }
     }
-    const history::SnapshotMatch match = history::find_snapshot(snapshots, raw);
-    if (match.found != nullptr) {
+    const SnapshotResolution snapshot = resolve_snapshot(snapshots, snapshot_ids, raw, path);
+    if (snapshot.ok) {
         out.ok = true;
         out.kind = DiffKind::Snapshot;
-        out.snapshot = *match.found;
+        out.snapshot = snapshot.info;
         return out;
     }
-    if (!match.candidates.empty()) {
-        std::string message = "\"" + std::string(raw) + "\" matches several snapshots: ";
-        for (std::size_t i = 0; i < match.candidates.size(); ++i) {
-            if (i > 0) {
-                message += ", ";
-            }
-            message +=
-                snapshot_ids.of(match.candidates[i]->id) + " (" + match.candidates[i]->label + ")";
-        }
-        out.failure = param_error(code::kInvalidArgument, path, message);
+    if (snapshot.failure.code == code::kInvalidArgument) {
+        out.failure = snapshot.failure;
         return out;
     }
     const IdResolution resolved = resolve_id(changes, entry_ids, raw);
@@ -1597,16 +1589,16 @@ DiffTarget resolve_diff_target(const std::vector<history::SnapshotInfo>& snapsho
         out.entry = resolved;
         return out;
     }
-    if (!hex) {
-        std::string message =
-            "no snapshot, change or entry is named or numbered \"" + std::string(raw) + "\"";
-        if (!match.suggestion.empty()) {
-            message += "; did you mean \"" + match.suggestion + "\"?";
-        }
-        out.failure = param_error(code::kNotFound, path, message);
+    if (resolved.ambiguous) {
+        out.failure = param_error(code::kInvalidArgument, path, resolved.failure.message);
         return out;
     }
-    out.failure = param_error(resolved.failure.code, path, resolved.failure.message);
+    std::string message =
+        "no snapshot, change or entry is named or numbered \"" + std::string(raw) + "\"";
+    if (!snapshot.suggestion.empty()) {
+        message += "; did you mean \"" + snapshot.suggestion + "\"?";
+    }
+    out.failure = param_error(code::kNotFound, path, message);
     return out;
 }
 
@@ -1627,36 +1619,6 @@ DiffPosition last_entry_position(const IdResolution& resolution,
     }
     return best;
 }
-
-struct DiffFieldKey {
-    std::string scene;
-    std::string entity;
-    std::string component;
-    std::string pointer;
-    [[nodiscard]] bool operator<(const DiffFieldKey& other) const {
-        return std::tie(scene, entity, component, pointer) <
-               std::tie(other.scene, other.entity, other.component, other.pointer);
-    }
-};
-
-struct DiffFieldPair {
-    std::optional<json::Value> before;
-    std::optional<json::Value> after;
-};
-
-struct DiffFilePair {
-    std::optional<std::string> before;
-    std::optional<std::string> after;
-};
-
-struct DiffScene {
-    std::set<std::string, std::less<>> added;
-    std::set<std::string, std::less<>> removed;
-    std::map<std::string,
-             std::map<std::string, std::map<std::string, DiffFieldPair, std::less<>>, std::less<>>,
-             std::less<>>
-        changed;
-};
 
 Reply history_diff(Session& session, const json::Value& params) {
     Reply failure;
@@ -1711,6 +1673,14 @@ Reply history_diff(Session& session, const json::Value& params) {
             to.kind = DiffKind::History;
             to.entry.ok = true;
             to.entry.entries.push_back(ordered.back());
+        }
+    } else if (to_value->as_string() == "now") {
+        if (from.kind == DiffKind::Snapshot) {
+            to_now = true;
+        } else {
+            return param_error(
+                code::kInvalidArgument, "/to",
+                R"("now" compares a snapshot with the project now; entries take another entry at "to")");
         }
     } else {
         to = resolve_diff_target(snapshots, snapshot_ids, changes, entry_ids, to_value->as_string(),
@@ -1793,234 +1763,18 @@ Reply history_diff(Session& session, const json::Value& params) {
         return param_error(code::kInvalidArgument, "/to", R"("to" is older than "from")");
     }
 
-    std::map<DiffFieldKey, DiffFieldPair> field_pairs;
-    std::map<std::string, DiffFilePair, std::less<>> file_pairs;
-    std::map<std::string, std::set<std::string, std::less<>>, std::less<>> added_ids;
-    std::map<std::string, std::set<std::string, std::less<>>, std::less<>> removed_ids;
-    std::int64_t entry_count = 0;
-    if (to_pos.value > from_pos.value) {
-        for (std::size_t i = from_pos.value + 1; i <= to_pos.value; ++i) {
-            const history::Entry* entry = ordered[i];
-            ++entry_count;
-            const json::Value& line = entry->line;
-            if (const json::Value* world = line.find("world");
-                world != nullptr && world->is_object()) {
-                const std::string scene = json::string_at(*world, "scene");
-                if (const json::Value* added = world->find("added");
-                    added != nullptr && added->is_object()) {
-                    for (const auto& [id, form] : added->as_object()) {
-                        (void)form;
-                        added_ids[scene].insert(id);
-                        removed_ids[scene].erase(id);
-                    }
-                }
-                if (const json::Value* removed = world->find("removed");
-                    removed != nullptr && removed->is_object()) {
-                    for (const auto& [id, form] : removed->as_object()) {
-                        (void)form;
-                        removed_ids[scene].insert(id);
-                        added_ids[scene].erase(id);
-                    }
-                }
-                if (const json::Value* changed = world->find("changed");
-                    changed != nullptr && changed->is_object()) {
-                    for (const auto& [id, components] : changed->as_object()) {
-                        if (!components.is_object()) {
-                            continue;
-                        }
-                        for (const auto& [component, fields] : components.as_object()) {
-                            if (!fields.is_object()) {
-                                continue;
-                            }
-                            for (const auto& [pointer, pair] : fields.as_object()) {
-                                if (!pair.is_object()) {
-                                    continue;
-                                }
-                                DiffFieldKey key{scene, id, component, pointer};
-                                const auto found = field_pairs.find(key);
-                                if (found == field_pairs.end()) {
-                                    DiffFieldPair created;
-                                    if (const json::Value* before = pair.find("before");
-                                        before != nullptr) {
-                                        created.before = *before;
-                                    }
-                                    if (const json::Value* after = pair.find("after");
-                                        after != nullptr) {
-                                        created.after = *after;
-                                    }
-                                    field_pairs.emplace(std::move(key), std::move(created));
-                                } else {
-                                    if (const json::Value* after = pair.find("after");
-                                        after != nullptr) {
-                                        found->second.after = *after;
-                                    } else {
-                                        found->second.after.reset();
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if (const json::Value* files = line.find("files");
-                files != nullptr && files->is_object()) {
-                for (const auto& [path, pair] : files->as_object()) {
-                    if (!pair.is_array() || pair.as_array().size() != 2) {
-                        continue;
-                    }
-                    const json::Array& sides = pair.as_array();
-                    DiffFilePair update;
-                    if (sides[0].is_string()) {
-                        update.before = sides[0].as_string();
-                    }
-                    if (sides[1].is_string()) {
-                        update.after = sides[1].as_string();
-                    }
-                    const auto found = file_pairs.find(path);
-                    if (found == file_pairs.end()) {
-                        file_pairs.emplace(path, std::move(update));
-                    } else {
-                        found->second.after = std::move(update.after);
-                    }
-                }
-            }
-        }
+    const auto summed = sum_entries(store, ordered, from_pos.value, to_pos.value, values);
+    if (!summed) {
+        return Reply::failure(summed.error());
     }
-
-    std::vector<std::string> added_files;
-    std::vector<std::string> removed_files;
-    std::vector<ChangedFileLines> changed_files;
-    for (const auto& [path, pair] : file_pairs) {
-        if (pair.before == pair.after) {
-            continue;
-        }
-        const std::optional<std::string>& before_hash = pair.before;
-        const std::optional<std::string>& after_hash = pair.after;
-        if (!before_hash.has_value() && after_hash.has_value()) {
-            added_files.push_back(path);
-        } else if (before_hash.has_value() && !after_hash.has_value()) {
-            removed_files.push_back(path);
-        } else if (before_hash.has_value() && after_hash.has_value()) {
-            const auto before_bytes = store.get(*before_hash);
-            if (!before_bytes) {
-                return Reply::failure(before_bytes.error());
-            }
-            const auto after_bytes = store.get(*after_hash);
-            if (!after_bytes) {
-                return Reply::failure(after_bytes.error());
-            }
-            const auto [plus, minus] =
-                history::line_counts(before_bytes.value(), after_bytes.value());
-            changed_files.push_back(ChangedFileLines{path, plus, minus});
-        }
-    }
-
-    std::map<std::string, DiffScene, std::less<>> scene_accum;
-    for (const auto& [scene, ids] : added_ids) {
-        for (const std::string& id : ids) {
-            scene_accum[scene].added.insert(id);
-        }
-    }
-    for (const auto& [scene, ids] : removed_ids) {
-        for (const std::string& id : ids) {
-            if (!added_ids.contains(scene) || !added_ids.at(scene).contains(id)) {
-                scene_accum[scene].removed.insert(id);
-            }
-        }
-    }
-    for (auto& [key, pair] : field_pairs) {
-        if (pair.before == pair.after) {
-            continue;
-        }
-        scene_accum[key.scene].changed[key.entity][key.component][key.pointer] = std::move(pair);
-    }
-
-    json::Object scenes_out;
-    for (const auto& [scene, accum] : scene_accum) {
-        if (accum.added.empty() && accum.removed.empty() && accum.changed.empty()) {
-            continue;
-        }
-        json::Object scene_obj;
-        if (!accum.added.empty()) {
-            json::Array ids;
-            for (const std::string& id : accum.added) {
-                if (ids.size() == kDiffListLimit) {
-                    break;
-                }
-                ids.emplace_back(id);
-            }
-            scene_obj["added"] = std::move(ids);
-        }
-        if (!accum.removed.empty()) {
-            json::Array ids;
-            for (const std::string& id : accum.removed) {
-                if (ids.size() == kDiffListLimit) {
-                    break;
-                }
-                ids.emplace_back(id);
-            }
-            scene_obj["removed"] = std::move(ids);
-        }
-        if (!accum.changed.empty()) {
-            json::Object changed_out;
-            for (const auto& [id, components] : accum.changed) {
-                json::Object components_out;
-                for (const auto& [component, pointers] : components) {
-                    if (!values) {
-                        json::Array list;
-                        for (const auto& [pointer, pair] : pointers) {
-                            (void)pair;
-                            if (list.size() == kDiffListLimit) {
-                                break;
-                            }
-                            list.emplace_back(pointer);
-                        }
-                        components_out[component] = std::move(list);
-                    } else {
-                        json::Object list;
-                        for (const auto& [pointer, pair] : pointers) {
-                            if (list.size() == kDiffListLimit) {
-                                break;
-                            }
-                            json::Value before;
-                            const std::optional<json::Value>& before_value = pair.before;
-                            if (before_value.has_value()) {
-                                auto resolved = resolve_object_refs(store, *before_value);
-                                if (!resolved) {
-                                    return Reply::failure(resolved.error());
-                                }
-                                before = std::move(resolved).value();
-                            }
-                            json::Value after;
-                            const std::optional<json::Value>& after_value = pair.after;
-                            if (after_value.has_value()) {
-                                auto resolved = resolve_object_refs(store, *after_value);
-                                if (!resolved) {
-                                    return Reply::failure(resolved.error());
-                                }
-                                after = std::move(resolved).value();
-                            }
-                            json::Array span;
-                            span.push_back(std::move(before));
-                            span.push_back(std::move(after));
-                            list[pointer] = json::Value(std::move(span));
-                        }
-                        components_out[component] = std::move(list);
-                    }
-                }
-                changed_out[id] = std::move(components_out);
-            }
-            scene_obj["changed"] = std::move(changed_out);
-        }
-        scenes_out[scene] = std::move(scene_obj);
-    }
-
     json::Object result;
     result["from"] = from_short;
     result["to"] = to_short;
-    result["entries"] = entry_count;
-    result["files"] = files_diff_json(added_files, removed_files, changed_files);
-    result["scenes"] = json::Value(std::move(scenes_out));
+    if (summed.value().is_object()) {
+        for (const auto& [key, value] : summed.value().as_object()) {
+            result[key] = value;
+        }
+    }
     return Reply::success(json::Value(std::move(result)));
 }
 
