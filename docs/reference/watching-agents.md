@@ -170,7 +170,9 @@ runs. With history off it prints `project history is off; checkpoints are kept i
 them and from the checkpoint's version, such as an edit someone else made since, which this
 restore puts the session's version back over; the checkpoint it kept first holds them; files
 the restore writes nothing to, and what an earlier restore of the session's own checkpoints
-left, are not listed, so undoing a restore reports nothing). It no
+left when it was the last entry to touch the file, are not listed, so undoing a restore reports
+nothing; an entry knows which came first by what it had seen of the other's writer, else by
+time). It no
 longer names a world file: `history.restore` of the checkpoint's snapshot with the world puts
 that back.
 

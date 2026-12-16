@@ -57,15 +57,16 @@ std::string fresh_project(std::string_view name) {
     return root;
 }
 
-// 2026-11-22T13:00:00Z, moved on by a millisecond each time it is read, so lines repeat.
-work::Clock test_clock() {
-    auto time = std::make_shared<std::int64_t>(1795352400000);
+// 2026-11-22T13:00:00Z, plus `offset_ms`, moved on by a millisecond each time it is read, so
+// lines repeat.
+work::Clock test_clock(std::int64_t offset_ms = 0) {
+    auto time = std::make_shared<std::int64_t>(1795352400000 + offset_ms);
     return [time] { return (*time)++; };
 }
 
 // A session keeping a journal under a fixed ID and clock, and a project history recorder whose
 // writer has the journal's ID, as the hosts open them, unless asked not to: checkpoints are kept in
-// the history.
+// the history. `clock_offset_ms` sets the recorder's clock apart, as another machine's may be.
 struct Journaled {
     slash::world::ComponentRegistry components;
     command::Registry commands;
@@ -77,7 +78,7 @@ struct Journaled {
                        std::uint64_t max_bytes = work::Settings{}.max_bytes,
                        std::string id = "20261122-130000-test", bool checkpoints = true,
                        bool with_history = true, bool capture_logs = false,
-                       std::string machine = "m1") {
+                       std::string machine = "m1", std::int64_t clock_offset_ms = 0) {
         slash::world::register_builtin_components(components);
         command::register_builtin_commands(commands);
         work::JournalOptions options;
@@ -98,7 +99,7 @@ struct Journaled {
             history::RecorderOptions history_options;
             history_options.project_root = root;
             history_options.writer = {std::move(machine), journal->id()};
-            history_options.clock = test_clock();
+            history_options.clock = test_clock(clock_offset_ms);
             auto recording = history::Recorder::open(std::move(history_options));
             REQUIRE_MESSAGE(recording.ok(),
                             (recording.ok() ? std::string() : recording.error().message));
@@ -869,9 +870,13 @@ TEST_CASE("edits of one path from two machines are taken in the order they were 
         REQUIRE(first.call("scene.save", R"({"path": "x.scene.json"})").ok);
     }
     {
-        // The session goes on from another machine, whose clock starts where the first's did, so
-        // its removal is stamped at or before the first machine's write. It had seen that write.
-        Journaled second(root, work::Settings{}.max_bytes, agent, true, true, false, "m2");
+        // The session goes on from another machine, whose clock is two seconds behind the
+        // first's, so its removal is stamped before the first machine's write. It had seen that
+        // write, which its first line, an edit of the world alone, says; the removal's line says
+        // nothing of it, as nothing moved since.
+        Journaled second(root, work::Settings{}.max_bytes, agent, true, true, false, "m2", -2000);
+        REQUIRE(
+            second.call("entity.create", R"({"id": "sky", "components": {"Transform2D": {}}})").ok);
         REQUIRE(
             second.call("history.restore", R"({"snapshot": "start", "paths": ["x.scene.json"]})")
                 .ok);
@@ -886,6 +891,55 @@ TEST_CASE("edits of one path from two machines are taken in the order they were 
         REQUIRE(removed != nullptr);
         CHECK(*removed == parse(R"(["x.scene.json"])"));
     }
+}
+
+TEST_CASE("an edit after a restore that leaves the bytes the restore left is still an edit") {
+    const std::string root = fresh_project("restore_same_bytes_later");
+    const std::string agent = "20261122-130000-aaaa";
+    const std::string reviewer = "20261122-140000-cccc";
+    const std::string editor = "20261122-150000-dddd";
+    const auto read_file = [&] {
+        return slash::platform::read_file(root + "/a.scene.json").value();
+    };
+    std::string first_text;
+    {
+        Journaled a(root, work::Settings{}.max_bytes, agent);
+        REQUIRE(a.call("entity.create",
+                       R"({"id": "crate", "components": {"Transform2D": {"position": [1, 0]}}})")
+                    .ok);
+        REQUIRE(a.call("scene.save", R"({"path": "a.scene.json"})").ok); // 1
+        first_text = read_file();
+        REQUIRE(a.call("component.set",
+                       R"({"id": "crate", "components": {"Transform2D": {"position": [9, 0]}}})")
+                    .ok);
+        REQUIRE(a.call("scene.save", R"({"path": "a.scene.json"})").ok); // 2
+    }
+    {
+        Journaled c(root, work::Settings{}.max_bytes, reviewer);
+        REQUIRE(work::restore_checkpoint(*c.session, agent, 1).ok());
+        REQUIRE(read_file() == first_text);
+    }
+    {
+        // Someone else changes the file, then puts the restore's bytes back.
+        Journaled d(root, work::Settings{}.max_bytes, editor);
+        REQUIRE(d.call("scene.open", R"({"path": "a.scene.json"})").ok);
+        REQUIRE(d.call("component.set",
+                       R"({"id": "crate", "components": {"Transform2D": {"position": [5, 0]}}})")
+                    .ok);
+        REQUIRE(d.call("scene.save", R"({"path": "a.scene.json"})").ok);
+        REQUIRE(d.call("component.set",
+                       R"({"id": "crate", "components": {"Transform2D": {"position": [1, 0]}}})")
+                    .ok);
+        REQUIRE(d.call("scene.save", R"({"path": "a.scene.json"})").ok);
+        REQUIRE(read_file() == first_text);
+    }
+    Journaled c(root, work::Settings{}.max_bytes, reviewer);
+    auto restored = work::restore_checkpoint(*c.session, agent, 2);
+    REQUIRE_MESSAGE(restored.ok(), (restored.ok() ? std::string() : restored.error().message));
+    // The bytes are the restore's, but the last edit was the editor's.
+    const json::Value* overwritten = restored.value().find("overwritten");
+    REQUIRE(overwritten != nullptr);
+    CHECK(*overwritten->find("paths") == parse(R"(["a.scene.json"])"));
 }
 
 TEST_CASE("a restore whose dry run fails keeps no checkpoint") {
@@ -939,6 +993,17 @@ TEST_CASE("a store that can't be listed fails checkpoint commands and only warns
     // The project's first snapshot, "start", can't be read.
     const std::string manifest = root + "/.slash/history/snapshots/start.json";
     REQUIRE(slash::platform::exists(manifest));
+    // Gives the file its permissions back however the test ends.
+    struct Readable {
+        std::string path;
+        ~Readable() {
+            std::error_code ignored;
+            std::filesystem::permissions(
+                path, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+                ignored);
+        }
+    };
+    const Readable readable{manifest};
     std::filesystem::permissions(manifest, std::filesystem::perms::none);
     const bool unreadable = !std::ifstream(manifest).good();
     if (unreadable) {
@@ -961,9 +1026,6 @@ TEST_CASE("a store that can't be listed fails checkpoint commands and only warns
     } else {
         MESSAGE("permissions don't stop this user from reading, as root's don't");
     }
-    // The folder is removed by the next run.
-    std::filesystem::permissions(manifest, std::filesystem::perms::owner_read |
-                                               std::filesystem::perms::owner_write);
 }
 #endif
 

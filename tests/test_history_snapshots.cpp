@@ -3081,6 +3081,15 @@ TEST_CASE("restore_project names the snapshot it kept when the restore then fail
     run.session.reset();
     run.recorder.reset();
     std::filesystem::remove(run.root + "/sub/a.txt");
+    // Gives the folder its permissions back however the test ends.
+    struct Writable {
+        std::string path;
+        ~Writable() {
+            std::error_code ignored;
+            std::filesystem::permissions(path, std::filesystem::perms::owner_all, ignored);
+        }
+    };
+    const Writable writable_again{run.root + "/sub"};
     std::filesystem::permissions(run.root + "/sub", std::filesystem::perms::owner_read |
                                                         std::filesystem::perms::owner_exec);
     const bool writable = platform::write_file(run.root + "/sub/probe.txt", "x").ok();
@@ -3104,6 +3113,5 @@ TEST_CASE("restore_project names the snapshot it kept when the restore then fail
     } else {
         MESSAGE("skipped: the read-only folder stays writable (running as root?)");
     }
-    std::filesystem::permissions(run.root + "/sub", std::filesystem::perms::owner_all);
 }
 #endif

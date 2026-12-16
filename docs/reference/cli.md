@@ -685,8 +685,8 @@ session's unless `--session` names one:
   `files` (`written` and `removed` counts and the first 50 `paths`), the checkpoint that kept the
   files (`kept`) and `overwritten` (a `count` and up to 50 `paths`) for files whose bytes differ
   from the session's last write of them and from the checkpoint's version, which the restore puts
-  the session's version back over (not what an earlier restore of the session's checkpoints left,
-  so undoing a restore lists none).
+  the session's version back over (not what an earlier restore of the session's checkpoints left
+  when no edit has touched the file since, so undoing a restore lists none).
   The session and checkpoint number are checked before anything is opened; with history off it
   prints `project history is off; checkpoints are kept in it` and exits 1, as `work video` does.
 - `work video --out <file.ivf>` encodes the checkpoints' frames as an AV1 video with

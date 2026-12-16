@@ -244,6 +244,10 @@ Result<Written> written_since(const history::Store& store, std::string_view sess
         std::int64_t& last = written.entries[writer.machine];
         MachineEdits& mine = machines.emplace_back();
         mine.machine = writer.machine;
+        // What this writer had seen of the session's other machines so far. A line carries only
+        // the writers that moved since the line before (the first after a recorder opens carries
+        // them all), on any line, so every line is folded in, even those that wrote no file.
+        std::map<std::string, std::int64_t, std::less<>> known;
         for (const json::Value& line : logs.back()) {
             if (!line.is_object()) {
                 continue;
@@ -253,6 +257,17 @@ Result<Written> written_since(const history::Store& store, std::string_view sess
                 continue;
             }
             last = std::max(last, n->as_int());
+            // The writers' keys are "machine/session": only this session's other machines count.
+            if (const json::Value* seen = line.find("seen"); seen != nullptr && seen->is_object()) {
+                for (const auto& [key, seen_n] : seen->as_object()) {
+                    const std::size_t slash = key.find('/');
+                    if (slash != std::string::npos && key.substr(slash + 1) == session &&
+                        seen_n.is_int()) {
+                        std::int64_t& highest = known[key.substr(0, slash)];
+                        highest = std::max(highest, seen_n.as_int());
+                    }
+                }
+            }
             if (n->as_int() <= done || json::string_at(line, "id").empty() ||
                 json::string_at(line, "command") == "outside") {
                 continue;
@@ -261,30 +276,7 @@ Result<Written> written_since(const history::Store& store, std::string_view sess
             if (files == nullptr || !files->is_object()) {
                 continue;
             }
-            Edit edit{json::string_at(line, "time"), n->as_int(), files, {}};
-            // The writers' keys are "machine/session": only this session's other machines count.
-            if (const json::Value* seen = line.find("seen"); seen != nullptr && seen->is_object()) {
-                for (const auto& [key, seen_n] : seen->as_object()) {
-                    const std::size_t slash = key.find('/');
-                    if (slash != std::string::npos && key.substr(slash + 1) == session &&
-                        seen_n.is_int()) {
-                        edit.seen[key.substr(0, slash)] = seen_n.as_int();
-                    }
-                }
-            }
-            mine.edits.push_back(std::move(edit));
-        }
-    }
-    // A machine's line numbers it had seen only grow, and `seen` is written when it changes, so
-    // each edit has seen at least what the ones before it had.
-    for (MachineEdits& mine : machines) {
-        std::map<std::string, std::int64_t, std::less<>> known;
-        for (Edit& edit : mine.edits) {
-            for (const auto& [machine, seen_n] : edit.seen) {
-                std::int64_t& highest = known[machine];
-                highest = std::max(highest, seen_n);
-            }
-            edit.seen = known;
+            mine.edits.push_back(Edit{json::string_at(line, "time"), n->as_int(), files, known});
         }
     }
     std::map<std::string, std::string, std::less<>> last_edit;
@@ -327,38 +319,100 @@ Result<Written> written_since(const history::Store& store, std::string_view sess
     return written;
 }
 
-// The (path, hash) pairs that entries of any session left by restoring one of `snapshots`.
-Result<std::set<std::pair<std::string, std::string>>>
+// The last line of each other writer ("machine/session") a writer had seen at one of its lines.
+using SeenLines = std::map<std::string, std::int64_t, std::less<>>;
+
+// An entry of any session that touched a path: when, by whom, what it had seen and what it left.
+struct Touch {
+    std::string time;
+    std::string writer;
+    std::int64_t n = 0;
+    std::shared_ptr<const SeenLines> seen;
+    std::string hash;
+    bool restored = false;
+};
+
+// Whether `a` was written after `b`: a writer's own lines by their order, then by what either had
+// seen of the other's, and only when neither had seen the other by time, writer and line.
+bool written_after(const Touch& a, const Touch& b) {
+    if (a.writer == b.writer) {
+        return a.n > b.n;
+    }
+    if (const auto seen = a.seen->find(b.writer); seen != a.seen->end() && seen->second >= b.n) {
+        return true;
+    }
+    if (const auto seen = b.seen->find(a.writer); seen != b.seen->end() && seen->second >= a.n) {
+        return false;
+    }
+    return std::tie(a.time, a.writer, a.n) > std::tie(b.time, b.writer, b.n);
+}
+
+// For each path whose latest entry of any session restored one of `snapshots`, the hash that
+// restore left it with. A later edit by anyone, even one leaving the same bytes, takes the path
+// out.
+Result<std::map<std::string, std::string, std::less<>>>
 left_by_restores(const history::Store& store, const std::set<std::string, std::less<>>& snapshots) {
     const auto writers = store.writers();
     if (!writers) {
         return writers.error();
     }
-    std::set<std::pair<std::string, std::string>> left;
+    std::map<std::string, Touch, std::less<>> latest;
     for (const history::Writer& writer : writers.value()) {
         const auto lines = store.read_log(writer);
         if (!lines) {
             return lines.error();
         }
+        std::string name = writer.machine;
+        name += '/';
+        name += writer.session;
+        // A line names only the writers that moved since the line before, so the view is carried.
+        SeenLines known;
         for (const json::Value& line : lines.value()) {
-            const json::Value* restores = line.is_object() ? line.find("restores") : nullptr;
-            const json::Value* files = line.is_object() ? line.find("files") : nullptr;
-            if (restores == nullptr || !restores->is_array() || files == nullptr ||
-                !files->is_object()) {
+            const json::Value* n = line.is_object() ? line.find("n") : nullptr;
+            if (n == nullptr || !n->is_int()) {
                 continue;
             }
-            const bool ours = std::ranges::any_of(restores->as_array(), [&](const json::Value& id) {
-                return id.is_string() && snapshots.contains(id.as_string());
-            });
-            if (!ours) {
-                continue;
-            }
-            for (const auto& [path, pair] : files->as_object()) {
-                if (pair.is_array() && pair.as_array().size() == 2) {
-                    const json::Value& after_hash = pair.as_array()[1];
-                    left.emplace(path, after_hash.is_string() ? after_hash.as_string() : "");
+            if (const json::Value* seen = line.find("seen"); seen != nullptr && seen->is_object()) {
+                for (const auto& [key, seen_n] : seen->as_object()) {
+                    if (seen_n.is_int()) {
+                        std::int64_t& highest = known[key];
+                        highest = std::max(highest, seen_n.as_int());
+                    }
                 }
             }
+            const json::Value* files = line.find("files");
+            if (files == nullptr || !files->is_object()) {
+                continue;
+            }
+            const json::Value* restores = line.find("restores");
+            const bool ours = restores != nullptr && restores->is_array() &&
+                              std::ranges::any_of(restores->as_array(), [&](const json::Value& id) {
+                                  return id.is_string() && snapshots.contains(id.as_string());
+                              });
+            Touch touch;
+            touch.time = json::string_at(line, "time");
+            touch.writer = name;
+            touch.n = n->as_int();
+            touch.seen = std::make_shared<const SeenLines>(known);
+            touch.restored = ours;
+            for (const auto& [path, pair] : files->as_object()) {
+                if (!pair.is_array() || pair.as_array().size() != 2) {
+                    continue;
+                }
+                const auto [at, added] = latest.try_emplace(path, touch);
+                if (!added && !written_after(touch, at->second)) {
+                    continue;
+                }
+                const json::Value& after_hash = pair.as_array()[1];
+                at->second = touch;
+                at->second.hash = after_hash.is_string() ? after_hash.as_string() : "";
+            }
+        }
+    }
+    std::map<std::string, std::string, std::less<>> left;
+    for (const auto& [path, touch] : latest) {
+        if (touch.restored) {
+            left.emplace(path, touch.hash);
         }
     }
     return left;
@@ -729,7 +783,8 @@ Result<json::Value> restore_checkpoint(Session& session, std::string_view journa
 
     // Paths someone else changed since the session last wrote them are put back as the session
     // had them; the reply says which. A path whose bytes already are the checkpoint's is not
-    // written, and one a restore of the session's own checkpoints left is no one's edit.
+    // written, and one a restore of the session's own checkpoints left, untouched since, is no
+    // one's edit.
     history::SnapshotInfo found_info;
     found_info.id = found->snapshot;
     const auto manifest = history::load_snapshot(recorder->store(), found_info);
@@ -760,8 +815,10 @@ Result<json::Value> restore_checkpoint(Session& session, std::string_view journa
                                          : nullptr;
         const std::string wanted_hash =
             version != nullptr && version->is_string() ? version->as_string() : std::string();
-        if (now.value() != last->second && now.value() != wanted_hash &&
-            !restored_here.value().contains({path, now.value()})) {
+        const auto left = restored_here.value().find(path);
+        const bool left_by_ours =
+            left != restored_here.value().end() && left->second == now.value();
+        if (now.value() != last->second && now.value() != wanted_hash && !left_by_ours) {
             overwritten.push_back(path);
         }
     }
