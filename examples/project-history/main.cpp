@@ -3,8 +3,10 @@
 // changes. A session opens a two-entity project, adds a crate, moves and turns it, and then a
 // text file is edited outside the engine. history.log lists the changes newest first,
 // history.show opens the first of them with its file's sizes and line diff (full: true would add
-// the text), and history.status says what the store holds. The clock and writer are fixed so the
-// output repeats.
+// the text), and history.status says what the store holds. Then the crate is moved twice more in
+// separate changes; reverting the first move conflicts with the second and names it, reverting
+// with include_later undoes both, and reverting that revert puts both moves back. The clock and
+// writer are fixed so the output repeats.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -54,6 +56,9 @@ command::Reply report(command::Session& session, std::string_view name,
         print(reply.value);
     } else {
         std::printf("%s\n", reply.message.c_str());
+        if (reply.data.is_object() && reply.data.find("conflicts") != nullptr) {
+            print(reply.data);
+        }
     }
     return reply;
 }
@@ -114,6 +119,46 @@ int main() {
     (void)report(session, "history.show", show_params);
     (void)report(session, "history.status");
 
+    const auto newest_change = [&]() -> std::string {
+        const command::Reply log = invoke(session, "history.log", R"({"limit": 1})");
+        if (!log.ok) {
+            return {};
+        }
+        const json::Value* changes = log.value.find("changes");
+        if (changes == nullptr || changes->as_array().empty()) {
+            return {};
+        }
+        return changes->as_array().front().find("id")->as_string();
+    };
+
+    // Two more moves, in changes of their own.
+    now = kStart + 7000;
+    (void)invoke(session, "component.set",
+                 R"({"id": "crate", "components": {"Transform2D": {"position": [96, 180]}}})");
+    const std::string middle = newest_change();
+    now = kStart + 11000;
+    (void)invoke(session, "component.set",
+                 R"({"id": "crate", "components": {"Transform2D": {"position": [128, 180]}}})");
+    (void)newest_change();
+
+    // Reverting the first move conflicts with the later one, which it names.
+    const auto revert_params = [](const std::string& id, bool include_later) {
+        json::Object params{{"id", id}};
+        if (include_later) {
+            params["include_later"] = true;
+        }
+        return json::write(json::Value(std::move(params)), json::Style::Compact);
+    };
+    now = kStart + 15000;
+    (void)report(session, "history.revert", revert_params(middle, false));
+    now = kStart + 19000;
+    (void)report(session, "history.revert", revert_params(middle, true));
+    // Reverting the revert puts both moves back.
+    now = kStart + 23000;
+    const std::string revert_change = newest_change();
+    const command::Reply back =
+        report(session, "history.revert", revert_params(revert_change, false));
+
     std::filesystem::remove_all(root);
-    return 0;
+    return back.ok ? 0 : 1;
 }

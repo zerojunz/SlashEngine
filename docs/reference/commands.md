@@ -108,7 +108,7 @@ as `entity.get`, reject it as an unknown param.
 | Run | [`step`](#step), [`run.until`](#rununtil), [`play`](#play), [`pause`](#pause) |
 | Replays | [`replay.record`](#replayrecord), [`replay.stop`](#replaystop), [`replay.run`](#replayrun), [`replay.seek`](#replayseek) |
 | Tests | [`test.run`](#testrun), [`playtest.run`](#playtestrun) |
-| History | [`undo`](#undo), [`redo`](#redo), [`history.get`](#historyget), [`history.log`](#historylog), [`history.show`](#historyshow), [`history.status`](#historystatus), [`history.label`](#historylabel) |
+| History | [`undo`](#undo), [`redo`](#redo), [`history.get`](#historyget), [`history.log`](#historylog), [`history.show`](#historyshow), [`history.status`](#historystatus), [`history.label`](#historylabel), [`history.revert`](#historyrevert) |
 | Work | [`work.feed`](#workfeed), [`work.digest`](#workdigest), [`work.checkpoint`](#workcheckpoint), [`work.checkpoints`](#workcheckpoints), [`work.compare`](#workcompare), [`work.view`](#workview), [`work.timeline`](#worktimeline), [`work.report`](#workreport), [`work.plan`](#workplan), [`work.pause`](#workpause), [`work.resume`](#workresume), [`work.note`](#worknote) |
 | Several at once | [`batch`](#batch) |
 | Observe | [`events.subscribe`](#eventssubscribe), [`events.read`](#eventsread), [`events.unsubscribe`](#eventsunsubscribe), [`log.tail`](#logtail), [`frame.capture`](#framecapture), [`frame.summary`](#framesummary), [`canvas.convert`](#canvasconvert) |
@@ -7359,6 +7359,37 @@ calls share).
 ```json
 {"change":"bd2eedbe","label":"crate placed"}
 ```
+
+### history.revert
+
+Reverses a [history](history.md#revert) change or entry on the project as it is now, as one undo
+step. A change's ID reverts every entry of the change; an entry's ID reverts that entry. The
+world edits go to the session's open scene (`""` for an unsaved world) or to the scene files,
+which are rewritten in canonical form; file edits are merged three ways and staged with undo.
+A revert is recorded as one history entry whose `reverts` names the reverted entries' full IDs
+newest first, and as one undo step. When an edit can't be reverted, the command fails with
+`-32005` and `data.conflicts`: each conflict has `entry` (short ID), `kind` (`field`, `added`,
+`removed`, `file`, `missing` or `scene`), the non-empty `scene`, `id`, `component`, `pointer`,
+`path`, `expected`, `now` (large values cut to 4,096 bytes) and `at` fields, and `later` (the
+later entries that touched the same thing, newest first, each `{"id", "client", "label"}`); a
+file of an outside edit or a file or scene that can't be read names no later entry. A dry run
+leaves the project unchanged and succeeds with `"conflicts"` in its result when it found some. It
+refuses with `-32005` and `{"scene", "session", "client"}` when a scene it must change is open in
+another live session, and with `-32005` when the scene this session has open would be rewritten
+as a file. Needs: `edit`, `filesystem`.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `id` | string, required | | A change's or entry's ID, or any unique prefix of 4 or more hex digits |
+| `include_later` | boolean | `false` | Also revert the later entries that block this one, newest first |
+
+```json
+{"files":[],"reverted":["619e93b2","306839a6"],"scenes":["main.scene.json"]}
+```
+
+`reverted` lists the reverted entries' short IDs newest first, `scenes` the scene paths changed
+(`""` for the session's unsaved world) and `files` the other project paths written or removed.
+Reverting a revert puts the change back.
 
 ## Work
 

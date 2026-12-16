@@ -6,7 +6,9 @@ field and file by file, and a session's edits are grouped into changes
 two-entity project, adds a crate and moves and turns it, and then a text file is edited outside
 the engine. `history.log` lists both changes newest first, `history.show` opens the newest one (the
 outside edit) with its file's unified line diff and sizes, and `history.status` says what the store holds.
-The clock and writer are fixed, so [expected.txt](expected.txt) repeats.
+The crate is then moved twice more in separate changes: reverting the first move fails with a
+conflict naming the later move, `include_later` reverts both, and reverting that revert puts both
+moves back. The clock and writer are fixed, so [expected.txt](expected.txt) repeats.
 
 ```text
 history.log {}
@@ -15,6 +17,13 @@ history.show {"id":"..."}
 {"change":{...},"entries":[{"command":"outside","files":{"notes.txt":{"after_bytes":30,"before_bytes":23,"diff":"--- before\n+++ after\n@@ -1,2 +1,2 @@\n first line\n-second line\n+second line edited\n"}},...}]}
 history.status {}
 {"bytes":...,"changes":2,"dir":".slash/history","entries":4,"mode":"local","open_change":{"entries":1,"id":"...","label":"outside"},...}
+history.revert {"id":"..."}
+1 edit can't be reverted; see conflicts, or pass include_later to revert the later entries first
+{"conflicts":[{"component":"Transform2D","entry":"...","expected":[96.0,180.0],"id":"crate","kind":"field","later":[{"client":"claude-code","id":"...","label":"component.set"}],"now":[128.0,180.0],"pointer":"/position","scene":"main.scene.json"}]}
+history.revert {"id":"...","include_later":true}
+{"files":[],"reverted":["...","..."],"scenes":["main.scene.json"]}
+history.revert {"id":"..."}
+{"files":[],"reverted":["..."],"scenes":["main.scene.json"]}
 ```
 
 - A session records every command that changed the world or a project file: its client, the
@@ -29,6 +38,11 @@ history.status {}
   `limit` and `before`. `history.show` takes any unique prefix of a change's or entry's ID of 4 or
   more hex digits; a file's text stays out unless `full: true` asks for it, and `values: false`
   leaves `$object` references and lists file paths only.
+- `history.revert` reverses a change or entry on the project as it is now, as one undo step,
+  preferring the session's open scene for its world edits and writing other scene files in
+  canonical form. It refuses with the conflicts and the later entries that block them, or reverts
+  those first with `include_later`; a dry run reports what it would do. Reverting a revert puts
+  the change back.
 - `project.json`'s `history` object turns recording off (`"mode": "off"`) or keeps it in a shared
   folder (`"mode": "shared"`). Every host that serves a session opens a recorder unless its mode
   is off.

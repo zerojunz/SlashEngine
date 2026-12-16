@@ -2,9 +2,9 @@
 
 Project history records every command that changes a project's scene or files, field by field and
 file by file, so a person or an agent can see what changed, undo it later and share it with a
-team. This page covers the local store, recording, outside edits and the commands agents read
-history with. The full design (revert, snapshots, shared history and the editor's History tab) is
-in [project-history.md](../project-history.md).
+team. This page covers the local store, recording, outside edits and the commands agents read and
+revert history with. The full design (revert, snapshots, shared history and the editor's History
+tab) is in [project-history.md](../project-history.md).
 
 Status: current · Updated: 2026-12-16
 
@@ -134,7 +134,7 @@ that don't parse or whose process is gone.
 
 ## Commands
 
-The four commands are served like every other command; full params and examples are in
+The five commands are served like every other command; full params and examples are in
 [commands.md](commands.md#history). Every one calls `maybe_scan()` first and fails with "history is
 off for this session" when the session has no recorder.
 
@@ -144,6 +144,7 @@ off for this session" when the session has no recorder.
 | [`history.show`](commands.md#historyshow) | One change or entry by a unique prefix of 4 or more hex digits: the change summary, and each entry's command, params, world change and each file's line diff with its before and after sizes (`full: true` adds the text of a side that is small UTF-8 text). `values: false` leaves `$object` references and lists file paths only | `read` |
 | [`history.status`](commands.md#historystatus) | Mode, folder, writers, changes, entries, snapshots, bytes and the open change (`id`, `label`, `entries`) or null | `read` |
 | [`history.label`](commands.md#historylabel) | Names the calling client's latest change in this session (1 to 200 characters); fails when the client has recorded nothing in this session | `edit` |
+| [`history.revert`](commands.md#historyrevert) | Reverses a change or entry on the project as it is now, as one undo step; refuses with conflicts and the later entries that block them (`include_later` reverts those first); `dry_run` reports what it would do | `edit`, `filesystem` |
 
 `history.show`'s `diff` is a unified diff with 3 lines of context over text, else `"binary"`
 (when a side has a NUL byte or isn't UTF-8) or `"too_large"` (a side over 256 KiB). A stored
@@ -156,8 +157,68 @@ the reply unless `full` asks and it is text, so a recorded image or model costs 
 `history.status`'s `open_change` is the call writer's change while its last entry is under 3
 seconds old, and `history.label` names the calling client's latest change in the call writer.
 
+## Revert
+
+`history.revert` takes a change's or entry's ID (any unique prefix of 4 or more hex digits; a
+change's ID reverts every entry of the change) and reverses its edits on the project as it is now,
+as one undo step. It plans from what the project holds now:
+
+- a field set reverts when its value now equals the entry's after, and becomes its before;
+- an added entity reverts when it still exists as added, and is removed; a removed entity reverts
+  when no entity has its ID, and is put back;
+- a file reverts when its bytes hash to the entry's after (or both are absent); otherwise it is
+  merged three ways with the version before and after the entry (see
+  [Merging](../project-history.md#merging)): `.scene.json` and `.prefab.json` files by entity,
+  component and JSON Pointer, other JSON by pointer, text by lines, anything else whole; a
+  conflict keeps the file as it is now.
+
+A field's or entity's world edit goes to this session's open world when the entry's scene is the
+scene this session has open (`""` for an unsaved world), restored in memory with its links and
+undoable; it goes to the scene file otherwise, read from disk and written in canonical form
+(`world::format_scene`, so CRLF line endings and non-canonical layout are normalized). A revert
+that changes a scene's world skips the file edits of that scene file (its saves). File edits are
+staged through the session and recorded for undo, and a merged `.scene.json` or `.prefab.json`
+is formatted canonically too.
+
+When an edit can't be reverted, the command fails with code `-32005` and `{"conflicts": [...]}`
+in `data`; nothing is written. Each conflict has `entry` (short ID), `kind` (`field`, `added`,
+`removed`, `file`, `missing` or `scene`) and the non-empty fields of the conflict: `scene`, `id`,
+`component`, `pointer`, `path`, `expected`, `now` (large values cut to 4,096 bytes for display),
+`at` (the merge conflict's place: a JSON Pointer, `"lines 2-2"` or `""`), and `later`: the later
+entries not in the revert that touched the same thing, newest first, each as `{"id", "client",
+"label"}`. With `"include_later": true`, the later entries named by conflicts are reverted first,
+newest first, as one revert, until no conflict remains (at most 1,000 entries). Conflicts from
+outside edits, files that can't be read and scenes that can't be read name no later entry.
+
+A dry run returns the same reply and, when it found conflicts, adds `"conflicts"` to the result
+instead of failing; it changes nothing. The reply is `{"reverted": [short entry IDs, newest
+first], "scenes": [scene paths changed, "" for the open unsaved world], "files": [other project
+paths written or removed]}`. The revert is recorded as one history entry with `reverts` naming the
+reverted entries in full, newest first; reverting a revert puts the change back, and `undo` puts
+the project back where it was before the revert.
+
+Before planning, entries by other writers whose world is unsaved (scene `""`) are treated as
+another session's unsaved world, so they never block this session's unsaved edits and can't be
+reverted here (a `scene` conflict if targeted). The command refuses, changing nothing, when:
+
+- a scene the revert touches (other than this session's open scene) is open in another live
+  session: `-32005` with `{"scene", "session", "client"}` in `data`, naming the session and client
+  in the message; a dry run refuses the same way;
+- the revert would write this session's open scene file (reverting a `scene.save` alone):
+  `-32005`, "the scene this session has open reverts through its world edits; revert the change
+  that made them";
+- a planned file path is under `.slash/`: `-32002`.
+
+Reverting edits made before a session's first save (scene `""`) works only while that world is
+still the unsaved one this session has open; once the scene is saved or another scene is opened,
+the entry is a `scene` conflict. Changes to different lines of a text file merge however close
+(unlike git), two insertions at the same place conflict, and a file deleted on one side and
+changed on the other is a whole-file conflict.
+
 ## Example
 
 [examples/project-history](../../examples/project-history/) opens a two-entity project, creates a
 crate and moves and turns it, then an outside edit changes a text file, and prints `history.log`,
-`history.show` of the newest change (the outside edit) and `history.status`.
+`history.show` of the newest change (the outside edit) and `history.status`. It then moves the
+crate twice in separate changes: reverting the first move fails with a conflict naming the second,
+`include_later` reverts both moves, and reverting that revert puts both back.
