@@ -12,7 +12,8 @@ checkpoints with `work.checkpoints` and compares the first with the last with `w
 Putting the files back is refused while a session runs; once none does, the files go back to the
 first checkpoint, as `slash-cli work restore 1` does through `history.restore`, the lamp's scene
 removed, and back again from the files-only checkpoint the restore kept first (the reply lists
-the files that differ from the session's last write as `overwritten`: here, the first restore's). The journal runs on a fixed clock, so
+files that someone else changed as `overwritten`: none here, since the first restore's changes are
+not listed). The journal runs on a fixed clock, so
 [expected.txt](expected.txt) repeats.
 
 From the command line:

@@ -667,6 +667,9 @@ its size and whether its session runs.
 The rest read and use a session's [checkpoints](watching-agents.md#checkpoints), the newest live
 session's unless `--session` names one:
 
+- `work checkpoints`, `work compare` and `work timeline` read the checkpoints from the project
+  history, so with history off they print `project history is off; checkpoints are kept in it`
+  and exit 1.
 - `work checkpoints` prints one line a checkpoint (number, time, label or reason, how many files
   the session wrote since the previous one); `--json` prints
   [`work.checkpoints`](commands.md#workcheckpoints)' result, whose `files` are the files the
@@ -681,7 +684,9 @@ session's unless `--session` names one:
   history. It reads the session's writes from the history logs of every machine. It prints
   `files` (`written` and `removed` counts and the first 50 `paths`), the checkpoint that kept the
   files (`kept`) and `overwritten` (a `count` and up to 50 `paths`) for files whose bytes differ
-  from the session's last write of them, which the restore puts the session's version back over.
+  from the session's last write of them and from the checkpoint's version, which the restore puts
+  the session's version back over (not what an earlier restore of the session's checkpoints left,
+  so undoing a restore lists none).
   The session and checkpoint number are checked before anything is opened; with history off it
   prints `project history is off; checkpoints are kept in it` and exits 1, as `work video` does.
 - `work video --out <file.ivf>` encodes the checkpoints' frames as an AV1 video with

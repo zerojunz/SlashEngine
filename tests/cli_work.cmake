@@ -64,12 +64,25 @@ run_cli(ARGS work checkpoints --json --project "${project}")
 expect_status(0 "work checkpoints")
 expect_contains("\"n\":2" "${out}" "work checkpoints")
 
-# A checkpoint that isn't there and a session that isn't there fail before anything is made.
+# A checkpoint that isn't there and a session that isn't there fail before anything is made: no
+# new log in the history's store and no writer in the project's history state.
+function(history_files result)
+    file(GLOB_RECURSE found RELATIVE "${project}/.slash" "${project}/.slash/history/logs/*"
+         "${project}/.slash/history-state/*")
+    list(SORT found)
+    set(${result} "${found}" PARENT_SCOPE)
+endfunction()
+history_files(files_before)
 run_cli(ARGS work restore 9 --project "${project}")
 expect_status(1 "work restore of a checkpoint that isn't there")
 expect_contains("has no checkpoint 9" "${err}" "work restore 9")
 run_cli(ARGS work restore 1 --session nope --project "${project}")
 expect_status(1 "work restore of a session that isn't there")
+history_files(files_after)
+if(NOT "${files_before}" STREQUAL "${files_after}")
+    message(FATAL_ERROR "a restore that failed its checks left files in the history:\n"
+                        "before: ${files_before}\nafter: ${files_after}")
+endif()
 
 # Back to the first checkpoint.
 run_cli(ARGS work restore 1 --project "${project}")
@@ -90,6 +103,13 @@ if(NOT EXISTS "${project}/work.ivf")
 endif()
 if(EXISTS "${project}/.slash/work/video")
     message(FATAL_ERROR "work video left ${project}/.slash/work/video behind")
+endif()
+
+# A video that can't be written (its file is a folder) fails and leaves no frames behind either.
+run_cli(ARGS work video --out "${project}/.slash" --project "${project}")
+expect_status(1 "work video into a folder")
+if(EXISTS "${project}/.slash/work/video")
+    message(FATAL_ERROR "a failed work video left ${project}/.slash/work/video behind")
 endif()
 
 # With history off, restore and video say so and exit 1.

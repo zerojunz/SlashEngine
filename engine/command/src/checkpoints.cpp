@@ -194,14 +194,33 @@ struct Written {
 // One entry of a session's log, found while merging the machines' logs.
 struct Edit {
     std::string time;
-    std::string machine;
     std::int64_t n = 0;
     const json::Value* files = nullptr;
+    // The last line of each other machine's log this entry's writer had seen when it wrote it.
+    std::map<std::string, std::int64_t, std::less<>> seen;
 };
 
-// The session's writes, read from the logs of every writer of its ID, on any machine, and merged
-// in (time, machine, n) order. Outside edits a session's recorder found are no work of the
-// session's, so they are left out.
+// One machine's edits in log order, which is never reordered.
+struct MachineEdits {
+    std::string machine;
+    std::vector<Edit> edits;
+    std::size_t next = 0;
+};
+
+// Whether every line of another machine this edit had seen is merged already.
+bool seen_merged(const Edit& edit, const std::vector<MachineEdits>& machines) {
+    return std::ranges::all_of(edit.seen, [&](const auto& item) {
+        const auto other = std::ranges::find(machines, item.first, &MachineEdits::machine);
+        return other == machines.end() || other->next >= other->edits.size() ||
+               other->edits[other->next].n > item.second;
+    });
+}
+
+// The session's writes, read from the logs of every writer of its ID, on any machine, and merged:
+// each machine's edits stay in log order, and the next one taken is the earliest by time among
+// those whose writer had seen only lines already merged (`seen`, so an edit made after seeing
+// another machine's comes after it whatever the clocks say), or, if none is ready, the earliest.
+// Outside edits a session's recorder found are no work of the session's, so they are left out.
 Result<Written> written_since(const history::Store& store, std::string_view session,
                               const EntryCounts& after) {
     const auto writers = store.writers();
@@ -210,7 +229,7 @@ Result<Written> written_since(const history::Store& store, std::string_view sess
     }
     Written written;
     std::vector<std::vector<json::Value>> logs;
-    std::vector<Edit> edits;
+    std::vector<MachineEdits> machines;
     for (const history::Writer& writer : writers.value()) {
         if (writer.session != session) {
             continue;
@@ -223,6 +242,8 @@ Result<Written> written_since(const history::Store& store, std::string_view sess
         const auto covered = after.find(writer.machine);
         const std::int64_t done = covered == after.end() ? 0 : covered->second;
         std::int64_t& last = written.entries[writer.machine];
+        MachineEdits& mine = machines.emplace_back();
+        mine.machine = writer.machine;
         for (const json::Value& line : logs.back()) {
             if (!line.is_object()) {
                 continue;
@@ -240,14 +261,54 @@ Result<Written> written_since(const history::Store& store, std::string_view sess
             if (files == nullptr || !files->is_object()) {
                 continue;
             }
-            edits.push_back({json::string_at(line, "time"), writer.machine, n->as_int(), files});
+            Edit edit{json::string_at(line, "time"), n->as_int(), files, {}};
+            // The writers' keys are "machine/session": only this session's other machines count.
+            if (const json::Value* seen = line.find("seen"); seen != nullptr && seen->is_object()) {
+                for (const auto& [key, seen_n] : seen->as_object()) {
+                    const std::size_t slash = key.find('/');
+                    if (slash != std::string::npos && key.substr(slash + 1) == session &&
+                        seen_n.is_int()) {
+                        edit.seen[key.substr(0, slash)] = seen_n.as_int();
+                    }
+                }
+            }
+            mine.edits.push_back(std::move(edit));
         }
     }
-    std::ranges::sort(edits, [](const Edit& a, const Edit& b) {
-        return std::tie(a.time, a.machine, a.n) < std::tie(b.time, b.machine, b.n);
-    });
+    // A machine's line numbers it had seen only grow, and `seen` is written when it changes, so
+    // each edit has seen at least what the ones before it had.
+    for (MachineEdits& mine : machines) {
+        std::map<std::string, std::int64_t, std::less<>> known;
+        for (Edit& edit : mine.edits) {
+            for (const auto& [machine, seen_n] : edit.seen) {
+                std::int64_t& highest = known[machine];
+                highest = std::max(highest, seen_n);
+            }
+            edit.seen = known;
+        }
+    }
     std::map<std::string, std::string, std::less<>> last_edit;
-    for (const Edit& edit : edits) {
+    for (;;) {
+        MachineEdits* pick = nullptr;
+        bool pick_ready = false;
+        for (MachineEdits& mine : machines) {
+            if (mine.next >= mine.edits.size()) {
+                continue;
+            }
+            const Edit& head = mine.edits[mine.next];
+            const bool ready = seen_merged(head, machines);
+            const bool earlier =
+                pick == nullptr || std::tie(head.time, mine.machine) <
+                                       std::tie(pick->edits[pick->next].time, pick->machine);
+            if (pick == nullptr || (ready && !pick_ready) || (ready == pick_ready && earlier)) {
+                pick = &mine;
+                pick_ready = ready;
+            }
+        }
+        if (pick == nullptr) {
+            break;
+        }
+        const Edit& edit = pick->edits[pick->next++];
         for (const auto& [path, pair] : edit.files->as_object()) {
             if (pair.is_array() && pair.as_array().size() == 2) {
                 const json::Value& after_hash = pair.as_array()[1];
@@ -264,6 +325,43 @@ Result<Written> written_since(const history::Store& store, std::string_view sess
     }
     written.last = std::move(last_edit);
     return written;
+}
+
+// The (path, hash) pairs that entries of any session left by restoring one of `snapshots`.
+Result<std::set<std::pair<std::string, std::string>>>
+left_by_restores(const history::Store& store, const std::set<std::string, std::less<>>& snapshots) {
+    const auto writers = store.writers();
+    if (!writers) {
+        return writers.error();
+    }
+    std::set<std::pair<std::string, std::string>> left;
+    for (const history::Writer& writer : writers.value()) {
+        const auto lines = store.read_log(writer);
+        if (!lines) {
+            return lines.error();
+        }
+        for (const json::Value& line : lines.value()) {
+            const json::Value* restores = line.is_object() ? line.find("restores") : nullptr;
+            const json::Value* files = line.is_object() ? line.find("files") : nullptr;
+            if (restores == nullptr || !restores->is_array() || files == nullptr ||
+                !files->is_object()) {
+                continue;
+            }
+            const bool ours = std::ranges::any_of(restores->as_array(), [&](const json::Value& id) {
+                return id.is_string() && snapshots.contains(id.as_string());
+            });
+            if (!ours) {
+                continue;
+            }
+            for (const auto& [path, pair] : files->as_object()) {
+                if (pair.is_array() && pair.as_array().size() == 2) {
+                    const json::Value& after_hash = pair.as_array()[1];
+                    left.emplace(path, after_hash.is_string() ? after_hash.as_string() : "");
+                }
+            }
+        }
+    }
+    return left;
 }
 
 json::Array strings(const std::vector<std::string>& list) {
@@ -315,8 +413,7 @@ Result<Checkpoint> keep_checkpoint(Session& session, history::Recorder& recorder
     block["entries"] = entries_json(checkpoint.entries);
 
     history::SnapshotInput input;
-    input.label = "checkpoint " + std::to_string(n) + " of " +
-                  std::string(journal_session.substr(0, 8)) + ": " +
+    input.label = "checkpoint " + std::to_string(n) + " of " + std::string(journal_session) + ": " +
                   std::string(label.empty() ? reason : label);
     input.client = session.history_client();
     input.extra = json::Object{{"checkpoint", json::Value(std::move(block))}};
@@ -631,7 +728,23 @@ Result<json::Value> restore_checkpoint(Session& session, std::string_view journa
     }
 
     // Paths someone else changed since the session last wrote them are put back as the session
-    // had them; the reply says which.
+    // had them; the reply says which. A path whose bytes already are the checkpoint's is not
+    // written, and one a restore of the session's own checkpoints left is no one's edit.
+    history::SnapshotInfo found_info;
+    found_info.id = found->snapshot;
+    const auto manifest = history::load_snapshot(recorder->store(), found_info);
+    if (!manifest) {
+        return manifest.error();
+    }
+    const json::Value* manifest_files = manifest.value().find("files");
+    std::set<std::string, std::less<>> own_snapshots;
+    for (const Checkpoint& checkpoint : set.value().list) {
+        own_snapshots.insert(checkpoint.snapshot);
+    }
+    const auto restored_here = left_by_restores(recorder->store(), own_snapshots);
+    if (!restored_here) {
+        return restored_here.error();
+    }
     std::vector<std::string> overwritten;
     for (const std::string& path : wanted) {
         const auto last = written.value().last.find(path);
@@ -642,7 +755,13 @@ Result<json::Value> restore_checkpoint(Session& session, std::string_view journa
         if (!now) {
             return now.error();
         }
-        if (now.value() != last->second) {
+        const json::Value* version = manifest_files != nullptr && manifest_files->is_object()
+                                         ? manifest_files->find(path)
+                                         : nullptr;
+        const std::string wanted_hash =
+            version != nullptr && version->is_string() ? version->as_string() : std::string();
+        if (now.value() != last->second && now.value() != wanted_hash &&
+            !restored_here.value().contains({path, now.value()})) {
             overwritten.push_back(path);
         }
     }

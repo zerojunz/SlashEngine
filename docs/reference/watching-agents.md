@@ -133,9 +133,8 @@ reason, the label, the journal's `line`, the `files` and `removed` paths the ses
 its previous checkpoint, and `entries`, `{"<machine>": n, ...}`: for each machine the session
 wrote from, the number of its last history log line then, which is where the next checkpoint's
 "since" starts. The session's writes are read from the logs of every machine that wrote under its
-ID, merged in time order, since a session can go on from another machine (another `SLASH_HOME`).
-The snapshot's label is `checkpoint <n> of <first 8 characters of the session>: <label or
-reason>`.
+ID, merged with each machine's lines kept in log order (by `seen`, then time), since a session can go on from another machine (another `SLASH_HOME`).
+The snapshot's label is `checkpoint <n> of <session ID>: <label or reason>`.
 
 Each is a line in the journal too (`checkpoint 2: crate on the shelf`). The snapshots live in the
 history store, not in the journals' room, so they no longer count toward `work.max_mb`, and
@@ -168,8 +167,10 @@ runs. With history off it prints `project history is off; checkpoints are kept i
 1; a session that wrote no files in the history fails with `-32001`. Its reply says `files`
 (`history.restore`'s `written` and `removed` counts and the first 50 `paths`) and `overwritten`
 (`count` and up to 50 `paths` of files whose bytes now differ from the session's last write of
-them, such as an edit someone else made since, or the change an earlier restore made, which this
-restore puts the session's version back over; the checkpoint it kept first holds them). It no
+them and from the checkpoint's version, such as an edit someone else made since, which this
+restore puts the session's version back over; the checkpoint it kept first holds them; files
+the restore writes nothing to, and what an earlier restore of the session's own checkpoints
+left, are not listed, so undoing a restore reports nothing). It no
 longer names a world file: `history.restore` of the checkpoint's snapshot with the world puts
 that back.
 

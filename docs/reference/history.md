@@ -249,9 +249,9 @@ A journaled session's [checkpoints](watching-agents.md#checkpoints) are snapshot
 "label", "line", "files", "removed", "entries"}`. `n` is one more than the highest `n` among the
 session's checkpoints; `files` and `removed` are the paths the session's entries wrote since its
 previous checkpoint, read from the logs of every writer of that session ID on any machine and
-merged in `(time, machine, n)` order; `line` is the work journal's line; `entries` is
+merged with each machine's lines kept in log order (the next taken is the earliest by time among those whose writer had seen only lines already merged, by their `seen`, so an edit made after seeing another machine's comes after it whatever the clocks say); `line` is the work journal's line; `entries` is
 `{"<machine>": n}`, each machine's last log line then, where the next "since" starts. The
-snapshot's label is `checkpoint <n> of <first 8 characters of the session>: <label or reason>`.
+snapshot's label is `checkpoint <n> of <session ID>: <label or reason>`.
 Checkpoints are listed from the snapshots' manifests alone (`list_snapshots(store, false)` leaves
 the logs unread), once per command, and the open journal remembers its last one, so an automatic
 checkpoint lists nothing after the first. With history off or no recorder none is taken, and
