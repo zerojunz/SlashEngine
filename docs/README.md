@@ -11,6 +11,7 @@ Status: current · Updated: 2026-12-07
 | You want to | Read |
 | --- | --- |
 | Know where the engine is headed and what is done | [roadmap.md](roadmap.md) |
+| Read the design for project history: recording, revert, snapshots and sharing (draft) | [project-history.md](project-history.md) |
 | Build the engine and drive your first scene | [getting-started.md](getting-started.md) |
 | Understand how the pieces fit together | [concepts.md](concepts.md) |
 | Look up a command, its params and what it returns | [reference/commands.md](reference/commands.md) |
