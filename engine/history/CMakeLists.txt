@@ -9,6 +9,7 @@ add_library(slash_history
     src/index.cpp
     src/log.cpp
     src/merge.cpp
+    src/open_scenes.cpp
     src/recorder.cpp
     src/revert.cpp
     src/settings.cpp

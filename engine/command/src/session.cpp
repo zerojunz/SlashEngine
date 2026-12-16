@@ -428,6 +428,25 @@ Session::Session(const world::ComponentRegistry& component_registry,
     if (options_.plugins != nullptr) {
         options_.plugins->attach(world_);
     }
+    publish_open_scene();
+}
+
+void Session::publish_open_scene() const {
+    if (options_.history == nullptr) {
+        return;
+    }
+    if (auto published = options_.history->set_open_scene(scene_path_, history_client());
+        !published) {
+        log::warn("the session could not publish the scene it has open",
+                  {{"detail", published.error().message}});
+    }
+}
+
+void Session::set_scene_path(std::string path) {
+    scene_path_ = std::move(path);
+    unsaved_ = false;
+    saved_in_call_ = true;
+    publish_open_scene();
 }
 
 Session::~Session() {
@@ -720,6 +739,7 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
         ai::restore(world_, ai_before);
         navigation::restore(world_, navigation_before);
         scene_path_ = path_before;
+        publish_open_scene();
         unsaved_ = unsaved_before;
         world_.set_counters(counters_before);
         world_.set_event_queues(std::move(events_before));

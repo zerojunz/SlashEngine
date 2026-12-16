@@ -3,10 +3,12 @@
 #include "slash/core/time.hpp"
 #include "slash/history/diff.hpp"
 #include "slash/history/log.hpp"
+#include "slash/history/open_scenes.hpp"
 #include "slash/history/recorder.hpp"
 #include "slash/history/settings.hpp"
 #include "slash/history/store.hpp"
 #include "slash/platform/file.hpp"
+#include "slash/platform/process.hpp"
 
 #include <doctest/doctest.h>
 
@@ -71,6 +73,47 @@ std::int64_t entry_time(const std::string& time_text) {
 }
 
 } // namespace
+
+TEST_CASE("open_scenes lists live writers' scenes and skips dead ones") {
+    const TempDir root("history_recorder_open_scenes");
+    auto now = std::make_shared<std::int64_t>(0);
+    CHECK(history::open_scenes(root.path).empty());
+    auto a = open_recorder(root.path, [now] { return *now; }, {"m1", "a"});
+    auto b = open_recorder(root.path, [now] { return *now; }, {"m1", "b"});
+    REQUIRE(a->set_open_scene("a.scene.json", "agent").ok());
+    REQUIRE(b->set_open_scene("b.scene.json", "editor").ok());
+
+    std::vector<history::OpenScene> scenes = history::open_scenes(root.path);
+    REQUIRE(scenes.size() == 2);
+    CHECK(scenes[0].session == "a");
+    CHECK(scenes[0].scene == "a.scene.json");
+    CHECK(scenes[0].client == "agent");
+    CHECK(scenes[0].pid == platform::process_id());
+    CHECK(scenes[1].session == "b");
+    CHECK(scenes[1].scene == "b.scene.json");
+    CHECK(scenes[1].client == "editor");
+    CHECK(scenes[1].pid == platform::process_id());
+
+    // A dead process's file, a malformed file and one missing a field are skipped.
+    const std::string open_dir = root.path + "/.slash/history-state/open";
+    REQUIRE(platform::create_directories(open_dir).ok());
+    REQUIRE(
+        platform::write_file(open_dir + "/dead.json",
+                             R"({"client": "agent", "pid": 999999999, "scene": "dead.scene.json"})")
+            .ok());
+    REQUIRE(platform::write_file(open_dir + "/bad.json", "not json").ok());
+    REQUIRE(platform::write_file(open_dir + "/missing.json", R"({"client": "agent"})").ok());
+    scenes = history::open_scenes(root.path);
+    REQUIRE(scenes.size() == 2);
+    CHECK(scenes[0].session == "a");
+    CHECK(scenes[1].session == "b");
+
+    a.reset();
+    CHECK_FALSE(platform::exists(open_dir + "/a.json"));
+    scenes = history::open_scenes(root.path);
+    REQUIRE(scenes.size() == 1);
+    CHECK(scenes[0].session == "b");
+}
 
 TEST_CASE("edits within 3 seconds by one client are one change") {
     const TempDir root("history_recorder_change");

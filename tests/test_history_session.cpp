@@ -6,6 +6,7 @@
 #include "slash/core/sha256.hpp"
 #include "slash/history/diff.hpp"
 #include "slash/history/log.hpp"
+#include "slash/history/open_scenes.hpp"
 #include "slash/history/recorder.hpp"
 #include "slash/history/store.hpp"
 #include "slash/platform/file.hpp"
@@ -130,6 +131,43 @@ std::vector<std::string> listed(const json::Value& entry, std::string_view key) 
 }
 
 } // namespace
+
+TEST_CASE("a session publishes the scene it has open") {
+    HistorySession run("open_scene");
+    // A new session with a recorder publishes its unsaved world.
+    std::vector<history::OpenScene> scenes = history::open_scenes(run.root);
+    REQUIRE(scenes.size() == 1);
+    CHECK(scenes[0].session == run.writer.session);
+    CHECK(scenes[0].scene.empty());
+    CHECK(scenes[0].client == "agent");
+
+    REQUIRE(run.call("scene.new").ok);
+    scenes = history::open_scenes(run.root);
+    REQUIRE(scenes.size() == 1);
+    CHECK(scenes[0].scene.empty());
+
+    REQUIRE(run.call("scene.save", R"({"path": "main.scene.json"})").ok);
+    scenes = history::open_scenes(run.root);
+    REQUIRE(scenes.size() == 1);
+    CHECK(scenes[0].session == run.writer.session);
+    CHECK(scenes[0].scene == "main.scene.json");
+
+    // A failed scene.open leaves the published scene as it was.
+    CHECK_FALSE(run.call("scene.open", R"({"path": "missing.scene.json"})").ok);
+    scenes = history::open_scenes(run.root);
+    REQUIRE(scenes.size() == 1);
+    CHECK(scenes[0].scene == "main.scene.json");
+
+    // A failed batch that changed the path restores and republishes the old one.
+    CHECK_FALSE(run.call("batch", R"({"commands": [
+            {"command": "scene.new", "params": {"path": "other.scene.json"}},
+            {"command": "entity.create", "params": {"id": "crate"}},
+            {"command": "entity.get", "params": {"id": "missing"}}]})")
+                    .ok);
+    scenes = history::open_scenes(run.root);
+    REQUIRE(scenes.size() == 1);
+    CHECK(scenes[0].scene == "main.scene.json");
+}
 
 TEST_CASE("component.set records one entry with each field's before and after") {
     HistorySession run("component_set");

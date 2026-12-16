@@ -52,11 +52,18 @@ struct RecorderOptions {
 
 class Recorder {
 public:
+    // Removes the open-scene file this recorder wrote, if any.
+    ~Recorder();
     [[nodiscard]] static Result<std::unique_ptr<Recorder>> open(RecorderOptions options);
     // Writes one entry line; returns its 64-hex ID, or "" when it writes nothing: while paused,
     // or when every file edit is to an ignored path and the world didn't change.
     [[nodiscard]] Result<std::string> record(const EntryInput& input);
     void close_change() noexcept;
+    // Says which scene this writer's session has open: writes open/<session>.json with
+    // {"scene", "client", "pid"} under the project's history-state folder, atomically (a temp file
+    // then rename), and only when the scene or client differs from what it last wrote. Works
+    // while paused or with no project root.
+    [[nodiscard]] Result<void> set_open_scene(const std::string& scene, const std::string& client);
     // Appends the same label line for `client`'s latest change in this writer's log, open or
     // closed, and returns its number; fails when the client has recorded nothing in this writer.
     // While paused it writes nothing and returns the number.
@@ -103,6 +110,7 @@ private:
     [[nodiscard]] Result<std::string>
     record_entry(const EntryInput& input, std::map<std::string, std::string>* after_hashes);
     [[nodiscard]] std::string state_dir() const;
+    [[nodiscard]] std::string open_scene_path() const;
     [[nodiscard]] std::string project_path(std::string_view path) const;
     [[nodiscard]] bool ignored(std::string_view path) const;
     [[nodiscard]] Result<std::vector<std::string>> tracked_files() const;
@@ -147,6 +155,9 @@ private:
     // The client hold() named and, once it has recorded, its held change.
     std::optional<std::string> held_client_;
     std::optional<std::int64_t> held_change_;
+    // The scene and client set_open_scene last wrote, or none yet.
+    std::optional<std::string> last_open_scene_;
+    std::optional<std::string> last_open_client_;
 };
 
 } // namespace slash::history

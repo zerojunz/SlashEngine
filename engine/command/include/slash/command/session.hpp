@@ -237,11 +237,7 @@ public:
     // The project-relative path of the open scene, or "" for an unsaved one.
     [[nodiscard]] const std::string& scene_path() const noexcept { return scene_path_; }
     // Opening, making or saving a scene sets its path, and the world then matches its file.
-    void set_scene_path(std::string path) {
-        scene_path_ = std::move(path);
-        unsaved_ = false;
-        saved_in_call_ = true;
-    }
+    void set_scene_path(std::string path);
     // Whether the world has edits (or undos) since the scene was last opened, made or saved.
     [[nodiscard]] bool unsaved() const noexcept { return unsaved_; }
 
@@ -383,6 +379,8 @@ private:
 
     // Applies project.json's settings to the world if the file changed since they last were.
     void poll_project();
+    // Tells the history recorder the scene this session has open; logs and continues on failure.
+    void publish_open_scene() const;
 
     const Registry* commands_;
     SessionOptions options_;

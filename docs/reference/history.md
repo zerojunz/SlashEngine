@@ -124,6 +124,12 @@ saying so, and history still records. A session ID is the work journal's or the 
 plus a random suffix (`20261122-130500-4f2a`). Tests set `SLASH_HOME` to a folder in the build
 tree, so they never write the person's own `~/.slash`.
 
+Each session with a recorder publishes the scene it has open in
+`.slash/history-state/open/<session>.json`, holding its client, process ID and the scene's project
+path, or an empty scene for an unsaved world. It is written atomically whenever the open scene
+changes and removed when the session closes; readers skip files that don't parse or whose process
+is gone.
+
 ## Commands
 
 The four commands are served like every other command; full params and examples are in
