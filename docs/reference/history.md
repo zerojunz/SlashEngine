@@ -324,7 +324,12 @@ world edits and the file. Once a later save, an outside edit or another entry no
 took the file over, the file edit is a save again: the world edits revert, the world stays
 unsaved and the next save writes the file. A world edit that conflicts leaves the file alone, so
 a dry run reports the conflict. The open world is marked saved only when it equals the file the
-revert leaves. A restore that opened a saved world with its own scene file records that world's
+revert leaves, and unsaved when it doesn't, even if the revert left the world itself as it was.
+A scene that isn't open is put back once: when its world edits and a restore's edit of its file
+would leave it the same, the file edit writes it; when they differ (edits older than the restore
+revert along with it, or the restore went over unsaved edits since left), only an open scene can
+take both, so the revert is a `scene` conflict on the restore entry: open the scene and revert
+again. A restore that opened a saved world with its own scene file records that world's
 diff too, so its entry reverts edit by edit like any other and `history.log` with `entity` finds
 it. Edits that no entry records (such as those a batch that opens a scene and then edits it
 leaves unsaved) are never touched: a revert changes only what its entries name, so they stay in
@@ -343,9 +348,10 @@ entries not in the revert that touched the same thing, newest first, each as `{"
 "label"}`. With `"include_later": true`, the later entries named by conflicts are reverted first,
 newest first, as one revert, until no conflict remains (at most 1,000 entries). Conflicts from
 a scanned outside edit of a file are ordinary entries, so a `file` conflict lists them in `later`
-and `include_later` reverts them. Only the `scene` conflict for an outside edit of a scene file
-whose world the same revert changes, files and scenes that can't be read, and outside edits not
-yet scanned name no later entry.
+and `include_later` reverts them. Only the `scene` conflicts (an outside edit of a scene file
+whose world the same revert changes, and a closed scene a restore and world edits would put back
+differently), files and scenes that can't be read, and outside edits not yet scanned name no
+later entry.
 
 A dry run returns the same reply and, when it found conflicts, adds `"conflicts"` to the result
 instead of failing; it changes nothing. The reply is `{"reverted": [short entry IDs, newest

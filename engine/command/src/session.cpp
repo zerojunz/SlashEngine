@@ -459,6 +459,11 @@ void Session::set_scene_path(std::string path) {
     }
 }
 
+void Session::set_saved_world(json::Value scene) {
+    unsaved_ = world::save_scene(world_) != scene;
+    saved_in_call_ = std::move(scene);
+}
+
 Session::~Session() {
     if (options_.history != nullptr) {
         options_.history->close_change();

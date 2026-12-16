@@ -1071,12 +1071,72 @@ Reply history_revert(Session& session, const json::Value& params) {
         return Reply::failure(planned.error());
     }
     history::RevertPlan& plan = planned.value();
+    const std::string& open_scene = session.scene_path();
+    // Prefabs are read as the revert leaves them: one this revert puts back, changes or removes
+    // comes from the plan, the rest from the project.
+    const world::FileReader project = project_reader(session);
+    const world::FileReader reader = [&plan,
+                                      &project](std::string_view path) -> Result<std::string> {
+        for (const history::FileEdit& edit : plan.files) {
+            if (edit.path != path) {
+                continue;
+            }
+            if (!edit.after.has_value()) {
+                return make_error(ErrorCode::NotFound,
+                                  "project file " + edit.path + " is removed by this revert");
+            }
+            return *edit.after;
+        }
+        return project(path);
+    };
+    // A closed scene this revert puts back both through world edits and through a restore's
+    // write of its file is written once, from the file edit, when the two agree. When they don't
+    // (older edits of the scene reverted along with the restore, or a restore over unsaved edits
+    // since left), only the open scene can take both, the world and the file: a `scene` conflict.
+    std::set<std::string, std::less<>> written_by_file;
+    for (const history::FileEdit& edit : plan.files) {
+        const auto by_world = plan.scenes.find(edit.path);
+        if (edit.path == open_scene || by_world == plan.scenes.end()) {
+            continue;
+        }
+        if (edit.after.has_value()) {
+            auto from_world =
+                world::format_scene(session.components(), json::write(by_world->second), reader);
+            auto from_file = world::format_scene(session.components(), *edit.after, reader);
+            if (!from_world || !from_file) {
+                continue; // writing it reports the error
+            }
+            if (from_world.value() == from_file.value()) {
+                written_by_file.insert(edit.path);
+                continue;
+            }
+        }
+        history::RevertConflict conflict;
+        conflict.kind = "scene";
+        conflict.scene = edit.path;
+        conflict.path = edit.path;
+        for (const std::string& id : plan.entries) {
+            const auto writes_it = [&](const history::Entry& entry) {
+                const json::Value* files = entry.line.find("files");
+                return entry.id == id && entry.line.find("restores") != nullptr &&
+                       files != nullptr && files->find(edit.path) != nullptr;
+            };
+            for (const history::Change& change : changes) {
+                if (std::ranges::any_of(change.entries, writes_it)) {
+                    conflict.entry = id;
+                }
+            }
+            if (!conflict.entry.empty()) {
+                break;
+            }
+        }
+        plan.conflicts.push_back(std::move(conflict));
+    }
     auto conflicts = conflicts_json(recorder->store(), plan.conflicts, ids);
     if (!conflicts) {
         return Reply::failure(conflicts.error());
     }
 
-    const std::string& open_scene = session.scene_path();
     const std::vector<history::OpenScene> open =
         history::open_scenes(recorder->options().project_root);
     // Another writer session with the scene open means the revert must not write it.
@@ -1179,23 +1239,6 @@ Reply history_revert(Session& session, const json::Value& params) {
         std::optional<std::string> before;
         std::optional<std::string> after;
     };
-    // Prefabs are read as the revert leaves them: one this revert puts back, changes or removes
-    // comes from the plan, the rest from the project.
-    const world::FileReader project = project_reader(session);
-    const world::FileReader reader = [&plan,
-                                      &project](std::string_view path) -> Result<std::string> {
-        for (const history::FileEdit& edit : plan.files) {
-            if (edit.path != path) {
-                continue;
-            }
-            if (!edit.after.has_value()) {
-                return make_error(ErrorCode::NotFound,
-                                  "project file " + edit.path + " is removed by this revert");
-            }
-            return *edit.after;
-        }
-        return project(path);
-    };
     const auto would_not_load = [&](const std::string& message) {
         json::Value data;
         data["scene"] = open_scene;
@@ -1206,7 +1249,7 @@ Reply history_revert(Session& session, const json::Value& params) {
     std::optional<json::Value> mirror_scene;
     std::optional<json::Value> rewritten_scene;
     for (const auto& [scene, value] : plan.scenes) {
-        if (scene == open_scene) {
+        if (scene == open_scene || written_by_file.contains(scene)) {
             continue;
         }
         auto before = session.read_project_file(scene);
@@ -1284,17 +1327,15 @@ Reply history_revert(Session& session, const json::Value& params) {
         session.restore(Session::SavedWorld{world::save_scene(scratch), scratch.prefab_links()});
     }
     if (rewritten_scene.has_value()) {
-        // The world is the file's when they match, as after a save; else edits made since stay
-        // unsaved.
+        // The world is the file's when they match, as after a save; else it is unsaved, even
+        // when this revert left the world itself as it was.
         world::World scratch(session.components());
         scratch.set_file_reader(project_reader(session));
         auto loaded = world::load_scene(scratch, *rewritten_scene);
         if (!loaded) {
             return would_not_load(loaded.error().message);
         }
-        if (world::save_scene(scratch) == session.save().scene) {
-            session.set_scene_path(open_scene);
-        }
+        session.set_saved_world(world::save_scene(scratch));
     }
     if (mirror_scene.has_value()) {
         world::World scratch(session.components());

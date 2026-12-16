@@ -7438,8 +7438,9 @@ newest first, and as one undo step. When an edit can't be reverted, the command 
 `removed`, `file`, `missing` or `scene`), the non-empty `scene`, `id`, `component`, `pointer`,
 `path`, `expected`, `now` (large values cut to 4,096 bytes) and `at` fields, and `later` (the
 later entries that touched the same thing, newest first, each `{"id", "client", "label"}`); a
-scanned outside edit of a file is an ordinary entry and is listed; only a `scene` conflict for an
-outside edit, and a file or scene that can't be read, name no later entry. A dry run
+scanned outside edit of a file is an ordinary entry and is listed; only `scene` conflicts (an
+outside edit, or a closed scene that a restore and world edits would put back differently: open
+it and revert again), and a file or scene that can't be read, name no later entry. A dry run
 leaves the project unchanged and succeeds with `"conflicts"` in its result when it found some. It
 refuses with `-32005` and `{"scene", "session", "client"}` when a scene it must change is open in
 another live session (the open scene's file included, when it would be rewritten), with `-32005`

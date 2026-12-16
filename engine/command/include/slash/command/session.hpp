@@ -246,6 +246,9 @@ public:
     [[nodiscard]] const std::string& scene_path() const noexcept { return scene_path_; }
     // Opening, making or saving a scene sets its path, and the world then matches its file.
     void set_scene_path(std::string path);
+    // A command rewrote the open scene's file to `scene` (its world in scene-file form): the
+    // world counts as saved while it equals it, now and when the command settles.
+    void set_saved_world(json::Value scene);
     // Whether the world has edits (or undos) since the scene was last opened, made or saved.
     [[nodiscard]] bool unsaved() const noexcept { return unsaved_; }
     // This writer's lines numbered at or below it were made in a world this session has since
