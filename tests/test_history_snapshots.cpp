@@ -7,6 +7,7 @@
 #include "slash/history/recorder.hpp"
 #include "slash/history/snapshot.hpp"
 #include "slash/history/store.hpp"
+#include "slash/history/text_diff.hpp"
 #include "slash/ui/ui.hpp"
 
 #include <doctest/doctest.h>
@@ -1763,4 +1764,188 @@ TEST_CASE("a closed scene whose world edits and restore put it back differently 
         run.session->call("history.revert", json::Object{{"id", change}});
     REQUIRE_MESSAGE(reverted.ok, reverted.message);
     CHECK(world_position(run, "crate") == parse("[10, 20]"));
+}
+
+TEST_CASE("history.diff compares two snapshots and a snapshot with now") {
+    HistorySession run("diff_snapshots");
+    REQUIRE(run.call("scene.new").ok);
+    REQUIRE(run.call("entity.create",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [10, 20]}}})")
+                .ok);
+    REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+    write_text(run, "notes.txt", "one\ntwo\n");
+    *run.now += 2000;
+    REQUIRE(run.call("history.snapshot", R"({"label": "a", "frame": false})").ok);
+
+    write_text(run, "b.txt", "new file\n");
+    write_text(run, "notes.txt", "one\nchanged\n");
+    *run.now += 3000;
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [30, 40]}}})")
+                .ok);
+    *run.now += 2000;
+    const command::Reply snap_b = run.call("history.snapshot", R"({"label": "b", "frame": false})");
+    REQUIRE_MESSAGE(snap_b.ok, snap_b.message);
+
+    const command::Reply diff = run.call("history.diff", R"({"from": "a", "to": "b"})");
+    REQUIRE_MESSAGE(diff.ok, diff.message);
+    CHECK(json::string_at(diff.value, "from") == snapshot_named(run, "a"));
+    CHECK(json::string_at(diff.value, "to") == json::string_at(snap_b.value, "id"));
+    const json::Value& files = files_of(diff.value);
+    const json::Value* added = files.find("added");
+    REQUIRE(added != nullptr);
+    REQUIRE(added->as_array().size() == 1);
+    CHECK(added->as_array()[0].as_string() == "b.txt");
+    const json::Value* changed = files.find("changed");
+    REQUIRE(changed != nullptr);
+    REQUIRE(changed->as_array().size() == 1);
+    CHECK(changed->as_array()[0] == parse(R"({"path": "notes.txt", "lines": "+1 -1"})"));
+    const json::Value* counts = files.find("counts");
+    REQUIRE(counts != nullptr);
+    CHECK(counts->find("added")->as_int() == 1);
+    CHECK(counts->find("removed")->as_int() == 0);
+    CHECK(counts->find("changed")->as_int() == 1);
+
+    const json::Value* world = diff.value.find("world");
+    REQUIRE(world != nullptr);
+    CHECK(json::string_at(*world->find("from"), "scene") == "yard.scene.json");
+    CHECK(json::string_at(*world->find("to"), "scene") == "yard.scene.json");
+    const json::Value* entities = world->find("entities");
+    REQUIRE(entities != nullptr);
+    const json::Value* changed_entities = entities->find("changed");
+    REQUIRE(changed_entities != nullptr);
+    const json::Value* crate = changed_entities->find("crate");
+    REQUIRE(crate != nullptr);
+    CHECK(crate->find("Transform2D") != nullptr);
+
+    std::filesystem::remove(run.root + "/b.txt");
+    *run.now += 2000;
+    const command::Reply now_diff = run.call("history.diff", R"({"from": "b"})");
+    REQUIRE_MESSAGE(now_diff.ok, now_diff.message);
+    CHECK(json::string_at(now_diff.value, "from") == json::string_at(snap_b.value, "id"));
+    CHECK(json::string_at(now_diff.value, "to") == "now");
+    const json::Value& now_files = files_of(now_diff.value);
+    const json::Value* removed = now_files.find("removed");
+    REQUIRE(removed != nullptr);
+    REQUIRE(removed->as_array().size() == 1);
+    CHECK(removed->as_array()[0].as_string() == "b.txt");
+}
+
+TEST_CASE("history.diff sums the entries between two entries") {
+    HistorySession run("diff_entries");
+    REQUIRE(run.call("entity.create",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [1, 0]}}})")
+                .ok);
+    *run.now += 5000;
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [2, 0]}}})")
+                .ok);
+    *run.now += 5000;
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [3, 0]}}})")
+                .ok);
+    *run.now += 5000;
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [3, 3.5]}}})")
+                .ok);
+    std::vector<std::string> moves;
+    for (const json::Value& entry : run.entries()) {
+        if (json::string_at(entry, "command") == "component.set") {
+            moves.push_back(json::string_at(entry, "id"));
+        }
+    }
+    REQUIRE(moves.size() == 3);
+
+    const command::Reply summed =
+        run.session->call("history.diff", json::Object{{"from", moves[0]}, {"to", moves[2]}});
+    REQUIRE_MESSAGE(summed.ok, summed.message);
+    CHECK(json::string_at(summed.value, "from").size() >= 8);
+    CHECK(json::string_at(summed.value, "to").size() >= 8);
+    CHECK(summed.value.find("entries")->as_int() == 2);
+    const json::Value* scenes = summed.value.find("scenes");
+    REQUIRE(scenes != nullptr);
+    const json::Value* unsaved = scenes->find("");
+    REQUIRE(unsaved != nullptr);
+    const json::Value* changed = unsaved->find("changed");
+    REQUIRE(changed != nullptr);
+    const json::Value* crate = changed->find("crate");
+    REQUIRE(crate != nullptr);
+    const json::Value* transform = crate->find("Transform2D");
+    REQUIRE(transform != nullptr);
+    REQUIRE(transform->is_array());
+    bool has_position = false;
+    for (const json::Value& pointer : transform->as_array()) {
+        has_position = has_position || (pointer.is_string() && pointer.as_string() == "/position");
+    }
+    CHECK(has_position);
+
+    const command::Reply valued = run.session->call(
+        "history.diff", json::Object{{"from", moves[0]}, {"to", moves[2]}, {"values", true}});
+    REQUIRE_MESSAGE(valued.ok, valued.message);
+    const json::Value* value_transform =
+        valued.value.find("scenes")->find("")->find("changed")->find("crate")->find("Transform2D");
+    REQUIRE(value_transform != nullptr);
+    const json::Value* span = value_transform->find("/position");
+    REQUIRE(span != nullptr);
+    REQUIRE(span->is_array());
+    REQUIRE(span->as_array().size() == 2);
+    const json::Value& before = span->as_array()[0];
+    const json::Value& after = span->as_array()[1];
+    REQUIRE(before.is_array());
+    REQUIRE(after.is_array());
+    CHECK(before.as_array()[0].as_double() == 2.0);
+    CHECK(after.as_array()[1].as_double() == 3.5);
+}
+
+TEST_CASE("history.diff refuses mixed kinds and reversed order") {
+    HistorySession run("diff_refuses");
+    REQUIRE(run.call("entity.create", R"({"id": "crate"})").ok);
+    *run.now += 2000;
+    REQUIRE(run.call("history.snapshot", R"({"label": "shot", "frame": false})").ok);
+    *run.now += 5000;
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [1, 2]}}})")
+                .ok);
+    *run.now += 5000;
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [3, 4]}}})")
+                .ok);
+    std::vector<std::string> moves;
+    for (const json::Value& entry : run.entries()) {
+        if (json::string_at(entry, "command") == "component.set") {
+            moves.push_back(json::string_at(entry, "id"));
+        }
+    }
+    REQUIRE(moves.size() == 2);
+
+    const command::Reply snapshot_first =
+        run.session->call("history.diff", json::Object{{"from", "shot"}, {"to", moves[0]}});
+    CHECK_FALSE(snapshot_first.ok);
+    CHECK(snapshot_first.code == command::code::kInvalidArgument);
+    REQUIRE(snapshot_first.data.find("path") != nullptr);
+    CHECK(snapshot_first.data.find("path")->as_string() == "/to");
+    CHECK(snapshot_first.message.find(
+              "compare a snapshot with a snapshot, or an entry with an entry") !=
+          std::string::npos);
+
+    const command::Reply entry_first =
+        run.session->call("history.diff", json::Object{{"from", moves[0]}, {"to", "shot"}});
+    CHECK_FALSE(entry_first.ok);
+    CHECK(entry_first.code == command::code::kInvalidArgument);
+    REQUIRE(entry_first.data.find("path") != nullptr);
+    CHECK(entry_first.data.find("path")->as_string() == "/to");
+    CHECK(
+        entry_first.message.find("compare a snapshot with a snapshot, or an entry with an entry") !=
+        std::string::npos);
+
+    const command::Reply reversed =
+        run.session->call("history.diff", json::Object{{"from", moves[1]}, {"to", moves[0]}});
+    CHECK_FALSE(reversed.ok);
+    CHECK(reversed.code == command::code::kInvalidArgument);
+    REQUIRE(reversed.data.find("path") != nullptr);
+    CHECK(reversed.data.find("path")->as_string() == "/to");
+}
+
+TEST_CASE("work.compare's line counts are unchanged") {
+    CHECK(history::line_counts("a\nb\n", "a\nc\nd\n") == std::pair<std::size_t, std::size_t>{2, 1});
 }

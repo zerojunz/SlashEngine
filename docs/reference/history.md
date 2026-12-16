@@ -193,7 +193,7 @@ that don't parse or whose process is gone.
 
 ## Commands
 
-The seven commands are served like every other command; full params and examples are in
+The eight commands are served like every other command; full params and examples are in
 [commands.md](commands.md#history). Every one calls `maybe_scan()` first and fails with "history is
 off for this session" when the session has no recorder.
 
@@ -201,6 +201,7 @@ off for this session" when the session has no recorder.
 | --- | --- | --- |
 | [`history.log`](commands.md#historylog) | Changes newest first, with ID, time, until, client, label, entry and entity counts, and up to 20 entities and files. Filters: `client`, `entity`, `path`, `since`; pages with `limit` (20) and `before`. `snapshots: true` lists snapshots and dropped worlds instead | `read` |
 | [`history.show`](commands.md#historyshow) | One change or entry by a unique prefix of 4 or more hex digits: the change summary, and each entry's command, params, world change and each file's line diff with its before and after sizes (`full: true` adds the text of a side that is small UTF-8 text). `values: false` leaves `$object` references and lists file paths only | `read` |
+| [`history.diff`](commands.md#historydiff) | What differs between two snapshots (or a snapshot and now), or sums the entries between two entries or changes; `values` gives each changed pointer's before and after | `read` |
 | [`history.status`](commands.md#historystatus) | Mode, folder, writers, changes, entries, snapshots, bytes and the open change (`id`, `label`, `entries`) or null | `read` |
 | [`history.label`](commands.md#historylabel) | Names the calling client's latest change in this session (1 to 200 characters); fails when the client has recorded nothing in this session | `edit` |
 | [`history.snapshot`](commands.md#historysnapshot) | Keeps the project (tracked files, the open world even when unsaved, and a frame fitting 480x480 px unless `frame` is false) under a 1 to 200 character `label`; refused inside a batch | `edit` |
@@ -294,6 +295,35 @@ The reply is `{"snapshot", "label", "files": {"written", "removed", "paths"}, "w
 "unsaved", "reopened"}`. A dry run returns the same reply and changes nothing. An unknown name
 fails with `-32001` and a "did you mean" over the labels, and a prefix several snapshots share
 with `-32002`, listing up to 5 of them.
+
+## Diff
+
+`history.diff` compares two snapshots or two history entries/changes (`from` and `to`). `from` is
+resolved as a snapshot name first (full ID, unique hex prefix of 4 or more digits, `start` or
+exact label, newest label wins), then as a change or entry ID (any unique prefix of 4 or more hex
+digits): a prefix that matches both a snapshot and a change or entry fails with `-32002`, listing
+both. `to` is the other side of the same kind; a snapshot's missing `to` means the project now
+(`tracked_hashes(false)` and the open world, reported as `"now"`), and an entry's means the newest
+entry. Mixing a snapshot and an entry fails with `-32002` at `/to`, with "compare a snapshot with
+a snapshot, or an entry with an entry"; an entry older than `from` also fails with `-32002` at
+`/to`.
+
+Two snapshots compare their file maps: paths only in `to` are `added`, paths only in `from` are
+`removed`, and paths whose hashes differ are `changed`, each with line counts `"+a -b"` counted as
+multisets of lines by `history::line_counts`. `counts` gives each list's total, as every list is
+cut to 100 items (`kDiffListLimit`). `world` gives each side's `{"scene", "unsaved"}` or null,
+and when both have a world and differ, `entities` as `world::diff_scenes` returns it.
+
+Two entries or changes sum the entries after `from` through `to` in `history::ordered_entries`
+order (a change ID's entries all belong to it). Each field pointer `(scene, entity, component,
+pointer)` keeps its first `before` and last `after`; each file keeps its first `before` and last
+`after`. A pair whose before equals its after is dropped, and entities added and later removed
+within the range cancel. The reply has `from`, `to`, `entries` (how many entries were summed),
+`files` as above, and `scenes`, each scene's `added` and `removed` entity IDs and `changed` by
+entity, component and pointer list. With `values: true`, a component's pointer list becomes an
+object mapping each pointer to `[before, after]`, with `$object` values resolved and cut to
+4,096 bytes as `history.show` does (null for a side that doesn't exist). Like the other history
+commands it fails with "history is off for this session" without a recorder.
 
 ## Revert
 
@@ -401,4 +431,5 @@ crate and moves and turns it, then an outside edit changes a text file, and prin
 `history.show` of the newest change (the outside edit) and `history.status`. It then moves the
 crate twice in separate changes: reverting the first move fails with a conflict naming the second,
 `include_later` reverts both moves, and reverting that revert puts both back. It then keeps a snapshot, makes a bad
-edit of the crate and of a text file, and restores the snapshot as one undo step, which `undo` takes back.
+edit of the crate and of a text file, prints `history.diff` from the snapshot to now, and restores
+the snapshot as one undo step, which `undo` takes back.

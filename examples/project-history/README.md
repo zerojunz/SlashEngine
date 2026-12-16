@@ -10,8 +10,9 @@ The crate is then moved twice more in separate changes: reverting the first move
 conflict naming the later move, `include_later` reverts both, and reverting that revert puts both
 moves back. Last, `history.snapshot` keeps the project (its files, the open world and a small frame) under
 a label, and `history.log` with `snapshots` lists the snapshots (the new one and `start`). After a bad edit
-of the crate and of the text file, `history.restore` of "before cleanup" puts both back as one undo
-step, and `undo` makes the bad edit again. The clock and writer are fixed, so [expected.txt](expected.txt) repeats.
+of the crate and of the text file, `history.diff` shows what changed since "before cleanup" and
+now, `history.restore` of "before cleanup" puts both back as one undo step, and `undo` makes the
+bad edit again. The clock and writer are fixed, so [expected.txt](expected.txt) repeats.
 
 ```text
 history.log {}
@@ -31,6 +32,8 @@ history.snapshot {"label": "before cleanup"}
 {"files":3,"frame":{"height":270,"width":480},"id":"75ec0b49","scene":"main.scene.json","stored":2,"unsaved":true}
 history.log {"snapshots": true}
 ["before cleanup","start"]
+history.diff {"from": "before cleanup"}
+{"files":{"added":[],"changed":[{"lines":"+1 -2","path":"notes.txt"}],"counts":{"added":0,"changed":1,"removed":0},"removed":[]},"from":"75ec0b49","to":"now","world":{"entities":{"changed":{"crate":{"Transform2D":{"position":[0.0,0.0]}}}},"from":{"scene":"main.scene.json","unsaved":true},"to":{"scene":"main.scene.json","unsaved":true}}}
 history.restore {"snapshot": "before cleanup"}
 {"files":{"paths":["notes.txt"],"removed":0,"written":1},"label":"before cleanup","snapshot":"75ec0b49","world":{"reopened":true,"scene":"main.scene.json","unsaved":true}}
 crate at [128.0,180.0], notes.txt first line\nsecond line edited\n

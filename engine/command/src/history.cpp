@@ -1,5 +1,6 @@
 #include "slash/command/history.hpp"
 
+#include "history_diff.hpp"
 #include "params.hpp"
 #include "thumbnail.hpp"
 
@@ -21,10 +22,12 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -56,16 +59,6 @@ history::Recorder* require_recorder(Session& session, Reply& failure) {
         return nullptr;
     }
     return recorder;
-}
-
-std::vector<std::string> all_entry_ids(const std::vector<history::Change>& changes) {
-    std::vector<std::string> ids;
-    for (const history::Change& change : changes) {
-        for (const history::Entry& entry : change.entries) {
-            ids.push_back(entry.id);
-        }
-    }
-    return ids;
 }
 
 struct Summary {
@@ -174,129 +167,6 @@ Summary summarize(const history::Change& change, const history::ShortIds& ids) {
         }
     }
     return summary;
-}
-
-struct IdResolution {
-    bool ok = false;
-    Reply failure;
-    const history::Change* change = nullptr;
-    std::vector<const history::Entry*> entries;
-};
-
-IdResolution resolve_id(const std::vector<history::Change>& changes, const history::ShortIds& ids,
-                        std::string_view raw, bool one_entry = false) {
-    IdResolution result;
-    if (raw.size() < 4) {
-        result.failure = Reply::failure(
-            code::kInvalidArgument,
-            "an id needs at least 4 hex digits, such as a change ID from history.log");
-        return result;
-    }
-    std::string prefix(raw);
-    bool hex = true;
-    for (char& c : prefix) {
-        const auto byte = static_cast<unsigned char>(c);
-        if (std::isxdigit(byte) == 0) {
-            hex = false;
-            break;
-        }
-        c = static_cast<char>(std::tolower(byte));
-    }
-    // A change's ID is its first entry's, so the entries' IDs are every ID there is.
-    const std::vector<std::string_view> matches =
-        hex ? ids.starting_with(prefix) : std::vector<std::string_view>{};
-    if (matches.empty()) {
-        result.failure =
-            Reply::failure(code::kInvalidArgument, "no change or entry has an id starting with \"" +
-                                                       std::string(raw) + "\"");
-        return result;
-    }
-    if (matches.size() > 1) {
-        std::string message = "\"" + std::string(raw) + "\" matches " +
-                              std::to_string(matches.size()) + " changes or entries: ";
-        for (std::size_t i = 0; i < matches.size() && i < 5; ++i) {
-            if (i > 0) {
-                message += ", ";
-            }
-            message += ids.of(matches[i]);
-        }
-        if (matches.size() > 5) {
-            message += ", ...";
-        }
-        result.failure = Reply::failure(code::kInvalidArgument, std::move(message));
-        return result;
-    }
-    const std::string_view match = matches.front();
-    for (const history::Change& change : changes) {
-        for (std::size_t i = 0; i < change.entries.size(); ++i) {
-            if (change.entries[i].id != match) {
-                continue;
-            }
-            result.ok = true;
-            result.change = &change;
-            if (i == 0 && !one_entry) { // The change's own ID: the whole change.
-                for (const history::Entry& entry : change.entries) {
-                    result.entries.push_back(&entry);
-                }
-            } else {
-                result.entries.push_back(&change.entries[i]);
-            }
-            return result;
-        }
-    }
-    result.failure = Reply::failure(code::kNotFound, "the change could not be read back");
-    return result;
-}
-
-Result<json::Value> resolve_object_refs(const history::Store& store, const json::Value& value) {
-    if (value.is_object()) {
-        const json::Object& object = value.as_object();
-        if (object.size() == 1) {
-            const auto found = object.find("$object");
-            if (found != object.end() && found->second.is_string() &&
-                found->second.as_string().size() == 64) {
-                if (!store.has(found->second.as_string())) {
-                    return json::Value(json::Object{{"missing", found->second.as_string()}});
-                }
-                auto parsed = history::load_objects(store, value);
-                if (!parsed) {
-                    return parsed.error();
-                }
-                const std::string compact = json::write(parsed.value(), json::Style::Compact);
-                if (compact.size() <= history::kInlineValueBytes) {
-                    return std::move(parsed).value();
-                }
-                std::size_t cut = history::kInlineValueBytes;
-                while (cut > 0 && (static_cast<unsigned char>(compact[cut]) & 0xC0U) == 0x80U) {
-                    --cut;
-                }
-                std::string text =
-                    compact.substr(0, cut) + "…(" + std::to_string(compact.size()) + " bytes)";
-                return json::Value(std::move(text));
-            }
-        }
-        json::Object out;
-        for (const auto& [key, item] : object) {
-            auto resolved = resolve_object_refs(store, item);
-            if (!resolved) {
-                return resolved.error();
-            }
-            out[key] = std::move(resolved).value();
-        }
-        return json::Value(std::move(out));
-    }
-    if (value.is_array()) {
-        json::Array out;
-        for (const json::Value& item : value.as_array()) {
-            auto resolved = resolve_object_refs(store, item);
-            if (!resolved) {
-                return resolved.error();
-            }
-            out.push_back(std::move(resolved).value());
-        }
-        return json::Value(std::move(out));
-    }
-    return value;
 }
 
 // One side of a file edit: the bytes, or why there are none.
@@ -1379,41 +1249,6 @@ Reply history_revert(Session& session, const json::Value& params) {
     return Reply::success(json::Value(std::move(result)));
 }
 
-// Resolves the name a restore was given to a snapshot or dropped world, or says why not.
-struct SnapshotResolution {
-    bool ok = false;
-    Reply failure;
-    history::SnapshotInfo info;
-};
-
-SnapshotResolution resolve_snapshot(const std::vector<history::SnapshotInfo>& snapshots,
-                                    const history::ShortIds& ids, std::string_view name) {
-    SnapshotResolution result;
-    const history::SnapshotMatch match = history::find_snapshot(snapshots, name);
-    if (match.found != nullptr) {
-        result.ok = true;
-        result.info = *match.found;
-        return result;
-    }
-    if (!match.candidates.empty()) {
-        std::string message = "\"" + std::string(name) + "\" matches several snapshots: ";
-        for (std::size_t i = 0; i < match.candidates.size(); ++i) {
-            if (i > 0) {
-                message += ", ";
-            }
-            message += ids.of(match.candidates[i]->id) + " (" + match.candidates[i]->label + ")";
-        }
-        result.failure = param_error(code::kInvalidArgument, "/snapshot", message);
-        return result;
-    }
-    std::string message = "no snapshot is named or numbered \"" + std::string(name) + "\"";
-    if (!match.suggestion.empty()) {
-        message += "; did you mean \"" + match.suggestion + "\"?";
-    }
-    result.failure = param_error(code::kNotFound, "/snapshot", message);
-    return result;
-}
-
 Reply history_restore(Session& session, const json::Value& params) {
     if (session.depth() > 1) {
         return Reply::failure(code::kInvalidArgument, "history.restore can't run inside a batch");
@@ -1667,6 +1502,528 @@ Reply history_restore(Session& session, const json::Value& params) {
     return Reply::success(json::Value(std::move(result)));
 }
 
+enum class DiffKind : std::uint8_t { Snapshot, History };
+
+struct DiffTarget {
+    bool ok = false;
+    Reply failure;
+    DiffKind kind = DiffKind::Snapshot;
+    history::SnapshotInfo snapshot;
+    IdResolution entry;
+};
+
+bool all_hex_lower(std::string_view raw, std::string& lowered) {
+    if (raw.size() < 4) {
+        return false;
+    }
+    lowered.clear();
+    lowered.reserve(raw.size());
+    for (const char c : raw) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (std::isxdigit(byte) == 0) {
+            return false;
+        }
+        lowered.push_back(static_cast<char>(std::tolower(byte)));
+    }
+    return true;
+}
+
+DiffTarget resolve_diff_target(const std::vector<history::SnapshotInfo>& snapshots,
+                               const history::ShortIds& snapshot_ids,
+                               const std::vector<history::Change>& changes,
+                               const history::ShortIds& entry_ids, std::string_view raw,
+                               std::string_view path) {
+    DiffTarget out;
+    std::string lowered;
+    const bool hex = all_hex_lower(raw, lowered);
+    if (hex) {
+        const std::vector<std::string_view> snapshot_matches = snapshot_ids.starting_with(lowered);
+        const std::vector<std::string_view> entry_matches = entry_ids.starting_with(lowered);
+        if (!snapshot_matches.empty() && !entry_matches.empty()) {
+            std::string message = "\"" + std::string(raw) + "\" matches " +
+                                  std::to_string(snapshot_matches.size()) + " snapshots and " +
+                                  std::to_string(entry_matches.size()) + " changes or entries: ";
+            std::size_t shown = 0;
+            for (const std::string_view id : snapshot_matches) {
+                if (shown == 5) {
+                    break;
+                }
+                if (shown > 0) {
+                    message += ", ";
+                }
+                message += snapshot_ids.of(id);
+                ++shown;
+            }
+            for (const std::string_view id : entry_matches) {
+                if (shown == 5) {
+                    break;
+                }
+                if (shown > 0) {
+                    message += ", ";
+                }
+                message += entry_ids.of(id);
+                ++shown;
+            }
+            if (snapshot_matches.size() + entry_matches.size() > 5) {
+                message += ", ...";
+            }
+            out.failure = param_error(code::kInvalidArgument, path, message);
+            return out;
+        }
+    }
+    const history::SnapshotMatch match = history::find_snapshot(snapshots, raw);
+    if (match.found != nullptr) {
+        out.ok = true;
+        out.kind = DiffKind::Snapshot;
+        out.snapshot = *match.found;
+        return out;
+    }
+    if (!match.candidates.empty()) {
+        std::string message = "\"" + std::string(raw) + "\" matches several snapshots: ";
+        for (std::size_t i = 0; i < match.candidates.size(); ++i) {
+            if (i > 0) {
+                message += ", ";
+            }
+            message +=
+                snapshot_ids.of(match.candidates[i]->id) + " (" + match.candidates[i]->label + ")";
+        }
+        out.failure = param_error(code::kInvalidArgument, path, message);
+        return out;
+    }
+    const IdResolution resolved = resolve_id(changes, entry_ids, raw);
+    if (resolved.ok) {
+        out.ok = true;
+        out.kind = DiffKind::History;
+        out.entry = resolved;
+        return out;
+    }
+    if (!hex) {
+        std::string message =
+            "no snapshot, change or entry is named or numbered \"" + std::string(raw) + "\"";
+        if (!match.suggestion.empty()) {
+            message += "; did you mean \"" + match.suggestion + "\"?";
+        }
+        out.failure = param_error(code::kNotFound, path, message);
+        return out;
+    }
+    out.failure = param_error(resolved.failure.code, path, resolved.failure.message);
+    return out;
+}
+
+struct DiffPosition {
+    bool found = false;
+    std::size_t value = 0;
+};
+
+DiffPosition last_entry_position(const IdResolution& resolution,
+                                 const std::map<std::string, std::size_t, std::less<>>& positions) {
+    DiffPosition best;
+    for (const history::Entry* entry : resolution.entries) {
+        const auto found = positions.find(entry->id);
+        if (found != positions.end() && (!best.found || found->second > best.value)) {
+            best.found = true;
+            best.value = found->second;
+        }
+    }
+    return best;
+}
+
+struct DiffFieldKey {
+    std::string scene;
+    std::string entity;
+    std::string component;
+    std::string pointer;
+    [[nodiscard]] bool operator<(const DiffFieldKey& other) const {
+        return std::tie(scene, entity, component, pointer) <
+               std::tie(other.scene, other.entity, other.component, other.pointer);
+    }
+};
+
+struct DiffFieldPair {
+    std::optional<json::Value> before;
+    std::optional<json::Value> after;
+};
+
+struct DiffFilePair {
+    std::optional<std::string> before;
+    std::optional<std::string> after;
+};
+
+struct DiffScene {
+    std::set<std::string, std::less<>> added;
+    std::set<std::string, std::less<>> removed;
+    std::map<std::string,
+             std::map<std::string, std::map<std::string, DiffFieldPair, std::less<>>, std::less<>>,
+             std::less<>>
+        changed;
+};
+
+Reply history_diff(Session& session, const json::Value& params) {
+    Reply failure;
+    history::Recorder* recorder = require_recorder(session, failure);
+    if (recorder == nullptr) {
+        return failure;
+    }
+    const history::Store& store = recorder->store();
+    const auto snapshots_result = history::list_snapshots(store);
+    if (!snapshots_result) {
+        return Reply::failure(snapshots_result.error());
+    }
+    const std::vector<history::SnapshotInfo>& snapshots = snapshots_result.value();
+    std::vector<std::string> snapshot_full_ids;
+    snapshot_full_ids.reserve(snapshots.size());
+    for (const history::SnapshotInfo& info : snapshots) {
+        snapshot_full_ids.push_back(info.id);
+    }
+    const history::ShortIds snapshot_ids(std::move(snapshot_full_ids));
+    const auto changes_result = history::read_changes(store);
+    if (!changes_result) {
+        return Reply::failure(changes_result.error());
+    }
+    const std::vector<history::Change>& changes = changes_result.value();
+    const history::ShortIds entry_ids(all_entry_ids(changes));
+
+    const json::Value* from_value = params.find("from");
+    const std::string from_raw =
+        from_value != nullptr && from_value->is_string() ? from_value->as_string() : std::string();
+    const DiffTarget from =
+        resolve_diff_target(snapshots, snapshot_ids, changes, entry_ids, from_raw, "/from");
+    if (!from.ok) {
+        return from.failure;
+    }
+    bool values = false;
+    if (const json::Value* given = params.find("values"); given != nullptr && given->is_bool()) {
+        values = given->as_bool();
+    }
+    const json::Value* to_value = params.find("to");
+    const bool has_to = to_value != nullptr && to_value->is_string();
+    DiffTarget to;
+    bool to_now = false;
+    if (!has_to) {
+        if (from.kind == DiffKind::Snapshot) {
+            to_now = true;
+        } else {
+            const std::vector<const history::Entry*> ordered = history::ordered_entries(changes);
+            if (ordered.empty()) {
+                return Reply::failure(code::kNotFound, "there are no history entries to compare");
+            }
+            to.ok = true;
+            to.kind = DiffKind::History;
+            to.entry.ok = true;
+            to.entry.entries.push_back(ordered.back());
+        }
+    } else {
+        to = resolve_diff_target(snapshots, snapshot_ids, changes, entry_ids, to_value->as_string(),
+                                 "/to");
+        if (!to.ok) {
+            return to.failure;
+        }
+        if (to.kind != from.kind) {
+            return param_error(code::kInvalidArgument, "/to",
+                               "compare a snapshot with a snapshot, or an entry with an entry");
+        }
+    }
+
+    if (from.kind == DiffKind::Snapshot) {
+        const auto from_manifest = history::load_snapshot(store, from.snapshot);
+        if (!from_manifest) {
+            return Reply::failure(from_manifest.error());
+        }
+        const auto from_side = snapshot_side(store, from_manifest.value());
+        if (!from_side) {
+            return Reply::failure(from_side.error());
+        }
+        SnapshotSide to_side;
+        std::string to_label;
+        if (to_now) {
+            auto hashes = recorder->tracked_hashes(false);
+            if (!hashes) {
+                return Reply::failure(hashes.error());
+            }
+            to_side.files = std::move(hashes).value();
+            if (!session.scene_path().empty() || session.unsaved()) {
+                to_side.world = history::SnapshotWorld{session.scene_path(), session.unsaved(),
+                                                       session.save().scene};
+            }
+            to_side.read =
+                [&session](const std::string& path) -> Result<std::optional<std::string>> {
+                return session.read_project_file(path);
+            };
+            to_label = "now";
+        } else {
+            const auto to_manifest = history::load_snapshot(store, to.snapshot);
+            if (!to_manifest) {
+                return Reply::failure(to_manifest.error());
+            }
+            auto to_loaded = snapshot_side(store, to_manifest.value());
+            if (!to_loaded) {
+                return Reply::failure(to_loaded.error());
+            }
+            to_side = std::move(to_loaded).value();
+            to_label = snapshot_ids.of(to.snapshot.id);
+        }
+        const auto diff = diff_sides(from_side.value(), to_side, session.components());
+        if (!diff) {
+            return Reply::failure(diff.error());
+        }
+        json::Object result;
+        result["from"] = snapshot_ids.of(from.snapshot.id);
+        result["to"] = std::move(to_label);
+        if (diff.value().is_object()) {
+            for (const auto& [key, value] : diff.value().as_object()) {
+                result[key] = value;
+            }
+        }
+        return Reply::success(json::Value(std::move(result)));
+    }
+
+    const std::string from_short = entry_ids.of(from.entry.entries.front()->id);
+    const std::string to_short = entry_ids.of(to.entry.entries.front()->id);
+    const std::vector<const history::Entry*> ordered = history::ordered_entries(changes);
+    std::map<std::string, std::size_t, std::less<>> positions;
+    for (std::size_t i = 0; i < ordered.size(); ++i) {
+        positions.emplace(ordered[i]->id, i);
+    }
+    const DiffPosition from_pos = last_entry_position(from.entry, positions);
+    const DiffPosition to_pos = last_entry_position(to.entry, positions);
+    if (!from_pos.found || !to_pos.found) {
+        return Reply::failure(code::kNotFound, "the entry could not be read back");
+    }
+    if (to_pos.value < from_pos.value) {
+        return param_error(code::kInvalidArgument, "/to", "\"to\" is older than \"from\"");
+    }
+
+    std::map<DiffFieldKey, DiffFieldPair> field_pairs;
+    std::map<std::string, DiffFilePair, std::less<>> file_pairs;
+    std::map<std::string, std::set<std::string, std::less<>>, std::less<>> added_ids;
+    std::map<std::string, std::set<std::string, std::less<>>, std::less<>> removed_ids;
+    std::int64_t entry_count = 0;
+    if (to_pos.value > from_pos.value) {
+        for (std::size_t i = from_pos.value + 1; i <= to_pos.value; ++i) {
+            const history::Entry* entry = ordered[i];
+            ++entry_count;
+            const json::Value& line = entry->line;
+            if (const json::Value* world = line.find("world");
+                world != nullptr && world->is_object()) {
+                const std::string scene = json::string_at(*world, "scene");
+                if (const json::Value* added = world->find("added");
+                    added != nullptr && added->is_object()) {
+                    for (const auto& [id, form] : added->as_object()) {
+                        (void)form;
+                        added_ids[scene].insert(id);
+                        removed_ids[scene].erase(id);
+                    }
+                }
+                if (const json::Value* removed = world->find("removed");
+                    removed != nullptr && removed->is_object()) {
+                    for (const auto& [id, form] : removed->as_object()) {
+                        (void)form;
+                        removed_ids[scene].insert(id);
+                        added_ids[scene].erase(id);
+                    }
+                }
+                if (const json::Value* changed = world->find("changed");
+                    changed != nullptr && changed->is_object()) {
+                    for (const auto& [id, components] : changed->as_object()) {
+                        if (!components.is_object()) {
+                            continue;
+                        }
+                        for (const auto& [component, fields] : components.as_object()) {
+                            if (!fields.is_object()) {
+                                continue;
+                            }
+                            for (const auto& [pointer, pair] : fields.as_object()) {
+                                if (!pair.is_object()) {
+                                    continue;
+                                }
+                                DiffFieldKey key{scene, id, component, pointer};
+                                const auto found = field_pairs.find(key);
+                                if (found == field_pairs.end()) {
+                                    DiffFieldPair created;
+                                    if (const json::Value* before = pair.find("before");
+                                        before != nullptr) {
+                                        created.before = *before;
+                                    }
+                                    if (const json::Value* after = pair.find("after");
+                                        after != nullptr) {
+                                        created.after = *after;
+                                    }
+                                    field_pairs.emplace(std::move(key), std::move(created));
+                                } else {
+                                    if (const json::Value* after = pair.find("after");
+                                        after != nullptr) {
+                                        found->second.after = *after;
+                                    } else {
+                                        found->second.after.reset();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (const json::Value* files = line.find("files");
+                files != nullptr && files->is_object()) {
+                for (const auto& [path, pair] : files->as_object()) {
+                    if (!pair.is_array() || pair.as_array().size() != 2) {
+                        continue;
+                    }
+                    const json::Array& sides = pair.as_array();
+                    DiffFilePair update;
+                    if (sides[0].is_string()) {
+                        update.before = sides[0].as_string();
+                    }
+                    if (sides[1].is_string()) {
+                        update.after = sides[1].as_string();
+                    }
+                    const auto found = file_pairs.find(path);
+                    if (found == file_pairs.end()) {
+                        file_pairs.emplace(path, std::move(update));
+                    } else {
+                        found->second.after = std::move(update.after);
+                    }
+                }
+            }
+        }
+    }
+
+    std::vector<std::string> added_files;
+    std::vector<std::string> removed_files;
+    std::vector<ChangedFileLines> changed_files;
+    for (const auto& [path, pair] : file_pairs) {
+        if (pair.before == pair.after) {
+            continue;
+        }
+        const std::optional<std::string>& before_hash = pair.before;
+        const std::optional<std::string>& after_hash = pair.after;
+        if (!before_hash.has_value() && after_hash.has_value()) {
+            added_files.push_back(path);
+        } else if (before_hash.has_value() && !after_hash.has_value()) {
+            removed_files.push_back(path);
+        } else if (before_hash.has_value() && after_hash.has_value()) {
+            const auto before_bytes = store.get(*before_hash);
+            if (!before_bytes) {
+                return Reply::failure(before_bytes.error());
+            }
+            const auto after_bytes = store.get(*after_hash);
+            if (!after_bytes) {
+                return Reply::failure(after_bytes.error());
+            }
+            const auto [plus, minus] =
+                history::line_counts(before_bytes.value(), after_bytes.value());
+            changed_files.push_back(ChangedFileLines{path, plus, minus});
+        }
+    }
+
+    std::map<std::string, DiffScene, std::less<>> scene_accum;
+    for (const auto& [scene, ids] : added_ids) {
+        for (const std::string& id : ids) {
+            scene_accum[scene].added.insert(id);
+        }
+    }
+    for (const auto& [scene, ids] : removed_ids) {
+        for (const std::string& id : ids) {
+            if (!added_ids.contains(scene) || !added_ids.at(scene).contains(id)) {
+                scene_accum[scene].removed.insert(id);
+            }
+        }
+    }
+    for (auto& [key, pair] : field_pairs) {
+        if (pair.before == pair.after) {
+            continue;
+        }
+        scene_accum[key.scene].changed[key.entity][key.component][key.pointer] = std::move(pair);
+    }
+
+    json::Object scenes_out;
+    for (const auto& [scene, accum] : scene_accum) {
+        if (accum.added.empty() && accum.removed.empty() && accum.changed.empty()) {
+            continue;
+        }
+        json::Object scene_obj;
+        if (!accum.added.empty()) {
+            json::Array ids;
+            for (const std::string& id : accum.added) {
+                if (ids.size() == kDiffListLimit) {
+                    break;
+                }
+                ids.emplace_back(id);
+            }
+            scene_obj["added"] = std::move(ids);
+        }
+        if (!accum.removed.empty()) {
+            json::Array ids;
+            for (const std::string& id : accum.removed) {
+                if (ids.size() == kDiffListLimit) {
+                    break;
+                }
+                ids.emplace_back(id);
+            }
+            scene_obj["removed"] = std::move(ids);
+        }
+        if (!accum.changed.empty()) {
+            json::Object changed_out;
+            for (const auto& [id, components] : accum.changed) {
+                json::Object components_out;
+                for (const auto& [component, pointers] : components) {
+                    if (!values) {
+                        json::Array list;
+                        for (const auto& [pointer, pair] : pointers) {
+                            (void)pair;
+                            if (list.size() == kDiffListLimit) {
+                                break;
+                            }
+                            list.emplace_back(pointer);
+                        }
+                        components_out[component] = std::move(list);
+                    } else {
+                        json::Object list;
+                        for (const auto& [pointer, pair] : pointers) {
+                            if (list.size() == kDiffListLimit) {
+                                break;
+                            }
+                            json::Value before;
+                            const std::optional<json::Value>& before_value = pair.before;
+                            if (before_value.has_value()) {
+                                auto resolved = resolve_object_refs(store, *before_value);
+                                if (!resolved) {
+                                    return Reply::failure(resolved.error());
+                                }
+                                before = std::move(resolved).value();
+                            }
+                            json::Value after;
+                            const std::optional<json::Value>& after_value = pair.after;
+                            if (after_value.has_value()) {
+                                auto resolved = resolve_object_refs(store, *after_value);
+                                if (!resolved) {
+                                    return Reply::failure(resolved.error());
+                                }
+                                after = std::move(resolved).value();
+                            }
+                            json::Array span;
+                            span.push_back(std::move(before));
+                            span.push_back(std::move(after));
+                            list[pointer] = json::Value(std::move(span));
+                        }
+                        components_out[component] = std::move(list);
+                    }
+                }
+                changed_out[id] = std::move(components_out);
+            }
+            scene_obj["changed"] = std::move(changed_out);
+        }
+        scenes_out[scene] = std::move(scene_obj);
+    }
+
+    json::Object result;
+    result["from"] = from_short;
+    result["to"] = to_short;
+    result["entries"] = entry_count;
+    result["files"] = files_diff_json(added_files, removed_files, changed_files);
+    result["scenes"] = json::Value(std::move(scenes_out));
+    return Reply::success(json::Value(std::move(result)));
+}
+
 } // namespace
 
 void register_history_commands(Registry& registry) {
@@ -1749,6 +2106,39 @@ void register_history_commands(Registry& registry) {
                 return schema;
             }(),
         .handler = history_show,
+    });
+
+    registry.add({
+        .name = "history.diff",
+        .description = "What differs between two snapshots, or two history entries or changes.",
+        .capabilities = {Capability::Read},
+        .effect = Effect::Read,
+        .params =
+            [&] {
+                json::Value schema = no_params_schema();
+                json::Value from = string_param(
+                    "A snapshot's ID, prefix, start or label, or a change's or entry's ID or "
+                    "prefix.");
+                from["minLength"] = 1;
+                from["maxLength"] = 200;
+                json::Value to = string_param(
+                    "The other side: a snapshot or an entry of the same kind; default now for a "
+                    "snapshot, or the newest entry.");
+                to["minLength"] = 1;
+                to["maxLength"] = 200;
+                json::Value values;
+                values["type"] = "boolean";
+                values["default"] = false;
+                values["description"] =
+                    "For entries, give each changed pointer's before and after values (cut to "
+                    "4,096 bytes) instead of only the pointer.";
+                schema["properties"]["from"] = std::move(from);
+                schema["properties"]["to"] = std::move(to);
+                schema["properties"]["values"] = std::move(values);
+                schema["required"] = json::Array{"from"};
+                return schema;
+            }(),
+        .handler = history_diff,
     });
 
     registry.add({

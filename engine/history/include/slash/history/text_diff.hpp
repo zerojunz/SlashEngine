@@ -1,7 +1,9 @@
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <string_view>
+#include <utility>
 
 // Project history's line diff for history.show: a unified diff of two texts.
 namespace slash::history {
@@ -13,5 +15,9 @@ namespace slash::history {
 
 // Whether line_diff would diff `text` as one side: at most 256 KiB, valid UTF-8 and no NUL byte.
 [[nodiscard]] bool is_diffable_text(std::string_view text);
+
+// Lines added and removed from before to after, counted as multisets of lines.
+[[nodiscard]] std::pair<std::size_t, std::size_t> line_counts(std::string_view before,
+                                                              std::string_view after);
 
 } // namespace slash::history

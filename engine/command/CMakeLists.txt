@@ -44,6 +44,7 @@ add_library(slash_command
     src/net.cpp
     src/face_capture.cpp
     src/history.cpp
+    src/history_diff.cpp
     src/xr.cpp
     src/services.cpp
     src/session.cpp

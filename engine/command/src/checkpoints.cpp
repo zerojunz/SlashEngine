@@ -6,6 +6,7 @@
 #include "slash/command/work.hpp"
 #include "slash/core/log.hpp"
 #include "slash/history/snapshot.hpp"
+#include "slash/history/text_diff.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/world/scene.hpp"
 
@@ -201,17 +202,6 @@ const Stored* find_checkpoint(const std::vector<Stored>& all, std::int64_t n) {
 Error no_checkpoint(std::string_view session, std::int64_t n) {
     return make_error(ErrorCode::NotFound, "session " + std::string(session) +
                                                " has no checkpoint " + std::to_string(n));
-}
-
-std::vector<std::string_view> lines_of(std::string_view text) {
-    std::vector<std::string_view> lines;
-    std::size_t at = 0;
-    while (at < text.size()) {
-        const std::size_t end = std::min(text.find('\n', at), text.size());
-        lines.push_back(text.substr(at, end - at));
-        at = end + 1;
-    }
-    return lines;
 }
 
 // Writes a checkpoint's files from (path, contents or nullopt) pairs.
@@ -430,19 +420,7 @@ Result<json::Value> compare_checkpoints(std::string_view project_root, std::stri
         } else if (!after) {
             removed.emplace_back(path);
         } else {
-            // Lines in one and not the other, counted as a multiset.
-            std::map<std::string_view, std::int64_t> count;
-            for (const std::string_view line : lines_of(*before)) {
-                --count[line];
-            }
-            for (const std::string_view line : lines_of(*after)) {
-                ++count[line];
-            }
-            std::int64_t plus = 0;
-            std::int64_t minus = 0;
-            for (const auto& [line, n] : count) {
-                (n > 0 ? plus : minus) += n > 0 ? n : -n;
-            }
+            const auto [plus, minus] = history::line_counts(*before, *after);
             json::Value entry;
             entry["path"] = path;
             entry["lines"] = "+" + std::to_string(plus) + " -" + std::to_string(minus);
