@@ -73,10 +73,16 @@ One format for both modes, append-only so any file sync merges two copies by tak
 ```text
 <store>/
   format.json                     {"format": 1}
-  objects/ab/cdef…                contents by SHA-256, raw bytes with codec byte '0'
+  objects/ab/cdef…                raw contents by SHA-256, with a codec byte: '0' raw bytes or
+                                  'z' a zlib stream
   logs/<machine>/<session>.jsonl  one writer's entries, appended only, one JSON object a line
   snapshots/<id>.json             snapshot manifests; the first open writes the "start" snapshot
 ```
+
+An object's name is the SHA-256 of its raw bytes whatever its codec. Its first byte is the codec:
+`'0'` is followed by the raw bytes, and `'z'` by a zlib stream of them, used when it is at least
+10% smaller than the raw bytes; incompressible objects keep `'0'`. Reading a `'z'` object checks
+the inflated bytes hash to its name and fails if the file is damaged or the codec is unknown.
 
 A reader skips a last line without a newline or that isn't JSON. Each machine's ID (16 hex
 digits) lives in `~/.slash/machine.json`; a session ID is the work journal's or the UTC start time

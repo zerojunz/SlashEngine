@@ -91,6 +91,114 @@ TEST_CASE("objects read back byte for byte") {
     CHECK(got.value() == data);
 }
 
+TEST_CASE("compressible objects take less room") {
+    const TempDir root("history_store_compressed");
+    history::Store store = open_store(root.path);
+
+    std::string data;
+    const std::string row = R"({"id":"Player","health":100,"items":["sword","shield"]})"
+                            "\n";
+    while (data.size() < 100 * 1024) {
+        data += row;
+    }
+
+    auto hash = store.put(data);
+    REQUIRE(hash.ok());
+    const std::string path =
+        store.dir() + "/objects/" + hash.value().substr(0, 2) + "/" + hash.value().substr(2);
+    auto stored = platform::read_file(path);
+    REQUIRE(stored.ok());
+    CHECK(stored.value().size() < data.size() / 2);
+    REQUIRE_FALSE(stored.value().empty());
+    CHECK(stored.value()[0] == 'z');
+
+    auto got = store.get(hash.value());
+    REQUIRE(got.ok());
+    CHECK(got.value() == data);
+}
+
+TEST_CASE("incompressible objects are kept as they are") {
+    const TempDir root("history_store_identity");
+    history::Store store = open_store(root.path);
+
+    std::string data(64 * 1024, '\0');
+    std::uint64_t state = 0x4D595DF4D0F33173ULL;
+    for (char& c : data) {
+        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+        c = static_cast<char>((state >> 56) & 0xFFU);
+    }
+
+    auto hash = store.put(data);
+    REQUIRE(hash.ok());
+    const std::string path =
+        store.dir() + "/objects/" + hash.value().substr(0, 2) + "/" + hash.value().substr(2);
+    auto stored = platform::read_file(path);
+    REQUIRE(stored.ok());
+    REQUIRE_FALSE(stored.value().empty());
+    CHECK(stored.value()[0] == '0');
+    CHECK(stored.value().size() == data.size() + 1);
+
+    auto got = store.get(hash.value());
+    REQUIRE(got.ok());
+    CHECK(got.value() == data);
+}
+
+TEST_CASE("raw objects from before still read") {
+    const TempDir root("history_store_raw");
+    history::Store store = open_store(root.path);
+
+    const std::string data = "an object written before compression";
+    const std::string hash = slash::sha256_hex(data);
+    REQUIRE(platform::create_directories(store.dir() + "/objects/" + hash.substr(0, 2)).ok());
+    REQUIRE(platform::write_file(
+                store.dir() + "/objects/" + hash.substr(0, 2) + "/" + hash.substr(2), "0" + data)
+                .ok());
+
+    auto got = store.get(hash);
+    REQUIRE(got.ok());
+    CHECK(got.value() == data);
+
+    const std::string other = "an object with another codec";
+    const std::string other_hash = slash::sha256_hex(other);
+    REQUIRE(platform::create_directories(store.dir() + "/objects/" + other_hash.substr(0, 2)).ok());
+    REQUIRE(platform::write_file(store.dir() + "/objects/" + other_hash.substr(0, 2) + "/" +
+                                     other_hash.substr(2),
+                                 "x" + other)
+                .ok());
+    auto failed = store.get(other_hash);
+    REQUIRE_FALSE(failed.ok());
+    CHECK(contains(failed.error().message, "codec"));
+}
+
+TEST_CASE("a damaged compressed object fails to read") {
+    const TempDir root("history_store_damaged");
+    history::Store store = open_store(root.path);
+
+    std::string data;
+    const std::string row = R"({"id":"Player","health":100,"items":["sword","shield"]})"
+                            "\n";
+    while (data.size() < 100 * 1024) {
+        data += row;
+    }
+    auto hash = store.put(data);
+    REQUIRE(hash.ok());
+    const std::string path =
+        store.dir() + "/objects/" + hash.value().substr(0, 2) + "/" + hash.value().substr(2);
+    auto stored = platform::read_file(path);
+    REQUIRE(stored.ok());
+    REQUIRE(stored.value().size() > 8);
+    REQUIRE(stored.value()[0] == 'z');
+
+    std::string damaged = stored.value();
+    for (const std::size_t at : {damaged.size() / 4, damaged.size() / 2, damaged.size() * 3 / 4}) {
+        damaged[at] = static_cast<char>(static_cast<unsigned char>(damaged[at]) ^ 0xFFU);
+    }
+    REQUIRE(platform::write_file(path, damaged).ok());
+
+    auto got = store.get(hash.value());
+    REQUIRE_FALSE(got.ok());
+}
+
 TEST_CASE("a cut-off last log line is skipped and the next append starts fresh") {
     const TempDir root("history_store_torn");
     history::Store store = open_store(root.path);
@@ -204,7 +312,14 @@ TEST_CASE("snapshots come back oldest first and the store counts its bytes") {
     CHECK(snapshots.value()[1]["id"] == "c");
     CHECK(snapshots.value()[2]["id"] == "a");
 
-    auto hash = store.put(std::string(1000, 'x'));
+    // Incompressible, so the object keeps its raw bytes and the size grows by them and the codec.
+    std::string data(1000, '\0');
+    std::uint64_t state = 0x4D595DF4D0F33173ULL;
+    for (char& c : data) {
+        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+        c = static_cast<char>((state >> 56) & 0xFFU);
+    }
+    auto hash = store.put(data);
     REQUIRE(hash.ok());
     CHECK(store.bytes() > empty + 1000);
 }

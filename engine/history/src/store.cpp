@@ -1,12 +1,14 @@
 #include "slash/history/store.hpp"
 
 #include "paths.hpp"
+#include "zlib.h"
 
 #include "slash/core/sha256.hpp"
 #include "slash/platform/file.hpp"
 
 #include <algorithm>
 #include <cstddef>
+#include <limits>
 #include <random>
 #include <utility>
 
@@ -16,6 +18,7 @@ namespace {
 constexpr int kFormat = 1;
 constexpr std::size_t kHashLength = 64;
 constexpr char kCodecIdentity = '0';
+constexpr char kCodecZlib = 'z';
 
 using detail::join_path;
 
@@ -137,9 +140,28 @@ Result<std::string> Store::put(std::string_view bytes) {
         return ensured.error();
     }
     std::string contents;
-    contents.reserve(1 + bytes.size());
-    contents.push_back(kCodecIdentity);
-    contents.append(bytes);
+    // A zlib stream is kept when it saves at least a tenth of the object's bytes; anything else
+    // (incompressible data, or an object too big for stb's int lengths) stays raw.
+    if (bytes.size() <= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        int compressed_size = 0;
+        unsigned char* compressed =
+            slash_history_deflate(reinterpret_cast<const unsigned char*>(bytes.data()),
+                                  static_cast<int>(bytes.size()), &compressed_size);
+        if (compressed != nullptr && compressed_size > 0 &&
+            static_cast<unsigned long long>(compressed_size) * 10ULL <=
+                static_cast<unsigned long long>(bytes.size()) * 9ULL) {
+            contents.reserve(1 + static_cast<std::size_t>(compressed_size));
+            contents.push_back(kCodecZlib);
+            contents.append(reinterpret_cast<const char*>(compressed),
+                            static_cast<std::size_t>(compressed_size));
+        }
+        slash_history_free(compressed);
+    }
+    if (contents.empty()) {
+        contents.reserve(1 + bytes.size());
+        contents.push_back(kCodecIdentity);
+        contents.append(bytes);
+    }
     if (auto written = write_atomic(path, contents); !written) {
         return written.error();
     }
@@ -158,11 +180,36 @@ Result<std::string> Store::get(std::string_view hash) const {
         return contents.error();
     }
     const std::string& data = contents.value();
-    if (data.empty() || data.front() != kCodecIdentity) {
+    if (data.empty()) {
         return make_error(ErrorCode::PlatformFailure,
                           "history object " + std::string(hash) + " has an unknown codec");
     }
-    return data.substr(1);
+    if (data.front() == kCodecIdentity) {
+        return data.substr(1);
+    }
+    if (data.front() == kCodecZlib) {
+        if (data.size() - 1 > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+            return make_error(ErrorCode::PlatformFailure,
+                              "history object " + std::string(hash) + " is damaged");
+        }
+        int inflated_size = 0;
+        char* inflated = slash_history_inflate(data.data() + 1, static_cast<int>(data.size() - 1),
+                                               &inflated_size);
+        if (inflated == nullptr || inflated_size < 0) {
+            slash_history_free(inflated);
+            return make_error(ErrorCode::PlatformFailure,
+                              "history object " + std::string(hash) + " is damaged");
+        }
+        std::string out(inflated, static_cast<std::size_t>(inflated_size));
+        slash_history_free(inflated);
+        if (sha256_hex(out) != hash) {
+            return make_error(ErrorCode::PlatformFailure,
+                              "history object " + std::string(hash) + " does not match its hash");
+        }
+        return out;
+    }
+    return make_error(ErrorCode::PlatformFailure,
+                      "history object " + std::string(hash) + " has an unknown codec");
 }
 
 bool Store::has(std::string_view hash) const {
