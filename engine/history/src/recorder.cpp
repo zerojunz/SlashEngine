@@ -129,7 +129,7 @@ Result<json::Value> Recorder::take_seen() {
     // Listing the store's logs and statting each costs more the more sessions there are, so it is
     // done at most once a second; a "seen" that lags by a second only claims less than was seen.
     const std::int64_t time = now();
-    if (seen_checked_ && time - seen_checked_ms_ < kSeenRefreshMs) {
+    if (seen_checked_ && time >= seen_checked_ms_ && time - seen_checked_ms_ < kSeenRefreshMs) {
         return seen_;
     }
     auto writers = store_.writers();
