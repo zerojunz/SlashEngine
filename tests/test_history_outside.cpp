@@ -205,6 +205,107 @@ TEST_CASE("a write after the engine's at the same size is still an outside edit"
     CHECK(pair->as_array()[1].as_string() == slash::sha256_hex("six"));
 }
 
+// File times are coarse (Windows keeps them to a tick of about 16 ms), so a second write of the
+// same size in the tick of the first leaves the stamp as it was. A time ahead of the history's
+// clock stands for the tick the history reads its clock in.
+namespace {
+
+std::filesystem::file_time_type ahead_of_clock() {
+    return std::filesystem::file_time_type::clock::now() + std::chrono::hours(1);
+}
+
+history::IndexedFile indexed(const std::string& root, const std::string& path) {
+    auto index = history::FileIndex::load(root + "/.slash/history-state");
+    REQUIRE(index.ok());
+    const auto found = index.value().files().find(path);
+    REQUIRE(found != index.value().files().end());
+    return found->second;
+}
+
+} // namespace
+
+TEST_CASE("the file index keeps a stamp only from before its clock") {
+    history::FileIndex index("unused");
+    const platform::FileStamp stamp{.modified = 1000, .size = 3};
+    CHECK(index.set("a", stamp, "h", 1001));
+    CHECK(index.files().at("a") == history::IndexedFile{1000, 3, "h"});
+    CHECK_FALSE(index.set("a", stamp, "h", 2000));
+    CHECK(index.set("b", stamp, "h", 1000));
+    CHECK(index.files().at("b") == history::IndexedFile{0, 0, "h"});
+    CHECK(index.set("c", stamp, "h", std::nullopt));
+    CHECK(index.files().at("c") == history::IndexedFile{0, 0, "h"});
+    CHECK(index.set("a", stamp, "h", 999));
+    CHECK(index.files().at("a") == history::IndexedFile{0, 0, "h"});
+}
+
+TEST_CASE("the file index's clock is the file system's and leaves no file behind") {
+    TempDir dir("history_outside_clock");
+    const history::FileIndex index(dir.path + "/state");
+    const auto clock = index.clock();
+    REQUIRE(clock.has_value());
+    put(dir.path, "after.txt", "a");
+    const auto stamp = platform::file_stamp(dir.path + "/after.txt");
+    REQUIRE(stamp.has_value());
+    CHECK(stamp->modified >= *clock);
+    // list_files skips names starting with '.', as the clock's file's does.
+    CHECK(std::filesystem::is_empty(dir.path + "/state"));
+}
+
+TEST_CASE("a file written again in the tick the history indexed it in is an outside edit") {
+    TempDir dir("history_outside_racy");
+    const std::string file = dir.path + "/notes.txt";
+    put(dir.path, "notes.txt", "one");
+    const auto tick = ahead_of_clock();
+    std::filesystem::last_write_time(file, tick);
+    auto recorder = open_recorder(dir.path);
+    // Written in the history's tick: the index keeps the hash but no stamp.
+    CHECK(indexed(dir.path, "notes.txt") == history::IndexedFile{0, 0, slash::sha256_hex("one")});
+    put(dir.path, "notes.txt", "two");
+    std::filesystem::last_write_time(file, tick);
+    auto scanned = recorder->scan_outside();
+    REQUIRE(scanned.ok());
+    CHECK(scanned.value() == std::vector<std::string>{"notes.txt"});
+
+    // Written before the history's clock, the file keeps its stamp.
+    std::filesystem::last_write_time(file, std::filesystem::file_time_type::clock::now() -
+                                               std::chrono::hours(1));
+    CHECK(recorder->scan_outside().value().empty());
+    const auto stamp = platform::file_stamp(file);
+    REQUIRE(stamp.has_value());
+    CHECK(indexed(dir.path, "notes.txt") ==
+          history::IndexedFile{stamp->modified, stamp->size, slash::sha256_hex("two")});
+    CHECK(outside_entries(recorder->store()).size() == 1);
+}
+
+TEST_CASE("a write after the engine's in the same tick is an outside edit") {
+    TempDir dir("history_outside_racy_own");
+    const std::string file = dir.path + "/notes.txt";
+    put(dir.path, "notes.txt", "one");
+    auto recorder = open_recorder(dir.path);
+    // The engine writes "two" and records it in one tick; another writer puts "six", the same
+    // size, in that tick too.
+    const auto tick = ahead_of_clock();
+    put(dir.path, "notes.txt", "two");
+    std::filesystem::last_write_time(file, tick);
+    history::EntryInput input;
+    input.client = "agent";
+    input.command = "storyboard.edit";
+    input.files.push_back({"notes.txt", "one", "two"});
+    REQUIRE(recorder->record(std::move(input)).ok());
+    CHECK(indexed(dir.path, "notes.txt") == history::IndexedFile{0, 0, slash::sha256_hex("two")});
+    put(dir.path, "notes.txt", "six");
+    std::filesystem::last_write_time(file, tick);
+    auto scanned = recorder->scan_outside();
+    REQUIRE(scanned.ok());
+    CHECK(scanned.value() == std::vector<std::string>{"notes.txt"});
+    const std::vector<json::Value> outside = outside_entries(recorder->store());
+    REQUIRE(outside.size() == 1);
+    const json::Value* pair = outside[0].find("files")->find("notes.txt");
+    REQUIRE(pair != nullptr);
+    CHECK(pair->as_array()[0].as_string() == slash::sha256_hex("two"));
+    CHECK(pair->as_array()[1].as_string() == slash::sha256_hex("six"));
+}
+
 TEST_CASE("a damaged or missing index is made again, not read as empty") {
     TempDir dir("history_outside_damaged");
     put(dir.path, "a.txt", "alpha");

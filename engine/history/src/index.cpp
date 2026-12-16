@@ -25,6 +25,38 @@ std::string random_suffix() {
 
 } // namespace
 
+bool FileIndex::set(const std::string& path, const platform::FileStamp& stamp, std::string hash,
+                    std::optional<std::int64_t> clock) {
+    IndexedFile entry{stamp.modified, stamp.size, std::move(hash)};
+    if (!clock || stamp.modified >= *clock) {
+        entry.modified = 0;
+        entry.size = 0;
+    }
+    IndexedFile& slot = files_[path];
+    if (slot == entry) {
+        return false;
+    }
+    slot = std::move(entry);
+    return true;
+}
+
+std::optional<std::int64_t> FileIndex::clock() const {
+    if (!platform::create_directories(state_dir_)) {
+        return std::nullopt;
+    }
+    const std::string probe = detail::join_path(state_dir_, ".tmp-clock-" + random_suffix());
+    if (!platform::write_file(probe, "")) {
+        (void)platform::remove_file(probe);
+        return std::nullopt;
+    }
+    const auto stamp = platform::file_stamp(probe);
+    (void)platform::remove_file(probe);
+    if (!stamp) {
+        return std::nullopt;
+    }
+    return stamp->modified;
+}
+
 std::string FileIndex::path() const {
     return detail::join_path(state_dir_, "index.json");
 }
