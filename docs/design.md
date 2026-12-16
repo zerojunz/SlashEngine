@@ -2,7 +2,7 @@
 
 Approved 2026-10-14. The living version is the [SlashEngine Design Doc](https://claude.ai/code/artifact/9bb8a68c-122e-47aa-b966-4556d10784af); this file is the copy the code is built against.
 
-Status: current · Updated: 2026-12-07
+Status: current · Updated: 2026-12-16
 
 ## Summary
 
@@ -78,6 +78,7 @@ SlashEngine covers the feature areas of a full 2D and 3D engine at launch and ad
 | Area | UE5 | SlashEngine approach | Target |
 | --- | --- | --- | --- |
 | Editor | Full GUI editor | The command API over MCP and REST (Headless Mode), plus an editor built from the engine's UI whose every edit is a command: panels, viewport tools, prompts, code and every tool | Launch |
+| Project history | Git for files, built-in undo only | The engine's own field-level log of every edit to scenes and project files, grouping a client's edits into changes, with outside edits, revert, snapshots and local or shared history | Launch |
 | Gameplay code | Blueprints, C++ | C++ with hot reload; plugins as C++ modules with a stable C ABI | Launch |
 | Scenes and prefabs | Levels, Blueprint actors | JSON scenes, prefabs with overrides, on EnTT | Launch |
 | 2D sprites and animation | Paper2D | Batched sprites, sprite sheets, flipbooks | Launch |

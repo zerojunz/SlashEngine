@@ -1577,6 +1577,15 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
               editor opens any time from Headless Mode on a running agent's session
               (`slash-cli edit --attach`, `editor.open`), mirroring its world as the agent's
               edits land and sending it the person's; a Scenes tab checks any project scene
+30. [ ] Project history: the engine's own field-level version control for a project, local or
+        shared ([design](project-history.md), [reference](reference/history.md)):
+        - [x] The store and recording (local): entries, changes, outside edits, `history.log`,
+              `history.show`, `history.status`, `history.label`, and the `start` snapshot
+        - [ ] Revert and the merge module
+        - [ ] Snapshots and restore; checkpoints moved onto the store; `slash-cli history`
+        - [ ] The editor's History tab
+        - [ ] Shared history through files: applying teammates' entries, conflicts and `resolve`
+        - [ ] The history server, `history::Remote` and `history.sync`
 
 Console ports are not on this roadmap and never will be in this repository.
 PlayStation, Xbox and Switch support comes from licensed porting partners as private backends.

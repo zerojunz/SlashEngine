@@ -1,0 +1,99 @@
+# Project history
+
+Project history records every command that changes a project's scene or files, field by field and
+file by file, so a person or an agent can see what changed, undo it later and share it with a
+team. This page covers the local store, recording, outside edits and the commands agents read
+history with. The full design (revert, snapshots, shared history and the editor's History tab) is
+in [project-history.md](../project-history.md).
+
+Status: current · Updated: 2026-12-16
+
+## What is recorded
+
+Every host that serves a project session opens a recorder unless `project.json`'s `history.mode`
+is `"off"`: `slash-cli run`, `rpc`, `serve` and `call`, `slash-mcp`, and the editor server. For
+each command that changed the world or a project file, the session appends one entry to its own
+writer's log under its client (`claude-code`, `agent`, `editor` or `outside`):
+
+- the time (UTC to the millisecond), the command and its short params;
+- each changed entity's component and JSON Pointer with `before` and `after` values, and entities
+  added or removed in full; a value whose compact JSON is over 4,096 bytes is stored as
+  `{"$object": "<hash>"}`;
+- each file it wrote or removed, by path and before and after content hashes;
+- the last entry of every other writer it had seen (`seen`), for merging later.
+
+An entry's ID is the first 8 hex digits of the SHA-256 of its line, longer when another ID needs
+it. Read-only commands, failed commands, dry runs, the editor's Play and Stop and commands while
+the game plays write nothing. `undo` and `redo` are entries carrying `reverts` or `reapplies`. When
+`scene.open`, `scene.new` or `world.restore` throws away unsaved edits, a `dropped` line keeps the
+world as an object.
+
+## Changes and labels
+
+An entry joins its client's open change until the client edits after 3 seconds of quiet, another
+client edits, `scene.save`, `work.checkpoint` or `work.plan` runs, or the session ends. A change's
+label is its last label line, else its first entry's command. `history.label` names the calling
+session's open change by appending `{"label": {"change": <n>, "text": "…"}}` to its log; the last
+label wins.
+
+## Outside edits
+
+Tracked files changed outside the engine (a text editor, git, Blender) are found when a session
+polls and before each history command, at most once a second. The machine's sessions share one
+index under the project's `.slash/history-state/` and a lock file, so an edit is recorded once, in
+one entry under the client `outside` and command `outside`. Paths matching `history.ignore` and
+the store's own folder are never tracked.
+
+## Settings
+
+`project.json`'s `history` object, also on [project format](project-format.md):
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `mode` | `"local"` | `"local"`, `"shared"` or `"off"`; off opens no recorder and the history commands fail |
+| `dir` | `.slash/history` local, `history` shared | Folder the store is kept in, relative to the project |
+| `ignore` | `[".slash/", "build/", ".git/", "node_modules/"]` | Path prefixes never tracked, plus the store itself |
+| `max_mb` | `1024` | Local only: past this, old entries lose their values |
+| `server` | | A history server's URL (phase 6) |
+| `token_env` | `"SLASH_HISTORY_TOKEN"` | The variable holding the server's token |
+
+## Store
+
+One format for both modes, append-only so any file sync merges two copies by taking both:
+
+```text
+<store>/
+  format.json                     {"format": 1}
+  objects/ab/cdef…                contents by SHA-256, raw bytes with codec byte '0'
+  logs/<machine>/<session>.jsonl  one writer's entries, appended only, one JSON object a line
+  snapshots/<id>.json             snapshot manifests; the first open writes the "start" snapshot
+```
+
+A reader skips a last line without a newline or that isn't JSON. Each machine's ID (16 hex
+digits) lives in `~/.slash/machine.json`; a session ID is the work journal's or the UTC start time
+plus a random suffix (`20261122-130500-4f2a`).
+
+## Commands
+
+The four commands are served like every other command; full params and examples are in
+[commands.md](commands.md#history). Every one calls `maybe_scan()` first and fails with "history is
+off for this session" when the session has no recorder.
+
+| Command | Does | Needs |
+| --- | --- | --- |
+| [`history.log`](commands.md#historylog) | Changes newest first, with ID, time, until, client, label, entry and entity counts, and up to 20 entities and files. Filters: `client`, `entity`, `path`, `since`; pages with `limit` (20) and `before` | `read` |
+| [`history.show`](commands.md#historyshow) | One change or entry by a unique prefix of 4 or more hex digits: the change summary, and each entry's command, params, world change and file before, after and line diff. `values: false` leaves `$object` references and lists file paths only | `read` |
+| [`history.status`](commands.md#historystatus) | Mode, folder, writers, changes, entries, snapshots, bytes and the open change (`id`, `label`, `entries`) or null | `read` |
+| [`history.label`](commands.md#historylabel) | Names the open change (1 to 200 characters); fails when no change is open | `edit` |
+
+`history.show`'s `diff` is a unified diff with 3 lines of context over text, else `"binary"`
+(when a side has a NUL byte or isn't UTF-8) or `"too_large"` (a side over 256 KiB). A stored
+`{"$object": h}` value is read back under `values: true` and, when its JSON is over 4,096 bytes,
+cut to 4,096 bytes with `"…(<n> bytes)"` at the end, where `n` is its full JSON size. An unknown or
+ambiguous ID fails with code `-32002`, listing up to 5 matching IDs.
+
+## Example
+
+[examples/project-history](../../examples/project-history/) opens a two-entity project, creates a
+crate and moves and turns it, then an outside edit changes a text file, and prints `history.log`,
+`history.show` of the first change and `history.status`.

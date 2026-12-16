@@ -2,7 +2,7 @@
 
 What each engine module under engine/ holds.
 
-Status: current · Updated: 2026-11-20
+Status: current · Updated: 2026-12-16
 
 Moved from AGENTS.md, Conventions.
 
@@ -25,6 +25,7 @@ Moved from AGENTS.md, Conventions.
   `scene3d` (3D nodes: primitive meshes, glTF, OBJ, FBX and Blender models, model recipes, CSG shapes, grid maps, terrains, materials, cameras, lights and environments, skeletons, IK and ragdolls, characters, creatures and vehicles built as models, fracture, and drawing them), `physics2d` (2D bodies, areas, joints, queries, vehicles, ragdolls, cloth, hair, destruction and the fluids' and water's 2D host on Box2D), `physics3d` (3D bodies, areas, character movement, queries, vehicles, soft bodies and cloth, hair, destruction and the fluids' and water's 3D host on Jolt), `navigation` (navigation meshes, maps, paths and agents), `npc` (NPC brains, goal-oriented action planning, the system that runs agents' plans, quests, dialogue, fauna, perception, gameplay abilities and crowds), `net` (multiplayer peers, the ENet transport, a world's multiplayer and RPCs), `xr` (the XR server, interfaces, trackers, XR nodes, the test headset and OpenXR), `library` (the asset library, its
   generators and commands), `storyboard` (storyboard kinds, files, versions,
   queries, edits, briefs and checks), `soundtrack` (`.score.json` scores, MIDI files, rendering stems, drafting cue sheets and arranging them),
+  `history` (project history's content-addressed store, recorder, log reader, line diff and settings),
   `command` (commands, sessions with undo, JSON-RPC and MCP),
   `debug` (the debug overlay over a running game), `editor` (the editor round a game, `slash-cli edit`), `autopilot` (Autopilot's agent service, or SlashEngine's own agent, playing a game), `server` (localhost HTTP over a session),
   `ai` (language model providers, their adapters, `providers.json`, replay and the `ai.*`

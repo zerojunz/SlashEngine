@@ -131,6 +131,7 @@ Subsystem detail moved here from this file (20 Nov 2026, see [docs/DOCS-STANDARD
 | Commands, MCP, JSON-RPC; HTTP server | [protocols](docs/reference/protocols.md) |
 | Replays | [replays](docs/reference/replays.md) |
 | Watching agents (work journal) | [watching-agents](docs/reference/watching-agents.md) |
+| Project history | [history](docs/reference/history.md) |
 | Debug overlay | [debug-overlay](docs/reference/debug-overlay.md) |
 | The editor (`slash-cli edit`) and Headless Mode | [editor](docs/reference/editor.md) |
 | Autopilot | [autopilot](docs/reference/autopilot.md) |
