@@ -1170,7 +1170,7 @@ TEST_CASE("test_history_revert scenes_touched takes in the scenes of entries inc
     f.files["notes.txt"] = std::string("v2\n");
     f.scenes["b.scene.json"] =
         parse(R"({"entities": {"crate": {"components": {"Transform2D": {"x": 2}}}}})");
-    const std::string id_t =
+    const std::string id_target =
         f.record(file_entry("notes.txt", std::string("v0\n"), std::string("v1\n")));
     history::EntryInput later = world_entry("editor", "component.set", "b.scene.json");
     later.world.changed = json::Object{
@@ -1180,15 +1180,15 @@ TEST_CASE("test_history_revert scenes_touched takes in the scenes of entries inc
     later.files.push_back(history::FileEdit{"notes.txt", std::string("v1\n"), std::string("v2\n")});
     const std::string id_l = f.record(std::move(later));
 
-    auto alone = f.plan({id_t});
+    auto alone = f.plan({id_target});
     REQUIRE(alone.ok());
     CHECK(alone.value().scenes_touched.empty());
     REQUIRE_FALSE(alone.value().conflicts.empty());
 
-    auto included = f.plan({id_t}, true);
+    auto included = f.plan({id_target}, true);
     REQUIRE(included.ok());
     CHECK(included.value().conflicts.empty());
-    CHECK(included.value().entries == std::vector<std::string>{id_l, id_t});
+    CHECK(included.value().entries == std::vector<std::string>{id_l, id_target});
     CHECK(included.value().scenes_touched == std::vector<std::string>{"b.scene.json"});
 }
 

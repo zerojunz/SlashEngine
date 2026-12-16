@@ -120,11 +120,11 @@ int main() {
     (void)report(session, "history.status");
 
     const auto newest_change = [&]() -> std::string {
-        const command::Reply log = invoke(session, "history.log", R"({"limit": 1})");
-        if (!log.ok) {
+        const command::Reply latest = invoke(session, "history.log", R"({"limit": 1})");
+        if (!latest.ok) {
             return {};
         }
-        const json::Value* changes = log.value.find("changes");
+        const json::Value* changes = latest.value.find("changes");
         if (changes == nullptr || changes->as_array().empty()) {
             return {};
         }
