@@ -114,7 +114,7 @@ Result<std::string> read_file_from(std::string_view path, std::uint64_t offset) 
     const auto take = static_cast<std::size_t>(static_cast<std::uint64_t>(size) - offset);
     std::string bytes(take, '\0');
     std::size_t done = 0;
-    bool sought = SDL_SeekIO(stream, static_cast<Sint64>(offset), SDL_IO_SEEK_SET) >= 0;
+    const bool sought = SDL_SeekIO(stream, static_cast<Sint64>(offset), SDL_IO_SEEK_SET) >= 0;
     while (sought && done < take) {
         const std::size_t read = SDL_ReadIO(stream, bytes.data() + done, take - done);
         if (read == 0) {
