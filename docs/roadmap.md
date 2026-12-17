@@ -1057,7 +1057,7 @@ Once the macOS release ships:
            the `double` preset), with positions in doubles (`slash::real_t`), Jolt in double
            precision, 3D drawn around a render origin near the camera, gameplay libraries matched
            by precision, and a CI job that builds and tests it
-   - Cinematics: timeline tracks for cameras and events
+   - [x] Cinematics: timeline tracks for cameras and events
      - [x] Bezier and animation playback tracks, camera cuts, markers, the Godot importer's
            conversion of them and the `animation.seek` command
      - [x] Audio playback tracks, on players and animation trees, and the importer's conversion
@@ -1082,9 +1082,13 @@ launch rows and the after-launch features above.
 - Virtualized geometry in the style of Nanite (meshlet rendering). Spike: cluster hierarchies
   built with meshoptimizer's cluster LOD builder and cut per camera on the CPU, crack-free,
   behind `Model3D.virtualized`, with clusters out of view, facing away or occluded culled
-  per cut, and its pages streamed within a pool as cuts need them
-  ([virtualized-geometry.md](reference/virtualized-geometry.md)); GPU selection and culling and a
-  software rasterizer remain
+  per cut, its pages streamed within a pool as cuts need them, and a cut change sending only new
+  indices to the device
+  ([virtualized-geometry.md](reference/virtualized-geometry.md)); what remains: cluster
+  selection and culling on the GPU, two-pass occlusion against last frame's depth pyramid,
+  compressed pages that hold their own vertices, streaming driven by GPU feedback, a visibility
+  buffer with a material pass, a software rasterizer for small triangles, and shadows that cut
+  clusters per light and then virtual shadow maps
 - Fully dynamic global illumination at Lumen quality, after probe GI ships. Spike: field lighting
   on the CPU (cascades of distance fields that follow the camera, lit cells and
   probes with spherical harmonics history), behind `Environment3D.field_lighting_enabled` on the
@@ -1095,20 +1099,33 @@ launch rows and the after-launch features above.
 - GPU-driven rendering, after Unity 7's Graphics Kernel (2026-11-17, queued after the field lighting
   spike): skinning on the GPU (done: skin.hlsl on Vulkan, Metal and WebGPU, its CPU twin elsewhere),
   culling in compute with indirect draws (done: mesh_cull.hlsl on Vulkan, Metal, Direct3D 12 and
-  WebGPU, its CPU twin on the software device), instanced multi-draws (done: runs of one mesh and
-  material drawn as instances of one indirect draw, culled per instance), LOD picks in compute (left
-  for when the scene stays on the GPU between frames: while the CPU hands every draw over each
-  frame, its pick is a few multiplies, and the order already keeps a LOD's copies in one run), and a
-  frame graph over the devices' passes (done: what each reads and writes, passes nothing uses left
-  out, transient textures sharing memory, independent compute work merged so it shares barriers, for
-  the post-processing, SSAO, SSR and subsurface passes on the GPU and WebGPU devices; FSR's and the
-  mesh passes' own textures stay theirs for now)
+  WebGPU, its CPU twin on the software device and OpenGL), instanced multi-draws (done: runs of one
+  mesh and material drawn as instances of one indirect draw, culled per instance), and a frame
+  graph over the devices' passes (done: what each reads and writes, passes nothing uses left out,
+  transient textures of the same shape sharing memory within one feature's graph, for the
+  post-processing, compositor effect points, SSAO, SSR, subsurface and mesh blending passes on the
+  GPU and WebGPU devices; the graph merges independent compute work so it shares barriers, but only
+  `FrameGraph` and its test have such a pass, since no device graph has a compute pass yet; FSR's
+  and the mesh passes' own textures stay theirs for now). What remains: skinning and particle
+  meshes on Direct3D 12, which still run on the CPU; shadow culling on the
+  GPU with instanced shadow draws (the CPU culls casters per pass); a persistent GPU scene, so
+  draws stay on the GPU between frames; LOD picks in compute (they wait for that scene: while the
+  CPU hands every draw over each frame, its pick is a few multiplies, and the order already keeps
+  a LOD's copies in one run); occlusion culling of ordinary draws on the GPU; FSR's and the mesh
+  passes' textures in the frame graph; and, optionally, instancing on OpenGL
 - Scriptable pipelines on that frame graph, in the style of Unity's SRP: a `.pipeline.json` file an
   agent edits that turns built-in passes on and off, reorders them and adds its own compute and
   fragment passes in the game's HLSL at named points, with C++ callbacks for what JSON can't say; no
   scripting language (done: passes turned off over the environment's, fragment passes in the game's
   HLSL at five named points reading the screen, depth and the prepass's normals, and C++ callbacks
-  by name; built-in passes keep their order, and compute effects wait for a use)
+  by name; built-in passes keep their order). What remains: more pass names (shadows, sky,
+  probes, ray tracing, motion blur and scaling), and a `post_sky` that runs after the sky, which
+  draws before the meshes here; effect points after upscaling and after the tonemap; named and
+  sized textures, several outputs and history, with one effects graph per frame; mesh passes
+  filtered by layer, as Unity's RenderObjects; compute effects; effects in the compatibility
+  renderer and on OpenGL, fragment effects only, since those have no compute (the owner,
+  2026-12-17); and free reordering of built-in passes through one frame graph for the whole
+  frame, refusing orders that break a dependency (the owner, 2026-12-17)
 - Digital humans in the style of MetaHuman. Research note:
   [digital-humans.md](reference/digital-humans.md). Its parts are done (blend shapes, hair and eye
   shading, subsurface scattering and transmittance, face capture and alpha hash), and the
@@ -1597,7 +1614,7 @@ are in [design.md](design.md#feature-coverage).
 
 | Area | SlashEngine approach | Milestone | Status |
 | --- | --- | --- | --- |
-| Editor | The command API over MCP and REST (Headless Mode), debug overlay and frame capture, and an editor whose every edit is a command | 3, 5, Launch | In progress: Headless Mode, and the editor's shell (`slash-cli edit`); its viewport tools, prompts, code panel, tool palette and co-editing are next |
+| Editor | The command API over MCP and REST (Headless Mode), debug overlay and frame capture, and an editor whose every edit is a command | 3, 5, Launch | Done: Headless Mode, and the editor (`slash-cli edit`): its shell, viewport tools, prompts, code panel, tool palette and co-editing |
 | Gameplay code | C++ with hot reload; plugins as C++ modules with a stable C ABI | 6 | Done: game code in C++ that hot reloads in the tools and links into exports, and plugins with a stable C ABI that the tools load and exports ship for all six platforms |
 | Scenes and prefabs | JSON scenes, prefabs and instanced scenes with overrides, on EnTT | 2, 5 | Done |
 | 2D sprites and animation | Batched sprites, sprite sheets, flipbooks | 5 | Done |
@@ -1652,7 +1669,7 @@ are in [design.md](design.md#feature-coverage).
 | Cloth and soft bodies | Jolt soft bodies | After launch | Done: `SoftBody3D` on Jolt, with pins, attachments and pressure |
 | Destruction | Fracture and debris on Jolt | After launch | Done: Voronoi fracture of `Destructible3D` bodies, impact breaking, debris lifetimes and `physics.break` |
 | Mesh blending | Screen-space seam blending between any meshes, by per-entity profiles | After launch | Done: `MeshBlend3D` and `rendering.mesh_blend` on the software, GPU and WebGPU devices |
-| Virtualized geometry | Meshlet rendering research | Research | Research: cluster hierarchies cut per camera on the CPU (`Model3D.virtualized`) |
+| Virtualized geometry | Meshlet rendering research | Research | Research: cluster hierarchies cut per camera on the CPU, culled and streamed (`Model3D.virtualized`); GPU selection and culling and a software rasterizer remain |
 | Fully dynamic GI at UE quality | Research after probe GI ships | Research | Research: field lighting on the CPU, the GPU device and WebGPU (`Environment3D.field_lighting_enabled`) |
 | Digital humans | Research; out of scope for releases | Research | Research |
 

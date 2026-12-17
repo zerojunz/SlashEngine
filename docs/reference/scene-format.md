@@ -4051,10 +4051,13 @@ An effect's fields:
 `passes` turns off what the environment and project.json would draw, by name: `ssao`, `ssr`,
 `glow`, `adjustments`, `subsurface`, `volumetric_fog`, `sdfgi`, `dof`, `auto_exposure`, `taa`,
 `decals`, `fog` and `mesh_blend`. `true`, or leaving one out, leaves it to them. The renderer reads
-the file before it gathers anything, so with `decals`, `volumetric_fog` or `taa` off it gathers no
-decals or fog volumes and keeps no previous transforms for TAA; `apply_pipeline_passes` then runs
-again after the project's settings as the final say for every pass. Reflection probes' captures
-are copied from the frame before that, so they leave out decals a pipeline turns off too.
+the file before it gathers decals and fog volumes and keeps TAA's previous transforms, so with
+`decals`, `volumetric_fog` or `taa` off it gathers no decals or fog volumes and keeps no previous
+transforms for TAA (FSR 2, frame generation and motion blur still keep them); decal problems, such
+as a missing texture or an atlas overflow, aren't reported while `decals` is off.
+`apply_pipeline_passes` then runs again after the project's settings as the final say for every
+pass. Reflection probes' captures are copied from the frame before that, so they leave out decals a
+pipeline turns off too.
 
 In a compositor shader's `fragment()`:
 

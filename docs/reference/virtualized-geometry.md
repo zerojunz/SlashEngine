@@ -91,13 +91,13 @@ a cut that it can't see:
   cluster whose sphere the occlusion buffer hides is left out, with the same jitter timeouts
   meshes have, unless the `Model3D` has `skip_occlusion`.
 
-Culling never changes what the frame shows. A cut with culled clusters draws its visible
-clusters as a second mesh, made once and with its indices replaced only when they change, and
-its whole cut into shadow maps only. A cut whose every cluster is culled draws only into shadow maps, or not at all when it
-casts no shadow. Draws that cast from both sides (`cast_shadow` `"double_sided"`) and
+Culling never changes what the frame shows. A cut with culled clusters draws its visible clusters as
+a second mesh, made once and with its indices replaced only when they change, and its whole cut into
+shadow maps only. A cut whose every cluster is culled draws only into shadow maps, or not at all
+when it casts no shadow. Draws that cast from both sides (`cast_shadow` `"double_sided"`) and
 shadow-only draws keep their whole cut. Clusters are not culled when the frame needs them from
-elsewhere: path-traced frames, frames with [ray-traced](project-format.md#ray-tracing) effects,
-and frames with SDFGI. An orthogonal camera does not cull them either.
+elsewhere: path-traced frames, frames with [ray-traced](project-format.md#ray-tracing) effects, and
+frames with SDFGI. An orthogonal camera does not cull them either.
 
 In C++, `cluster_culled(cluster, view, culling)` tests one cluster against a `ClusterCulling`
 (the planes in the surface's space, and whether back faces cull), and `Cluster::cone` holds the
@@ -150,8 +150,8 @@ In C++, `slash/scene3d/virtual_geometry.hpp` has the parts:
 This is a spike to measure the idea. It still does these things the simple way:
 
 - **The CPU picks the cut.** Each cut is drawn as one ordinary mesh whose indices the CPU sends
-  again when the cut changes (its vertices go up once). Nanite culls and selects clusters on the GPU each frame and draws them in a
-  persistent buffer.
+  again when the cut changes (its vertices go up once). Nanite culls and selects clusters on the GPU
+  each frame and draws them in a persistent buffer.
 - **Culling is per cut, on the CPU.** Nanite culls clusters on the GPU against the last frame's
   depth pyramid, in two passes. Here the camera's culled clusters become a mesh of their own,
   with its indices sent again whenever the camera turns enough to change them.
@@ -171,10 +171,9 @@ These are the questions the spike is meant to answer before any of that: how man
 cut saves at each distance, how quickly cuts change as the camera moves, and what building a
 hierarchy costs. `examples/virtualized-geometry` shows the counts: clusters cut, culled and drawn.
 The test "virtualized geometry reports what building a hierarchy and changing a cut cost" in
-`tests/test_virtual_geometry.cpp` times two things: `build_cluster_hierarchy` on a sphere of
-16,640 triangles, and one cut change through `CanvasRenderer::draw` (the camera moves, the cut is
-selected and culled and its indices sent to the software device, followed by the frame's drawing
-on it). It reports each as a doctest message and a `slash::log::info` line, so the times show in
-the unit tests' log and CI's. Nothing fails on a time, since times differ between machines and
-runs, and no example prints one; the test checks only that the hierarchy was built and the cut
-really changed.
+`tests/test_virtual_geometry.cpp` times two things: `build_cluster_hierarchy` on a sphere of 128
+segments and 64 rings, and one cut change through `CanvasRenderer::draw` (the camera moves, the cut
+is selected and culled and its indices sent to the software device, followed by the frame's drawing
+on it). It reports each as a doctest message and a `slash::log::info` line, so the times show in the
+unit tests' log and CI's. Nothing fails on a time, since times differ between machines and runs, and
+no example prints one; the test checks only that the hierarchy was built and the cut really changed.
