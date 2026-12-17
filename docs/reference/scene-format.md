@@ -4053,7 +4053,8 @@ An effect's fields:
 `decals`, `fog` and `mesh_blend`. `true`, or leaving one out, leaves it to them. The renderer reads
 the file before it gathers anything, so with `decals`, `volumetric_fog` or `taa` off it gathers no
 decals or fog volumes and keeps no previous transforms for TAA; `apply_pipeline_passes` then runs
-again after the project's settings as the final say for every pass.
+again after the project's settings as the final say for every pass. Reflection probes' captures
+are copied from the frame before that, so they leave out decals a pipeline turns off too.
 
 In a compositor shader's `fragment()`:
 

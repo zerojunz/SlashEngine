@@ -777,7 +777,8 @@ schema pipeline`; `slash/scene3d/pipeline.hpp`, `src/pipeline.cpp`) that the cur
 environment's and the project's (`passes`: `Renderer::prepare` reads them first, so it gathers no
 decals or fog volumes and keeps no previous transforms for a pass that is off, `pipeline_pass_off`
 being the one test; `apply_pipeline_passes`, after `CanvasRenderer`'s `apply_settings`, is the
-final say) and lists effects. An effect is a material with `"shader_type": "compositor"`,
+final say; reflection probes' faces take their scene from before it, so they too leave out the
+decals a pipeline turns off) and lists effects. An effect is a material with `"shader_type": "compositor"`,
 whose `fragment()` reads `SCREEN_TEXTURE` through `screen_texture()`, `depth_texture()` and
 `normal_roughness_texture()` and writes `COLOR` (`ShaderType::Compositor`, `compile_compositor` in
 `tools/shader_compiler`), drawn over the world at one of the callback points

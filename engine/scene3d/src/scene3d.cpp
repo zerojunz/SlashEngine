@@ -5064,6 +5064,8 @@ std::optional<Frame3D> Renderer::prepare(
     frame.scene.shadows = shadows;
     frame.scene.voxel_gi_high_quality = voxel_gi_high_quality;
     // The pipeline's passes come first, so what a pass that is off would use is never gathered.
+    // Its effects' materials read the frame's time, so that is set before.
+    capture_time_ = time;
     add_effects(world, camera, method, frame);
     const bool taa_on = use_taa && !pipeline_pass_off(frame.pipeline_passes, "taa");
     frame.scene.use_taa = taa_on;
@@ -5072,7 +5074,6 @@ std::optional<Frame3D> Renderer::prepare(
     frame.scene.ray_tracing = ray_tracing;
     frame.scene.fsr2 = fsr2;
     lights_ = frame.scene.lights.size();
-    capture_time_ = time;
     find_lightmaps(world, env.exposure, global);
     frame.scene.decals.filter = decal_filter;
     if (method == render::RenderMethod::ForwardPlus) {

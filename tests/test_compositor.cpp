@@ -719,34 +719,65 @@ TEST_CASE("a pipeline file's passes are off before the renderer gathers what the
     CHECK(on.moved > 0);
 }
 
-TEST_CASE(
-    "a pipeline file that turns decals, fog volumes and TAA off draws as a world without them") {
-    Scene scene;
-    scene.files["off.pipeline.json"] =
-        R"({"passes": {"decals": false, "volumetric_fog": false, "taa": false}})";
-    const entt::entity camera =
-        scene.create("camera", R"({"Transform3D": {"position": [0, 0, 3]}, "Camera3D": {}})");
-    scene.create("sun", R"({"Transform3D": {"rotation": [-0.6, 0.3, 0]}, "SunLight3D": {}})");
-    scene.create("box", R"({"Transform3D": {}, "Model3D": {}, "BoxGeometry": {}})");
-    const entt::entity env = scene.create(
-        "env",
-        R"({"Environment3D": {"background_mode": "color", "volumetric_fog_enabled": true}})");
-    const entt::entity decal = scene.create(
-        "decal", R"({"Transform3D": {}, "Decal": {"size": [4, 4, 4], "modulate": [1, 0, 0, 1]}})");
-    const entt::entity fog =
-        scene.create("fog", R"({"Transform3D": {}, "FogVolume": {"size": [4, 4, 4]}})");
-    auto& lens = scene.world.ecs().get<world::Camera3D>(camera);
-    lens.compositor = "off.pipeline.json";
-    const auto capture = [&] {
-        auto captured = canvas::capture(scene.world, scene.assets, {.scale = 0.125F});
-        REQUIRE_MESSAGE(captured.ok(), (captured.ok() ? "" : captured.error().message));
-        return std::move(captured).value().image.pixels;
+TEST_CASE("a pipeline file that turns decals, fog volumes and TAA off draws as a world without "
+          "them, its effects still reading the frame's time") {
+    const std::string passes_off = R"("passes": {"decals": false, "volumetric_fog": false,
+                                                 "taa": false})";
+    const std::string effect = R"("effects": [{"name": "t", "material": "fx/time.material.json"}])";
+    struct Look {
+        bool extras;          // a decal, a fog volume and fog, and TAA in the settings
+        const char* pipeline; // the camera's compositor
+        double time;
+        std::size_t frames = 3; // captures, the box moving between them
     };
-    const auto with_pipeline = capture();
-    // The same world with those entities gone and fog off, and no pipeline.
-    lens.compositor = "";
-    scene.world.ecs().get<world::Environment3D>(env).volumetric_fog_enabled = false;
-    scene.world.ecs().remove<world::Decal>(decal);
-    scene.world.ecs().remove<world::FogVolume>(fog);
-    CHECK(capture() == with_pipeline);
+    // The last of three captures of a box moving right, in a fresh world.
+    const auto look = [&](const Look& how) {
+        Scene scene;
+        scene.files["shaders/time.hlsl"] =
+            "void fragment() {\n    COLOR.rgb += float3(TIME * 0.2, 0.0, 0.0);\n}\n";
+        scene.files["fx/time.material.json"] = R"({"format": 1, "shader": "shaders/time.hlsl",
+                                                   "shader_type": "compositor"})";
+        scene.files["off.pipeline.json"] = "{" + passes_off + ", " + effect + "}";
+        scene.files["effects.pipeline.json"] = "{" + effect + "}";
+        scene.files["decal.texture.json"] = R"({"format": 1, "type": "gradient_1d", "width": 4})";
+        scene.create("camera", R"({"Transform3D": {"position": [0, 0, 3]}, "Camera3D": {}})");
+        scene.create("sun", R"({"Transform3D": {"rotation": [-0.6, 0.3, 0]}, "SunLight3D": {}})");
+        const entt::entity box =
+            scene.create("box", R"({"Transform3D": {}, "Model3D": {}, "BoxGeometry": {}})");
+        scene.create("env", std::string(R"({"Environment3D": {"background_mode": "color",
+                           "background_color": [0.3, 0.3, 0.3, 1], "volumetric_fog_enabled": )") +
+                                (how.extras ? "true" : "false") + "}}");
+        if (how.extras) {
+            scene.create("decal", R"({"Transform3D": {"rotation": [1.5708, 0, 0]},
+                "Decal": {"size": [4, 4, 4], "texture_albedo": "decal.texture.json",
+                          "tint": [1, 0, 0, 1], "emission_energy": 4,
+                          "texture_emission": "decal.texture.json"}})");
+            scene.create("fog", R"({"Transform3D": {}, "FogVolume": {"size": [6, 6, 6]},
+                                   "FogVolumeLook": {"density": 4}})");
+        }
+        scene.world.ecs().get<world::Camera3D>(scene.world.find("camera")).compositor =
+            how.pipeline;
+        canvas::Settings settings = canvas::settings(scene.world);
+        settings.use_taa = how.extras;
+        canvas::set_settings(scene.world, settings);
+        std::vector<std::uint8_t> last;
+        for (std::size_t frame = 0; frame < how.frames; ++frame) {
+            const float x = 0.2F * static_cast<float>(frame);
+            scene.world.ecs().get<world::Transform3D>(box).position = {x, 0.0F, 0.0F};
+            auto captured =
+                canvas::capture(scene.world, scene.assets, {.scale = 0.125F, .time = how.time});
+            REQUIRE_MESSAGE(captured.ok(), (captured.ok() ? "" : captured.error().message));
+            last = std::move(captured).value().image.pixels;
+        }
+        return last;
+    };
+    const auto plain = look({.extras = false, .pipeline = "effects.pipeline.json", .time = 2.0});
+    // With the extras on and only the effect in the pipeline, they change the pixels.
+    CHECK(look({.extras = true, .pipeline = "effects.pipeline.json", .time = 2.0}) != plain);
+    // The pipeline turning them off draws what a world without them does.
+    CHECK(look({.extras = true, .pipeline = "off.pipeline.json", .time = 2.0}) == plain);
+    // The effect reads the time the frame was asked for, in a world's first capture too.
+    CHECK(look({.extras = false, .pipeline = "effects.pipeline.json", .time = 0.0}) != plain);
+    CHECK(look({.extras = false, .pipeline = "effects.pipeline.json", .time = 2.0, .frames = 1}) !=
+          look({.extras = false, .pipeline = "effects.pipeline.json", .time = 0.0, .frames = 1}));
 }
