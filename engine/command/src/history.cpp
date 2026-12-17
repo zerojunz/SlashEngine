@@ -670,6 +670,8 @@ Reply history_status(Session& session, const json::Value& /*params*/) {
     out["changes"] = static_cast<std::int64_t>(all.size());
     out["entries"] = change_log.value()->entry_count;
     out["snapshots"] = static_cast<std::int64_t>(snapshots.value());
+    // bytes() takes the logs' sizes from the stats read_change_log made just above, so it stays
+    // right after it; called with no logs() before, it stats the logs itself.
     out["bytes"] = static_cast<std::int64_t>(store.bytes());
     json::Value open;
     if (const std::optional<std::int64_t> number = recorder->open_change(); number.has_value()) {

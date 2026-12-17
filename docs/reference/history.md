@@ -111,18 +111,18 @@ with nothing new written, they stat each log and read, parse and copy nothing; a
 appended they take in just those, merged in once however many there are. A log that shrank, or
 whose 64 bytes before that point changed, is read whole again, and when one was rewritten or
 removed every log is. `writers`, the snapshot count and `bytes` (`history.status`) list a folder of
-the store again only when its modification time moved or is within two seconds of the listing, and
-`bytes` takes the logs' sizes from the stats `history.status` just made, since an append moves no
-folder's time. The limits of reading on:
+the store again only when its modification time moved, is within two seconds of the listing, or
+the listing is 30 seconds old, and `bytes` takes the logs' sizes from the stats `history.status`
+just made, since an append moves no folder's time. The limits of reading on:
 
 - A log rewritten with the same 64 bytes before where it was read to is taken to have grown.
-- A file system whose clock is more than two seconds off the machine's can hide a change in a folder.
-- Tools that set a folder's time back (`rsync -a`, `tar` or `unzip` over the store,
-  `robocopy /DCOPY:T`) hide what they added there until the folder changes again.
+- A change that doesn't move its folder's time goes unseen until the folder's listing is 30 seconds
+  old: on a file system whose clock is more than two seconds off the machine's or that doesn't move
+  a folder's time when a file is added, after tools that set a folder's time back (`rsync -a`,
+  `tar` or `unzip` over the store, `robocopy /DCOPY:T`), and for a manifest or object edited in
+  place rather than renamed into place, as the store writes them.
 - Network file systems' attribute caches (NFS's, SMB's 10-second ones) can hide another machine's
   append or new file for seconds.
-- A manifest or object edited in place rather than renamed into place, as the store writes them,
-  goes unseen until its folder changes.
 
 The first open stores every tracked file for the `start` snapshot (saying so in the log when there
 are over 1,000) before it takes the index lock, so other sessions keep recording meanwhile; it

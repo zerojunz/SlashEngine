@@ -37,6 +37,10 @@ using detail::join_path;
 constexpr std::size_t kAnchorBytes = 64;
 // A folder's modification time this close to when it was listed can't rule out a later change.
 constexpr std::int64_t kDefaultMarginMs = 2000;
+// How long a listing is trusted while its folder's time stays: past it the folder is listed again,
+// so a file system that doesn't move a folder's time, or a tool that sets it back, hides a change
+// for no longer.
+constexpr std::int64_t kDefaultLifetimeMs = 30'000;
 constexpr std::int64_t kNanosPerMilli = 1'000'000;
 
 // Where the reading of one writer's log got to. The lines go to whoever asked for them (logs());
@@ -73,13 +77,13 @@ struct FolderTotal {
 struct SnapshotCache {
     platform::FileStamp stamp;
     bool valid = false;
-    std::string time;
 };
 
 // Everything a Store keeps between calls.
 struct CacheState {
     Store::Stats stats;
     std::int64_t margin_ns = kDefaultMarginMs * kNanosPerMilli;
+    std::int64_t lifetime_ns = kDefaultLifetimeMs * kNanosPerMilli;
     std::uint64_t version = 0;            // up whenever a log's lines or the writers change
     std::map<std::string, LogCache> logs; // by writer key
     // Whether every log's stamp is the one the last logs() or whole_logs() took, and no bytes() or
@@ -94,10 +98,13 @@ struct CacheState {
 };
 
 // Whether a folder last listed as `seen` can't have changed since, now that its time is
-// `modified`: its time hasn't moved, and was far enough before the listing that a change in the
-// same tick of the file system's clock would have moved it.
-bool unchanged_since(const FolderSeen& seen, std::int64_t modified, std::int64_t margin) {
-    return seen.modified == modified && seen.modified + margin <= seen.listed_at;
+// `modified` and the clock says `now`: its time hasn't moved, was far enough before the listing
+// that a change in the same tick of the file system's clock would have moved it, and the listing
+// is younger than the state's lifetime.
+bool unchanged_since(const CacheState& state, const FolderSeen& seen, std::int64_t modified,
+                     std::int64_t now) {
+    return seen.modified == modified && seen.modified + state.margin_ns <= seen.listed_at &&
+           now - seen.listed_at < state.lifetime_ns;
 }
 
 std::optional<platform::FileStamp> stat_file(Store::Stats& stats, const std::string& path) {
@@ -493,6 +500,10 @@ Result<bool> refresh_log(CacheState& state, const std::string& path, const std::
         if (stamp->size >= entry.stamp.size) {
             auto extended = extend_log(state, entry, path, *stamp, logged);
             if (!extended) {
+                if (!platform::exists(path)) {
+                    forget_log(state, key); // removed since the stat
+                    return false;
+                }
                 return extended.error();
             }
             if (extended.value()) {
@@ -538,7 +549,7 @@ names_in(CacheState& state, std::map<std::string, Listed>& next, const std::stri
         return static_cast<const std::vector<std::string>*>(nullptr);
     }
     if (auto old = state.log_folders.extract(relative);
-        !old.empty() && unchanged_since(old.mapped().seen, *modified, state.margin_ns)) {
+        !old.empty() && unchanged_since(state, old.mapped().seen, *modified, now)) {
         return &next.insert(std::move(old)).position->second.names;
     }
     auto listing = platform::list_folder(path);
@@ -762,7 +773,7 @@ Result<void> refresh_snapshots(CacheState& state, const std::string& folder) {
         return {};
     }
     if (state.snapshots_folder.has_value() &&
-        unchanged_since(*state.snapshots_folder, *modified, state.margin_ns)) {
+        unchanged_since(state, *state.snapshots_folder, *modified, now)) {
         return {};
     }
     auto listing = platform::list_folder(folder);
@@ -799,14 +810,9 @@ Result<void> refresh_snapshots(CacheState& state, const std::string& folder) {
         }
         present.insert(file.name);
         ++state.stats.manifests_parsed;
-        SnapshotCache entry;
-        entry.stamp = *stamp;
         // Manifests are written whole, so one that isn't JSON isn't a snapshot of ours.
-        if (auto parsed = json::parse(text.value())) {
-            entry.valid = true;
-            entry.time = json::string_at(parsed.value(), "time");
-        }
-        state.snapshots.insert_or_assign(file.name, std::move(entry));
+        state.snapshots.insert_or_assign(
+            file.name, SnapshotCache{.stamp = *stamp, .valid = json::parse(text.value()).ok()});
     }
     for (auto it = state.snapshots.begin(); it != state.snapshots.end();) {
         it = present.contains(it->first) ? std::next(it) : state.snapshots.erase(it);
@@ -909,7 +915,7 @@ std::uint64_t measure_folder(CacheState& state, std::map<std::string, FolderTota
     FolderTotal total;
     bool fresh = false;
     if (auto old = state.folders.extract(relative); !old.empty()) {
-        fresh = unchanged_since(old.mapped().seen, *modified, state.margin_ns);
+        fresh = unchanged_since(state, old.mapped().seen, *modified, now);
         if (fresh) {
             total = std::move(old.mapped());
         }
@@ -970,6 +976,12 @@ void Store::set_cache_margin(std::int64_t milliseconds) {
     Cache& kept = cache();
     const std::lock_guard lock(kept.mutex);
     kept.state.margin_ns = std::max<std::int64_t>(milliseconds, 0) * kNanosPerMilli;
+}
+
+void Store::set_cache_lifetime(std::int64_t milliseconds) {
+    Cache& kept = cache();
+    const std::lock_guard lock(kept.mutex);
+    kept.state.lifetime_ns = std::max<std::int64_t>(milliseconds, 0) * kNanosPerMilli;
 }
 
 const std::string& Store::dir() const noexcept {

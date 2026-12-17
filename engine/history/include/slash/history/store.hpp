@@ -87,7 +87,7 @@ public:
     // none), read from the end of its log; nullopt when there is none.
     [[nodiscard]] Result<std::optional<std::int64_t>> last_n(const Writer& writer) const;
     // Sorted by key. A folder of logs is listed again only when its time moved (see
-    // set_cache_margin).
+    // set_cache_margin and set_cache_lifetime).
     [[nodiscard]] Result<std::vector<Writer>> writers() const;
     // Every writer's whole lines added since the last logs() or whole_logs(), each handed out once:
     // a log unchanged since costs one stat and gives none, one that only grew reads and parses just
@@ -105,16 +105,17 @@ public:
     [[nodiscard]] Result<void> put_snapshot(std::string_view id, const json::Value& manifest);
     // Every manifest, read from the files each time, sorted by "time".
     [[nodiscard]] Result<std::vector<json::Value>> snapshots() const;
-    // snapshots().size(), keeping each manifest's stamp, time and whether it is one, not the
-    // manifest: snapshots/ is listed again only when its time moved, and a manifest is read again
-    // only when its file changed.
+    // snapshots().size(), keeping each manifest's stamp and whether it is one, not the manifest:
+    // snapshots/ is listed again only when its time moved (see set_cache_margin and
+    // set_cache_lifetime), and a manifest is read again only when its file changed.
     [[nodiscard]] Result<std::size_t> snapshot_count() const;
     // Whether snapshots/<id>.json exists, without reading it.
     [[nodiscard]] bool has_snapshot(std::string_view id) const;
     // The store's size: every file under its folder but those named from '.'. Folders are listed
     // again only when their modification time moved, or is too recent to tell (see
-    // set_cache_margin). Logs grow without moving their folder's time, so their sizes are those the
-    // last logs() or whole_logs() stat'd, when no bytes() or append came after it, else stat'd.
+    // set_cache_margin and set_cache_lifetime). Logs grow without moving their folder's time, so
+    // their sizes are those the last logs() or whole_logs() stat'd, when no bytes() or append came
+    // after it, else stat'd.
     [[nodiscard]] std::uint64_t bytes() const;
     [[nodiscard]] const std::string& dir() const noexcept;
     [[nodiscard]] Stats stats() const;
@@ -123,6 +124,10 @@ public:
     // of the file system's clock wouldn't move it. Tests set 0 to see unchanged folders skipped;
     // less than 0 counts as 0.
     void set_cache_margin(std::int64_t milliseconds);
+    // A folder is listed again, though its time hasn't moved, once its last listing is this old
+    // (30,000 ms at first): a file system that doesn't move a folder's time when a file is added,
+    // or a tool that sets it back, hides the file no longer. Less than 0 counts as 0.
+    void set_cache_lifetime(std::int64_t milliseconds);
 
 private:
     struct Cache;

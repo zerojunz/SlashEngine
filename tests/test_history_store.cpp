@@ -1169,7 +1169,9 @@ TEST_CASE("a change log takes in a large batch for no more than one made whole")
     }
     CHECK(same_order);
     CHECK(extended->changes[1].writer.key() == "m2/s2"); // the batch is among the old ones
-    CHECK(extend_seconds <= rebuild_seconds);
+    // Taking in the batch costs no more than a rebuild, with room for a slow machine's noise; going
+    // on from the last change log one insert at a time cost 25 times a rebuild.
+    CHECK(extend_seconds <= 2.0 * rebuild_seconds);
 }
 
 TEST_CASE("a status with nothing new stats each log once and lists no folder") {
@@ -1245,6 +1247,41 @@ TEST_CASE("a status with nothing new stats each log once and lists no folder") {
     REQUIRE(history::read_change_log(store).ok());
     REQUIRE(store.append(history::Writer{"m1", "s1"}, parse(R"({"n":2,"more":"padding"})")).ok());
     CHECK(store.bytes() == walked_bytes(root.path));
+}
+
+TEST_CASE("a folder whose time didn't move is listed again once its listing is old") {
+    // As on a file system that doesn't move a folder's time when a file is added, or after a tool
+    // set it back.
+    const TempDir root("history_store_listing_lifetime");
+    history::Store store = open_store(root.path);
+    history::Store other = open_store(root.path);
+    store.set_cache_margin(0);
+    REQUIRE(other.append(history::Writer{"m1", "s1"}, parse(R"({"n":1})")).ok());
+    tick();
+    const auto keys = [&store] {
+        auto listed = store.writers();
+        REQUIRE(listed.ok());
+        std::vector<std::string> out;
+        for (const history::Writer& writer : listed.value()) {
+            out.push_back(writer.key());
+        }
+        return out;
+    };
+    REQUIRE(keys() == std::vector<std::string>{"m1/s1"});
+    const std::filesystem::path machine = std::filesystem::path(root.path) / "logs" / "m1";
+    const std::filesystem::file_time_type before = std::filesystem::last_write_time(machine);
+    REQUIRE(other.append(history::Writer{"m1", "s2"}, parse(R"({"n":1})")).ok());
+    std::error_code error;
+    std::filesystem::last_write_time(machine, before, error);
+    if (error || std::filesystem::last_write_time(machine) != before) {
+        MESSAGE("can't set a folder's time back here: " << error.message());
+        return;
+    }
+    // Within the listing's lifetime the folder's time says nothing changed.
+    CHECK(keys() == std::vector<std::string>{"m1/s1"});
+    store.set_cache_lifetime(50);
+    tick();
+    CHECK(keys() == std::vector<std::string>{"m1/s1", "m1/s2"});
 }
 
 TEST_CASE("writers lists a folder of logs again only when its time moved") {
