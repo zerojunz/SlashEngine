@@ -74,8 +74,9 @@ every push that changes C++. It needs `slash-cli toolchain install web`.
 The unit tests run as eight ctest shards (`unit_1` to `unit_8`, by test file name). A test case
 that runs over eight minutes is stuck: the watchdog in `tests/test_main.cpp` names it and stops
 the shard, and `tests/retry_stuck.cmake` runs the shard once more, so a hang that comes back
-still fails. On macOS the watchdog first prints every thread's stack (`sample`), so the log shows
-where the case waits. Each case of 5 s or more is written to
+still fails. Each shard's time limit, 40 minutes, holds the stuck run and a whole second one.
+On macOS the watchdog first prints every thread's stack (`sample`), so the log shows where the
+case waits. Each case of 5 s or more is written to
 `build/<preset>/tests/unit_<n>-times.txt` (`SLASH_TEST_TIMES`), which CI prints after the tests,
 slowest first.
 

@@ -455,10 +455,12 @@ endif()
 # The unit tests run as eight ctest tests, by the first letters of the file after "test_", so each
 # has its own time limit: on Windows runners, which have no GPU, and on macOS runners, where the
 # Metal tests are slow, they take many times longer than on Linux. test_spatial_shader.cpp
-# alone takes ten minutes on a macOS runner, so "spa" has a shard to itself. The last takes every
-# file the others don't (the s names no other shard lists: "sp" names other than spa, spl and spr, then "ss" on, then t to z), so a new test file always runs.
+# alone takes eleven minutes on a macOS runner, so "spa" has a shard to itself. The last takes
+# every file the others don't (the s names no other shard lists: "sp" names other than spa, spl
+# and spr, then "ss" on, then t to z), so a new test file always runs.
 # retry_stuck.cmake runs a shard once more when test_main.cpp's watchdog stops a stuck test case,
-# so each gets twice the presets' ten minutes.
+# so a shard's time limit holds a run up to the stuck case, the watchdog's eight minutes and a
+# whole second run: 40 minutes covers shards of up to 16 (the longest, on macOS, take 13).
 set(unit_shards "a b c d e f g" "h i j k l m n o" "p q r" "sa sb sc sd se sf sg sh"
     "si sj sk sl sm sn so" "spa" "spl spr sq sr")
 set(unit_args "")
@@ -478,7 +480,7 @@ foreach(args IN LISTS unit_args)
         COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:slash_tests> -DARGS=${args}
             -DNAME=unit_${unit_index} -P ${CMAKE_CURRENT_SOURCE_DIR}/retry_stuck.cmake
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
-    set_tests_properties(unit_${unit_index} PROPERTIES TIMEOUT 1200)
+    set_tests_properties(unit_${unit_index} PROPERTIES TIMEOUT 2400)
 endforeach()
 
 # The compiled shaders committed in engine/render/src match their HLSL; see
