@@ -752,8 +752,7 @@ void Editor::select_history(std::string id) {
     history_detail_ = json::Value{};
     if (!id.empty()) {
         // A change and a snapshot are never open together.
-        history_snapshot_.clear();
-        snapshot_compare_.clear();
+        close_snapshot();
         json::Value params;
         params["id"] = id;
         command::Reply shown = session_->call("history.show", params);
@@ -1045,8 +1044,8 @@ void Editor::read_history_now() {
     if (!history_shown_ || history_off_) {
         return;
     }
-    // The counts the revert moved are taken in, so the next poll finds nothing new, and the read
-    // counts as the one the editor's own edit asks for.
+    // The counts the revert, snapshot or restore moved are taken in, so the next poll finds
+    // nothing new, and the read counts as the one the editor's own edit asks for.
     (void)poll_history();
     if (!history_off_) {
         read_history(false);
@@ -1123,7 +1122,8 @@ void Editor::apply_history_events() {
 // ---- Snapshots ----
 
 void Editor::show_history_snapshots(bool shown) {
-    if (shown == history_snapshots_) {
+    // With history off there is no list to pick, and the note keeps saying why.
+    if (shown == history_snapshots_ || history_off_) {
         return;
     }
     history_snapshots_ = shown;
@@ -1131,10 +1131,7 @@ void Editor::show_history_snapshots(bool shown) {
     history_dirty_ = true;
     history_rows_dirty_ = true;
     history_next_.clear();
-    // With history off nothing reads the log again, so the note keeps saying why.
-    if (!history_off_) {
-        history_note_.clear();
-    }
+    history_note_.clear();
     // The list left is taken down at once, so no control of it waits without a parent.
     set_children(world_.find("history_list"), {});
     drop_snapshot_controls(0);
@@ -1411,6 +1408,14 @@ void Editor::compare_snapshot() {
     }
 }
 
+void Editor::close_snapshot() {
+    history_snapshot_.clear();
+    snapshot_open_ = SnapshotRow{};
+    snapshot_compare_.clear();
+    snapshot_compare_failed_ = false;
+    snapshot_picture_open_ = false;
+}
+
 void Editor::select_snapshot(const std::string& id) {
     history_message_.clear();
     history_message_error_ = false;
@@ -1420,11 +1425,7 @@ void Editor::select_snapshot(const std::string& id) {
         compose_history_details();
         return;
     }
-    history_snapshot_.clear();
-    snapshot_compare_.clear();
-    snapshot_compare_failed_ = false;
-    snapshot_picture_open_ = false;
-    snapshot_open_ = SnapshotRow{};
+    close_snapshot();
     if (!id.empty()) {
         // A change and a snapshot are never open together.
         history_selected_.clear();
@@ -1449,6 +1450,9 @@ void Editor::select_snapshot(const std::string& id) {
             history_message_ = shown.message;
             history_message_error_ = true;
             row = SnapshotRow{};
+        } else if (const SnapshotRow* listed = snapshot_row(row.id); listed != nullptr) {
+            // Named by its label or a prefix: its row's picture came with it.
+            show_snapshot_picture(static_cast<std::size_t>(listed - snapshot_rows_.data()));
         }
         if (!row.id.empty()) {
             history_snapshot_ = row.id;
@@ -1492,7 +1496,7 @@ command::Reply Editor::take_snapshot(std::string label) {
         world_.ecs().get<world::TextField>(world_.find("history_label")).text.clear();
         show_history_snapshots(true);
         // The snapshot open before is let go first, so the read compares nothing it won't show.
-        history_snapshot_.clear();
+        close_snapshot();
         // The counts it moved are taken in, and the list is read now, so the new one is in it.
         read_history_now();
         select_snapshot(json::string_at(reply.value, "id"));

@@ -2255,17 +2255,24 @@ TEST_CASE("the History tab says when history is off") {
     const std::uint64_t calls = editing.panels->history_calls();
     CHECK(calls == 1);
 
-    // The lists' toggles and Enter in the label field change nothing: the note still says why.
-    int snapshots = 0;
+    // The lists' toggles pick no list, and Enter in the label field asks nothing: the note still
+    // says why, in its own color, not a failure's red.
+    int asked = 0;
     editing.session->set_call_listener(
         [&](std::string_view name, const json::Value& /*params*/, std::uint64_t /*tick*/) {
-            snapshots += name.starts_with("history.") ? 1 : 0;
+            asked += name.starts_with("history.") ? 1 : 0;
         });
+    const auto red = [&] {
+        return panels.ecs()
+            .get<world::Widget>(panels.find("history_note"))
+            .theme_colors.contains("font_color");
+    };
     for (const char* toggle : {"history_snapshots_mode", "history_changes_mode"}) {
         CHECK(editing.click(editing.center_of(toggle)));
         editing.tick();
         CHECK_MESSAGE(editing.panels->history_note() == status.message, toggle);
         CHECK_MESSAGE(shown(editing, "history_note"), toggle);
+        CHECK_FALSE(editing.panels->history_snapshots_shown());
         CHECK_FALSE(shown(editing, "history_scroll"));
         CHECK(panels.ecs().get<world::Button>(panels.find("history_snapshot")).disabled);
     }
@@ -2273,8 +2280,9 @@ TEST_CASE("the History tab says when history is off") {
     editing.type("lunch");
     editing.key(input::Key::Enter);
     editing.tick();
-    CHECK(snapshots == 0);
+    CHECK(asked == 0);
     CHECK(editing.panels->history_note() == status.message);
+    CHECK_FALSE(red());
     CHECK(editing.panels->history_calls() == calls);
 
     // Nothing more is asked while it stays shown, whatever the editor does.
@@ -3016,6 +3024,9 @@ TEST_CASE("a refused restore says why in red: another session's scene, or the ga
     // The snapshot stays open, with no list of what blocks it.
     CHECK(editing.panels->history_selected_snapshot() == before);
     CHECK(editing.panels->history_conflicts().empty());
+    const command::Reply blocked = editing.panels->restore_snapshot(before);
+    CHECK(blocked.code == command::code::kConflict);
+    CHECK(editing.panels->history_note() == blocked.message);
 
     // While the game plays, a restore waits for it to stop.
     REQUIRE(other.call("scene.new", json::Object{}).ok);
@@ -3103,6 +3114,11 @@ TEST_CASE("the Snapshots list shows files-only snapshots, dropped worlds and los
     CHECK(second_line(1).starts_with(rows[1].time + " \xC2\xB7 dropped"));
     CHECK(second_line(2) == rows[2].time + " \xC2\xB7 editor \xC2\xB7 unsaved");
     CHECK(second_line(3) == rows[3].time);
+    // Selecting the snapshot whose picture is lost asks for it no more.
+    editing.panels->select_snapshot(rows[2].id);
+    editing.tick();
+    CHECK(frames == 1);
+    CHECK(exists(editing, "history_detail_fill"));
     // No failure in the note, none from the lost picture either.
     CHECK(editing.panels->history_note().empty());
     CHECK(unlisted_history_controls(editing).empty());
@@ -3138,6 +3154,7 @@ TEST_CASE("the History tab fetches each snapshot's picture once") {
     int frames = 0;
     int logs = 0;
     int statuses = 0;
+    int diffs = 0;
     editing.session->set_call_listener(
         [&](std::string_view name, const json::Value& params, std::uint64_t /*tick*/) {
             if (name == "history.show" && params.find("frame") != nullptr) {
@@ -3145,6 +3162,7 @@ TEST_CASE("the History tab fetches each snapshot's picture once") {
             }
             logs += name == "history.log" ? 1 : 0;
             statuses += name == "history.status" ? 1 : 0;
+            diffs += name == "history.diff" ? 1 : 0;
         });
     open_history(editing);
     // The Changes list fetches no picture.
@@ -3180,16 +3198,33 @@ TEST_CASE("the History tab fetches each snapshot's picture once") {
         editing.tick();
     }
     CHECK(frames == 4);
-    // Selecting a row asks once for its picture at the details' size; the open one again, or the
-    // start, which has none, ask nothing.
+    // Selecting a row asks once for its picture at the details' size and what differs from now;
+    // the open one again asks nothing, and the start, which has no picture, only what differs.
+    CHECK(diffs == 0);
     editing.panels->select_snapshot(editing.panels->snapshot_rows()[2].id);
     CHECK(frames == 5);
+    CHECK(diffs == 1);
     editing.panels->select_snapshot(editing.panels->snapshot_rows()[2].id);
+    CHECK(diffs == 1);
     editing.panels->select_snapshot(editing.panels->snapshot_rows()[4].id);
+    CHECK(diffs == 2);
+    // Nothing moving, nothing more is asked while a snapshot is open.
     for (int i = 0; i < 120; ++i) {
         editing.tick();
     }
     CHECK(frames == 5);
+    CHECK(diffs == 2);
+    // An edit a tick asks what differs once with each read of the list, no more.
+    logs = 0;
+    diffs = 0;
+    for (std::uint64_t i = 0; i < 2 * editor::kHistoryPollTicks; ++i) {
+        editing.ok("component.set",
+                   R"({"id": "crate", "components": {"Transform2D": {"position": [)" +
+                       std::to_string(i) + R"(, 0]}}})");
+        editing.tick();
+    }
+    CHECK(logs >= 2);
+    CHECK(diffs == logs);
     // Hiding the tab fetches nothing.
     REQUIRE(editing.click(editing.center_of("scene_tab")));
     editing.tick();
@@ -3213,6 +3248,9 @@ TEST_CASE("the Snapshots list leaves no control without a parent as it grows and
     open_snapshots(editing);
     CHECK(editing.panels->snapshot_rows().size() == editor::kHistoryRows);
     CHECK(shown(editing, "history_more_row"));
+    const world::World& panels = *editing.panels->world();
+    CHECK(panels.ecs().get<world::Widget>(panels.find("history_more_row")).tooltip_text ==
+          "Older snapshots");
     CHECK(unlisted_history_controls(editing).empty());
     CHECK(editing.click(editing.center_of("history_more_row")));
     editing.tick();
@@ -3223,6 +3261,8 @@ TEST_CASE("the Snapshots list leaves no control without a parent as it grows and
     editing.tick();
     CHECK(unlisted_history_controls(editing).empty());
     CHECK_FALSE(exists(editing, "history_snap_line_0"));
+    CHECK(panels.ecs().get<world::Widget>(panels.find("history_more_row")).tooltip_text ==
+          "Older changes");
     editing.panels->show_history_snapshots(true);
     editing.tick();
     CHECK(unlisted_history_controls(editing).empty());
@@ -3231,6 +3271,15 @@ TEST_CASE("the Snapshots list leaves no control without a parent as it grows and
     editing.panels->select_snapshot(editing.panels->snapshot_rows()[0].id);
     editing.tick();
     CHECK(unlisted_history_controls(editing).empty());
+    // Its row stands out until a change is selected, which closes it.
+    CHECK(panels.ecs().get<world::Button>(panels.find("history_snap_row_0")).pressed);
+    const json::Value newest = editing.ok("history.log", R"({"limit": 1})");
+    editing.panels->select_history(
+        json::string_at(newest.find("changes")->as_array().front(), "id"));
+    CHECK(editing.panels->history_selected_snapshot().empty());
+    CHECK_FALSE(panels.ecs().get<world::Button>(panels.find("history_snap_row_0")).pressed);
+    editing.panels->select_snapshot(editing.panels->snapshot_rows()[0].id);
+    editing.tick();
     editing.panels->select_snapshot("");
     editing.tick();
     CHECK(unlisted_history_controls(editing).empty());

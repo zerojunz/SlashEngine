@@ -446,8 +446,8 @@ public:
     // picture as history.show gives it (asked on each selection, kept as
     // `made:editor/history/open.png`), a Restore button and what differs from now (history.diff,
     // asked on selecting it and again whenever the list is read). A snapshot and a change are never
-    // selected together: selecting one closes the other. With history off the toggles change
-    // nothing and the note keeps saying why.
+    // selected together: selecting one closes the other. With history off the toggles pick no list
+    // and the note keeps saying why.
     void show_history_snapshots(bool shown);
     [[nodiscard]] bool history_snapshots_shown() const noexcept { return history_snapshots_; }
     [[nodiscard]] const std::vector<SnapshotRow>& snapshot_rows() const noexcept {
@@ -535,8 +535,6 @@ private:
     // The same for the Changes list.
     void read_changes(bool more);
     void show_history_rows();
-    // Both lists' rows pressed as the selection says.
-    void press_history_rows();
     // The same for the Snapshots list.
     void read_snapshots(bool more);
     void show_snapshot_rows();
@@ -554,11 +552,16 @@ private:
     void show_snapshot_picture(std::size_t row);
     [[nodiscard]] const SnapshotRow* snapshot_row(const std::string& id) const;
     void compare_snapshot();
+    // Lets go of the open snapshot and all that was asked for it.
+    void close_snapshot();
+    // Both lists' rows pressed as the selection says.
+    void press_history_rows();
     // The details' lines from history_detail_ or the conflicts, and the controls for them.
     void compose_history_details();
     void show_history_details();
     void apply_history_events();
-    // Reads the log at once, after the editor's own revert, if the tab is shown.
+    // Reads the log at once, after the editor's own revert, snapshot or restore, if the tab is
+    // shown.
     void read_history_now();
     void apply_palette_events();
     void sync_assets();
