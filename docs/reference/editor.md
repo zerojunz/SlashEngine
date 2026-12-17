@@ -228,63 +228,102 @@ The Entities tab shows the open scene's entities again.
 The scene panel's History tab shows the project's [history](history.md): every change any
 session, editor or terminal made, and the snapshots kept. It is made only from the `history.*`
 commands, so it shows what an agent sees. While it is shown, its details take the entity
-inspector's place; another tab gives the inspector back.
+inspector's place; another tab gives the inspector back. Two toggles pick its list: Changes, the
+one it first opens on, and Snapshots. The tab keeps the list last shown.
 
-**Changes**, the list it opens on, holds the changes newest first, each beside a strip of its
-client's color: `editor` light blue, `outside` (edits made outside any session) grey, `slash-cli`
-pale yellow, and any other client one of eight colors picked by a hash of its name
-(`editor::client_color`), so an agent keeps its color from run to run. A session records its
-changes under its client's name, or `agent` when it has none. A row's first line is the change's
-label; its second is `<client> · <HH:MM:SS> · <n> entries`, then `· +<added> −<removed>
-~<changed>` entities when any is not 0 and `· <n> files` when it touched files. Its tooltip lists
-up to 20 of its entities and files. A page is 50 changes; More shows the next.
+**Changes** holds the changes newest first, each beside a strip of its client's color. A session
+records its changes under its client's name, or `agent` when it has none.
 
-Clicking a change asks [`history.show`](commands.md#historyshow) once and shows its details: the
-row's two lines, Revert change, then each entry with its command and time, a Revert button, each
-field's before and after (`crate Transform2D/position: [3.0,0.0] → [5.0,0.0]`, `(default)` for a
-field at its default, `added lamp`, `removed lamp`) and each file's `+<a> −<b>` with its diff's
-lines in green and red (`binary`, `too_large` or `missing` when there is no text to compare). The
-details hold at most 200 lines, a file's diff 40 and a value 120 characters: the lines a cap
-leaves out are counted in `… <n> more lines`, and a value cut short ends in `…`.
+| Client | Color |
+| --- | --- |
+| `editor` | Light blue |
+| `outside` (edits made outside any session) | Grey |
+| `slash-cli` | Pale yellow |
+| Any other | One of eight, by a hash of its name (`editor::client_color`), so an agent keeps its color from run to run |
+
+A row's first line is the change's label. Its second is `<client> · <HH:MM:SS> · <n> entries`,
+then `· +<added> −<removed> ~<changed>` entities when any is not 0 and `· <n> files` when it
+touched files. Its tooltip gives the label in full, then up to 20 of its entities and up to 20 of
+its files. More shows the next page.
+
+Clicking a change asks [`history.show`](commands.md#historyshow) once and shows its details:
+- the row's two lines and Revert change;
+- each entry with its command and time, and a Revert button;
+- each field's before and after: `crate Transform2D/position: [3.0,0.0] → [5.0,0.0]`, with
+  `(default)` for a field at its default and `(none)` for a component or entity key that wasn't
+  there; `added lamp` and `removed lamp` for whole entities;
+- each file's `+<a> −<b>`, with its diff's lines in green and red, or `binary`, `too_large` or
+  `missing` when there is no text to compare.
+
+Lines a cap leaves out are counted in `… <n> more lines`, and a value cut short ends in `…`.
 
 Revert change, and an entry's Revert (`entry: true`), call
-[`history.revert`](commands.md#historyrevert), which undoes it with a change of its own; the note
-under the list says `Reverted <n> entries`. When later changes touched what it would put back, the
-revert is refused and the details list what blocks it under `Blocked by`: up to 20 conflicts, each
-with up to 3 of the later entries' clients and labels, then Revert those too (`include_later`)
-when some conflict has later entries, and Cancel. Any other refusal (another session has the
-scene open, unsaved edits, a prompt running) shows in red in the note.
+[`history.revert`](commands.md#historyrevert), which undoes it with a change of its own. The note
+under the list then says `Reverted <n> entries`. When later changes touched what it would put
+back, the revert is refused. The note then says why in red, and the details list what blocks it
+under `Blocked by`: each conflict with the clients and labels of its later entries. Then come
+Revert those too (`include_later`), when some conflict has later entries, and Cancel. Any other
+refusal (another session has the scene open, unsaved edits, a prompt running) shows in red in the
+note.
 
 **Snapshots** lists the snapshots newest first, ending with `start`. Each has a picture of the
-game, its label and `<HH:MM:SS> · <client>` (`checkpoint <n>` or `dropped` in the client's place),
-with `· unsaved` when the world held edits no file had. Pictures come from `history.show` with
-`frame`, one a tick while the list is shown and none while it is hidden, each shrunk to fit 192 by
-144 pixels and kept in the session's assets as `made:editor/history/<id>.png`, so
-[`asset.list`](commands.md#assetlist) shows them. A snapshot with no picture (files only, from
-`slash-cli history snapshot`; a dropped world; a frame lost from the store) shows a plain rect in
-its place. Type a label and press Snapshot, or Enter, to keep one with
-[`history.snapshot`](commands.md#historysnapshot): the field clears and the new snapshot shows
-first, opened. With no label nothing is kept and the note says `Name the snapshot first`.
+game, its label, and `<HH:MM:SS> · <client>` (`checkpoint <n>` or `dropped` in the client's
+place), with `· unsaved` when the world held edits no file had. Pictures come from `history.show`
+with `frame`, one a tick while the list is shown and none while it is hidden. Each is shrunk to
+fit 192 by 144 pixels and kept in the session's assets as `made:editor/history/<id>.png`, so
+[`asset.list`](commands.md#assetlist) shows them. A snapshot with no picture shows a plain rect
+in its place: one with files only (from `slash-cli history snapshot`), a dropped world, or a
+frame lost from the store.
 
-Clicking a snapshot shows its picture as `history.show` gives it (asked on each click, kept as
-`made:editor/history/open.png`), its label and time, `<n> files · <scene>` (`world only` for a
-dropped world), Restore, and Compare with now: `<n> files differ, <m> entities differ` from
-[`history.diff`](commands.md#historydiff), asked when it opens and again whenever the list is read,
-so it follows edits. A side the snapshot doesn't hold is left out (`Nothing to compare with` when
-neither is left), and a failed diff says `Can't compare: <why>` in red. Restore calls
-[`history.restore`](commands.md#historyrestore), one undo step: the note says `Restored <label>`
-(a dropped world's label is `dropped: <scene>`), or in red why not, such as another session having
-the scene open (named with its client) or `restores wait until the game stops playing`. A change
-and a snapshot are never open together: opening one closes the other.
+To keep a snapshot, type a label and press Snapshot, or Enter. That calls
+[`history.snapshot`](commands.md#historysnapshot); the field clears and the Snapshots list shows,
+the new snapshot first and opened. With no label nothing is kept and the note says
+`Name the snapshot first`. The command's own refusals also show in red in the note, such as
+`snapshots wait until the game stops playing` or a prompt running.
 
-While the tab is shown the editor asks [`history.status`](commands.md#historystatus) every 30
-ticks (`kHistoryPollTicks`) and reads the list again only when its counts move, so another
-session's change shows within half a second at 60 ticks a second. Its own edits read the list at
-once, or at the next ask during a burst, so a burst costs at most two reads every 30 ticks. A read
-asks for as many changes as are shown, up to `history.log`'s 200, so More's pages stay. Hidden, the
-tab asks nothing. When `history.status` fails (no history, or `history.mode` `"off"`), the note
-says why, the lists' toggles pick nothing, Snapshot is disabled, and nothing more is asked until
-the tab is shown again.
+Clicking a snapshot shows:
+- its picture as `history.show` gives it, kept as `made:editor/history/open.png`. It is asked
+  each time a snapshot is opened, unless the snapshot has none.
+- the row's second line, and `<n> files · <scene>` (`world only` for a dropped world);
+- Restore;
+- Compare with now: `<n> files differ, <m> entities differ` from
+  [`history.diff`](commands.md#historydiff). It is asked when the snapshot opens and again
+  whenever the list is read again, so it follows edits. A side the snapshot doesn't hold is left
+  out (`Nothing to compare with` when neither is left), and a failed diff says
+  `Can't compare: <why>` in red.
+
+Clicking the open snapshot again asks nothing.
+
+Restore calls [`history.restore`](commands.md#historyrestore), as one undo step. The note says
+`Restored <label>` (a dropped world's label is `dropped: <scene>`), or in red why not: for
+example, another session has the scene open (it names that session's client), or
+`restores wait until the game stops playing`. A change and a snapshot are never open together:
+opening one closes the other.
+
+While the tab is shown, the editor asks [`history.status`](commands.md#historystatus) every
+`kHistoryPollTicks` ticks. It reads the list again only when the counts that call gives move, so
+another session's change shows within half a second at 60 ticks a second.
+
+The editor's own edits read the list at once, or at the next ask during a burst, so a burst costs
+at most two reads per poll interval. Attached to an agent's running game, only the poll reads it,
+since the game moves the session as it plays. A read asks for as many changes as are shown, up to
+`history.log`'s limit, so More's pages stay. Hidden, the tab asks nothing.
+
+When `history.status` fails (no history, or `history.mode` `"off"`):
+- the note says why;
+- the lists' toggles pick nothing and Snapshot is disabled;
+- nothing more is asked until the tab is shown again.
+
+| Limit | Value |
+| --- | --- |
+| Changes a page | 50 (`kHistoryRows`) |
+| Changes a read | 200 (`history.log`'s most) |
+| Ticks between asks of `history.status` | 30 (`kHistoryPollTicks`) |
+| Lines in the details | 200 |
+| Lines of one file's diff | 40 |
+| Characters of a value | 120 |
+| Conflicts listed, later entries each | 20, 3 |
+| A snapshot's picture in the list | Shrunk to fit 192 by 144 pixels |
 
 ### Play and Stop
 

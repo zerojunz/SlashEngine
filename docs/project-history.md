@@ -409,7 +409,11 @@ As built in phase 4 ([editor reference](reference/editor.md#history)):
 - **`history.show` names a snapshot.** It takes `snapshot` (named as `history.restore` names it)
   in place of `id` and, with `frame`, returns its picture as a PNG, so the tab shows snapshots
   with no command of its own. The tab keeps pictures in the session's assets as `made:` paths.
-- Shared mode's conflicts (Mine, Theirs, a typed value) wait for phase 5.
+- **Snapshots are a second list.** Toggles switch the tab between the changes and the
+  snapshots, rather than showing a strip under the feed. Each list has the column's full
+  height.
+- Teammates' machine names and shared mode's conflicts (Mine, Theirs, a typed value) wait for
+  phase 5.
 
 ## Phases
 

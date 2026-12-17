@@ -41,9 +41,9 @@ output.
   opens in a new editor window; a stand-in prints the command instead. From Headless Mode,
   `slash-cli edit --attach` or an agent's `editor.open` opens the editor on the agent's running
   session ([docs](../../docs/reference/editor.md#from-headless-mode-any-time)).
-- The History tab lists every change the example made, newest first, from the project's
-  [history](../../docs/reference/history.md); the session has no client name, so they are
-  `agent`'s. Clicking the newest change shows what it did, and Revert change undoes it with a
+- The History tab lists every change the example made, newest first (it prints three), from the
+  project's [history](../../docs/reference/history.md); the session has no client name, so they
+  are `agent`'s. Clicking the newest change shows what it did, and Revert change undoes it with a
   change of its own, so the lamp is gone. A label and Enter keep a snapshot, its picture kept as a
   thumbnail; after the crate moves, the snapshot's details say what differs from now, and Restore
   puts the crate back ([docs](../../docs/reference/editor.md#history)).

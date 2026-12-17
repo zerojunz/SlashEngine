@@ -5,7 +5,8 @@
 // by the move tool's handle and the editor camera zooms. Then a prompt asks a model for a change;
 // here a stand-in model answers as a real one would, with a command, then a sentence. Then the
 // command palette runs a command from a form, and the Scenes tab lists the project's scenes. Last,
-// the History tab lists every change made so far, reverts one, takes a snapshot and restores it.
+// the History tab shows the newest changes made so far, reverts one, takes a snapshot and
+// restores it.
 
 #include "slash/ai/provider.hpp"
 #include "slash/canvas/canvas.hpp"
@@ -26,6 +27,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -174,9 +176,14 @@ int main() {
     command::Registry commands;
     command::register_builtin_commands(commands);
     command::register_run_commands(commands);
-    // The project's history (docs/reference/history.md) records every change from the start. Its
-    // clock moves four seconds at each look, past the quiet that ends a change, so each edit is a
-    // change of its own; with the clock and writer fixed the output repeats.
+    // The project's history (docs/reference/history.md) records every change from the start, in
+    // .slash/history, emptied first so a second run prints the same. Its clock moves four seconds
+    // at each look, past the quiet that ends a change, so each edit is a change of its own; with
+    // the clock and writer fixed the output repeats. Every session call looks at the clock, so the
+    // times move when the editor calls more or less often, and a snapshot counts this folder's
+    // files: rewrite expected.txt when either changes.
+    std::filesystem::remove_all(".slash/history");
+    std::filesystem::remove_all(".slash/history-state");
     std::int64_t now = 1795352700000; // 2026-11-22T13:05:00Z
     history::RecorderOptions history_options;
     history_options.writer = {"m1", "s1"};
@@ -376,8 +383,9 @@ int main() {
     }
     panels.show_scenes(false);
 
-    // The History tab: every change, newest first, each with who made it (an agent, here: the
-    // session has no client name), when, and how many entities it added, removed and changed.
+    // The History tab: every change, newest first (the newest three here), each with who made it
+    // (an agent, here: the session has no client name), when, and how many entities it added,
+    // removed and changed.
     std::puts("-- the History tab");
     click(panels, session, center_of(panels, "history_tab"));
     for (std::size_t i = 0; i < 3 && i < panels.history_rows().size(); ++i) {
@@ -402,7 +410,7 @@ int main() {
     std::puts("-- type a label and press Enter");
     click(panels, session, center_of(panels, "history_label"));
     type(panels, session, "crate by the ship");
-    tick(panels, session); // pictures come one a tick
+    tick(panels, session); // the list's other pictures come one a tick
     for (const editor::SnapshotRow& row : panels.snapshot_rows()) {
         const bool kept =
             session.assets().load<render::Image>("made:editor/history/" + row.id + ".png").ok();
