@@ -162,13 +162,17 @@ std::string detail_of(const SnapshotRow& row) {
     return out;
 }
 
-// Where a snapshot's picture is kept in the session's assets.
+// Where a snapshot's row picture is kept in the session's assets.
 std::string picture_path(std::string_view id) {
     std::string out = "made:editor/history/";
     out += id;
     out += ".png";
     return out;
 }
+
+// Where the open snapshot's picture is kept, at the size history.show gave it; each selection
+// puts it again.
+constexpr std::string_view kOpenPicture = "made:editor/history/open.png";
 
 // Entities or files added, removed and changed, from a diff's counts.
 std::int64_t total_of(const json::Value* counts) {
@@ -182,6 +186,30 @@ std::int64_t total_of(const json::Value* counts) {
 constexpr float kPictureHeight = 72.0F;
 constexpr float kPictureWidth = 96.0F;
 constexpr float kDetailPictureHeight = 192.0F;
+// A row's picture is kept at most twice its box's size, for screens of twice the density.
+constexpr std::uint32_t kThumbnailWidth = 2 * static_cast<std::uint32_t>(kPictureWidth);
+constexpr std::uint32_t kThumbnailHeight = 2 * static_cast<std::uint32_t>(kPictureHeight);
+
+// The picture shrunk to fit kThumbnailWidth by kThumbnailHeight with its aspect kept; a smaller one
+// as it is.
+render::Image thumbnail_of(const render::Image& image) {
+    if (image.width <= kThumbnailWidth && image.height <= kThumbnailHeight) {
+        return image;
+    }
+    // The side that fills its bound sets the scale, in whole pixels, rounded.
+    const std::uint64_t across = std::uint64_t{kThumbnailWidth} * image.height;
+    const std::uint64_t down = std::uint64_t{kThumbnailHeight} * image.width;
+    std::uint64_t width = kThumbnailWidth;
+    std::uint64_t height = kThumbnailHeight;
+    if (across <= down) {
+        height = (across + (image.width / 2)) / image.width;
+    } else {
+        width = (down + (image.height / 2)) / image.height;
+    }
+    return render::resize_image(image,
+                                static_cast<std::uint32_t>(std::max<std::uint64_t>(width, 1)),
+                                static_cast<std::uint32_t>(std::max<std::uint64_t>(height, 1)));
+}
 
 // The details never hold more than this many lines, a file's diff more than kDiffLines, or a
 // value more than kValueChars characters.
@@ -513,8 +541,22 @@ bool Editor::poll_history() {
 void Editor::read_history(bool more) {
     if (history_snapshots_) {
         read_snapshots(more);
-        return;
+    } else {
+        read_changes(more);
     }
+    // A read follows a move of the project, so what differs from the open snapshot is asked again
+    // (history.diff), and the details change only when its words do.
+    if (!more && !history_snapshot_.empty()) {
+        const std::string before = snapshot_compare_;
+        const bool failed = snapshot_compare_failed_;
+        compare_snapshot();
+        if (snapshot_compare_ != before || snapshot_compare_failed_ != failed) {
+            compose_history_details();
+        }
+    }
+}
+
+void Editor::read_changes(bool more) {
     ++history_calls_;
     json::Value params;
     // A refresh asks for as many as are shown, so the pages More added stay.
@@ -641,8 +683,9 @@ void Editor::sync_history() {
     }
     const bool listed = history_shown_ && !history_off_;
     ecs.get<world::Widget>(world_.find("history_scroll")).visible = listed;
-    ecs.get<world::Widget>(world_.find("history_more_row")).visible =
-        listed && !history_next_.empty();
+    auto& more = ecs.get<world::Widget>(world_.find("history_more_row"));
+    more.visible = listed && !history_next_.empty();
+    more.tooltip_text = history_snapshots_ ? "Older snapshots" : "Older changes";
     const std::string& note = history_note();
     auto& note_widget = ecs.get<world::Widget>(world_.find("history_note"));
     note_widget.visible = history_shown_ && !note.empty();
@@ -725,16 +768,29 @@ void Editor::select_history(std::string id) {
             history_message_error_ = true;
         }
     }
-    // The rows' look, without making them again.
+    press_history_rows();
+    compose_history_details();
+}
+
+void Editor::press_history_rows() {
+    // Both lists' rows, since selecting one kind closes the other; only the list shown has any.
+    auto& ecs = world_.ecs();
     for (std::size_t i = 0; i < history_rows_.size(); ++i) {
         const entt::entity row = world_.find("history_row_" + std::to_string(i));
         if (row != entt::null) {
-            auto& button = world_.ecs().get<world::Button>(row);
+            auto& button = ecs.get<world::Button>(row);
             button.pressed = history_rows_[i].id == history_selected_;
             button.flat = !button.pressed;
         }
     }
-    compose_history_details();
+    for (std::size_t i = 0; i < snapshot_rows_.size(); ++i) {
+        const entt::entity row = world_.find("history_snap_row_" + std::to_string(i));
+        if (row != entt::null) {
+            auto& button = ecs.get<world::Button>(row);
+            button.pressed = snapshot_rows_[i].id == history_snapshot_;
+            button.flat = !button.pressed;
+        }
+    }
 }
 
 std::vector<std::string> Editor::history_detail_lines() const {
@@ -793,17 +849,17 @@ void Editor::compose_history_details() {
         lines.add(button_line({}, "history_revert_cancel", "Cancel"));
     } else if (!history_snapshot_.empty()) {
         const SnapshotRow& snap = snapshot_open_;
-        const auto found = snapshot_pictures_.find(snap.id);
         HistoryDetail picture = text_line({});
-        if (found != snapshot_pictures_.end() && found->second) {
-            picture.picture = picture_path(snap.id);
+        if (snapshot_picture_open_) {
+            picture.picture = kOpenPicture;
         } else {
             picture.placeholder = true;
         }
         (void)lines.add(std::move(picture));
         lines.add(snap.label);
         lines.add(detail_of(snap), HistoryDetail::Tone::Dim);
-        std::string held = counted(snap.files, "file", "files");
+        // A dropped world holds no file, only the world.
+        std::string held = snap.dropped ? "world only" : counted(snap.files, "file", "files");
         if (!snap.scene.empty()) {
             held += " \xC2\xB7 ";
             held += snap.scene;
@@ -812,7 +868,8 @@ void Editor::compose_history_details() {
         lines.add(button_line({}, "history_restore", "Restore"));
         lines.add("Compare with now", HistoryDetail::Tone::Dim);
         if (!snapshot_compare_.empty()) {
-            lines.add(snapshot_compare_);
+            lines.add(snapshot_compare_, snapshot_compare_failed_ ? HistoryDetail::Tone::Error
+                                                                  : HistoryDetail::Tone::Plain);
         }
     } else if (history_detail_.is_object()) {
         const json::Value* change = history_detail_.find("change");
@@ -1074,7 +1131,10 @@ void Editor::show_history_snapshots(bool shown) {
     history_dirty_ = true;
     history_rows_dirty_ = true;
     history_next_.clear();
-    history_note_.clear();
+    // With history off nothing reads the log again, so the note keeps saying why.
+    if (!history_off_) {
+        history_note_.clear();
+    }
     // The list left is taken down at once, so no control of it waits without a parent.
     set_children(world_.find("history_list"), {});
     drop_snapshot_controls(0);
@@ -1235,52 +1295,60 @@ void Editor::fetch_snapshot_picture() {
             continue;
         }
         ++snapshot_cursor_;
-        (void)fetch_snapshot(id, nullptr);
+        (void)fetch_snapshot(id, nullptr, false);
         show_snapshot_picture(row);
-        if (id == history_snapshot_) {
-            compose_history_details();
-        }
         // One a tick, so a long list never stalls one.
         return;
     }
 }
 
-command::Reply Editor::fetch_snapshot(const std::string& id, SnapshotRow* item) {
+command::Reply Editor::fetch_snapshot(const std::string& id, SnapshotRow* item, bool open) {
     json::Value params;
     params["snapshot"] = id;
     params["frame"] = true;
     command::Reply shown = session_->call("history.show", params);
+    if (open) {
+        snapshot_picture_open_ = false;
+    }
+    if (!shown.ok) {
+        // Nothing is known: a later read's pass asks again.
+        return shown;
+    }
     // The picture is kept under the snapshot's own ID, which the reply names when the caller
     // gave a label or a prefix.
     std::string key = id;
-    if (shown.ok && item != nullptr) {
+    if (item != nullptr) {
         if (const json::Value* about = shown.value.find("snapshot"); about != nullptr) {
             *item = snapshot_of(*about);
             item->files = count_of(shown.value, "file_count");
             key = item->id;
         }
     }
-    bool kept = false;
-    if (shown.ok) {
-        // A snapshot with no frame, a frame gone from the store or a PNG that won't decode
-        // keeps no picture, and the placeholder shows.
-        const json::Value* png = shown.value.find("png");
-        if (png != nullptr && png->is_string()) {
-            const std::optional<std::string> bytes = base64_decode(png->as_string());
-            if (bytes.has_value()) {
-                Result<render::Image> image = render::decode_image(*bytes);
-                if (image.ok()) {
-                    const std::size_t size =
-                        sizeof(render::Image) + image.value().pixels.capacity();
-                    kept =
-                        session_->assets()
-                            .put<render::Image>(picture_path(key), std::move(image).value(), size)
-                            .ok();
+    const auto keep = [&](std::string_view path, render::Image image) {
+        const std::size_t size = sizeof(render::Image) + image.pixels.capacity();
+        return session_->assets().put<render::Image>(path, std::move(image), size).ok();
+    };
+    const auto known = snapshot_pictures_.find(key);
+    bool kept = known != snapshot_pictures_.end() && known->second;
+    // A snapshot with no frame, a frame gone from the store or a PNG that won't decode keeps no
+    // picture, and the placeholder shows.
+    const json::Value* png = shown.value.find("png");
+    if (png != nullptr && png->is_string()) {
+        const std::optional<std::string> bytes = base64_decode(png->as_string());
+        if (bytes.has_value()) {
+            Result<render::Image> image = render::decode_image(*bytes);
+            if (image.ok()) {
+                // The row's is shrunk to its box, and kept; the open snapshot's is as it came.
+                if (!kept) {
+                    kept = keep(picture_path(key), thumbnail_of(image.value()));
+                }
+                if (open) {
+                    snapshot_picture_open_ = keep(kOpenPicture, std::move(image).value());
                 }
             }
         }
     }
-    // Ask once: a snapshot never changes, so what failed once fails again.
+    // Asked once for the list: a snapshot never changes, so what had no picture has none again.
     snapshot_pictures_[key] = kept;
     // The picture itself is not kept in the reply.
     shown.value = json::Value{};
@@ -1294,6 +1362,8 @@ void Editor::forget_snapshot_pictures() {
         }
     }
     snapshot_pictures_.clear();
+    (void)session_->assets().drop(kOpenPicture);
+    snapshot_picture_open_ = false;
 }
 
 const SnapshotRow* Editor::snapshot_row(const std::string& id) const {
@@ -1304,6 +1374,7 @@ const SnapshotRow* Editor::snapshot_row(const std::string& id) const {
 
 void Editor::compare_snapshot() {
     snapshot_compare_.clear();
+    snapshot_compare_failed_ = false;
     if (history_snapshot_.empty()) {
         return;
     }
@@ -1311,7 +1382,9 @@ void Editor::compare_snapshot() {
     params["from"] = history_snapshot_;
     const command::Reply diff = session_->call("history.diff", params);
     if (!diff.ok) {
-        snapshot_compare_ = diff.message;
+        snapshot_compare_ = "Can't compare: ";
+        snapshot_compare_ += diff.message;
+        snapshot_compare_failed_ = true;
         return;
     }
     // A dropped world has no files to compare, and a files-only snapshot no world.
@@ -1349,6 +1422,8 @@ void Editor::select_snapshot(const std::string& id) {
     }
     history_snapshot_.clear();
     snapshot_compare_.clear();
+    snapshot_compare_failed_ = false;
+    snapshot_picture_open_ = false;
     snapshot_open_ = SnapshotRow{};
     if (!id.empty()) {
         // A change and a snapshot are never open together.
@@ -1358,16 +1433,19 @@ void Editor::select_snapshot(const std::string& id) {
         SnapshotRow row;
         if (const SnapshotRow* known = snapshot_row(id); known != nullptr) {
             row = *known;
-            // Its picture, if the list has not got to it yet; once, and kept.
-            if (!snapshot_pictures_.contains(row.id)) {
-                if (row.frame) {
-                    (void)fetch_snapshot(row.id, nullptr);
+            // Its picture at the details' size, unless it has none (files only, a dropped world, a
+            // frame known lost); the row's comes with it when the list has not got to it yet.
+            const auto found = snapshot_pictures_.find(row.id);
+            const bool listed = found != snapshot_pictures_.end();
+            if (row.frame && (!listed || found->second)) {
+                (void)fetch_snapshot(row.id, nullptr, true);
+                if (!listed) {
                     show_snapshot_picture(static_cast<std::size_t>(known - snapshot_rows_.data()));
-                } else {
-                    snapshot_pictures_.emplace(row.id, false);
                 }
+            } else if (!listed) {
+                snapshot_pictures_.emplace(row.id, false);
             }
-        } else if (const command::Reply shown = fetch_snapshot(id, &row); !shown.ok) {
+        } else if (const command::Reply shown = fetch_snapshot(id, &row, true); !shown.ok) {
             history_message_ = shown.message;
             history_message_error_ = true;
             row = SnapshotRow{};
@@ -1381,15 +1459,7 @@ void Editor::select_snapshot(const std::string& id) {
                 .scroll_vertical = 0;
         }
     }
-    // The rows' look, without making them again.
-    for (std::size_t i = 0; i < snapshot_rows_.size(); ++i) {
-        const entt::entity row = world_.find("history_snap_row_" + std::to_string(i));
-        if (row != entt::null) {
-            auto& button = world_.ecs().get<world::Button>(row);
-            button.pressed = snapshot_rows_[i].id == history_snapshot_;
-            button.flat = !button.pressed;
-        }
-    }
+    press_history_rows();
     compose_history_details();
 }
 
@@ -1421,6 +1491,8 @@ command::Reply Editor::take_snapshot(std::string label) {
     if (history_shown_) {
         world_.ecs().get<world::TextField>(world_.find("history_label")).text.clear();
         show_history_snapshots(true);
+        // The snapshot open before is let go first, so the read compares nothing it won't show.
+        history_snapshot_.clear();
         // The counts it moved are taken in, and the list is read now, so the new one is in it.
         read_history_now();
         select_snapshot(json::string_at(reply.value, "id"));
@@ -1437,13 +1509,12 @@ command::Reply Editor::restore_snapshot(const std::string& id) {
     if (reply.ok) {
         history_message_ = "Restored ";
         history_message_ += json::string_at(reply.value, "label");
-        // What differs from now has changed.
-        compare_snapshot();
     } else {
         history_message_ = reply.message;
     }
     compose_history_details();
     if (reply.ok) {
+        // The read asks what differs from now again, which the restore changed.
         read_history_now();
     }
     return reply;

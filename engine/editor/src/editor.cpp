@@ -1397,6 +1397,11 @@ void Editor::apply_events() {
             }
         } else if (event.id.starts_with("palette_field_")) {
             (void)palette_run();
+        } else if (event.id == "history_label") {
+            // Enter takes the snapshot, as the Snapshot button does, which history off disables.
+            if (!history_off_) {
+                (void)take_snapshot(event.text);
+            }
         } else if (event.id == "add_component") {
             if (!event.text.empty() && !inspected_.empty()) {
                 json::Value params;

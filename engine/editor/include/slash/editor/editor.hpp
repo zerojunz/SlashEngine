@@ -150,8 +150,8 @@ struct HistoryRow {
 struct SnapshotRow {
     std::string id, label, time, client, scene; // time is HH:MM:SS
     std::int64_t checkpoint = 0;                // 0 when not a checkpoint
+    std::int64_t files = 0;                     // how many tracked files it holds
     bool frame = false, dropped = false, unsaved = false;
-    std::int64_t files = 0; // how many tracked files it holds
 
     bool operator==(const SnapshotRow&) const = default;
 };
@@ -399,8 +399,8 @@ public:
     [[nodiscard]] const std::vector<HistoryRow>& history_rows() const noexcept {
         return history_rows_;
     }
-    // What the last click on the tab did (a revert's result or failure) while it is up, else why
-    // the log is empty or off.
+    // What the last click on the tab did (a revert's, snapshot's or restore's result or failure)
+    // while it is up, else why the log is empty or off.
     [[nodiscard]] const std::string& history_note() const noexcept {
         return history_message_.empty() ? history_note_ : history_message_;
     }
@@ -440,11 +440,14 @@ public:
     // world, a picture gone from the store, a PNG that won't decode) shows a rect of one color in
     // its place. It is read on the changes' rules (the tab opens, a count in history.status moves,
     // the editor's own write lands, More pages with `next`), and each snapshot's picture
-    // (history.show with `frame`) is fetched once, kept in the session's assets as
-    // `made:editor/history/<id>.png`, and fetched at most one a tick while the list is shown and
-    // never while it is hidden. A snapshot selected shows in the details with its picture, a
-    // Restore button and what differs from now (history.diff), asked once. A snapshot and a change
-    // are never selected together: selecting one closes the other.
+    // (history.show with `frame`) is fetched once, shrunk to fit 192 by 144 pixels and kept in the
+    // session's assets as `made:editor/history/<id>.png`, at most one a tick while the list is
+    // shown and never while it is hidden. A snapshot selected shows in the details with its
+    // picture as history.show gives it (asked on each selection, kept as
+    // `made:editor/history/open.png`), a Restore button and what differs from now (history.diff,
+    // asked on selecting it and again whenever the list is read). A snapshot and a change are never
+    // selected together: selecting one closes the other. With history off the toggles change
+    // nothing and the note keeps saying why.
     void show_history_snapshots(bool shown);
     [[nodiscard]] bool history_snapshots_shown() const noexcept { return history_snapshots_; }
     [[nodiscard]] const std::vector<SnapshotRow>& snapshot_rows() const noexcept {
@@ -452,14 +455,15 @@ public:
     }
     // history.snapshot through run() with the label trimmed. An empty label asks nothing and the
     // note says `Name the snapshot first`. On success the field clears, the Snapshots list shows
-    // with the new snapshot first and selected.
+    // with the new snapshot first and selected. Enter in the label field does the same.
     command::Reply take_snapshot(std::string label);
     // history.restore through run(). The note says `Restored <label>`, or why it failed (another
     // session's scene, the game playing).
     command::Reply restore_snapshot(const std::string& id);
-    // Selects a snapshot, showing its details; "" closes them. A snapshot the list doesn't hold is
-    // asked of history.show. Its picture is asked for only when the list has not got to it yet,
-    // and what differs from now once (history.diff).
+    // Selects a snapshot, showing its details; "" closes them. Its picture is asked of history.show
+    // (with `frame`) unless it has none, and what differs from now of history.diff; a snapshot the
+    // list doesn't hold is named as history.show names it. Selecting the open one again asks
+    // nothing.
     void select_snapshot(const std::string& id);
     [[nodiscard]] const std::string& history_selected_snapshot() const noexcept {
         return history_snapshot_;
@@ -525,17 +529,23 @@ private:
     void sync_history();
     // Asks history.status; true when its counts moved, false too when history is off.
     bool poll_history();
-    // Asks history.log for the first page, or for the one after history_next_, and keeps its rows.
+    // Asks history.log for the first page, or for the one after history_next_, of the list shown
+    // and keeps its rows; a refresh asks what differs from the open snapshot again.
     void read_history(bool more);
+    // The same for the Changes list.
+    void read_changes(bool more);
     void show_history_rows();
+    // Both lists' rows pressed as the selection says.
+    void press_history_rows();
     // The same for the Snapshots list.
     void read_snapshots(bool more);
     void show_snapshot_rows();
     // Fetches the picture of the next snapshot that has none known, if one; one a tick.
     void fetch_snapshot_picture();
-    // Asks history.show for one snapshot with its picture and keeps the picture, or notes it has
-    // none; fills item, when given, with the snapshot as the reply names it.
-    command::Reply fetch_snapshot(const std::string& id, SnapshotRow* item);
+    // Asks history.show for one snapshot with its picture and keeps the row's picture, shrunk, or
+    // notes it has none; with open, keeps it as it came for the details too. Fills item, when
+    // given, with the snapshot as the reply names it.
+    command::Reply fetch_snapshot(const std::string& id, SnapshotRow* item, bool open);
     // Destroys the Snapshots list's controls from this row on.
     void drop_snapshot_controls(std::size_t from);
     // Lets go of the pictures made in the session's assets.
@@ -660,6 +670,8 @@ private:
     bool history_message_error_ = false;
     bool history_inspector_hidden_ = false; // the entity inspector gives way to the details
     bool history_snapshots_ = false;        // the Snapshots list, not the Changes, is shown
+    bool snapshot_picture_open_ = false;    // the open snapshot's picture is in the assets
+    bool snapshot_compare_failed_ = false;  // history.diff failed: snapshot_compare_ says why
     std::vector<HistoryRow> history_rows_;
     std::vector<std::string> history_tips_; // each row's tooltip
     std::string history_note_;

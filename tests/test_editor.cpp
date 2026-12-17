@@ -2255,6 +2255,28 @@ TEST_CASE("the History tab says when history is off") {
     const std::uint64_t calls = editing.panels->history_calls();
     CHECK(calls == 1);
 
+    // The lists' toggles and Enter in the label field change nothing: the note still says why.
+    int snapshots = 0;
+    editing.session->set_call_listener(
+        [&](std::string_view name, const json::Value& /*params*/, std::uint64_t /*tick*/) {
+            snapshots += name.starts_with("history.") ? 1 : 0;
+        });
+    for (const char* toggle : {"history_snapshots_mode", "history_changes_mode"}) {
+        CHECK(editing.click(editing.center_of(toggle)));
+        editing.tick();
+        CHECK_MESSAGE(editing.panels->history_note() == status.message, toggle);
+        CHECK_MESSAGE(shown(editing, "history_note"), toggle);
+        CHECK_FALSE(shown(editing, "history_scroll"));
+        CHECK(panels.ecs().get<world::Button>(panels.find("history_snapshot")).disabled);
+    }
+    REQUIRE(editing.click(editing.center_of("history_label")));
+    editing.type("lunch");
+    editing.key(input::Key::Enter);
+    editing.tick();
+    CHECK(snapshots == 0);
+    CHECK(editing.panels->history_note() == status.message);
+    CHECK(editing.panels->history_calls() == calls);
+
     // Nothing more is asked while it stays shown, whatever the editor does.
     editing.ok("entity.create", R"({"id": "crate"})");
     for (int i = 0; i < 120; ++i) {
@@ -2847,18 +2869,31 @@ TEST_CASE("Snapshot keeps a labelled snapshot and shows it with its picture") {
     CHECK(shown(editing, "history_restore"));
     CHECK(editing.panels->history_note().empty());
 
-    // Its picture is in the session's assets once, at the size the command gave.
+    // Its picture is in the session's assets, shrunk to fit the row's box at twice its size (192
+    // by 144) with its aspect kept, and the details' at the size the command gave.
     editing.tick();
     const json::Value picture =
         editing.ok("history.show", R"({"snapshot": ")" + row.id + R"(", "frame": true})");
     const json::Value* frame = picture.find("frame");
     REQUIRE(frame != nullptr);
+    const auto width = static_cast<std::uint32_t>(frame->find("width")->as_int());
+    const auto height = static_cast<std::uint32_t>(frame->find("height")->as_int());
+    REQUIRE((width > 192 || height > 144));
     const std::string path = "made:editor/history/" + row.id + ".png";
     auto loaded = editing.session->assets().load<render::Image>(path);
     REQUIRE_MESSAGE(loaded.ok(), (loaded.ok() ? std::string() : loaded.error().message));
-    CHECK(loaded.value()->width == static_cast<std::uint32_t>(frame->find("width")->as_int()));
-    CHECK(loaded.value()->height == static_cast<std::uint32_t>(frame->find("height")->as_int()));
-    // The row shows it in a Picture 72 px high, and the details show it again, wider.
+    const render::Image& thumbnail = *loaded.value();
+    CHECK(thumbnail.width <= 192);
+    CHECK(thumbnail.height <= 144);
+    CHECK((thumbnail.width == 192 || thumbnail.height == 144));
+    CHECK(std::abs((static_cast<double>(thumbnail.width) * height) -
+                   (static_cast<double>(thumbnail.height) * width)) <=
+          static_cast<double>(std::max(width, height)));
+    auto open = editing.session->assets().load<render::Image>("made:editor/history/open.png");
+    REQUIRE_MESSAGE(open.ok(), (open.ok() ? std::string() : open.error().message));
+    CHECK(open.value()->width == width);
+    CHECK(open.value()->height == height);
+    // The row shows its picture in a Picture 72 px high, and the details show theirs, wider.
     REQUIRE(has_picture(editing, 0));
     CHECK_FALSE(has_placeholder(editing, 0));
     const auto& shown_picture = panels.ecs().get<world::Picture>(panels.find("history_snap_pic_0"));
@@ -2867,10 +2902,22 @@ TEST_CASE("Snapshot keeps a labelled snapshot and shows it with its picture") {
     CHECK(shown_picture.stretch_mode == "keep_aspect_centered");
     CHECK(panels.ecs().get<world::Widget>(panels.find("history_snap_pic_0")).min_size.y ==
           doctest::Approx(72.0F));
-    CHECK(panels.ecs().get<world::Picture>(panels.find("history_detail_picture")).texture == path);
+    CHECK(panels.ecs().get<world::Picture>(panels.find("history_detail_picture")).texture ==
+          "made:editor/history/open.png");
     const std::vector<std::string> lines = editing.panels->history_detail_lines();
     CHECK(has_line(lines, "before cleanup"));
     CHECK(unlisted_history_controls(editing).empty());
+
+    // Enter in the field keeps one too.
+    type_label(editing, "after cleanup");
+    editing.key(input::Key::Enter);
+    editing.tick();
+    CHECK(snapshots == 2);
+    REQUIRE(editing.panels->snapshot_rows().size() == 3);
+    CHECK(editing.panels->snapshot_rows().front().label == "after cleanup");
+    CHECK(editing.panels->history_selected_snapshot() ==
+          editing.panels->snapshot_rows().front().id);
+    CHECK(panels.ecs().get<world::TextField>(panels.find("history_label")).text.empty());
 }
 
 TEST_CASE("Restore puts a snapshot back in one click and undo takes it back") {
@@ -2900,11 +2947,21 @@ TEST_CASE("Restore puts a snapshot back in one click and undo takes it back") {
     editing.tick();
     CHECK(crate_x(editing) == doctest::Approx(3.0F));
     CHECK(editing.panels->history_note() == "Restored before cleanup");
-    // One undo step puts the move back, and redo restores again.
+    CHECK(has_line(editing.panels->history_detail_lines(), "0 files differ, 0 entities differ"));
+    // One undo step puts the move back, and redo restores again; the details follow each within
+    // a poll.
     editing.ok("undo");
     CHECK(crate_x(editing) == doctest::Approx(9.0F));
+    for (std::uint64_t i = 0; i <= editor::kHistoryPollTicks; ++i) {
+        editing.tick();
+    }
+    CHECK(has_line(editing.panels->history_detail_lines(), "0 files differ, 1 entity differs"));
     editing.ok("redo");
     CHECK(crate_x(editing) == doctest::Approx(3.0F));
+    for (std::uint64_t i = 0; i <= editor::kHistoryPollTicks; ++i) {
+        editing.tick();
+    }
+    CHECK(has_line(editing.panels->history_detail_lines(), "0 files differ, 0 entities differ"));
     // The restore is in the feed at once.
     editing.panels->show_history_snapshots(false);
     editing.tick();
@@ -2918,6 +2975,59 @@ TEST_CASE("Restore puts a snapshot back in one click and undo takes it back") {
     CHECK_FALSE(refused.ok);
     CHECK(editing.panels->history_note() == refused.message);
     CHECK(unlisted_history_controls(editing).empty());
+}
+
+TEST_CASE("a refused restore says why in red: another session's scene, or the game playing") {
+    Recording recording("editor_history_restore_refused");
+    Editing editing(recording.root, recording.recorder.get());
+    editing.session->set_client("editor");
+    editing.ok("entity.create",
+               R"({"id": "crate", "components": {"Transform2D": {"position": [3, 0]}}})");
+    editing.ok("scene.save", R"({"path": "yard.scene.json"})");
+    editing.ok("history.snapshot", R"({"label": "before"})");
+    editing.ok("component.set",
+               R"({"id": "crate", "components": {"Transform2D": {"position": [9, 0]}}})");
+    editing.ok("scene.save", R"({"path": "yard.scene.json"})");
+    // Another session has the yard open, so a restore that writes it waits.
+    const std::unique_ptr<slash::history::Recorder> other_recorder = recording.open({"m1", "s2"});
+    command::SessionOptions options;
+    options.project_root = recording.root;
+    options.capture_logs = false;
+    options.history = other_recorder.get();
+    command::Session other(editing.components, editing.commands, options);
+    other.set_client("other-client");
+    REQUIRE(other.call("scene.open", parse(R"({"path": "yard.scene.json"})")).ok);
+
+    open_snapshots(editing);
+    const std::string before = editing.panels->snapshot_rows().front().id;
+    REQUIRE(editing.panels->snapshot_rows().front().label == "before");
+    editing.panels->select_snapshot(before);
+    editing.tick();
+    REQUIRE(shown(editing, "history_restore"));
+    CHECK(editing.click(editing.center_of("history_restore")));
+    editing.tick();
+    CHECK(crate_x(editing) == doctest::Approx(9.0F));
+    const std::string& note = editing.panels->history_note();
+    CHECK(note.find("other-client") != std::string::npos);
+    const world::World& panels = *editing.panels->world();
+    CHECK(panels.ecs()
+              .get<world::Widget>(panels.find("history_note"))
+              .theme_colors.at("font_color") == editor::kErrorColor);
+    // The snapshot stays open, with no list of what blocks it.
+    CHECK(editing.panels->history_selected_snapshot() == before);
+    CHECK(editing.panels->history_conflicts().empty());
+
+    // While the game plays, a restore waits for it to stop.
+    REQUIRE(other.call("scene.new", json::Object{}).ok);
+    REQUIRE(editing.panels->play().ok());
+    editing.tick();
+    const command::Reply playing = editing.panels->restore_snapshot(before);
+    CHECK_FALSE(playing.ok);
+    CHECK(editing.panels->history_note() == playing.message);
+    CHECK(playing.message == "restores wait until the game stops playing");
+    REQUIRE(editing.panels->stop().ok());
+    editing.tick();
+    CHECK(crate_x(editing) == doctest::Approx(9.0F));
 }
 
 TEST_CASE("the Snapshots list shows files-only snapshots, dropped worlds and lost pictures") {
@@ -2946,6 +3056,13 @@ TEST_CASE("the Snapshots list shows files-only snapshots, dropped worlds and los
     const std::unique_ptr<slash::history::Recorder> terminal = recording.open({"m1", "s2"});
     REQUIRE(command::snapshot_files(*terminal, "from a terminal").ok());
 
+    int frames = 0;
+    editing.session->set_call_listener(
+        [&](std::string_view name, const json::Value& params, std::uint64_t /*tick*/) {
+            if (name == "history.show" && params.find("frame") != nullptr) {
+                ++frames;
+            }
+        });
     open_snapshots(editing);
     for (int i = 0; i < 6; ++i) {
         editing.tick();
@@ -2971,6 +3088,21 @@ TEST_CASE("the Snapshots list shows files-only snapshots, dropped worlds and los
         CHECK_MESSAGE(has_placeholder(editing, i), i);
         CHECK_MESSAGE(!has_picture(editing, i), i);
     }
+    // Only the lost picture was asked for, once, and nothing was kept of it.
+    CHECK(frames == 1);
+    CHECK_FALSE(editing.session->assets()
+                    .load<render::Image>("made:editor/history/" + rows[2].id + ".png")
+                    .ok());
+    // Each row's second line says when, then who or what kept it, and whether the world was
+    // unsaved; the start, only when.
+    const auto second_line = [&](std::size_t row) {
+        const std::string text = text_of(editing, "history_snap_row_" + std::to_string(row));
+        return text.substr(text.find('\n') + 1);
+    };
+    CHECK(second_line(0) == rows[0].time + " \xC2\xB7 slash-cli");
+    CHECK(second_line(1).starts_with(rows[1].time + " \xC2\xB7 dropped"));
+    CHECK(second_line(2) == rows[2].time + " \xC2\xB7 editor \xC2\xB7 unsaved");
+    CHECK(second_line(3) == rows[3].time);
     // No failure in the note, none from the lost picture either.
     CHECK(editing.panels->history_note().empty());
     CHECK(unlisted_history_controls(editing).empty());
@@ -2985,6 +3117,8 @@ TEST_CASE("the Snapshots list shows files-only snapshots, dropped worlds and los
     editing.tick();
     CHECK(shown(editing, "history_restore"));
     CHECK(has_line(editing.panels->history_detail_lines(), "dropped: unsaved world"));
+    // A dropped world holds no file, which the details say as such.
+    CHECK(has_line(editing.panels->history_detail_lines(), "world only"));
     CHECK(editing.click(editing.center_of("history_restore")));
     editing.tick();
     CHECK(editing.panels->history_note() == "Restored dropped: unsaved world");
@@ -3038,22 +3172,32 @@ TEST_CASE("the History tab fetches each snapshot's picture once") {
     // Four status polls in 120 ticks, and the list read once when it was shown.
     CHECK(statuses == 4);
     CHECK(logs == 1);
-    // Showing the list again, selecting a row and hiding the tab fetch nothing more.
+    // Showing the list again fetches nothing more.
     editing.panels->show_history_snapshots(false);
     editing.tick();
     editing.panels->show_history_snapshots(true);
-    editing.panels->select_snapshot(editing.panels->snapshot_rows()[2].id);
     for (int i = 0; i < 120; ++i) {
         editing.tick();
     }
     CHECK(frames == 4);
+    // Selecting a row asks once for its picture at the details' size; the open one again, or the
+    // start, which has none, ask nothing.
+    editing.panels->select_snapshot(editing.panels->snapshot_rows()[2].id);
+    CHECK(frames == 5);
+    editing.panels->select_snapshot(editing.panels->snapshot_rows()[2].id);
+    editing.panels->select_snapshot(editing.panels->snapshot_rows()[4].id);
+    for (int i = 0; i < 120; ++i) {
+        editing.tick();
+    }
+    CHECK(frames == 5);
+    // Hiding the tab fetches nothing.
     REQUIRE(editing.click(editing.center_of("scene_tab")));
     editing.tick();
     const std::uint64_t calls = editing.panels->history_calls();
     for (int i = 0; i < 120; ++i) {
         editing.tick();
     }
-    CHECK(frames == 4);
+    CHECK(frames == 5);
     CHECK(editing.panels->history_calls() == calls);
 }
 
