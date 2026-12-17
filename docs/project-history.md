@@ -147,7 +147,7 @@ cheap.
 | Source | Recorded as |
 | --- | --- |
 | A command that changed the world or a file | An entry under its client |
-| `undo`, `redo` | An entry with what they changed, `reverts` or `reapplies` naming the entry |
+| `undo`, `redo` | An entry with what they changed, and `reverts` or `reapplies`, an array naming the reverted or reapplied entries |
 | A tracked file changed outside a command (an IDE, git, an export from Blender) | An entry under the client `outside`, found when the session starts and before each outermost command, history commands included (at most once a second, and never waiting for another session's lock) |
 | Hot reloads (`asset.reload`, `gameplay.reload`) | Nothing new: the outside entry already holds the file |
 | Commands while the editor plays (between `set_aside_history` and `bring_back_history`) | Nothing |
@@ -184,6 +184,20 @@ made them (owner, 16 Dec 2026: teammates get edits at save).
 - Applying a teammate's saved scene writes the file, and each session here that has the scene open
   applies the same fields to its world, so its next save keeps them. A field that session changed
   without saving is a conflict.
+- Each session with a recorder publishes the scene it has open in
+  `.slash/history-state/open/<session>.json` (`{"scene", "client", "pid"}`), written atomically
+  when the session starts, when its client names itself and after each command that leaves
+  another scene open, and removed when the recorder closes. Readers skip files that don't parse
+  or whose process is gone.
+- Entries whose world is unsaved are recorded with scene `""`. Another writer's `""` entry is
+  about that session's own unsaved world, not this one's: a revert treats it under a name no file
+  can have, so it neither blocks this session's unsaved edits nor reverts here. Reverting edits
+  made before a session's first save works only while that world is still the unsaved one the
+  session has open: this session's own `""` entries from a world that `scene.new`, `scene.open`,
+  `replay.run` or `replay.seek` has since replaced, or that an earlier session of the same writer
+  made, are a `scene` conflict too. (`world.restore` edits the world and doesn't replace it.)
+- A revert writes scene files in canonical form (`world::format_scene`): a file with CRLF line
+  endings or non-canonical layout is rewritten canonically without a spurious conflict.
 
 ### Changes
 
@@ -217,12 +231,26 @@ For each edit:
 | A file changed | The file now equals the entry's after | Merge (below), else conflict |
 
 - The world's edits go where [Open worlds and scene files](#open-worlds-and-scene-files) says; a
-  scene file is read, changed field by field and written in canonical form.
+  scene file is read, changed field by field and written in canonical form (a CRLF or
+  non-canonical file is rewritten canonically without a spurious conflict).
+- A revert that edits a scene's world skips the file edits of that scene file (its saves); an
+  outside edit of a scene file whose world the same revert changes is a `scene` conflict, revert
+  it on its own. A revert refuses to rewrite this session's open scene file while the world has
+  unsaved edits (without them it writes the file and replaces the world, so a closed-scene revert
+  can be reverted once that scene is open), a scene another live session has open (naming its
+  session and client), a reverted open world that would not load, and paths under `.slash/`.
+  `"entry": true` reverts one entry by an ID that is also its change's.
 - A conflict names the later entries that touched the same thing: their IDs, clients and labels.
-  With `"include_later": true`, those are reverted first, newest first, as one revert.
-- A revert is one entry (`reverts: [ids]`) and one undo step. Reverting a revert puts the change
-  back.
-- `dry_run` returns what it would do and the conflicts.
+  With `"include_later": true`, those are reverted first, newest first, as one revert. A scanned
+  outside edit is an ordinary entry, so a `file` conflict lists it and `include_later` reverts it;
+  only the `scene` conflict for an outside edit of a scene file whose world the same revert
+  changes, files and scenes that can't be read, and outside edits not yet scanned name no later
+  entry.
+- A revert is one entry (`reverts: [ids]`, newest first, the 64-hex IDs) and one undo step.
+  Reverting a revert puts the change back. `undo` and `redo` entries carry `reverts` and
+  `reapplies` as arrays too, so reverting a revert names the entries as well.
+- `dry_run` returns what it would do and the conflicts; it succeeds when there are conflicts,
+  listing them, and changes nothing.
 
 ### Merging
 
@@ -231,10 +259,13 @@ revert and by shared history:
 
 | Kind | Merges by |
 | --- | --- |
-| Scene and prefab files | Entity ID, then component, then field |
+| Scene and prefab files | Entity ID, then component, then field (JSON objects key by key, arrays whole) |
 | Other `.json` files | JSON Pointer, objects key by key, arrays whole |
-| Other text files | Lines (diff3); a conflict when both changed the same lines |
+| Other text files | Lines (diff3); changes to different lines merge however close (unlike git); two insertions at one place conflict |
 | Anything else | Whole file; a conflict when both changed it |
+
+A file deleted on one side and changed on the other is a whole-file conflict, for every kind.
+Binary files merge whole: any change on both sides is one whole-file conflict.
 
 ## Snapshots
 

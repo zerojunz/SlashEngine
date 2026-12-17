@@ -7,10 +7,13 @@
 #include "slash/core/json.hpp"
 #include "slash/core/result.hpp"
 #include "slash/history/log.hpp"
+#include "slash/history/open_scenes.hpp"
 #include "slash/history/recorder.hpp"
+#include "slash/history/revert.hpp"
 #include "slash/history/settings.hpp"
 #include "slash/history/store.hpp"
 #include "slash/history/text_diff.hpp"
+#include "slash/world/scene.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -162,7 +165,7 @@ struct IdResolution {
 };
 
 IdResolution resolve_id(const std::vector<history::Change>& changes, const history::ShortIds& ids,
-                        std::string_view raw) {
+                        std::string_view raw, bool one_entry = false) {
     IdResolution result;
     if (raw.size() < 4) {
         result.failure = Reply::failure(
@@ -212,7 +215,7 @@ IdResolution resolve_id(const std::vector<history::Change>& changes, const histo
             }
             result.ok = true;
             result.change = &change;
-            if (i == 0) { // The change's own ID: the whole change.
+            if (i == 0 && !one_entry) { // The change's own ID: the whole change.
                 for (const history::Entry& entry : change.entries) {
                     result.entries.push_back(&entry);
                 }
@@ -236,15 +239,9 @@ Result<json::Value> resolve_object_refs(const history::Store& store, const json:
                 if (!store.has(found->second.as_string())) {
                     return json::Value(json::Object{{"missing", found->second.as_string()}});
                 }
-                auto stored = store.get(found->second.as_string());
-                if (!stored) {
-                    return stored.error();
-                }
-                auto parsed = json::parse(stored.value());
+                auto parsed = history::load_objects(store, value);
                 if (!parsed) {
-                    return make_error(ErrorCode::InvalidArgument,
-                                      "history object " + found->second.as_string() +
-                                          " is not JSON: " + parsed.error().message);
+                    return parsed.error();
                 }
                 const std::string compact = json::write(parsed.value(), json::Style::Compact);
                 if (compact.size() <= history::kInlineValueBytes) {
@@ -619,6 +616,446 @@ Reply history_label(Session& session, const json::Value& params) {
     return Reply::failure(code::kNotFound, "the labeled change could not be read back");
 }
 
+constexpr std::string_view kEarlierUnsavedScene = "<an earlier unsaved world>";
+
+bool is_foreign_unsaved_scene(std::string_view scene) {
+    return scene.starts_with("<unsaved world of ") && scene.ends_with('>');
+}
+
+std::int64_t entry_number(const history::Entry& entry) {
+    const json::Value* n = entry.line.find("n");
+    return n != nullptr && n->is_int() ? n->as_int() : 0;
+}
+
+// The project as it is now for the revert planner: this session's open scene (or another
+// session's unsaved world marker) and project files read through the session's staging.
+history::RevertSource revert_now(Session& session) {
+    history::RevertSource now;
+    now.scene = [&session](const std::string& scene) -> Result<json::Value> {
+        if (scene == session.scene_path()) {
+            return json::Value(session.save().scene);
+        }
+        if (scene == kEarlierUnsavedScene) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "an unsaved world this session has since replaced");
+        }
+        if (is_foreign_unsaved_scene(scene)) {
+            return make_error(ErrorCode::InvalidArgument, "another session's unsaved world");
+        }
+        if (scene.empty()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "the unsaved world this entry edited is no longer open");
+        }
+        auto text = session.read_project_file(scene);
+        if (!text) {
+            return text.error();
+        }
+        if (!text.value().has_value()) {
+            return make_error(ErrorCode::NotFound, "scene file " + scene + " does not exist");
+        }
+        auto parsed = json::parse(*text.value());
+        if (!parsed) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "scene file " + scene +
+                                  " is not valid JSON: " + parsed.error().message);
+        }
+        return std::move(parsed).value();
+    };
+    now.file = [&session](const std::string& path) -> Result<std::optional<std::string>> {
+        return session.read_project_file(path);
+    };
+    return now;
+}
+
+// Reads prefab files a scene or prefab names while formatting a reverted file.
+world::FileReader project_reader(Session& session) {
+    return [&session](std::string_view path) -> Result<std::string> {
+        auto text = session.read_project_file(path);
+        if (!text) {
+            return text.error();
+        }
+        if (!text.value().has_value()) {
+            return make_error(ErrorCode::NotFound,
+                              "project file " + std::string(path) + " does not exist");
+        }
+        return *text.value();
+    };
+}
+
+Result<json::Value> conflict_json(const history::Store& store,
+                                  const history::RevertConflict& conflict,
+                                  const history::ShortIds& ids) {
+    json::Object out;
+    out["entry"] = ids.of(conflict.entry);
+    out["kind"] = conflict.kind;
+    if (!conflict.scene.empty()) {
+        out["scene"] = conflict.scene;
+    }
+    if (!conflict.id.empty()) {
+        out["id"] = conflict.id;
+    }
+    if (!conflict.component.empty()) {
+        out["component"] = conflict.component;
+    }
+    if (!conflict.pointer.empty()) {
+        out["pointer"] = conflict.pointer;
+    }
+    if (!conflict.path.empty()) {
+        out["path"] = conflict.path;
+    }
+    if (conflict.expected.has_value()) {
+        auto resolved = resolve_object_refs(store, *conflict.expected);
+        if (!resolved) {
+            return resolved.error();
+        }
+        out["expected"] = std::move(resolved).value();
+    }
+    if (conflict.now.has_value()) {
+        auto resolved = resolve_object_refs(store, *conflict.now);
+        if (!resolved) {
+            return resolved.error();
+        }
+        out["now"] = std::move(resolved).value();
+    }
+    if (!conflict.at.empty()) {
+        out["at"] = conflict.at;
+    }
+    if (!conflict.later.empty()) {
+        json::Array later;
+        for (const history::LaterEntry& entry : conflict.later) {
+            later.emplace_back(json::Object{
+                {"id", ids.of(entry.id)}, {"client", entry.client}, {"label", entry.label}});
+        }
+        out["later"] = std::move(later);
+    }
+    return json::Value(std::move(out));
+}
+
+Result<json::Array> conflicts_json(const history::Store& store,
+                                   const std::vector<history::RevertConflict>& conflicts,
+                                   const history::ShortIds& ids) {
+    json::Array out;
+    for (const history::RevertConflict& conflict : conflicts) {
+        auto item = conflict_json(store, conflict, ids);
+        if (!item) {
+            return item.error();
+        }
+        out.push_back(std::move(item).value());
+    }
+    return out;
+}
+
+Reply history_revert(Session& session, const json::Value& params) {
+    Reply failure;
+    history::Recorder* recorder = require_recorder(session, failure);
+    if (recorder == nullptr) {
+        return failure;
+    }
+    // A batch that replaced the world acts on a world no entry or undo step records yet.
+    if (session.world_replaced_in_call()) {
+        return Reply::failure(code::kConflict,
+                              "history.revert can't follow a command that replaced the world in "
+                              "the same batch; run it on its own");
+    }
+    bool include_later = false;
+    if (const json::Value* given = params.find("include_later");
+        given != nullptr && given->is_bool()) {
+        include_later = given->as_bool();
+    }
+    bool one_entry = false;
+    if (const json::Value* given = params.find("entry"); given != nullptr && given->is_bool()) {
+        one_entry = given->as_bool();
+    }
+    const json::Value* id_value = params.find("id");
+    const std::string raw =
+        id_value != nullptr && id_value->is_string() ? id_value->as_string() : std::string();
+    auto read = history::read_changes(recorder->store());
+    if (!read) {
+        return Reply::failure(read.error());
+    }
+    const std::vector<history::Change>& all = read.value();
+    const history::ShortIds ids(all_entry_ids(all));
+    const IdResolution resolved = resolve_id(all, ids, raw, one_entry);
+    if (!resolved.ok) {
+        return resolved.failure;
+    }
+    std::vector<std::string> targets;
+    targets.reserve(resolved.entries.size());
+    for (const history::Entry* entry : resolved.entries) {
+        targets.push_back(entry->id);
+    }
+
+    // Another session's unsaved world is not this session's "" world: name it so its edits
+    // never block this session's, and reading it fails as another session's unsaved world. This
+    // session's own lines from a world it has since replaced are named apart too.
+    const history::Writer self = recorder->writer();
+    const std::int64_t replaced_from = session.unsaved_world_from();
+    std::vector<history::Change> changes = all;
+    for (history::Change& change : changes) {
+        for (history::Entry& entry : change.entries) {
+            json::Value* world = entry.line.find("world");
+            if (world == nullptr || !world->is_object() ||
+                !json::string_at(*world, "scene").empty()) {
+                continue;
+            }
+            if (entry.writer == self) {
+                if (replaced_from > 0 && entry_number(entry) <= replaced_from) {
+                    (*world)["scene"] = kEarlierUnsavedScene;
+                }
+                continue;
+            }
+            (*world)["scene"] = "<unsaved world of " + entry.writer.key() + ">";
+        }
+    }
+
+    auto planned = history::plan_revert(recorder->store(), changes, targets, include_later,
+                                        revert_now(session));
+    if (!planned) {
+        return Reply::failure(planned.error());
+    }
+    history::RevertPlan& plan = planned.value();
+    auto conflicts = conflicts_json(recorder->store(), plan.conflicts, ids);
+    if (!conflicts) {
+        return Reply::failure(conflicts.error());
+    }
+
+    const std::string& open_scene = session.scene_path();
+    const std::vector<history::OpenScene> open =
+        history::open_scenes(recorder->options().project_root);
+    // Another writer session with the scene open means the revert must not write it.
+    const auto refuse_if_open_elsewhere = [&](const std::string& scene) -> std::optional<Reply> {
+        for (const history::OpenScene& writer : open) {
+            if (writer.scene == scene && writer.session != self.session) {
+                json::Object data;
+                data["scene"] = scene;
+                data["session"] = writer.session;
+                data["client"] = writer.client;
+                return Reply::failure(code::kConflict,
+                                      "\"" + scene + "\" is open in session " + writer.session +
+                                          " (" + writer.client +
+                                          "); close it there before reverting it",
+                                      json::Value(std::move(data)));
+            }
+        }
+        return std::nullopt;
+    };
+    for (const std::string& scene : plan.scenes_touched) {
+        if (scene.empty() || scene == open_scene || scene == kEarlierUnsavedScene ||
+            is_foreign_unsaved_scene(scene)) {
+            continue;
+        }
+        if (std::optional<Reply> refused = refuse_if_open_elsewhere(scene)) {
+            return *refused;
+        }
+    }
+    bool mirrors_open_scene = false;
+    if (!open_scene.empty()) {
+        for (const history::FileEdit& edit : plan.files) {
+            if (edit.path != open_scene) {
+                continue;
+            }
+            if (!edit.after.has_value()) {
+                return Reply::failure(
+                    code::kConflict,
+                    "the scene this session has open reverts through its world edits; revert "
+                    "the change that made them");
+            }
+            if (session.unsaved()) {
+                return Reply::failure(code::kConflict,
+                                      "this session has unsaved edits to " + open_scene +
+                                          ", which this revert rewrites; save or reopen it first");
+            }
+            // The batch's own edits and replacements aren't in `unsaved()` until it ends.
+            if (session.world_edited_in_call() || session.world_replaced_in_call()) {
+                return Reply::failure(code::kConflict,
+                                      "an earlier command in this call changed the project; a "
+                                      "revert that rewrites " +
+                                          open_scene + " must run on its own");
+            }
+            if (std::optional<Reply> refused = refuse_if_open_elsewhere(open_scene)) {
+                return *refused;
+            }
+            mirrors_open_scene = true;
+        }
+    }
+    for (const auto& [scene, value] : plan.scenes) {
+        (void)value;
+        if (scene == ".slash" || scene.starts_with(".slash/")) {
+            return Reply::failure(code::kInvalidArgument,
+                                  "a revert cannot change " + scene + " under .slash/");
+        }
+    }
+    for (const history::FileEdit& edit : plan.files) {
+        if (edit.path == ".slash" || edit.path.starts_with(".slash/")) {
+            return Reply::failure(code::kInvalidArgument,
+                                  "a revert cannot change " + edit.path + " under .slash/");
+        }
+    }
+
+    const bool dry_run = session.dry_running();
+    if (!plan.conflicts.empty() && !dry_run) {
+        json::Object data;
+        data["conflicts"] = std::move(conflicts).value();
+        const std::size_t count = plan.conflicts.size();
+        const bool has_later =
+            std::ranges::any_of(plan.conflicts, [](const history::RevertConflict& conflict) {
+                return !conflict.later.empty();
+            });
+        return Reply::failure(
+            code::kConflict,
+            std::to_string(count) +
+                (count == 1 ? " edit can't be reverted; " : " edits can't be reverted; ") +
+                "see conflicts" +
+                (has_later ? ", or pass include_later to revert the later entries first" : ""),
+            json::Value(std::move(data)));
+    }
+
+    // Format everything before staging anything, so a file that can't be read or formatted
+    // changes nothing.
+    struct PendingFile {
+        std::string path;
+        std::optional<std::string> before;
+        std::optional<std::string> after;
+    };
+    // Prefabs are read as the revert leaves them: one this revert puts back, changes or removes
+    // comes from the plan, the rest from the project.
+    const world::FileReader project = project_reader(session);
+    const world::FileReader reader = [&plan,
+                                      &project](std::string_view path) -> Result<std::string> {
+        for (const history::FileEdit& edit : plan.files) {
+            if (edit.path != path) {
+                continue;
+            }
+            if (!edit.after.has_value()) {
+                return make_error(ErrorCode::NotFound,
+                                  "project file " + edit.path + " is removed by this revert");
+            }
+            return *edit.after;
+        }
+        return project(path);
+    };
+    const auto would_not_load = [&](const std::string& message) {
+        json::Value data;
+        data["scene"] = open_scene;
+        return Reply::failure(code::kConflict, "the reverted world would not load: " + message,
+                              std::move(data));
+    };
+    std::vector<PendingFile> writes;
+    std::optional<json::Value> mirror_scene;
+    for (const auto& [scene, value] : plan.scenes) {
+        if (scene == open_scene) {
+            continue;
+        }
+        auto before = session.read_project_file(scene);
+        if (!before) {
+            return Reply::failure(before.error());
+        }
+        auto formatted = world::format_scene(session.components(), json::write(value), reader);
+        if (!formatted) {
+            return Reply::failure(formatted.error());
+        }
+        writes.push_back(
+            PendingFile{scene, std::move(before).value(), std::move(formatted).value()});
+    }
+    for (const history::FileEdit& edit : plan.files) {
+        if (!edit.after.has_value()) {
+            writes.push_back(PendingFile{edit.path, edit.before, std::nullopt});
+            continue;
+        }
+        std::string text = *edit.after;
+        if (edit.path.ends_with(".scene.json")) {
+            auto formatted = world::format_scene(session.components(), text, reader);
+            if (!formatted) {
+                // Formatting loads the scene, so the open scene's text fails here first.
+                if (mirrors_open_scene && edit.path == open_scene) {
+                    return would_not_load(formatted.error().message);
+                }
+                return Reply::failure(formatted.error());
+            }
+            text = std::move(formatted).value();
+        } else if (edit.path.ends_with(".prefab.json")) {
+            auto formatted = world::format_prefab(session.components(), text, reader);
+            if (!formatted) {
+                return Reply::failure(formatted.error());
+            }
+            text = std::move(formatted).value();
+        }
+        if (mirrors_open_scene && edit.path == open_scene) {
+            auto parsed = json::parse(text);
+            if (!parsed) {
+                return Reply::failure(parsed.error());
+            }
+            mirror_scene = std::move(parsed).value();
+        }
+        writes.push_back(PendingFile{edit.path, edit.before, std::move(text)});
+    }
+
+    for (const PendingFile& write : writes) {
+        if (write.after.has_value()) {
+            if (auto staged = session.stage_file(write.path, *write.after); !staged) {
+                return Reply::failure(staged.error());
+            }
+        } else {
+            if (auto removed = session.stage_remove(write.path); !removed) {
+                return Reply::failure(removed.error());
+            }
+        }
+        session.add_undo_file(write.path, write.before, write.after);
+    }
+    // Load the new world on a scratch world that reads through the staged files, so a prefab this
+    // revert puts back is found, then put it in place: restoring reads no files and can't fail.
+    if (auto current = plan.scenes.find(open_scene); current != plan.scenes.end()) {
+        const Session::SavedWorld saved = session.save();
+        world::World scratch(session.components());
+        scratch.set_file_reader(project_reader(session));
+        auto loaded = world::restore_scene(scratch, current->second, saved.links);
+        if (!loaded) {
+            return would_not_load(loaded.error().message);
+        }
+        session.restore(Session::SavedWorld{world::save_scene(scratch), scratch.prefab_links()});
+    }
+    if (mirror_scene.has_value()) {
+        world::World scratch(session.components());
+        scratch.set_file_reader(project_reader(session));
+        auto loaded = world::load_scene(scratch, *mirror_scene);
+        if (!loaded) {
+            return would_not_load(loaded.error().message);
+        }
+        session.restore(Session::SavedWorld{world::save_scene(scratch), scratch.prefab_links()});
+        session.set_scene_path(open_scene);
+    }
+    if (!dry_run && plan.scenes.empty() && plan.files.empty()) {
+        session.mark_unchanged();
+    }
+    json::Array full_ids;
+    for (const std::string& id : plan.entries) {
+        full_ids.emplace_back(id);
+    }
+    session.set_history_extra(json::Object{{"reverts", std::move(full_ids)}});
+
+    json::Array reverted;
+    for (const std::string& id : plan.entries) {
+        reverted.emplace_back(ids.of(id));
+    }
+    json::Array scenes;
+    for (const auto& [scene, value] : plan.scenes) {
+        (void)value;
+        scenes.emplace_back(scene);
+    }
+    json::Array files;
+    for (const history::FileEdit& edit : plan.files) {
+        files.emplace_back(edit.path);
+    }
+    json::Object result;
+    result["reverted"] = std::move(reverted);
+    result["scenes"] = std::move(scenes);
+    result["files"] = std::move(files);
+    if (dry_run && !plan.conflicts.empty()) {
+        result["conflicts"] = std::move(conflicts).value();
+    }
+    return Reply::success(json::Value(std::move(result)));
+}
+
 } // namespace
 
 void register_history_commands(Registry& registry) {
@@ -685,7 +1122,7 @@ void register_history_commands(Registry& registry) {
         .params =
             [&] {
                 json::Value schema = no_params_schema();
-                schema["properties"]["id"] = std::move(id_param);
+                schema["properties"]["id"] = id_param;
                 schema["properties"]["values"] = std::move(values_param);
                 schema["properties"]["full"] = std::move(full_param);
                 schema["required"] = json::Array{"id"};
@@ -724,6 +1161,35 @@ void register_history_commands(Registry& registry) {
                 return schema;
             }(),
         .handler = history_label,
+    });
+
+    json::Value include_later;
+    include_later["type"] = "boolean";
+    include_later["default"] = false;
+    include_later["description"] =
+        "Also revert the later entries that block this one, newest first.";
+    json::Value entry_param;
+    entry_param["type"] = "boolean";
+    entry_param["default"] = false;
+    entry_param["description"] = "Treat id as one entry's, even where it is also its change's.";
+    registry.add({
+        .name = "history.revert",
+        .description =
+            "Reverses a history change or entry on the project as it is now, as one undo step. "
+            "Refuses with the conflicts and the later entries that block them; include_later "
+            "reverts those first.",
+        .capabilities = {Capability::Edit, Capability::Filesystem},
+        .effect = Effect::Edit,
+        .params =
+            [&] {
+                json::Value schema = no_params_schema();
+                schema["properties"]["id"] = id_param;
+                schema["properties"]["include_later"] = std::move(include_later);
+                schema["properties"]["entry"] = std::move(entry_param);
+                schema["required"] = json::Array{"id"};
+                return schema;
+            }(),
+        .handler = history_revert,
     });
 }
 

@@ -428,6 +428,35 @@ Session::Session(const world::ComponentRegistry& component_registry,
     if (options_.plugins != nullptr) {
         options_.plugins->attach(world_);
     }
+    if (options_.history != nullptr) {
+        // A writer that reopens has lines from worlds this session never held: they count as
+        // replaced.
+        unsaved_world_from_ = options_.history->last_number();
+    }
+    publish_open_scene();
+}
+
+void Session::publish_open_scene() const {
+    if (options_.history == nullptr) {
+        return;
+    }
+    // An editor borrowing the session doesn't change whose it is.
+    const std::string client =
+        client_ == kEditorClient && !own_client_.empty() ? own_client_ : history_client();
+    if (auto published = options_.history->set_open_scene(scene_path_, client); !published) {
+        log::warn("the session could not publish the scene it has open",
+                  {{"detail", published.error().message}});
+    }
+}
+
+void Session::set_scene_path(std::string path) {
+    scene_path_ = std::move(path);
+    unsaved_ = false;
+    saved_in_call_ = world::save_scene(world_);
+    if (depth_ == 0) {
+        // Inside a command, call() publishes once the command has settled.
+        publish_open_scene();
+    }
 }
 
 Session::~Session() {
@@ -464,6 +493,11 @@ Reply Session::call(std::string_view name, const json::Value& params) {
     }
     const std::uint64_t tick = world_.tick();
     Reply reply = call_command(name, params);
+    if (outermost) {
+        // Once the command has settled, so a dry run or a failed command that opened another
+        // scene never shows it; this also retries a publish that failed before.
+        publish_open_scene();
+    }
     // Notes from the people watching ride on the agent's next reply, not on the editor's.
     if (outermost && !watching_ && client_ != kEditorClient && !steering_.notes.empty()) {
         json::Value& target = reply.ok ? reply.value : reply.data;
@@ -525,6 +559,9 @@ Reply Session::call(std::string_view name, const json::Value& params) {
 
 Reply Session::call_command(std::string_view name, const json::Value& params) {
     const bool outermost_call = depth_ == 0;
+    if (outermost_call) {
+        history_extra_ = json::Object{};
+    }
     const Command* command = commands_->find(name);
     if (command == nullptr) {
         std::vector<std::string_view> names;
@@ -675,7 +712,7 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
     edited_ = false;
     replaced_ = false;
     history_returned_ = false;
-    saved_in_call_ = false;
+    saved_in_call_.reset();
     pending_events_.clear();
     buffering_events_ = true;
     dry_running_ = dry_run;
@@ -798,6 +835,7 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
                 input.command = std::string(command->name);
                 input.params = work::short_params(args);
                 input.files = std::move(file_edits);
+                input.extra = history_extra_;
                 if (auto recorded = options_.history->record(input); !recorded) {
                     log::warn("the project history could not record a command's files",
                               {{"command", std::string(command->name)},
@@ -805,8 +843,18 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
                 }
             }
         }
+        if (options_.history != nullptr) {
+            unsaved_world_from_ = options_.history->last_number();
+        }
+        // A batch that opens a scene and then edits it leaves those edits unsaved.
+        if (saved_in_call_) {
+            unsaved_ = world::save_scene(world_) != *saved_in_call_;
+        }
     } else if (edited_) {
-        const bool next_unsaved = (unsaved_ || world_changed) && !saved_in_call_;
+        // Edits before a save in the same call are saved; edits after it are not.
+        const bool next_unsaved =
+            saved_in_call_ ? (after ? after->scene : world::save_scene(world_)) != *saved_in_call_
+                           : (unsaved_ || world_changed);
         std::string history_id;
         if (outer_history) {
             std::vector<history::FileEdit> file_edits = take_file_edits();
@@ -822,6 +870,7 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
                 input.params = work::short_params(args);
                 input.world = std::move(change);
                 input.files = std::move(file_edits);
+                input.extra = history_extra_;
                 input.draft = next_unsaved;
                 if (auto recorded = options_.history->record(input); !recorded) {
                     log::warn("the project history could not record a command",
@@ -1076,7 +1125,7 @@ Reply Session::undo() {
         input.draft = unsaved_;
         json::Value extra = json::Object{};
         if (!target.history_id.empty()) {
-            extra["reverts"] = target.history_id;
+            extra["reverts"] = json::Array{target.history_id};
         }
         input.extra = std::move(extra);
         if (auto recorded = options_.history->record(input); !recorded) {
@@ -1146,7 +1195,7 @@ Reply Session::redo() {
         input.draft = unsaved_;
         json::Value extra = json::Object{};
         if (!target.history_id.empty()) {
-            extra["reapplies"] = target.history_id;
+            extra["reapplies"] = json::Array{target.history_id};
         }
         input.extra = std::move(extra);
         if (auto recorded = options_.history->record(input); !recorded) {
@@ -1282,6 +1331,30 @@ Result<void> Session::stage_append(std::string_view path, std::string_view text)
     return {};
 }
 
+void Session::set_history_extra(json::Value extra) {
+    // A command undo or redo runs adds nothing: their entries name the step they replay.
+    if (options_.history == nullptr || replaying_ || !extra.is_object()) {
+        return;
+    }
+    if (!history_extra_.is_object()) {
+        history_extra_ = json::Object{};
+    }
+    for (auto& [key, value] : extra.as_object()) {
+        json::Value* held = history_extra_.find(key);
+        if (held == nullptr || !held->is_array() || !value.is_array()) {
+            history_extra_[key] = std::move(value);
+            continue;
+        }
+        // Lists join, so a batch of two reverts names both entries, each once.
+        for (json::Value& item : value.as_array()) {
+            if (std::find(held->as_array().begin(), held->as_array().end(), item) ==
+                held->as_array().end()) {
+                held->as_array().push_back(std::move(item));
+            }
+        }
+    }
+}
+
 void Session::add_undo_call(std::string command, json::Value undo_params, json::Value redo_params) {
     if (!replaying_) {
         undo_calls_.push_back({std::move(command), std::move(undo_params), std::move(redo_params)});
@@ -1289,7 +1362,7 @@ void Session::add_undo_call(std::string command, json::Value undo_params, json::
 }
 
 void Session::add_undo_file(std::string path, std::optional<std::string> before,
-                            std::string after) {
+                            std::optional<std::string> after) {
     if (!replaying_) {
         undo_files_.push_back({std::move(path), std::move(before), std::move(after)});
     }

@@ -1581,7 +1581,7 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
         shared ([design](project-history.md), [reference](reference/history.md)):
         - [x] The store and recording (local): entries, changes, outside edits, `history.log`,
               `history.show`, `history.status`, `history.label`, and the `start` snapshot
-        - [ ] Revert and the merge module
+        - [x] Revert and the merge module
         - [ ] Snapshots and restore; checkpoints moved onto the store; `slash-cli history`
         - [ ] The editor's History tab
         - [ ] Shared history through files: applying teammates' entries, conflicts and `resolve`

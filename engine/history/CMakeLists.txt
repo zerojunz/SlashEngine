@@ -8,7 +8,10 @@ add_library(slash_history
     src/diff.cpp
     src/index.cpp
     src/log.cpp
+    src/merge.cpp
+    src/open_scenes.cpp
     src/recorder.cpp
+    src/revert.cpp
     src/settings.cpp
     src/store.cpp
     src/text_diff.cpp)

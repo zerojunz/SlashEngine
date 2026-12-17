@@ -1,5 +1,7 @@
 #include "slash/history/text_diff.hpp"
 
+#include "lines.hpp"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -13,9 +15,6 @@ namespace {
 
 constexpr std::size_t kMaxTextBytes = std::size_t{256} * 1024;
 constexpr std::size_t kContext = 3;
-// Myers' trace grows with the square of the edit distance; past this many edits, a block is
-// replaced whole, which is still a valid diff and keeps memory bounded.
-constexpr int kMaxEditDistance = 2048;
 
 bool valid_utf8(std::string_view text) {
     if (text.find('\0') != std::string_view::npos) {
@@ -62,150 +61,10 @@ bool valid_utf8(std::string_view text) {
     return true;
 }
 
-struct Line {
-    std::string_view text;
-    bool newline = true;
-    bool operator==(const Line& other) const {
-        return text == other.text && newline == other.newline;
-    }
-};
-
-std::vector<Line> split_lines(std::string_view text) {
-    std::vector<Line> lines;
-    std::size_t start = 0;
-    while (start < text.size()) {
-        const std::size_t nl = text.find('\n', start);
-        if (nl == std::string_view::npos) {
-            lines.push_back({text.substr(start), false});
-            break;
-        }
-        lines.push_back({text.substr(start, nl - start), true});
-        start = nl + 1;
-    }
-    return lines;
-}
-
-enum class Kind : char { Equal = ' ', Delete = '-', Insert = '+' };
-
-struct Op {
-    Kind kind = Kind::Equal;
-    std::string_view text;
-    bool newline = true;
-};
-
-std::vector<Op> myers(const std::vector<Line>& a, std::size_t a0, std::size_t a1,
-                      const std::vector<Line>& b, std::size_t b0, std::size_t b1) {
-    const int n = static_cast<int>(a1 - a0);
-    const int m = static_cast<int>(b1 - b0);
-    std::vector<Op> ops;
-    if (n == 0) {
-        for (int j = 0; j < m; ++j) {
-            ops.push_back({Kind::Insert, b[b0 + static_cast<std::size_t>(j)].text,
-                           b[b0 + static_cast<std::size_t>(j)].newline});
-        }
-        return ops;
-    }
-    if (m == 0) {
-        for (int i = 0; i < n; ++i) {
-            ops.push_back({Kind::Delete, a[a0 + static_cast<std::size_t>(i)].text,
-                           a[a0 + static_cast<std::size_t>(i)].newline});
-        }
-        return ops;
-    }
-    const int max = n + m;
-    const int base = max + 1;
-    std::vector<int> v((2 * static_cast<std::size_t>(max)) + 3, 0);
-    std::vector<std::vector<int>> trace;
-    const int cap = std::min(max, kMaxEditDistance);
-    bool found = false;
-    int total = 0;
-    for (int d = 0; d <= cap; ++d) {
-        std::vector<int> slice((2 * static_cast<std::size_t>(d)) + 1, 0);
-        for (int k = -d; k <= d; k += 2) {
-            const auto index = [&](int offset) {
-                return static_cast<std::size_t>(static_cast<std::ptrdiff_t>(base) + offset);
-            };
-            int x = 0;
-            if (k == -d || (k != d && v[index(k - 1)] < v[index(k + 1)])) {
-                x = v[index(k + 1)];
-            } else {
-                x = v[index(k - 1)] + 1;
-            }
-            int y = x - k;
-            while (x < n && y < m &&
-                   a[a0 + static_cast<std::size_t>(x)] == b[b0 + static_cast<std::size_t>(y)]) {
-                ++x;
-                ++y;
-            }
-            v[index(k)] = x;
-            slice[static_cast<std::size_t>(static_cast<std::ptrdiff_t>(k) + d)] = x;
-            if (x >= n && y >= m) {
-                total = d;
-                found = true;
-            }
-        }
-        trace.push_back(std::move(slice));
-        if (found) {
-            break;
-        }
-    }
-    if (!found) {
-        for (int i = 0; i < n; ++i) {
-            ops.push_back({Kind::Delete, a[a0 + static_cast<std::size_t>(i)].text,
-                           a[a0 + static_cast<std::size_t>(i)].newline});
-        }
-        for (int j = 0; j < m; ++j) {
-            ops.push_back({Kind::Insert, b[b0 + static_cast<std::size_t>(j)].text,
-                           b[b0 + static_cast<std::size_t>(j)].newline});
-        }
-        return ops;
-    }
-    std::vector<Op> reversed;
-    int x = n;
-    int y = m;
-    for (int d = total; d > 0; --d) {
-        const std::vector<int>& previous = trace[static_cast<std::size_t>(d - 1)];
-        const int previous_d = d - 1;
-        const auto at = [&](int k) -> int {
-            if (k < -previous_d || k > previous_d) {
-                return 0;
-            }
-            return previous[static_cast<std::size_t>(static_cast<std::ptrdiff_t>(k) + previous_d)];
-        };
-        const int k = x - y;
-        int previous_k = 0;
-        if (k == -d || (k != d && at(k - 1) < at(k + 1))) {
-            previous_k = k + 1;
-        } else {
-            previous_k = k - 1;
-        }
-        const int previous_x = at(previous_k);
-        const int previous_y = previous_x - previous_k;
-        while (x > previous_x && y > previous_y) {
-            --x;
-            --y;
-            const Line& line = a[a0 + static_cast<std::size_t>(x)];
-            reversed.push_back({Kind::Equal, line.text, line.newline});
-        }
-        if (x == previous_x) {
-            --y;
-            const Line& line = b[b0 + static_cast<std::size_t>(y)];
-            reversed.push_back({Kind::Insert, line.text, line.newline});
-        } else {
-            --x;
-            const Line& line = a[a0 + static_cast<std::size_t>(x)];
-            reversed.push_back({Kind::Delete, line.text, line.newline});
-        }
-    }
-    while (x > 0 && y > 0) {
-        --x;
-        --y;
-        const Line& line = a[a0 + static_cast<std::size_t>(x)];
-        reversed.push_back({Kind::Equal, line.text, line.newline});
-    }
-    std::reverse(reversed.begin(), reversed.end());
-    return reversed;
-}
+using detail::Kind;
+using detail::Line;
+using detail::Op;
+using detail::split_lines;
 
 std::string range_text(int start, int count) {
     if (count == 1) {
@@ -318,7 +177,8 @@ std::string line_diff(std::string_view before, std::string_view after) {
     for (std::size_t i = 0; i < prefix; ++i) {
         ops.push_back({Kind::Equal, a[i].text, a[i].newline});
     }
-    std::vector<Op> middle = myers(a, prefix, a.size() - suffix, b, prefix, b.size() - suffix);
+    std::vector<Op> middle =
+        detail::myers(a, prefix, a.size() - suffix, b, prefix, b.size() - suffix);
     ops.insert(ops.end(), middle.begin(), middle.end());
     for (std::size_t i = a.size() - suffix; i < a.size(); ++i) {
         ops.push_back({Kind::Equal, a[i].text, a[i].newline});

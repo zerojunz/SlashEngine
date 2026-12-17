@@ -177,6 +177,9 @@ public:
     Result<void> stage_file(std::string_view path, std::string text);
     // Appends text to an append-only log, such as the storyboard journal. Undo leaves logs alone.
     Result<void> stage_append(std::string_view path, std::string_view text);
+    // Removes a project file when the outermost command succeeds; only while a command that stages
+    // files runs, as stage_file. Removing a file that isn't there changes nothing.
+    Result<void> stage_remove(std::string_view path);
 
     // Undo for changes outside the world: a command that changes files records the call that
     // reverses it and the call that makes it again. Undo and redo run those calls as one staged
@@ -184,9 +187,11 @@ public:
     // reports why.
     void add_undo_call(std::string command, json::Value undo_params, json::Value redo_params);
     // Undo for a file a command staged: undo puts back the text it had before (removing it when
-    // before is nullopt, as the command made it), and redo writes after again. Either fails and
-    // changes nothing if the file changed since.
-    void add_undo_file(std::string path, std::optional<std::string> before, std::string after);
+    // before is nullopt, as the command made it), and redo writes after again (removing it when
+    // after is nullopt, as the command removed it). Either fails and changes nothing if the file
+    // changed since.
+    void add_undo_file(std::string path, std::optional<std::string> before,
+                       std::optional<std::string> after);
     // A file a command wrote outside the undo history (as asset.use copies an asset), made an undo
     // step: part of the running command's step when one runs, else a step of its own, labelled
     // label, that merge_undo can join to others.
@@ -195,6 +200,11 @@ public:
     // Says the command running now found nothing to change, as a bake that comes out the same,
     // so no undo step is recorded for it.
     void mark_unchanged() noexcept { unchanged_ = true; }
+    // Adds fields to the history entry the running outermost command records: a key's array joins
+    // the array already there (each item once), and any other value replaces it. Cleared when the
+    // next outermost command starts. Does nothing when the session has no history recorder, or for
+    // a command undo or redo runs.
+    void set_history_extra(json::Value extra);
 
     // Who is calling, for records such as the storyboard journal: the MCP client's name, or "".
     // A watcher can't change it.
@@ -203,9 +213,15 @@ public:
     [[nodiscard]] std::string history_client() const {
         return client_.empty() ? std::string("agent") : client_;
     }
+    // Names who is calling; the history's record of the scene this session has open follows,
+    // except while the editor borrows the session.
     void set_client(std::string client) {
         if (!watching_) {
             client_ = std::move(client);
+            if (client_ != kEditorClient) {
+                own_client_ = client_;
+            }
+            publish_open_scene();
         }
     }
 
@@ -229,13 +245,19 @@ public:
     // The project-relative path of the open scene, or "" for an unsaved one.
     [[nodiscard]] const std::string& scene_path() const noexcept { return scene_path_; }
     // Opening, making or saving a scene sets its path, and the world then matches its file.
-    void set_scene_path(std::string path) {
-        scene_path_ = std::move(path);
-        unsaved_ = false;
-        saved_in_call_ = true;
-    }
+    void set_scene_path(std::string path);
     // Whether the world has edits (or undos) since the scene was last opened, made or saved.
     [[nodiscard]] bool unsaved() const noexcept { return unsaved_; }
+    // This writer's lines numbered at or below it were made in a world this session has since
+    // replaced.
+    [[nodiscard]] std::int64_t unsaved_world_from() const noexcept { return unsaved_world_from_; }
+    // Whether a command that replaces the world (scene.new, scene.open, replay.run, replay.seek)
+    // succeeded earlier in the current outermost call, so a batch's later commands act on a new
+    // world.
+    [[nodiscard]] bool world_replaced_in_call() const noexcept { return replaced_; }
+    // Whether an edit command that changed the world succeeded earlier in the current outermost
+    // call, so the world has changes no entry records yet.
+    [[nodiscard]] bool world_edited_in_call() const noexcept { return edited_; }
 
     // A copy of the world's entities in scene-file form, with the prefabs they extend so it
     // restores without reading prefab files.
@@ -369,13 +391,14 @@ private:
     Result<void> commit_files();
     void discard_files();
     Result<StagedFile*> staged(std::string_view path);
-    Result<void> stage_remove(std::string_view path);
     [[nodiscard]] Result<std::optional<std::string>> read_disk(std::string_view path) const;
     // Runs a step's undo calls (or its redo calls) as one staged change.
     Reply replay(const Snapshot& step, bool undo);
 
     // Applies project.json's settings to the world if the file changed since they last were.
     void poll_project();
+    // Tells the history recorder the scene this session has open; logs and continues on failure.
+    void publish_open_scene() const;
 
     const Registry* commands_;
     SessionOptions options_;
@@ -399,8 +422,11 @@ private:
     bool dry_running_ = false;
     bool playing_ = false;
     bool unsaved_ = false;
+    std::int64_t unsaved_world_from_ = 0;
     bool unsaved_aside_ = false; // unsaved_ when Play set the history aside
-    bool saved_in_call_ = false; // the outermost command running set the scene's path
+    // The world as it was when the outermost command running last set the scene's path (opened,
+    // made or saved it); the world is unsaved after the command if it differs from this.
+    std::optional<json::Value> saved_in_call_;
     std::map<std::string, Subscription, std::less<>> subscriptions_;
     std::uint64_t next_subscription_ = 1;
     std::uint64_t next_event_ = 1;
@@ -428,6 +454,11 @@ private:
     std::string client_;
     // What the outermost command running now changed, for the journal.
     json::Value journal_changes_;
+    // The last client other than the editor's to name itself, for the open-scene record.
+    std::string own_client_;
+    // Fields the running outermost command added to its history entry.
+    // NOLINTNEXTLINE(readability-redundant-member-init): an object, not null
+    json::Value history_extra_ = json::Object{};
     mutable std::vector<std::string> journal_files_;
     CallListener call_listener_;
     Forward forward_;

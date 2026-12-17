@@ -5,6 +5,7 @@
 #include "slash/core/log.hpp"
 #include "slash/core/sha256.hpp"
 #include "slash/core/time.hpp"
+#include "slash/platform/process.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -176,9 +177,45 @@ Result<std::unique_ptr<Recorder>> Recorder::open(RecorderOptions options) {
     return recorder;
 }
 
+Recorder::~Recorder() {
+    (void)platform::remove_file(open_scene_path());
+}
+
 std::string Recorder::state_dir() const {
     return join_path(options_.project_root.empty() ? std::string(".") : options_.project_root,
                      ".slash/history-state");
+}
+
+std::string Recorder::open_scene_path() const {
+    return join_path(join_path(state_dir(), "open"), options_.writer.session + ".json");
+}
+
+Result<void> Recorder::set_open_scene(const std::string& scene, const std::string& client) {
+    if (last_open_scene_ == scene && last_open_client_ == client) {
+        return {};
+    }
+    const std::string folder = join_path(state_dir(), "open");
+    if (auto made = platform::create_directories(folder); !made) {
+        return made.error();
+    }
+    json::Object body;
+    body["client"] = client;
+    body["pid"] = platform::process_id();
+    body["scene"] = scene;
+    const std::string text = json::write(json::Value(std::move(body)), json::Style::Compact) + "\n";
+    const std::string target = open_scene_path();
+    const std::string temp = join_path(folder, options_.writer.session + "." +
+                                                   std::to_string(platform::process_id()) + ".tmp");
+    if (auto written = platform::write_file(temp, text); !written) {
+        return written.error();
+    }
+    if (auto renamed = platform::rename_file(temp, target); !renamed) {
+        (void)platform::remove_file(temp);
+        return renamed.error();
+    }
+    last_open_scene_ = scene;
+    last_open_client_ = client;
+    return {};
 }
 
 std::string Recorder::project_path(std::string_view path) const {
