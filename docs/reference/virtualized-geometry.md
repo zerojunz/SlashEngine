@@ -174,6 +174,8 @@ The test "virtualized geometry reports what building a hierarchy and changing a 
 `tests/test_virtual_geometry.cpp` times two things: `build_cluster_hierarchy` on a sphere of 128
 segments and 64 rings, and one cut change through `CanvasRenderer::draw` (the camera moves, the cut
 is selected and culled and its indices sent to the software device, followed by the frame's drawing
-on it). It reports each as a doctest message and a `slash::log::info` line, so the times show in the
-unit tests' log and CI's. Nothing fails on a time, since times differ between machines and runs, and
+on it). It reports each as a doctest message and a `slash::log::info` line, so the times show when you run the case with
+`./build/dev/tests/slash_tests -tc='<the case's name>' -s` (doctest's `-s` prints messages and
+passed checks) or `ctest --preset dev -V -R unit_<n>`; CI's log leaves them out, since it prints
+test output only on failure. Nothing fails on a time, since times differ between machines and runs, and
 no example prints one; the test checks only that the hierarchy was built and the cut really changed.

@@ -344,6 +344,42 @@ TEST_CASE("the software and OpenGL devices count the mesh draws they leave out o
     CHECK(counted);
 }
 
+TEST_CASE("the software and OpenGL devices don't count out-of-view draws that only cast shadows") {
+    const std::vector<Vertex3D> vertices = square();
+    bool counted = false;
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        const render::Backend backend = device->backend();
+        if (backend != render::Backend::Software && backend != render::Backend::OpenGl &&
+            backend != render::Backend::OpenGlEs) {
+            continue;
+        }
+        counted = true;
+        auto mesh = device->create_mesh(vertices, kSquareIndices);
+        REQUIRE(mesh.ok());
+        auto target = device->create_texture({.width = 48, .height = 48, .render_target = true});
+        REQUIRE(target.ok());
+        render::Scene3D scene;
+        scene.camera = render::look_at({0.0F, 0.0F, 4.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 100.0F);
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        const std::uint64_t before = device->stats().meshes_culled;
+        // One out of view that casts only shadows, one out of view that draws.
+        CHECK(device
+                  ->draw_mesh(mesh.value(), translation(9.0F, 9.0F, 0.0F), {}, 1,
+                              render::ShadowCasting::ShadowsOnly)
+                  .ok());
+        CHECK(device->draw_mesh(mesh.value(), translation(-9.0F, 9.0F, 0.0F), {}).ok());
+        REQUIRE(device->end_frame().ok());
+        CHECK(device->stats().meshes_culled - before == 1);
+        device->destroy_texture(target.value());
+        device->destroy_mesh(mesh.value());
+    }
+    CHECK(counted);
+}
+
 TEST_CASE("devices that cull on the GPU leave out a mesh whose box is out of view") {
     // A mesh's box is not its vertices' when a skin or a particle system gives it one, so a box out
     // of view culls a mesh whose vertices are in view: what shows that the GPU, not the CPU, chose.

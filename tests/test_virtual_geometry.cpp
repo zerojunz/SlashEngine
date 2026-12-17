@@ -647,7 +647,7 @@ TEST_CASE("virtualized geometry reports what building a hierarchy and changing a
         return std::chrono::duration<double, std::milli>(to - from).count();
     };
 
-    // Building the hierarchy of a sphere of 16,640 triangles.
+    // Building the hierarchy of the sphere big_ball makes (128 segments, 64 rings).
     const scene3d::ModelSurface ball = big_ball();
     const Clock::time_point build_start = Clock::now();
     const scene3d::ClusterHierarchy hierarchy = scene3d::build_cluster_hierarchy(ball);

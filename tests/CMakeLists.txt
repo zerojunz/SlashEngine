@@ -456,7 +456,7 @@ endif()
 # has its own time limit: on Windows runners, which have no GPU, and on macOS runners, where the
 # Metal tests are slow, they take many times longer than on Linux. test_spatial_shader.cpp
 # alone takes ten minutes on a macOS runner, so "spa" has a shard to itself. The last takes every
-# file the others don't (s from "ss" on, then t to z), so a new test file always runs.
+# file the others don't (the s names no other shard lists: "sp" names other than spa, spl and spr, then "ss" on, then t to z), so a new test file always runs.
 # retry_stuck.cmake runs a shard once more when test_main.cpp's watchdog stops a stuck test case,
 # so each gets twice the presets' ten minutes.
 set(unit_shards "a b c d e f g" "h i j k l m n o" "p q r" "sa sb sc sd se sf sg sh"

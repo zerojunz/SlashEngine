@@ -4054,7 +4054,8 @@ An effect's fields:
 the file before it gathers decals and fog volumes and keeps TAA's previous transforms, so with
 `decals`, `volumetric_fog` or `taa` off it gathers no decals or fog volumes and keeps no previous
 transforms for TAA (FSR 2, frame generation and motion blur still keep them); decal problems, such
-as a missing texture or an atlas overflow, aren't reported while `decals` is off.
+as a missing texture or an atlas overflow, aren't reported while `decals` is off, nor fog volume
+problems while `volumetric_fog` is.
 `apply_pipeline_passes` then runs again after the project's settings as the final say for every
 pass. Reflection probes' captures are copied from the frame before that, so they leave out decals a
 pipeline turns off too.

@@ -660,7 +660,7 @@ TEST_CASE("a pipeline file's passes are off before the renderer gathers what the
     Scene scene;
     scene.files["off.pipeline.json"] =
         R"({"passes": {"decals": false, "volumetric_fog": false, "taa": false}})";
-    scene.files["taa.pipeline.json"] = R"({"passes": {"decals": true}})";
+    scene.files["on.pipeline.json"] = R"({"passes": {"decals": true}})";
     const entt::entity camera =
         scene.create("camera", R"({"Transform3D": {"position": [0, 0, 3]}, "Camera3D": {}})");
     scene.create("sun", R"({"Transform3D": {"rotation": [-0.6, 0.3, 0]}, "SunLight3D": {}})");
@@ -681,7 +681,7 @@ TEST_CASE("a pipeline file's passes are off before the renderer gathers what the
     };
     // Without a pipeline, and with one that leaves them on, the frame holds both.
     CHECK(gathered() == std::pair<std::size_t, std::size_t>{1, 1});
-    lens.compositor = "taa.pipeline.json";
+    lens.compositor = "on.pipeline.json";
     CHECK(gathered() == std::pair<std::size_t, std::size_t>{1, 1});
     // With them off, the renderer never gathered them (not cleared afterward).
     lens.compositor = "off.pipeline.json";
@@ -717,6 +717,12 @@ TEST_CASE("a pipeline file's passes are off before the renderer gathers what the
     PreviousDevice on;
     draw_twice(on);
     CHECK(on.moved > 0);
+    // Motion blur needs them too, so a pipeline that turns TAA off still keeps them for it.
+    scene.world.ecs().emplace<world::CameraLens>(camera).motion_blur = 0.5F;
+    lens.compositor = "off.pipeline.json";
+    PreviousDevice blurred;
+    draw_twice(blurred);
+    CHECK(blurred.moved > 0);
 }
 
 TEST_CASE("a pipeline file that turns decals, fog volumes and TAA off draws as a world without "
