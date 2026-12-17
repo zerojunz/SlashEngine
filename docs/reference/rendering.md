@@ -927,7 +927,9 @@ devices cull in compute and report 0); shadow passes draw every caster. A draw w
 culled (an inside-out box), since `vertex()` moves its corners, and draws alone with its own stages.
 Opaque draws go in this order (`mesh_draw_order`: by depth in `kMeshDepthLayers` slices of the far
 plane, then mesh, then LOD, then nearest first), so a mesh's copies sit next to each other.
-`tests/test_mesh_cull.cpp` holds every device to the software device.
+`RenderDevice::gpu_culling()` says a device culls on the GPU (the GPU device on every backend and the
+WebGPU device); `tests/test_mesh_cull.cpp` holds every device to the software device and, on those,
+gives a mesh a box out of view (`fill_particle_mesh`, and `skin_mesh` where `gpu_skinning()`) to show the GPU chose.
 
 Occlusion culling is a raycast culler (`slash/scene3d/occlusion.hpp`,
 `src/occlusion.cpp`). `Occluder3D`'s quad, box, sphere,
