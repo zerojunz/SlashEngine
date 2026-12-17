@@ -17,6 +17,7 @@
 #include "slash/world/tree2d.hpp"
 #include "slash/world/world.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -25,6 +26,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 // The editor: a window round a game for people to see, select, edit and tune it as it runs,
@@ -54,6 +56,12 @@ inline constexpr std::string_view kViewportTarget = "viewport";
 inline constexpr std::string_view kPlaySnapshot = "editor.play";
 // Lines the console keeps.
 inline constexpr std::size_t kConsoleLines = 200;
+// While the History tab is shown, the editor asks history.status this often, in ticks, and asks
+// history.log again only when the counts it gives change; a change of the editor's own asks for
+// the log at most this often too.
+inline constexpr std::uint64_t kHistoryPollTicks = 30;
+// The most changes the History tab lists at once; More shows the next page.
+inline constexpr std::size_t kHistoryRows = 50;
 
 // Where something is in the window, in window pixels.
 struct Rect {
@@ -127,6 +135,39 @@ struct CodeProblem {
     bool error = true;
 
     bool operator==(const CodeProblem&) const = default;
+};
+
+// One change of the History tab's feed, as history.log gives it.
+struct HistoryRow {
+    std::string id, client, label, time; // time is HH:MM:SS
+    // files is history.log's file_count, or the number of its files when it gives none.
+    std::int64_t entries = 0, added = 0, removed = 0, changed = 0, files = 0;
+
+    bool operator==(const HistoryRow&) const = default;
+};
+
+// One snapshot of the History tab's Snapshots list, as history.log gives it with snapshots.
+struct SnapshotRow {
+    std::string id, label, time, client, scene; // time is HH:MM:SS
+    std::int64_t checkpoint = 0;                // 0 when not a checkpoint
+    std::int64_t files = 0;                     // how many tracked files it holds
+    bool frame = false, dropped = false, unsaved = false;
+
+    bool operator==(const SnapshotRow&) const = default;
+};
+
+// One line of the History tab's details: its text, in a tone, and perhaps a button after it. A
+// line with no text and no picture is a button alone; one with a picture or a placeholder is that.
+struct HistoryDetail {
+    enum class Tone : std::uint8_t { Plain, Dim, Added, Removed, Error };
+    std::string text;
+    Tone tone = Tone::Plain;
+    bool placeholder = false; // a picture line with no picture: a rect of one color
+    std::string button;       // the button's ID, "" for none
+    std::string button_text;  // what it says
+    std::string picture;      // a picture line: the texture to show, "" for none
+
+    bool operator==(const HistoryDetail&) const = default;
 };
 
 // A field of the command palette's form: one param of the command picked, and the editor
@@ -340,6 +381,94 @@ public:
     using WindowOpener = std::function<Result<void>(const std::string& path)>;
     void set_window_opener(WindowOpener opener) { window_opener_ = std::move(opener); }
 
+    // The scene panel's History tab: every change to the project (history.log), newest first, each
+    // with the color of the client that made it. While it is shown the editor asks history.status
+    // every kHistoryPollTicks ticks, so a change another session makes shows within that many
+    // ticks, and asks for the log again only when the tab opens, a count in the status changes,
+    // or More is clicked. A change of the editor's own (its session's revision moved) asks for
+    // the log at once when the last such ask was kHistoryPollTicks ticks ago or more, and else at
+    // the next poll, so a burst of edits costs at most two logs every kHistoryPollTicks ticks;
+    // attached to an agent's game, whose mirror moves the revision as it plays, only the poll
+    // asks. A refresh asks for as many changes as are shown, up to history.log's 200, so More's
+    // pages stay. A page is kHistoryRows changes; More asks for the next. Clicking a row asks
+    // history.show once, and a revert that went through asks history.status and history.log at
+    // once. Without a history (history.status fails) the note says why and nothing is asked until
+    // the tab is shown again.
+    void show_history(bool shown);
+    [[nodiscard]] bool history_shown() const noexcept { return history_shown_; }
+    [[nodiscard]] const std::vector<HistoryRow>& history_rows() const noexcept {
+        return history_rows_;
+    }
+    // What the last click on the tab did (a revert's, snapshot's or restore's result or failure)
+    // while it is up, else why the log is empty or off.
+    [[nodiscard]] const std::string& history_note() const noexcept {
+        return history_message_.empty() ? history_note_ : history_message_;
+    }
+    // The next page, from history.log's next; nothing when there is none.
+    void history_more();
+    // How many history.status and history.log calls the tab has made, failed ones too; for tests.
+    [[nodiscard]] std::uint64_t history_calls() const noexcept { return history_calls_; }
+
+    // A change's details, in the inspector column in place of the entity inspector while the tab
+    // is shown. Clicking a row (or select_history) asks history.show for the change once and makes
+    // the details from it: the label and counts, a Revert change button, then each entry with
+    // its command, time, Revert button, world changes (`crate Transform2D/position: [3.0,0.0] ->
+    // [5.0,0.0]`, `(default)` for a field at its default and `(none)` for a component that wasn't
+    // there; `added lamp`) and files (`notes.txt +1 -1` and the diff's lines). The details hold at
+    // most 200 lines, the last saying `... <n> more lines` (an entry cut off has no Revert); a
+    // file's diff shows 40 lines then the same, a value 120 characters then an ellipsis. The
+    // details go back to the top when another change is selected. The selection stays until
+    // another row is clicked or select_history("") closes it, whatever page the log shows and
+    // whichever tab is shown.
+    void select_history(std::string id);
+    [[nodiscard]] const std::string& history_selected() const noexcept { return history_selected_; }
+    // The text of the details' lines, top to bottom (the buttons' text is not among them).
+    [[nodiscard]] std::vector<std::string> history_detail_lines() const;
+    // history.revert through run(). On success the note says `Reverted <n> entries` and the feed
+    // shows the revert on the next tick. When the revert is blocked (-32005 with conflicts),
+    // history_conflicts() holds them and the details list what blocks it, with Revert those too
+    // (the same call with include_later) only when a conflict has later entries that block it,
+    // and Cancel; any other failure shows its message in red in the note.
+    command::Reply revert_history(const std::string& id, bool entry, bool include_later);
+    [[nodiscard]] const json::Array& history_conflicts() const noexcept {
+        return history_conflicts_;
+    }
+
+    // The History tab's other list, Snapshots (history.log with snapshots), newest first, each
+    // row a picture 72 px high beside the label, time, who or what kept it (`checkpoint <n>`,
+    // `dropped` or the client) and `unsaved`. A snapshot with no picture (files only, a dropped
+    // world, a picture gone from the store, a PNG that won't decode) shows a rect of one color in
+    // its place. It is read on the changes' rules (the tab opens, a count in history.status moves,
+    // the editor's own write lands, More pages with `next`), and each snapshot's picture
+    // (history.show with `frame`) is fetched once, shrunk to fit 192 by 144 pixels and kept in the
+    // session's assets as `made:editor/history/<id>.png`, at most one a tick while the list is
+    // shown and never while it is hidden. A snapshot selected shows in the details with its
+    // picture as history.show gives it (asked on each selection, kept as
+    // `made:editor/history/open.png`), a Restore button and what differs from now (history.diff,
+    // asked on selecting it and again whenever the list is read). A snapshot and a change are never
+    // selected together: selecting one closes the other. With history off the toggles pick no list
+    // and the note keeps saying why.
+    void show_history_snapshots(bool shown);
+    [[nodiscard]] bool history_snapshots_shown() const noexcept { return history_snapshots_; }
+    [[nodiscard]] const std::vector<SnapshotRow>& snapshot_rows() const noexcept {
+        return snapshot_rows_;
+    }
+    // history.snapshot through run() with the label trimmed. An empty label asks nothing and the
+    // note says `Name the snapshot first`. On success the field clears, the Snapshots list shows
+    // with the new snapshot first and selected. Enter in the label field does the same.
+    command::Reply take_snapshot(std::string label);
+    // history.restore through run(). The note says `Restored <label>`, or why it failed (another
+    // session's scene, the game playing).
+    command::Reply restore_snapshot(const std::string& id);
+    // Selects a snapshot, showing its details; "" closes them. Its picture is asked of history.show
+    // (with `frame`) unless it has none, and what differs from now of history.diff; a snapshot the
+    // list doesn't hold is named as history.show names it. Selecting the open one again asks
+    // nothing.
+    void select_snapshot(const std::string& id);
+    [[nodiscard]] const std::string& history_selected_snapshot() const noexcept {
+        return history_snapshot_;
+    }
+
     // Places the asset at a point of the viewport, in its pixels: an image's sprite on the 2D
     // world there, a model on the 3D ground (y = 0) under it, then selects what it made.
     Result<PlacedAsset> place_asset(const std::string& id, Vec2 point);
@@ -397,6 +526,43 @@ private:
 
     void sync_palette();
     void sync_scenes();
+    void sync_history();
+    // Asks history.status; true when its counts moved, false too when history is off.
+    bool poll_history();
+    // Asks history.log for the first page, or for the one after history_next_, of the list shown
+    // and keeps its rows; a refresh asks what differs from the open snapshot again.
+    void read_history(bool more);
+    // The same for the Changes list.
+    void read_changes(bool more);
+    void show_history_rows();
+    // The same for the Snapshots list.
+    void read_snapshots(bool more);
+    void show_snapshot_rows();
+    // Fetches the picture of the next snapshot that has none known, if one; one a tick.
+    void fetch_snapshot_picture();
+    // Asks history.show for one snapshot with its picture and keeps the row's picture, shrunk, or
+    // notes it has none; with open, keeps it as it came for the details too. Fills item, when
+    // given, with the snapshot as the reply names it.
+    command::Reply fetch_snapshot(const std::string& id, SnapshotRow* item, bool open);
+    // Destroys the Snapshots list's controls from this row on.
+    void drop_snapshot_controls(std::size_t from);
+    // Lets go of the pictures made in the session's assets.
+    void forget_snapshot_pictures();
+    // Puts a snapshot's picture, or its placeholder, in its row.
+    void show_snapshot_picture(std::size_t row);
+    [[nodiscard]] const SnapshotRow* snapshot_row(const std::string& id) const;
+    void compare_snapshot();
+    // Lets go of the open snapshot and all that was asked for it.
+    void close_snapshot();
+    // Both lists' rows pressed as the selection says.
+    void press_history_rows();
+    // The details' lines from history_detail_ or the conflicts, and the controls for them.
+    void compose_history_details();
+    void show_history_details();
+    void apply_history_events();
+    // Reads the log at once, after the editor's own revert, snapshot or restore, if the tab is
+    // shown.
+    void read_history_now();
     void apply_palette_events();
     void sync_assets();
     [[nodiscard]] Vec2 world_point(Vec2 point) const;
@@ -497,6 +663,45 @@ private:
     bool assets_dirty_ = true;
     bool scenes_shown_ = false;
     bool scenes_dirty_ = true;
+    bool history_shown_ = false;
+    bool history_dirty_ = true;         // read the log again
+    bool history_rows_dirty_ = true;    // make the rows again
+    bool history_off_ = false;          // history.status failed: ask nothing until shown again
+    bool history_edit_waiting_ = false; // a move of the editor's revision waits for the next ask
+    bool history_details_dirty_ = true; // make the detail controls again
+    bool history_revert_entry_ = false; // the blocked revert is of an entry, not a change
+    bool history_message_error_ = false;
+    bool history_inspector_hidden_ = false; // the entity inspector gives way to the details
+    bool history_snapshots_ = false;        // the Snapshots list, not the Changes, is shown
+    bool snapshot_picture_open_ = false;    // the open snapshot's picture is in the assets
+    bool snapshot_compare_failed_ = false;  // history.diff failed: snapshot_compare_ says why
+    std::vector<HistoryRow> history_rows_;
+    std::vector<std::string> history_tips_; // each row's tooltip
+    std::string history_note_;
+    std::string history_next_; // history.log's next: the page after the rows
+    // The last history.status's entries, snapshots, changes and bytes.
+    std::array<std::int64_t, 4> history_counts_{-1, -1, -1, -1};
+    std::uint64_t history_revision_ = ~std::uint64_t{0}; // the session's when the log was read
+    std::uint64_t history_poll_ = 0;                     // ticks since the last history.status
+    // Ticks since the editor's own revision last asked for the log.
+    std::uint64_t history_since_edit_ = kHistoryPollTicks;
+    std::uint64_t history_calls_ = 0;
+    std::string history_selected_;
+    json::Value history_detail_;                 // history.show's reply for the selection
+    std::vector<HistoryDetail> history_details_; // the lines made from it
+    std::vector<std::string> history_entry_ids_; // the entries behind history_revert_entry_<i>
+    json::Array history_conflicts_;              // what blocks the last revert
+    std::string history_revert_id_;              // the blocked revert's change or entry
+    std::string history_message_;                // what the last click did, over the note
+    std::size_t history_made_ = 0;               // the detail rows the controls hold
+    std::vector<SnapshotRow> snapshot_rows_;
+    std::string history_snapshot_; // the snapshot whose details show
+    SnapshotRow snapshot_open_;    // its row
+    std::string snapshot_compare_; // what differs from now, as the details say it
+    // Each snapshot whose picture was asked: true when the session's assets hold it.
+    std::unordered_map<std::string, bool> snapshot_pictures_;
+    std::size_t snapshot_cursor_ = 0; // the rows before it have pictures known
+    std::size_t snapshot_made_ = 0;   // the snapshot rows the controls hold
 };
 
 // Draws the editor's frames: the game into a render target the size of the viewport (at the

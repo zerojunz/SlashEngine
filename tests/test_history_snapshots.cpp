@@ -5,15 +5,18 @@
 #include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/sha256.hpp"
+#include "slash/core/text.hpp"
 #include "slash/history/log.hpp"
 #include "slash/history/recorder.hpp"
 #include "slash/history/snapshot.hpp"
 #include "slash/history/store.hpp"
 #include "slash/history/text_diff.hpp"
+#include "slash/render/image.hpp"
 #include "slash/ui/ui.hpp"
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
@@ -3131,6 +3134,204 @@ TEST_CASE("restore_project keeps the failing command's code and data") {
     CHECK(same_as_command("one", json::Array{"../outside.txt"}) == command::code::kInvalidArgument);
     CHECK(same_as_command("", {}) == command::code::kInvalidParams);
     CHECK(snapshot_count(*later.recorder) == snapshots_before);
+}
+
+TEST_CASE("history.show gives a snapshot's files and its picture") {
+    HistorySession run("show_snapshot");
+    REQUIRE(run.call("scene.new").ok);
+    REQUIRE(run.call("entity.create", R"({"id": "crate"})").ok);
+    REQUIRE(platform::write_file(run.root + "/b.txt", "two").ok());
+    REQUIRE(platform::write_file(run.root + "/a.txt", "one").ok());
+    *run.now += 1000;
+    const command::Reply taken = run.call("history.snapshot", R"({"label": "one"})");
+    REQUIRE_MESSAGE(taken.ok, taken.message);
+
+    const command::Reply shown = run.call("history.show", R"({"snapshot": "one", "frame": true})");
+    REQUIRE_MESSAGE(shown.ok, shown.message);
+    const json::Value* item = shown.value.find("snapshot");
+    REQUIRE(item != nullptr);
+    CHECK(json::string_at(*item, "label") == "one");
+    CHECK(json::string_at(*item, "id") == json::string_at(taken.value, "id"));
+    CHECK(shown.value.find("change") == nullptr);
+    const json::Value* count = shown.value.find("file_count");
+    REQUIRE(count != nullptr);
+    CHECK(count->as_int() == taken.value.find("files")->as_int());
+    const json::Value* files = shown.value.find("files");
+    REQUIRE(files != nullptr);
+    REQUIRE(files->is_array());
+    CHECK(files->as_array().size() == static_cast<std::size_t>(count->as_int()));
+    std::vector<std::string> paths;
+    for (const json::Value& path : files->as_array()) {
+        paths.push_back(path.as_string());
+    }
+    CHECK(std::ranges::is_sorted(paths));
+    CHECK(std::ranges::find(paths, "a.txt") != paths.end());
+
+    const json::Value* frame = shown.value.find("frame");
+    REQUIRE(frame != nullptr);
+    CHECK(frame->find("width")->as_int() == 480);
+    CHECK(frame->find("height")->as_int() == 270);
+    CHECK(frame->find("missing") == nullptr);
+    const json::Value* png = shown.value.find("png");
+    REQUIRE(png != nullptr);
+    const auto bytes = slash::base64_decode(png->as_string());
+    REQUIRE(bytes.has_value());
+    const auto image = slash::render::decode_image(*bytes);
+    REQUIRE(image.ok());
+    CHECK(image.value().width == 480);
+    CHECK(image.value().height == 270);
+
+    // The snapshot is history.log's item for it, short IDs included.
+    const command::Reply listed = run.call("history.log", R"({"snapshots": true, "limit": 200})");
+    REQUIRE_MESSAGE(listed.ok, listed.message);
+    const json::Value* logged = nullptr;
+    for (const json::Value& entry : listed.value.find("snapshots")->as_array()) {
+        if (json::string_at(entry, "label") == "one") {
+            logged = &entry;
+        }
+    }
+    REQUIRE(logged != nullptr);
+    CHECK(*item == *logged);
+
+    // Without frame: the files and no picture.
+    const command::Reply plain = run.call("history.show", R"({"snapshot": "one"})");
+    REQUIRE_MESSAGE(plain.ok, plain.message);
+    CHECK(plain.value.find("png") == nullptr);
+    CHECK(plain.value.find("frame") == nullptr);
+    CHECK(plain.value.find("file_count") != nullptr);
+}
+
+TEST_CASE("history.show lists at most 100 files and counts them all") {
+    HistorySession run("show_snapshot_many");
+    // Over 256 files, so the snapshot keeps its list as an object of its own.
+    for (int i = 0; i < 300; ++i) {
+        REQUIRE(
+            platform::write_file(run.root + "/f" + std::to_string(1000 + i) + ".txt", "x").ok());
+    }
+    *run.now += 1000;
+    const command::Reply taken =
+        run.call("history.snapshot", R"({"label": "many", "frame": false})");
+    REQUIRE_MESSAGE(taken.ok, taken.message);
+    const command::Reply shown = run.call("history.show", R"({"snapshot": "many"})");
+    REQUIRE_MESSAGE(shown.ok, shown.message);
+    CHECK(shown.value.find("file_count")->as_int() == taken.value.find("files")->as_int());
+    CHECK(shown.value.find("file_count")->as_int() >= 300);
+    CHECK(shown.value.find("files")->as_array().size() == 100);
+    CHECK(shown.value.find("files")->as_array().front().as_string() == "f1000.txt");
+}
+
+TEST_CASE("history.show refuses a snapshot and an id together and frame with an id") {
+    HistorySession run("show_snapshot_refuses");
+    REQUIRE(run.call("entity.create", R"({"id": "crate"})").ok);
+    *run.now += 1000;
+    REQUIRE(run.call("history.snapshot", R"({"label": "one", "frame": false})").ok);
+    const command::Reply log = run.call("history.log");
+    REQUIRE(log.ok);
+    const std::string change = json::string_at(log.value.find("changes")->as_array().front(), "id");
+
+    const command::Reply both =
+        run.session->call("history.show", json::Object{{"id", change}, {"snapshot", "one"}});
+    CHECK_FALSE(both.ok);
+    CHECK(both.code == command::code::kInvalidArgument);
+    REQUIRE(both.data.find("path") != nullptr);
+    CHECK(both.data.find("path")->as_string() == "/snapshot");
+
+    const command::Reply neither = run.call("history.show", "{}");
+    CHECK_FALSE(neither.ok);
+    CHECK(neither.code == command::code::kInvalidArgument);
+    REQUIRE(neither.data.find("path") != nullptr);
+    CHECK(neither.data.find("path")->as_string() == "/id");
+
+    const command::Reply framed =
+        run.session->call("history.show", json::Object{{"id", change}, {"frame", true}});
+    CHECK_FALSE(framed.ok);
+    CHECK(framed.code == command::code::kInvalidArgument);
+    REQUIRE(framed.data.find("path") != nullptr);
+    CHECK(framed.data.find("path")->as_string() == "/frame");
+
+    const command::Reply typo = run.call("history.show", R"({"snapshot": "onf"})");
+    CHECK_FALSE(typo.ok);
+    CHECK(typo.code == command::code::kNotFound);
+    REQUIRE(typo.data.find("path") != nullptr);
+    CHECK(typo.data.find("path")->as_string() == "/snapshot");
+    CHECK(typo.message.find(R"(did you mean "one"?)") != std::string::npos);
+
+    // What applies only to a change is refused with a snapshot, unless it is its default.
+    const command::Reply full = run.call("history.show", R"({"snapshot": "one", "full": true})");
+    CHECK_FALSE(full.ok);
+    CHECK(full.code == command::code::kInvalidArgument);
+    CHECK(json::string_at(full.data, "path") == "/full");
+    const command::Reply values =
+        run.call("history.show", R"({"snapshot": "one", "values": false})");
+    CHECK_FALSE(values.ok);
+    CHECK(values.code == command::code::kInvalidArgument);
+    CHECK(json::string_at(values.data, "path") == "/values");
+    CHECK(run.call("history.show", R"({"snapshot": "one", "values": true, "full": false})").ok);
+
+    // A snapshot's ID given as id says how to ask for it.
+    const command::Reply listed = run.call("history.log", R"({"snapshots": true})");
+    REQUIRE(listed.ok);
+    const std::string snapshot_id =
+        json::string_at(listed.value.find("snapshots")->as_array().front(), "id");
+    const command::Reply as_id =
+        run.session->call("history.show", json::Object{{"id", snapshot_id}});
+    CHECK_FALSE(as_id.ok);
+    CHECK(as_id.message.find("that is a snapshot: pass it as snapshot") != std::string::npos);
+
+    // id with values and full still works as before.
+    const command::Reply plain = run.session->call("history.show", json::Object{{"id", change}});
+    CHECK(plain.ok);
+    CHECK(plain.value.find("change") != nullptr);
+}
+
+TEST_CASE("history.show reports a snapshot frame that is gone") {
+    HistorySession run("show_snapshot_gone");
+    REQUIRE(run.call("entity.create", R"({"id": "crate"})").ok);
+    *run.now += 1000;
+    const command::Reply taken = run.call("history.snapshot", R"({"label": "one"})");
+    REQUIRE_MESSAGE(taken.ok, taken.message);
+    const json::Value manifest = manifest_of(run, json::string_at(taken.value, "id"));
+    const std::string object = json::string_at(*manifest.find("frame"), "object");
+    REQUIRE(object.size() == 64);
+    const std::string file =
+        run.recorder->store().dir() + "/objects/" + object.substr(0, 2) + "/" + object.substr(2);
+    REQUIRE(std::filesystem::remove(file));
+
+    const command::Reply shown = run.call("history.show", R"({"snapshot": "one", "frame": true})");
+    REQUIRE_MESSAGE(shown.ok, shown.message);
+    CHECK(shown.value.find("png") == nullptr);
+    const json::Value* frame = shown.value.find("frame");
+    REQUIRE(frame != nullptr);
+    CHECK(json::string_at(*frame, "missing") == object);
+    CHECK(json::string_at(*shown.value.find("snapshot"), "label") == "one");
+}
+
+TEST_CASE("history.show of a files-only snapshot and a dropped world has no picture") {
+    HistorySession run("show_snapshot_no_frame");
+    REQUIRE(run.call("entity.create", R"({"id": "crate"})").ok);
+    *run.now += 1000;
+    REQUIRE(command::snapshot_files(*run.recorder, "files only").ok());
+    *run.now += 1000;
+    REQUIRE(run.call("component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [9, 9]}}})")
+                .ok);
+    *run.now += 1000;
+    REQUIRE(run.call("scene.new").ok); // keeps the unsaved edits as a dropped world
+
+    const command::Reply files_only =
+        run.call("history.show", R"({"snapshot": "files only", "frame": true})");
+    REQUIRE_MESSAGE(files_only.ok, files_only.message);
+    CHECK(files_only.value.find("png") == nullptr);
+    CHECK(files_only.value.find("frame") == nullptr);
+    CHECK(json::string_at(*files_only.value.find("snapshot"), "label") == "files only");
+
+    const command::Reply dropped =
+        run.call("history.show", R"({"snapshot": "dropped: unsaved world", "frame": true})");
+    REQUIRE_MESSAGE(dropped.ok, dropped.message);
+    CHECK(dropped.value.find("png") == nullptr);
+    CHECK(dropped.value.find("frame") == nullptr);
+    CHECK(dropped.value.find("snapshot")->find("dropped")->as_bool());
+    CHECK(dropped.value.find("file_count")->as_int() == 0);
 }
 
 #ifndef _WIN32

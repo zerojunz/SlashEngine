@@ -21,9 +21,6 @@
 // comparing two sides.
 namespace slash::command {
 
-// The 64-hex IDs of every entry in `changes`, in log order.
-[[nodiscard]] std::vector<std::string> all_entry_ids(const std::vector<history::Change>& changes);
-
 // Resolving an entry or change ID: what it named, or why not (`ambiguous` is true when a hex
 // prefix matched several entries or changes).
 struct IdResolution {

@@ -318,6 +318,64 @@ TEST_CASE("read_file_tail reads a file's last bytes") {
     CHECK(missing.error().code == slash::ErrorCode::NotFound);
 }
 
+TEST_CASE("read_file_from reads a file from an offset to its end") {
+    const std::string path = "slash_test_from.txt";
+    REQUIRE(slash::platform::write_file(path, "0123456789").ok());
+    const auto from = [&](std::uint64_t offset) {
+        auto read = slash::platform::read_file_from(path, offset);
+        REQUIRE_MESSAGE(read.ok(), (read.ok() ? std::string() : read.error().message));
+        return read.value();
+    };
+    CHECK(from(0) == "0123456789");
+    CHECK(from(6) == "6789");
+    CHECK(from(9) == "9");
+    CHECK(from(10).empty());
+    CHECK(from(1000).empty());
+    REQUIRE(slash::platform::append_file(path, "abc").ok());
+    CHECK(from(8) == "89abc");
+    std::remove(path.c_str());
+
+    auto missing = slash::platform::read_file_from("no/such/file.jsonl", 4);
+    REQUIRE_FALSE(missing.ok());
+    CHECK(missing.error().code == slash::ErrorCode::NotFound);
+}
+
+TEST_CASE(
+    "list_folder lists one folder's files and subfolders, and folder_modified moves with it") {
+    const std::filesystem::path folder = std::filesystem::absolute("slash_test_list_folder");
+    std::filesystem::remove_all(folder);
+    const std::string path = folder.string();
+    REQUIRE(slash::platform::create_directories(path + "/b").ok());
+    REQUIRE(slash::platform::create_directories(path + "/a/deeper").ok());
+    REQUIRE(slash::platform::create_directories(path + "/.hidden").ok());
+    REQUIRE(slash::platform::write_file(path + "/two.txt", "12").ok());
+    REQUIRE(slash::platform::write_file(path + "/one.txt", "1").ok());
+    REQUIRE(slash::platform::write_file(path + "/.dot", "xxxx").ok());
+    REQUIRE(slash::platform::write_file(path + "/a/inner.txt", "xxxxx").ok());
+
+    auto listing = slash::platform::list_folder(path);
+    REQUIRE(listing.ok());
+    REQUIRE(listing.value().files.size() == 2);
+    CHECK(listing.value().files[0].name == "one.txt");
+    CHECK(listing.value().files[0].size == 1);
+    CHECK(listing.value().files[1].name == "two.txt");
+    CHECK(listing.value().files[1].size == 2);
+    CHECK(listing.value().folders == std::vector<std::string>{"a", "b"});
+    CHECK_FALSE(slash::platform::list_folder(path + "/nope").ok());
+
+    // Adding a file moves the folder's time (after a wait that outlasts the file system's clock).
+    const auto before = slash::platform::folder_modified(path);
+    REQUIRE(before.has_value());
+    CHECK_FALSE(slash::platform::folder_modified(path + "/one.txt").has_value());
+    CHECK_FALSE(slash::platform::folder_modified(path + "/nope").has_value());
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    REQUIRE(slash::platform::write_file(path + "/three.txt", "3").ok());
+    const auto after = slash::platform::folder_modified(path);
+    REQUIRE(after.has_value());
+    CHECK(*after > *before);
+    std::filesystem::remove_all(folder);
+}
+
 TEST_CASE("a file lock keeps a second holder out until released") {
     const std::filesystem::path folder = std::filesystem::absolute("slash_test_lock");
     std::filesystem::remove_all(folder);

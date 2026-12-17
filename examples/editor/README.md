@@ -3,8 +3,9 @@
 The editor that `slash-cli edit` opens, driven headless the way a person and an agent use it.
 [main.scene.json](main.scene.json) has a crate, a ship with a mast and a flag under it, and a sky drawn
 behind them.
-[main.cpp](main.cpp) opens it in `editor::Editor`, clicks and types as a person would, calls the
-`editor.*` commands as an agent would, then draws frames and uses the viewport's tools. [expected.txt](expected.txt) holds its
+[main.cpp](main.cpp) opens it in `editor::Editor` with the project's history recording, clicks and
+types as a person would, calls the `editor.*` commands as an agent would, then draws frames and
+uses the viewport's tools. [expected.txt](expected.txt) holds its
 output.
 
 ```text
@@ -40,5 +41,11 @@ output.
   opens in a new editor window; a stand-in prints the command instead. From Headless Mode,
   `slash-cli edit --attach` or an agent's `editor.open` opens the editor on the agent's running
   session ([docs](../../docs/reference/editor.md#from-headless-mode-any-time)).
+- The History tab lists every change the example made, newest first (it prints three), from the
+  project's [history](../../docs/reference/history.md); the session has no client name, so they
+  are `agent`'s. Clicking the newest change shows what it did, and Revert change undoes it with a
+  change of its own, so the lamp is gone. A label and Enter keep a snapshot, its picture kept as a
+  thumbnail; after the crate moves, the snapshot's details say what differs from now, and Restore
+  puts the crate back ([docs](../../docs/reference/editor.md#history)).
 
 The panels, keys and commands are in [docs/reference/editor.md](../../docs/reference/editor.md).

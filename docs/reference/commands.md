@@ -7287,7 +7287,8 @@ entry and the first `redo` entry are next. No params. Needs: `read`.
 The project's [history](history.md) changes newest first: each change's short `id`, first entry's
 `time`, last entry's `until`, `client`, `label`, number of `entries`, entities `added`, `removed`
 and `changed` (distinct entity IDs over the change), and up to 20 `entities` and `files` touched,
-sorted. The scanning session's waiting outside edits are recorded first. Needs: `read`.
+sorted, with `file_count` giving how many files when there are more than 20. The scanning
+session's waiting outside edits are recorded first. Needs: `read`.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -7331,7 +7332,9 @@ fill the reply with bytes. Needs: `read`.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `id` | string, required | | A change's or entry's ID, or any unique prefix of 4 or more hex digits |
+| `id` | string | | A change's or entry's ID, or any unique prefix of 4 or more hex digits; exactly one of `id` and `snapshot` |
+| `snapshot` | string | | A snapshot's ID, unique prefix, `start` or exact label, named as `history.restore` names it (a dropped world too); gives the snapshot instead of a change |
+| `frame` | boolean | `false` | With `snapshot`: also its picture as a base64 PNG `png` (MCP sends it as an image), with `frame.width` and `frame.height`; `frame: true` with `id` fails with `-32002` at `/frame` |
 | `values` | boolean | `true` | Read large values back and give each file's diff and sizes; `false` leaves `$object` references and makes `files` a sorted array of paths |
 | `full` | boolean | `false` | Also give each file's `before` and `after` text, only for a side that is UTF-8 with no NUL and at most 256 KiB; any other side stays out (its `*_bytes` says how big it is) |
 
@@ -7342,6 +7345,21 @@ fill the reply with bytes. Needs: `read`.
 An unknown or ambiguous ID fails with `-32002`, listing up to 5 matching IDs. Showing an entry
 returns the same change summary and only that entry; showing the change's ID returns all its
 entries.
+
+With `snapshot`, the reply is the snapshot instead of a change: `snapshot` is its `history.log`
+item (with `snapshots: true`), `files` its first 100 paths sorted and `file_count` how many it
+holds (0 for a dropped world, which keeps no files). With `frame: true` and a frame kept, `png` is
+the picture and `frame` its `width` and `height`; when the frame's object is gone from the store,
+`frame` is `{"missing": "<hash>"}` and there is no `png`. A snapshot with no frame (files only, or
+a dropped world) gives neither. `id` and `snapshot` together, or neither, fail with `-32002` at
+`/snapshot` or `/id`; an unknown snapshot fails with `-32001` at `/snapshot` with "did you mean"
+over the labels, an ambiguous prefix with `-32002`. `full: true` and `values: false` apply to a
+change only: with `snapshot` they fail with `-32002` at `/full` and `/values`. A snapshot's ID given
+as `id` fails as an unknown ID that says to pass it as `snapshot`.
+
+```json
+{"file_count":10,"files":["AGENTS.md","CLAUDE.md","notes.txt","opencode.json","project.json","scenes/main.scene.json","src/game.cpp","storyboard/glossary.json","storyboard/work.json","tests/main.test.json"],"frame":{"height":270,"width":480},"png":"iVBORw0KGgo…","snapshot":{"client":"agent","files":10,"frame":true,"id":"7cb54bc0","label":"before cleanup","scene":"main.scene.json","time":"2026-12-16T22:50:02.174Z","unsaved":false}}
+```
 
 ### history.diff
 

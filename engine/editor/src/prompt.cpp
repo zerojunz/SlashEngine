@@ -125,6 +125,7 @@ void trim_conversation(std::vector<ai::Message>& messages) {
 } // namespace
 
 Editor::~Editor() {
+    forget_snapshot_pictures();
     // A prompt still running holds its history change open; closing the editor lets go of it, so
     // the session's later edits make changes of their own.
     if (prompting()) {

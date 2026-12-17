@@ -99,23 +99,28 @@ constexpr std::string_view kLayout =
     "scene_column": {"components": {
       "StackBox": {"vertical": true},
       "Widget": {"children": ["scene_tabs", "scene_add", "scene_scroll", "asset_query",
-                               "assets_scroll", "asset_bar", "scenes_scroll", "scenes_note"],
+                               "assets_scroll", "asset_bar", "scenes_scroll", "scenes_note", "history_bar",
+                               "history_snapshot_row", "history_scroll", "history_more_row",
+                               "history_note"],
                   "theme_constants": {"separation": 4}}}},
     "scene_tabs": {"components": {
       "StackBox": {},
-      "Widget": {"children": ["scene_tab", "assets_tab", "scenes_tab"],
+      "Widget": {"children": ["scene_tab", "assets_tab", "scenes_tab", "history_tab"],
                   "theme_constants": {"separation": 2}}}},
     "scene_tab": {"components": {"Button": {"text": "Entities", "pressed": true},
                                   "Widget": {"focus_mode": "none",
                                               "sizing_horizontal": "expand_fill",
+                                              "theme_font_sizes": {"font_size": 14},
                                               "tooltip_text": "The open scene's entities"}}},
     "assets_tab": {"components": {"Button": {"text": "Assets", "flat": true},
                                    "Widget": {"focus_mode": "none",
                                                "sizing_horizontal": "expand_fill",
+                                               "theme_font_sizes": {"font_size": 14},
                                                "tooltip_text": "The asset library"}}},
     "scenes_tab": {"components": {"Button": {"text": "Scenes", "flat": true},
                                    "Widget": {"focus_mode": "none",
                                                "sizing_horizontal": "expand_fill",
+                                               "theme_font_sizes": {"font_size": 14},
                                                "tooltip_text": "The project's scenes"}}},
     "scene_add": {"components": {"Button": {"text": "Add entity"},
                                   "Widget": {"focus_mode": "none"}}},
@@ -232,9 +237,9 @@ constexpr std::string_view kLayout =
     "inspector_column": {"components": {
       "StackBox": {"vertical": true},
       "Widget": {"children": ["inspector_title", "inspector_actions", "inspector_scroll",
-                               "add_component"],
+                               "add_component", "history_details_scroll"],
                   "theme_constants": {"separation": 4}}}},
-    "inspector_title": {"components": {"Label": {"text": "Nothing selected"}}},
+    "inspector_title": {"components": {"Label": {"text": "Nothing selected"}, "Widget": {}}},
     "inspector_actions": {"components": {
       "StackBox": {},
       "Widget": {"children": ["delete_entity"], "visible": false}}},
@@ -358,6 +363,48 @@ constexpr std::string_view kLayout =
                                       "Widget": {"focus_mode": "none", "tooltip_text": "Escape"}}},
     "palette_result": {"components": {"Label": {"wrap": "word_smart", "max_lines_visible": 4},
                                        "Widget": {}}},
+    "history_tab": {"components": {"Button": {"text": "History", "flat": true},
+                                    "Widget": {"focus_mode": "none",
+                                                "sizing_horizontal": "expand_fill",
+                                                "theme_font_sizes": {"font_size": 14},
+                                                "tooltip_text": "Every change to the project"}}},
+    "history_bar": {"components": {
+      "StackBox": {},
+      "Widget": {"children": ["history_changes_mode", "history_snapshots_mode"],
+                  "visible": false, "theme_constants": {"separation": 2}}}},
+    "history_changes_mode": {"components": {"Button": {"text": "Changes", "pressed": true},
+                                             "Widget": {"focus_mode": "none",
+                                                         "sizing_horizontal": "expand_fill"}}},
+    "history_snapshots_mode": {"components": {"Button": {"text": "Snapshots", "flat": true},
+                                               "Widget": {"focus_mode": "none",
+                                                           "sizing_horizontal": "expand_fill"}}},
+    "history_snapshot_row": {"components": {
+      "StackBox": {},
+      "Widget": {"children": ["history_label", "history_snapshot"], "visible": false,
+                  "theme_constants": {"separation": 4}}}},
+    "history_label": {"components": {"TextField": {"placeholder_text": "Snapshot label"},
+                                      "Widget": {"sizing_horizontal": "expand_fill"}}},
+    "history_snapshot": {"components": {"Button": {"text": "Snapshot"},
+                                         "Widget": {"focus_mode": "none", "tooltip_text":
+                                                     "Keep the project as it is now"}}},
+    "history_scroll": {"components": {
+      "ScrollBox": {"horizontal_scroll_mode": "disabled"},
+      "Widget": {"children": ["history_list"], "sizing_vertical": "expand_fill",
+                  "visible": false}}},
+    "history_list": {"components": {
+      "StackBox": {"vertical": true},
+      "Widget": {"sizing_horizontal": "expand_fill", "theme_constants": {"separation": 1}}}},
+    "history_more_row": {"components": {"Button": {"text": "More"},
+                                         "Widget": {"focus_mode": "none", "visible": false,
+                                                     "tooltip_text": "Older changes"}}},
+    "history_note": {"components": {"Label": {"wrap": "word_smart"}, "Widget": {"visible": false}}},
+    "history_details_scroll": {"components": {
+      "ScrollBox": {"horizontal_scroll_mode": "disabled"},
+      "Widget": {"children": ["history_details"], "sizing_vertical": "expand_fill",
+                  "visible": false}}},
+    "history_details": {"components": {
+      "StackBox": {"vertical": true},
+      "Widget": {"sizing_horizontal": "expand_fill", "theme_constants": {"separation": 2}}}},
     "command_bar": {"components": {
       "TextField": {"placeholder_text":
                     "Run a command, such as entity.create {\"id\": \"crate\"}"},
@@ -1350,6 +1397,11 @@ void Editor::apply_events() {
             }
         } else if (event.id.starts_with("palette_field_")) {
             (void)palette_run();
+        } else if (event.id == "history_label") {
+            // Enter takes the snapshot, as the Snapshot button does, which history off disables.
+            if (!history_off_) {
+                (void)take_snapshot(event.text);
+            }
         } else if (event.id == "add_component") {
             if (!event.text.empty() && !inspected_.empty()) {
                 json::Value params;
@@ -1370,6 +1422,10 @@ void Editor::apply_events() {
 }
 
 void Editor::update(Vec2 window, double tick_seconds) {
+    if (history_shown_) {
+        ++history_poll_;
+        ++history_since_edit_;
+    }
     layout_panels(window);
     sync_toolbar();
     world_.step(tick_seconds);

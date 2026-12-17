@@ -11,6 +11,7 @@
 #include "slash/history/store.hpp"
 #include "slash/history/text_diff.hpp"
 #include "slash/platform/file.hpp"
+#include "slash/platform/memory.hpp"
 #include "slash/platform/process.hpp"
 #include "slash/server/watch.hpp"
 #include "slash/world/component_registry.hpp"
@@ -1219,4 +1220,46 @@ TEST_CASE("test_history_commands history.log and history.label stay quick over 5
     CHECK(page_seconds < 0.5);
     CHECK(label_seconds < 0.5);
     CHECK(show_seconds < 0.5);
+
+    // The History tab asks history.status and history.log again and again: with nothing new
+    // written, the second ask parses no line, reads no log bytes, stats each log once and lists no
+    // folder (with no margin, as the store's folders haven't changed since they were listed).
+    run.recorder->store().set_cache_margin(0);
+    const double status_first = timed("history.status", "{}");
+    const double limit_first = timed("history.log", R"({"limit": 50})");
+    const slash::history::Store::Stats before = run.recorder->store().stats();
+    const double status_second = timed("history.status", "{}");
+    const slash::history::Store::Stats between = run.recorder->store().stats();
+    const double limit_second = timed("history.log", R"({"limit": 50})");
+    const slash::history::Store::Stats after = run.recorder->store().stats();
+    MESSAGE("history.status " << status_first << " s then " << status_second
+                              << " s, history.log limit 50 " << limit_first << " s then "
+                              << limit_second << " s");
+    MESSAGE("history.status with nothing new: "
+            << between.files_stated - before.files_stated << " files stat'd, "
+            << between.folders_stated - before.folders_stated << " folders' times read, "
+            << between.folders_listed - before.folders_listed << " folders listed; resident memory "
+            << slash::platform::process_memory().resident / 1'000'000 << " MB");
+    CHECK(after.lines_parsed == before.lines_parsed);
+    CHECK(after.bytes_read == before.bytes_read);
+    CHECK(after.manifests_parsed == before.manifests_parsed);
+    const command::Reply status = run.call("history.status", "{}");
+    REQUIRE(status.ok);
+    const auto logs = static_cast<std::uint64_t>(status.value.find("writers")->as_int());
+    CHECK(logs == 2);
+    CHECK(between.files_stated - before.files_stated == logs);
+    CHECK(after.files_stated - between.files_stated == logs);
+    CHECK(after.folders_listed == before.folders_listed);
+    CHECK(status_first < 0.5);
+    CHECK(limit_first < 0.5);
+    CHECK(status_second < 0.5);
+    CHECK(limit_second < 0.5);
+
+    // After one more change, they read just what was written.
+    REQUIRE(run.call("entity.create", R"({"id": "barrel"})").ok);
+    const slash::history::Store::Stats written = run.recorder->store().stats();
+    REQUIRE(run.call("history.status", "{}").ok);
+    REQUIRE(run.call("history.log", R"({"limit": 50})").ok);
+    const slash::history::Store::Stats read = run.recorder->store().stats();
+    CHECK(read.lines_parsed - written.lines_parsed <= 2);
 }

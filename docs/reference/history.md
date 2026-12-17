@@ -3,10 +3,11 @@
 Project history records every command that changes a project's scene or files, field by field and
 file by file, so a person or an agent can see what changed, undo it later and share it with a
 team. This page covers the local store, recording, outside edits and the commands agents read and
-revert history with. The full design (revert, snapshots, shared history and the editor's History
-tab) is in [project-history.md](../project-history.md).
+revert history with. The editor shows the same history in its
+[History tab](editor.md#history). The full design (revert, snapshots, shared history and the
+editor's History tab) is in [project-history.md](../project-history.md).
 
-Status: current · Updated: 2026-12-16
+Status: current · Updated: 2026-12-17
 
 ## What is recorded
 
@@ -103,6 +104,26 @@ One format for both modes, append-only so any file sync merges two copies by tak
   snapshots/<id>.json             snapshot manifests; the first open writes the "start" snapshot,
                                   `Recorder::snapshot` the rest
 ```
+
+A `Store` reads on from where it was: per log it keeps where the last whole line ended, the file's
+size and time and the 64 bytes before that point, and hands the lines it reads to the change log
+`history.status` and `history.log` share, the one parsed copy of the logs it keeps. Called again
+with nothing new written, they stat each log and read, parse and copy nothing; after lines were
+appended they take in just those, merged in once however many there are. A log that shrank, or
+whose 64 bytes before that point changed, is read whole again, and when one was rewritten or
+removed every log is. `writers`, the snapshot count and `bytes` (`history.status`) list a folder of
+the store again only when its modification time moved, is within two seconds of the listing, or
+the listing is 30 seconds old, and `bytes` takes the logs' sizes from the stats `history.status`
+just made, since an append moves no folder's time. The limits of reading on:
+
+- A log rewritten with the same 64 bytes before where it was read to is taken to have grown.
+- A change that doesn't move its folder's time goes unseen until the folder's listing is 30 seconds
+  old: on a file system whose clock is more than two seconds off the machine's or that doesn't move
+  a folder's time when a file is added, after tools that set a folder's time back (`rsync -a`,
+  `tar` or `unzip` over the store, `robocopy /DCOPY:T`), and for a manifest or object edited in
+  place rather than renamed into place, as the store writes them.
+- Network file systems' attribute caches (NFS's, SMB's 10-second ones) can hide another machine's
+  append or new file for seconds.
 
 The first open stores every tracked file for the `start` snapshot (saying so in the log when there
 are over 1,000) before it takes the index lock, so other sessions keep recording meanwhile; it
@@ -201,7 +222,7 @@ off for this session" when the session has no recorder.
 | Command | Does | Needs |
 | --- | --- | --- |
 | [`history.log`](commands.md#historylog) | Changes newest first, with ID, time, until, client, label, entry and entity counts, and up to 20 entities and files. Filters: `client`, `entity`, `path`, `since`; pages with `limit` (20) and `before`. `snapshots: true` lists snapshots and dropped worlds instead | `read` |
-| [`history.show`](commands.md#historyshow) | One change or entry by a unique prefix of 4 or more hex digits: the change summary, and each entry's command, params, world change and each file's line diff with its before and after sizes (`full: true` adds the text of a side that is small UTF-8 text). `values: false` leaves `$object` references and lists file paths only | `read` |
+| [`history.show`](commands.md#historyshow) | One change or entry by a unique prefix of 4 or more hex digits: the change summary, and each entry's command, params, world change and each file's line diff with its before and after sizes (`full: true` adds the text of a side that is small UTF-8 text). `values: false` leaves `$object` references and lists file paths only. Or a snapshot (`snapshot`): its `history.log` item and first 100 paths, and with `frame: true` its picture as `png` | `read` |
 | [`history.diff`](commands.md#historydiff) | What differs between two snapshots (or a snapshot and now), or sums the entries between two entries or changes; `values` gives each changed pointer's before and after | `read` |
 | [`history.status`](commands.md#historystatus) | Mode, folder, writers, changes, entries, snapshots, bytes and the open change (`id`, `label`, `entries`) or null | `read` |
 | [`history.label`](commands.md#historylabel) | Names the calling client's latest change in this session (1 to 200 characters); fails when the client has recorded nothing in this session | `edit` |
@@ -240,6 +261,12 @@ inside a `batch`, while the editor plays and when history is off.
 in place of changes; a dropped world is listed as `dropped: <scene>` with `dropped: true`. It pages
 as changes do: `limit` and `since` narrow it, and when `more` is true, `next` is the short ID of the
 last snapshot listed, to pass as `before`.
+
+`history.show` with `snapshot` (named as `history.restore` names it) gives one of them: its
+`history.log` item, its first 100 file paths and their count, and with `frame: true` its picture as
+a base64 PNG `png` with `frame.width` and `frame.height`, so an agent or the editor sees what a
+snapshot held before restoring it. A frame whose object is gone from the store reports
+`frame: {"missing": "<hash>"}`; files-only snapshots and dropped worlds report no frame.
 
 ## Checkpoints
 
@@ -518,3 +545,7 @@ edit of the crate and of a text file, prints `history.diff` from the snapshot to
 the snapshot as one undo step, which `undo` takes back. Last it ends the session and does what
 `slash-cli history snapshot` and `restore` do from a terminal: `snapshot_files` keeps the files,
 a file is changed and `restore_project` puts the snapshot back, keeping what it replaced.
+
+[examples/editor](../../examples/editor/) ends in the editor's History tab: it lists the changes
+the example made, opens the newest and reverts it, keeps a snapshot with Enter in the label field,
+then moves the crate and restores the snapshot, which puts the crate back.

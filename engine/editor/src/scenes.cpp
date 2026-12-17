@@ -13,6 +13,7 @@ void Editor::show_scenes(bool shown) {
     scenes_shown_ = shown;
     if (shown) {
         assets_shown_ = false;
+        history_shown_ = false;
         // The files as they are now.
         scenes_dirty_ = true;
         scene_files_.clear();
