@@ -170,15 +170,17 @@ HistoryDetail button_line(std::string text, std::string button, std::string butt
 // there were.
 class Lines {
 public:
-    void add(HistoryDetail line) {
+    // Whether the line was kept; once one isn't, none after it is.
+    bool add(HistoryDetail line) {
         if (lines_.size() + 1 < kDetailLines) {
             lines_.push_back(std::move(line));
-        } else {
-            ++left_;
+            return true;
         }
+        ++left_;
+        return false;
     }
     void add(std::string text, HistoryDetail::Tone tone = HistoryDetail::Tone::Plain) {
-        add(text_line(std::move(text), tone));
+        (void)add(text_line(std::move(text), tone));
     }
     std::vector<HistoryDetail> finish() {
         if (left_ > 0) {
@@ -209,6 +211,9 @@ std::string conflict_text(const json::Value& conflict) {
     }
     if (where.empty()) {
         where = json::string_at(conflict, "scene");
+    }
+    if (where.empty()) {
+        where = "(unsaved world)";
     }
     std::string out = json::string_at(conflict, "kind");
     out += ": ";
@@ -290,20 +295,23 @@ void add_world(Lines& lines, const json::Value& world) {
                     lines.add(std::move(line));
                     continue;
                 }
+                // A missing side of a field is its default, left out of the scene; a missing
+                // side of a whole component, or of an entity key such as extends, wasn't there.
+                const bool whole = component == "$entity";
                 for (const auto& [pointer, pair] : pointers.as_object()) {
+                    const char* missing = whole || pointer.empty() ? "(none)" : "(default)";
                     std::string line = entity;
                     line += ' ';
                     line += component;
                     line += pointer;
                     line += ": ";
-                    // A side that was the field's default is left out of the entry.
                     const json::Value* before = pair.find("before");
                     const json::Value* after = pair.find("after");
-                    line += before != nullptr ? value_text(*before) : "(default)";
+                    line += before != nullptr ? value_text(*before) : missing;
                     line += ' ';
                     line += kArrow;
                     line += ' ';
-                    line += after != nullptr ? value_text(*after) : "(default)";
+                    line += after != nullptr ? value_text(*after) : missing;
                     lines.add(std::move(line));
                 }
             }
@@ -405,6 +413,7 @@ bool Editor::poll_history() {
         // again.
         history_off_ = true;
         history_note_ = status.message;
+        history_message_.clear();
         history_rows_.clear();
         history_tips_.clear();
         history_next_.clear();
@@ -437,6 +446,7 @@ void Editor::read_history(bool more) {
     const command::Reply log = session_->call("history.log", params);
     if (!log.ok) {
         history_note_ = log.message;
+        history_message_.clear();
         return;
     }
     history_note_.clear();
@@ -603,6 +613,9 @@ void Editor::select_history(std::string id) {
         if (shown.ok) {
             history_selected_ = std::move(id);
             history_detail_ = std::move(shown.value);
+            world_.ecs()
+                .get<world::ScrollBox>(world_.find("history_details_scroll"))
+                .scroll_vertical = 0;
         } else {
             history_message_ = shown.message;
             history_message_error_ = true;
@@ -683,13 +696,17 @@ void Editor::compose_history_details() {
         const json::Value* entries = history_detail_.find("entries");
         if (entries != nullptr && entries->is_array()) {
             for (const json::Value& entry : entries->as_array()) {
+                // An entry's Revert is made only when its line fits under the cap, so the
+                // buttons are numbered 0 to n - 1 with n the IDs kept.
                 const std::size_t number = history_entry_ids_.size();
-                history_entry_ids_.push_back(json::string_at(entry, "id"));
                 std::string head = json::string_at(entry, "command");
                 head += " \xC2\xB7 ";
                 head += clock_of(json::string_at(entry, "time"));
-                lines.add(button_line(std::move(head),
-                                      "history_revert_entry_" + std::to_string(number), "Revert"));
+                if (lines.add(button_line(std::move(head),
+                                          "history_revert_entry_" + std::to_string(number),
+                                          "Revert"))) {
+                    history_entry_ids_.push_back(json::string_at(entry, "id"));
+                }
                 if (const json::Value* world = entry.find("world");
                     world != nullptr && world->is_object()) {
                     add_world(lines, *world);
@@ -761,16 +778,19 @@ void Editor::show_history_details() {
     for (const char* id :
          {"history_revert_change", "history_revert_later", "history_revert_cancel"}) {
         const bool in_use = std::find(used.begin(), used.end(), id) != used.end();
-        if (!in_use) {
+        if (in_use) {
+            continue;
+        }
+        entt::entity idle = world_.find(id);
+        if (idle == entt::null) {
             json::Value button;
             button["Button"]["text"] = id;
             button["Widget"]["visible"] = false;
-            (void)make(id, button);
-            ecs.get<world::Widget>(world_.find(id)).visible = false;
+            idle = make(id, button);
         }
+        ecs.get<world::Widget>(idle).visible = false;
     }
     set_children(world_.find("history_details"), rows);
-    ecs.get<world::ScrollBox>(world_.find("history_details_scroll")).scroll_vertical = 0;
 }
 
 command::Reply Editor::revert_history(const std::string& id, bool entry, bool include_later) {
@@ -811,10 +831,12 @@ void Editor::read_history_now() {
     if (!history_shown_ || history_off_) {
         return;
     }
-    // The counts the revert moved are taken in, so the next poll finds nothing new.
+    // The counts the revert moved are taken in, so the next poll finds nothing new, and the read
+    // counts as the one the editor's own edit asks for.
     (void)poll_history();
     if (!history_off_) {
         read_history(false);
+        history_since_edit_ = 0;
     }
 }
 

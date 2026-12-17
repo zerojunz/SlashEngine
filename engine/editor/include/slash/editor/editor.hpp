@@ -377,8 +377,10 @@ public:
     // the next poll, so a burst of edits costs at most two logs every kHistoryPollTicks ticks;
     // attached to an agent's game, whose mirror moves the revision as it plays, only the poll
     // asks. A refresh asks for as many changes as are shown, up to history.log's 200, so More's
-    // pages stay. A page is kHistoryRows changes; More asks for the next. Without a history
-    // (history.status fails) the note says why and nothing is asked until the tab is shown again.
+    // pages stay. A page is kHistoryRows changes; More asks for the next. Clicking a row asks
+    // history.show once, and a revert that went through asks history.status and history.log at
+    // once. Without a history (history.status fails) the note says why and nothing is asked until
+    // the tab is shown again.
     void show_history(bool shown);
     [[nodiscard]] bool history_shown() const noexcept { return history_shown_; }
     [[nodiscard]] const std::vector<HistoryRow>& history_rows() const noexcept {
@@ -397,11 +399,14 @@ public:
     // A change's details, in the inspector column in place of the entity inspector while the tab
     // is shown. Clicking a row (or select_history) asks history.show for the change once and makes
     // the details from it: the label and counts, a Revert change button, then each entry with
-    // its command, time, Revert button, world changes (`crate Transform2D/position: [0,0] ->
-    // [5,0]`, `added lamp`) and files (`notes.txt +1 -1` and the diff's lines). The details hold
-    // at most 200 lines: a file's diff shows 40 lines then `... <n> more lines`, a value 120
-    // characters then an ellipsis. The selection stays until another row is clicked or
-    // select_history("") closes it, whatever page the log shows and whichever tab is shown.
+    // its command, time, Revert button, world changes (`crate Transform2D/position: [3.0,0.0] ->
+    // [5.0,0.0]`, `(default)` for a field at its default and `(none)` for a component that wasn't
+    // there; `added lamp`) and files (`notes.txt +1 -1` and the diff's lines). The details hold at
+    // most 200 lines, the last saying `... <n> more lines` (an entry cut off has no Revert); a
+    // file's diff shows 40 lines then the same, a value 120 characters then an ellipsis. The
+    // details go back to the top when another change is selected. The selection stays until
+    // another row is clicked or select_history("") closes it, whatever page the log shows and
+    // whichever tab is shown.
     void select_history(std::string id);
     [[nodiscard]] const std::string& history_selected() const noexcept { return history_selected_; }
     // The text of the details' lines, top to bottom (the buttons' text is not among them).

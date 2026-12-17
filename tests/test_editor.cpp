@@ -1905,14 +1905,17 @@ TEST_CASE("a refused file click needs a second click only while the same edits a
 
 namespace {
 
-// A project folder with a history recorder, whose clock moves four seconds on at each look: past
-// the quiet time that ends a change, so each command is a change of its own.
+// A project folder with a history recorder, whose clock moves four seconds on at each look by
+// default: past the quiet time that ends a change, so each command is a change of its own. With a
+// step of 0 the clock stands still, and each client's commands in a row are one change.
 struct Recording {
     std::string root;
+    std::int64_t step = 4000;
     std::shared_ptr<std::int64_t> now = std::make_shared<std::int64_t>(1795352703120);
     std::unique_ptr<slash::history::Recorder> recorder;
 
-    explicit Recording(std::string folder) : root(std::move(folder)) {
+    explicit Recording(std::string folder, std::int64_t clock_step = 4000)
+        : root(std::move(folder)), step(clock_step) {
         std::filesystem::remove_all(root);
         REQUIRE(slash::platform::create_directories(root).ok());
         recorder = open({"m1", "s1"});
@@ -1932,12 +1935,16 @@ struct Recording {
         options.project_root = root;
         options.writer = std::move(writer);
         const std::shared_ptr<std::int64_t> clock = now;
-        options.clock = [clock] { return *clock += 4000; };
+        options.clock = [clock, by = step] { return *clock += by; };
         auto opened = slash::history::Recorder::open(std::move(options));
         REQUIRE_MESSAGE(opened.ok(), (opened.ok() ? std::string() : opened.error().message));
         return std::move(opened).value();
     }
 };
+
+bool exists(const Editing& editing, std::string_view id) {
+    return editing.panels->world()->find(id) != entt::null;
+}
 
 bool shown(const Editing& editing, std::string_view id) {
     const world::World& panels = *editing.panels->world();
@@ -2332,6 +2339,7 @@ TEST_CASE("clicking a change opens its fields' and files' before and after") {
     REQUIRE(slash::platform::write_file(recording.root + "/notes.txt", "one\n").ok());
     editing.ok("history.status");
     REQUIRE(slash::platform::write_file(recording.root + "/notes.txt", "two\n").ok());
+    editing.ok("component.remove", R"({"id": "crate", "components": ["Transform2D"]})");
     open_history(editing);
     // The entity inspector gives way to the details.
     CHECK(shown(editing, "history_details_scroll"));
@@ -2373,6 +2381,10 @@ TEST_CASE("clicking a change opens its fields' and files' before and after") {
                                "1"));
     CHECK(has_line(file_lines, "+two"));
     CHECK(has_line(file_lines, "-one"));
+    // A component that was removed wasn't there after, which is not its default.
+    click_row(editing, row_labelled(editing, "component.remove"));
+    CHECK(has_line(editing.panels->history_detail_lines(),
+                   "crate Transform2D: {\"position\":[5.0,0.0]} \xE2\x86\x92 (none)"));
     // A change of an added entity.
     click_row(editing, row_labelled(editing, "entity.create"));
     CHECK(has_line(editing.panels->history_detail_lines(), "added crate"));
@@ -2458,14 +2470,119 @@ TEST_CASE("Revert reverts a change in one click and the feed shows the revert") 
     // The details of the reverted change stay open.
     CHECK(has_line(editing.panels->history_detail_lines(),
                    "crate Transform2D/position: [3.0,0.0] \xE2\x86\x92 [5.0,0.0]"));
+    // The call went through the console, as the editor's own calls do.
+    const auto& console = editing.panels->console();
+    CHECK(std::any_of(console.begin(), console.end(), [](const editor::ConsoleLine& line) {
+        return line.text.starts_with(R"(> history.revert {"id":")");
+    }));
 
-    // The call went through the console as the editor's own, and an entry's own Revert works too.
+    // An entry's own Revert works too.
     editing.panels->select_history(rows[row_labelled(editing, "history.revert")].id);
     CHECK(editing.click(editing.center_of("history_revert_entry_0")));
     editing.tick();
     CHECK(crate_x(editing) == doctest::Approx(5.0F));
     CHECK(editing.panels->history_note() == "Reverted 1 entry");
     CHECK(editing.panels->history_rows().front().label == "history.revert");
+}
+
+TEST_CASE("the details stop at 200 lines, and only the entries they show have a Revert") {
+    // The clock stands still, so each client's commands in a row are one change.
+    Recording recording("editor_history_long", 0);
+    Editing editing(recording.root, recording.recorder.get());
+    editing.session->set_client("a");
+    for (int i = 0; i < 150; ++i) {
+        editing.ok("entity.create",
+                   "{\"id\": \"e" + std::to_string(i) + R"(", "components": {"Transform2D": {}}})");
+    }
+    editing.session->set_client("editor");
+    const auto row_by = [&](std::string_view client) {
+        const auto& rows = editing.panels->history_rows();
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            if (rows[i].client == client) {
+                return i;
+            }
+        }
+        FAIL("no change by " << std::string(client));
+        return std::size_t{0};
+    };
+    open_history(editing);
+    click_row(editing, row_by("a"));
+    // The change's three lines and each entry's two are 303: 199 are kept, then the count of the
+    // rest. An entry cut off has no Revert.
+    std::vector<std::string> lines = editing.panels->history_detail_lines();
+    REQUIRE_FALSE(lines.empty());
+    CHECK(lines.back() == "\xE2\x80\xA6 104 more lines");
+    CHECK(has_line(lines, "added e97"));
+    CHECK_FALSE(has_line(lines, "added e98"));
+    CHECK(exists(editing, "history_revert_entry_97"));
+    CHECK_FALSE(exists(editing, "history_revert_entry_98"));
+
+    // An entry's Revert reverts that entry alone, though the first entry's ID is its change's.
+    CHECK(editing.click(editing.center_of("history_revert_entry_0")));
+    editing.tick();
+    CHECK(editing.panels->history_note() == "Reverted 1 entry");
+    const world::World& game = editing.session->world();
+    CHECK((game.find("e0") == entt::null));
+    CHECK((game.find("e1") != entt::null));
+    CHECK((game.find("e149") != entt::null));
+
+    // A change whose entries take three lines each keeps fewer buttons, and those the longer
+    // change made past them are gone: none is left without its row, over the toolbar.
+    editing.session->set_client("b");
+    for (int i = 1; i <= 100; ++i) {
+        editing.ok(
+            "component.set",
+            "{\"id\": \"e" + std::to_string(i) +
+                R"(", "components": {"Transform2D": {"position": [1, 2], "rotation": 0.5}}})");
+    }
+    editing.session->set_client("editor");
+    for (std::uint64_t i = 0; i <= editor::kHistoryPollTicks; ++i) {
+        editing.tick();
+    }
+    click_row(editing, row_by("b"));
+    lines = editing.panels->history_detail_lines();
+    REQUIRE_FALSE(lines.empty());
+    CHECK(lines.back() == "\xE2\x80\xA6 104 more lines");
+    CHECK(exists(editing, "history_revert_entry_65"));
+    for (const char* gone : {"history_revert_entry_66", "history_revert_entry_97"}) {
+        CHECK_FALSE_MESSAGE(exists(editing, gone), gone);
+    }
+}
+
+TEST_CASE("the entity inspector stays behind the details whatever is selected, then comes back") {
+    Recording recording("editor_history_inspector");
+    Editing editing(recording.root, recording.recorder.get());
+    editing.session->set_client("editor");
+    editing.ok("entity.create", R"({"id": "crate", "components": {"Transform2D": {}}})");
+    editing.ok("entity.create", R"({"id": "lamp", "components": {"Transform2D": {}}})");
+    constexpr std::array<const char*, 4> kInspector{"inspector_title", "inspector_actions",
+                                                    "inspector_scroll", "add_component"};
+    REQUIRE(editing.panels->select({"crate"}).ok());
+    editing.tick();
+    for (const char* id : kInspector) {
+        REQUIRE_MESSAGE(shown(editing, id), id);
+    }
+    open_history(editing);
+    for (const char* id : kInspector) {
+        CHECK_FALSE_MESSAGE(shown(editing, id), id);
+    }
+    // Another selection while the details are up leaves them up.
+    REQUIRE(editing.panels->select({"lamp"}).ok());
+    editing.tick();
+    for (const char* id : kInspector) {
+        CHECK_FALSE_MESSAGE(shown(editing, id), id);
+    }
+    CHECK(shown(editing, "history_details_scroll"));
+    // Leaving the tab brings the inspector back, on the new selection.
+    CHECK(editing.click(editing.center_of("scene_tab")));
+    editing.tick();
+    for (const char* id : kInspector) {
+        CHECK_MESSAGE(shown(editing, id), id);
+    }
+    CHECK(editing.panels->world()
+              ->ecs()
+              .get<world::Label>(editing.panels->world()->find("inspector_title"))
+              .text == "lamp");
 }
 
 TEST_CASE("a blocked revert lists what blocks it and reverts those too") {
