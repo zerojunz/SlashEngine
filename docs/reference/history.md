@@ -63,7 +63,12 @@ writes there (a capture into `build/`) are left out of its entry, and an entry l
 and no change to the world isn't written.
 
 A file is compared by its modification time and size first and by its bytes' hash only when
-those differ, so a file saved unchanged records nothing. Files the session writes itself, such as
+those differ, so a file saved unchanged records nothing. File times are coarse (Windows keeps
+them to a tick of about 16 ms), so a second write of the same size in one tick keeps the time of
+the first: as git does with racily clean files, the index keeps a file's time only when it is
+older than the file system's clock at the look (the time of a file it makes and removes in
+`.slash/history-state/`), and the next look reads a newer file's bytes again. A tool that sets a
+file's time back to what it was hides its edit. Files the session writes itself, such as
 `scene.save`'s scene, are recorded as that command's entry and never as outside edits. A missing
 or damaged index is made again from the files as they are, with a warning: edits made outside the
 engine since the last look are then not recorded. Files written while the editor plays its game

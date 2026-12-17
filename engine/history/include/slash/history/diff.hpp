@@ -9,10 +9,13 @@
 namespace slash::history {
 
 struct WorldChange {
-    std::string scene;                    // the scene file's project path, "" if unsaved
+    std::string scene; // the scene file's project path, "" if unsaved
+    // Objects, not null. clang-tidy 18 takes json::Object{} for the default.
+    // NOLINTBEGIN(readability-redundant-member-init)
     json::Value changed = json::Object{}; // id -> component -> JSON Pointer -> {"before", "after"}
     json::Value added = json::Object{};   // id -> the entity's whole scene form
     json::Value removed = json::Object{}; // id -> the entity's whole scene form before
+    // NOLINTEND(readability-redundant-member-init)
     [[nodiscard]] bool empty() const;
     [[nodiscard]] json::Value
     to_json() const; // {"scene", "changed", "added", "removed"}, empty parts left out

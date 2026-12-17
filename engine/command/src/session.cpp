@@ -1174,8 +1174,12 @@ void Session::merge_undo(std::size_t steps, std::string label) {
     }
     // The world as it was before the first step that changed it, and every step's calls and
     // files in order.
-    Snapshot merged{
-        .label = std::move(label), .saved = {}, .calls = {}, .restores_world = false, .files = {}};
+    Snapshot merged{.label = std::move(label),
+                    .saved = {},
+                    .calls = {},
+                    .restores_world = false,
+                    .files = {},
+                    .history_id = {}};
     const auto first = undo_.end() - static_cast<std::ptrdiff_t>(steps);
     for (auto step = first; step != undo_.end(); ++step) {
         if (step->restores_world && !merged.restores_world) {
@@ -1305,7 +1309,8 @@ void Session::record_file_step(std::string label, std::string path,
                   .saved = {},
                   .calls = {},
                   .restores_world = false,
-                  .files = {{std::move(path), std::move(before), std::move(after)}}};
+                  .files = {{std::move(path), std::move(before), std::move(after)}},
+                  .history_id = {}};
     remember(undo_, std::move(step));
     ++recorded_steps_;
     redo_.clear();
@@ -1345,7 +1350,7 @@ Result<void> Session::commit_files() {
         ~Committing() { flag = false; }
         Committing(const Committing&) = delete;
         Committing& operator=(const Committing&) = delete;
-    } committing(committing_);
+    } const committing(committing_);
     // Nothing is written if a file changed on disk since the command read it.
     for (const auto& [path, file] : staged_) {
         if (!file.text && !file.remove) {

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <optional>
 #include <set>
 #include <string_view>
 #include <utility>
@@ -231,6 +232,7 @@ Result<std::map<std::string, std::string>> Recorder::index_all(FileIndex& index,
                   {{"files", files.value().size()}});
     }
     index = FileIndex(state_dir());
+    const auto clock = index.clock();
     std::map<std::string, std::string> hashes;
     for (const std::string& path : files.value()) {
         const std::string full = project_path(path);
@@ -248,7 +250,7 @@ Result<std::map<std::string, std::string>> Recorder::index_all(FileIndex& index,
         if (!hash) {
             return hash.error();
         }
-        index.files()[path] = {stamp->modified, stamp->size, hash.value()};
+        index.set(path, *stamp, hash.value(), clock);
         hashes[path] = std::move(hash).value();
     }
     return hashes;
@@ -308,8 +310,7 @@ Result<json::Value> Recorder::take_seen() {
     return seen_;
 }
 
-Result<json::Value> Recorder::inline_world(const WorldChange& world) {
-    json::Value root = world.to_json();
+Result<void> Recorder::inline_world(json::Value& root) {
     const auto inline_value = [this](json::Value& value) -> Result<void> {
         const std::string compact = json::write(value, json::Style::Compact);
         if (compact.size() <= kInlineValueBytes) {
@@ -361,7 +362,7 @@ Result<json::Value> Recorder::inline_world(const WorldChange& world) {
             }
         }
     }
-    return root;
+    return {};
 }
 
 Result<std::string> Recorder::record_entry(const EntryInput& input,
@@ -402,11 +403,12 @@ Result<std::string> Recorder::record_entry(const EntryInput& input,
         body["seen"] = json::Value(moved);
     }
     if (!input.world.empty()) {
-        auto world = inline_world(input.world);
-        if (!world) {
-            return world.error();
+        // Filled in place: GCC 13 takes a json::Value moved into a Result for uninitialized.
+        json::Value world = input.world.to_json();
+        if (auto inlined = inline_world(world); !inlined) {
+            return inlined.error();
         }
-        body["world"] = std::move(world).value();
+        body["world"] = std::move(world);
     }
     json::Object files;
     for (const FileEdit& edit : input.files) {
@@ -540,6 +542,7 @@ void Recorder::update_index(const std::vector<FileEdit>& edits,
                   {{"detail", index.error().message}});
         return;
     }
+    const auto clock = index.value().clock();
     for (const FileEdit& edit : edits) {
         if (ignored(edit.path)) {
             continue;
@@ -556,19 +559,14 @@ void Recorder::update_index(const std::vector<FileEdit>& edits,
         }
         // The stamp is trusted only for the bytes the entry holds: another writer may have
         // replaced the file since, even at the same size. The stamp comes before the bytes, so
-        // a write after the read changes the stamp; a stamp that matches nothing has the next
-        // scan look.
-        IndexedFile entry{stamp->modified, stamp->size, hash->second};
+        // a write after the read changes the stamp; an entry with no stamp has the next scan
+        // look.
         bool same = stamp->size == edit.after->size();
         if (same) {
             auto bytes = platform::read_file(project_path(edit.path));
             same = bytes && sha256_hex(bytes.value()) == hash->second;
         }
-        if (!same) {
-            entry.modified = 0;
-            entry.size = 0;
-        }
-        index.value().files()[edit.path] = std::move(entry);
+        index.value().set(edit.path, *stamp, hash->second, same ? clock : std::nullopt);
     }
     if (auto saved = index.value().save(); !saved) {
         log::warn("the project history could not save its file index",
@@ -602,6 +600,7 @@ Result<std::vector<std::string>> Recorder::scan_outside() {
         return listed.error();
     }
     const std::set<std::string, std::less<>> present(listed.value().begin(), listed.value().end());
+    const auto clock = index.clock();
     std::vector<FileEdit> edits;
     bool dirty = false;
     const auto stored = [&](const std::string& hash) -> std::optional<std::string> {
@@ -631,10 +630,8 @@ Result<std::vector<std::string>> Recorder::scan_outside() {
         }
         const std::string hash = sha256_hex(bytes.value());
         if (indexed != index.files().end() && indexed->second.hash == hash) {
-            // Touched, not changed.
-            indexed->second.modified = stamp->modified;
-            indexed->second.size = stamp->size;
-            dirty = true;
+            // Touched, not changed (or read again for want of a stamp).
+            dirty = index.set(path, *stamp, hash, clock) || dirty;
             continue;
         }
         std::optional<std::string> before;
@@ -642,7 +639,7 @@ Result<std::vector<std::string>> Recorder::scan_outside() {
             before = stored(indexed->second.hash);
         }
         edits.push_back({path, std::move(before), std::move(bytes).value()});
-        index.files()[path] = {stamp->modified, stamp->size, hash};
+        index.set(path, *stamp, hash, clock);
         dirty = true;
     }
     for (auto it = index.files().begin(); it != index.files().end();) {
