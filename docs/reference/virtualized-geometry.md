@@ -169,5 +169,12 @@ This is a spike to measure the idea. It still does these things the simple way:
 
 These are the questions the spike is meant to answer before any of that: how many triangles a
 cut saves at each distance, how quickly cuts change as the camera moves, and what building a
-hierarchy costs. `examples/virtualized-geometry` and `tests/test_virtual_geometry.cpp` measure
-them.
+hierarchy costs. `examples/virtualized-geometry` shows the counts: clusters cut, culled and drawn.
+The test "virtualized geometry reports what building a hierarchy and changing a cut cost" in
+`tests/test_virtual_geometry.cpp` times two things: `build_cluster_hierarchy` on a sphere of
+16,640 triangles, and one cut change through `CanvasRenderer::draw` (the camera moves, the cut is
+selected and culled and its indices sent to the software device, followed by the frame's drawing
+on it). It reports each as a doctest message and a `slash::log::info` line, so the times show in
+the unit tests' log and CI's. Nothing fails on a time, since times differ between machines and
+runs, and no example prints one; the test checks only that the hierarchy was built and the cut
+really changed.

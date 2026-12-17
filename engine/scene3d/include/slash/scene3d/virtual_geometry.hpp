@@ -77,9 +77,13 @@ struct ClusterSettings {
 [[nodiscard]] ClusterHierarchy build_cluster_hierarchy(const ModelSurface& surface,
                                                        const ClusterSettings& settings = {});
 
-// Where a surface is seen from: the camera's place in the surface's space, the projection's
-// cot(fov_y / 2), how many pixels tall the view is, the near plane's distance and how many pixels
-// of error to allow. scale is the surface's largest scale in the world, which errors grow by.
+// Where a surface is seen from: the camera's place in the surface's space, the projection scale,
+// the view's height factor, the near plane's distance and how many pixels of error to allow.
+// projected_error multiplies the error over the distance by projection * 0.5 * height. The
+// renderer fills projection with the pixels per world unit one unit away (the projection's x scale
+// times half the viewport's width) and height with 2, so the product is those pixels; a caller
+// with a field of view can instead give cot(fov_y / 2) and the view's height in pixels. scale is
+// the surface's largest scale in the world, which errors grow by.
 struct ClusterView {
     Vec3f camera;
     float projection = 1.0F;

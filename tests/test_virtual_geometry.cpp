@@ -6,6 +6,7 @@
 #include "slash/asset/assets.hpp"
 #include "slash/canvas/canvas.hpp"
 #include "slash/core/json.hpp"
+#include "slash/core/log.hpp"
 #include "slash/core/math.hpp"
 #include "slash/render/device.hpp"
 #include "slash/scene3d/cluster_streaming.hpp"
@@ -21,6 +22,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -635,6 +637,104 @@ TEST_CASE(
     CHECK(draw_on(device, renderer).pixels == near_view.pixels);
     CHECK(device.meshes_made == made);
     CHECK(renderer.clusters_drawn() == near_clusters);
+}
+
+// Times what a cut costs. The times are reported, never asserted on: they differ between machines
+// and runs. The checks are on what was timed, so the measurement is of work that happened.
+TEST_CASE("virtualized geometry reports what building a hierarchy and changing a cut cost") {
+    using Clock = std::chrono::steady_clock;
+    const auto milliseconds = [](Clock::time_point from, Clock::time_point to) {
+        return std::chrono::duration<double, std::milli>(to - from).count();
+    };
+
+    // Building the hierarchy of a sphere of 16,640 triangles.
+    const scene3d::ModelSurface ball = big_ball();
+    const Clock::time_point build_start = Clock::now();
+    const scene3d::ClusterHierarchy hierarchy = scene3d::build_cluster_hierarchy(ball);
+    const double build_ms = milliseconds(build_start, Clock::now());
+    CHECK(hierarchy.source_triangles == ball.indices.size() / 3);
+    CHECK(!hierarchy.clusters.empty());
+    CHECK(hierarchy.levels > 1);
+    MESSAGE("build_cluster_hierarchy: " << build_ms << " ms for " << hierarchy.source_triangles
+                                        << " triangles, " << hierarchy.clusters.size()
+                                        << " clusters");
+    slash::log::info("virtualized geometry: hierarchy built",
+                     {{"ms", build_ms},
+                      {"triangles", hierarchy.source_triangles},
+                      {"clusters", hierarchy.clusters.size()}});
+
+    // One cut change through the renderer: the camera moves, the cut is selected and culled and
+    // its indices sent to the device, as a frame's draw does.
+    std::map<std::string, std::string, std::less<>> files{{"ball.gltf", surface_gltf(ball)}};
+    slash::asset::Assets assets{slash::asset::FileSource{
+        .read = [&](std::string_view path) -> slash::Result<std::string> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+            }
+            return it->second;
+        },
+        .stamp = [&](std::string_view path) -> std::optional<slash::asset::FileStamp> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return std::nullopt;
+            }
+            return slash::asset::FileStamp{.modified = 1, .size = it->second.size()};
+        }}};
+    slash::world::ComponentRegistry components;
+    slash::world::World world{components};
+    slash::world::register_builtin_components(components);
+    slash::canvas::install(world, assets);
+    slash::ui::Settings ui;
+    ui.viewport = {160.0F, 120.0F};
+    slash::ui::set_settings(world, ui);
+    const entt::entity camera = world.create("camera").value();
+    world.ecs().emplace<slash::world::Transform3D>(camera);
+    world.ecs().emplace<slash::world::Camera3D>(camera);
+    const entt::entity body = world.create("ball").value();
+    auto& place = world.ecs().emplace<slash::world::Transform3D>(body);
+    place.position = {0.0F, 0.0F, -40.0F};
+    world.ecs().emplace<slash::world::Model3D>(body).virtualized = true;
+    world.ecs().get<slash::world::Model3D>(body).mesh = "ball.gltf";
+
+    CountingDevice device;
+    slash::canvas::CanvasRenderer renderer(device, assets);
+    auto target = device.create_texture({.width = 160,
+                                         .height = 120,
+                                         .filter = slash::render::Filter::Linear,
+                                         .render_target = true},
+                                        {});
+    REQUIRE(target.ok());
+    slash::canvas::CanvasOptions options;
+    options.target = target.value();
+    options.width = 160.0F;
+    options.height = 120.0F;
+    options.pixel_width = 160;
+    options.pixel_height = 120;
+    options.interpolation = 1.0;
+    // The first draw makes the hierarchy and the meshes; it is not what is timed.
+    REQUIRE(renderer.draw(world, options).ok());
+    const std::size_t near_clusters = renderer.clusters_drawn();
+    const std::size_t meshes = device.meshes_made;
+    CHECK(near_clusters > 0);
+    CHECK(device.indices_replaced == 0);
+
+    place.position = {0.0F, 0.0F, -4000.0F};
+    const Clock::time_point change_start = Clock::now();
+    const auto changed = renderer.draw(world, options);
+    const double change_ms = milliseconds(change_start, Clock::now());
+    REQUIRE(changed.ok());
+    CHECK(device.meshes_made == meshes);
+    CHECK(device.indices_replaced > 0);
+    CHECK(renderer.clusters_drawn() > 0);
+    CHECK(renderer.clusters_drawn() != near_clusters);
+    MESSAGE("one cut change through the renderer: " << change_ms << " ms, " << near_clusters
+                                                    << " clusters drawn before, "
+                                                    << renderer.clusters_drawn() << " after");
+    slash::log::info("virtualized geometry: cut changed",
+                     {{"ms", change_ms},
+                      {"clusters_before", near_clusters},
+                      {"clusters_after", renderer.clusters_drawn()}});
 }
 
 TEST_CASE("a virtualized Model3D leaves out the clusters the camera can't see") {
