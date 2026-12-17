@@ -1622,7 +1622,13 @@ public:
             }
             std::vector<Vertex3D> placed(found.vertex_count);
             particle_mesh_vertices_3d(live.value(), source, draw, placed);
-            return update_mesh(mesh, placed);
+            if (auto updated = update_mesh(mesh, placed); !updated) {
+                return updated;
+            }
+            if (draw.has_box()) {
+                set_mesh_bounds(mesh, draw.box_low, draw.box_high);
+            }
+            return {};
         }
         const bool sorted = draw.order == ParticleOrder3D::ViewDepth;
         for (const ComputeKind kind : {ComputeKind::Mesh3D, ComputeKind::Sort3D}) {
