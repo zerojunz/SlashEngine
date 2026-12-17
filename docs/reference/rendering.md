@@ -925,7 +925,8 @@ instances as draws in view, which the camera's passes draw with `shaders/mesh_in
 `mesh_motion_instanced.hlsl` (`mesh.hlsl` with `INSTANCED`: `InstanceBase` says where its run's list
 starts) on the GPU device and WebGPU (`cull_meshes`, `prepare_cull` and `encode_cull`).
 `box_in_view` and `detail::cull_meshes` are its CPU twin, which the software device and OpenGL skip
-draws by (`Stats::meshes_culled` counts them; the GPU devices cull in compute and report 0). Shadow
+draws by (`Stats::meshes_culled` counts them, leaving out shadows-only draws; the GPU
+devices cull in compute and report 0). Shadow
 passes are never culled on the GPU or drawn as instances: the CPU leaves out the casters outside
 each pass (`shadow_pass_draws` in `src/shadow.cpp`). A draw with a game shader is never culled (an
 inside-out box), since `vertex()` moves its corners, and draws alone with its own stages. Opaque

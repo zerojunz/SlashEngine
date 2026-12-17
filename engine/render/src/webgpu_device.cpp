@@ -1592,8 +1592,10 @@ public:
         if (indices.size_bytes() > found.index_capacity) {
             // Room to grow into, so a cut that keeps growing doesn't make a buffer each time.
             // A multiple of 4, as storage bindings of the whole buffer need.
-            const std::uint64_t capacity =
-                (indices.size_bytes() + (indices.size_bytes() / 2) + 3U) & ~std::uint64_t{3};
+            // At most kMaxMeshIndices, so the whole-buffer storage binding stays in limits.
+            const std::uint64_t capacity = std::min<std::uint64_t>(
+                (indices.size_bytes() + (indices.size_bytes() / 2) + 3U) & ~std::uint64_t{3},
+                std::max<std::uint64_t>(indices.size_bytes(), std::uint64_t{kMaxMeshIndices} * 4U));
             WGPUBuffer grown = create_buffer(WGPUBufferUsage_Index | WGPUBufferUsage_CopyDst |
                                                  WGPUBufferUsage_Storage,
                                              capacity);

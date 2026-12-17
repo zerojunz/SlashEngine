@@ -511,7 +511,8 @@ struct Stats {
     std::uint64_t draws = 0;     // draw calls sent to the GPU, after batching
     std::uint64_t triangles = 0; // triangles drawn
     // Mesh draws the camera's passes left out because their box is out of view, cumulative as
-    // draws is. Counted by the software and OpenGL devices, which cull on the CPU; the GPU
+    // draws is. Draws that only cast shadows (ShadowsOnly) are never in those passes, so they
+    // aren't counted. Counted by the software and OpenGL devices, which cull on the CPU; the GPU
     // devices cull in compute and don't read the result back, so they report 0.
     std::uint64_t meshes_culled = 0;
     std::uint32_t textures = 0;      // textures alive
@@ -711,7 +712,9 @@ public:
     // Whether it culls the camera's mesh draws against the view on the GPU, in compute, and draws
     // what is left by indirect draws (mesh_cull.hlsl): the GPU device on every backend, Direct3D
     // 12 included, and the WebGPU device. The software and OpenGL devices cull on the CPU, and the
-    // null device draws nothing.
+    // null device draws nothing. The compute pipeline is made at the first frame that culls, so a
+    // true here doesn't promise it built: if it fails the device logs a warning and draws every
+    // mesh.
     [[nodiscard]] virtual bool gpu_culling() const { return false; }
     // Keeps what a skin moves on the device: its rest vertices, weights and blend shapes.
     [[nodiscard]] virtual Result<SkinId> create_skin(const SkinDesc& /*desc*/) {

@@ -1848,7 +1848,9 @@ public:
         if (bytes > capacity) {
             // Room to grow into, so a cut that keeps growing doesn't make a buffer each time.
             // A multiple of 4, as storage bindings of the whole buffer need.
-            capacity = (bytes + (bytes / 2) + 3U) & ~3U;
+            // At most kMaxMeshIndices, so a storage binding of the whole buffer stays in limits.
+            capacity =
+                std::min((bytes + (bytes / 2) + 3U) & ~3U, std::max(bytes, kMaxMeshIndices * 4U));
             SDL_GPUBufferCreateInfo info{};
             info.usage = SDL_GPU_BUFFERUSAGE_INDEX | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ;
             info.size = capacity;

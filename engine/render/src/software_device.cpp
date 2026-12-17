@@ -2230,7 +2230,8 @@ private:
             if (draw.material.shader != ShaderId::None ||
                 detail::box_in_view(multiply(seen_from, draw.transform), bounds.low, bounds.high)) {
                 order.push_back(i);
-            } else {
+            } else if (draw.shadows != ShadowCasting::ShadowsOnly) {
+                // Shadows-only draws are never in the camera's passes, so they aren't culled.
                 ++stats_.meshes_culled;
             }
         }

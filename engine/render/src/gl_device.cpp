@@ -2262,7 +2262,8 @@ private:
                 box_in_view(multiply(seen_from, mesh_draws_[i].transform), bounds.low,
                             bounds.high)) {
                 order.push_back(i);
-            } else {
+            } else if (mesh_draws_[i].shadows != ShadowCasting::ShadowsOnly) {
+                // Shadows-only draws are never in the camera's passes, so they aren't culled.
                 ++stats_.meshes_culled;
             }
         }
