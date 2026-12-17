@@ -18,6 +18,9 @@ inline constexpr Vec4 kAddedColor{0.55F, 0.9F, 0.6F, 1.0F};
 inline constexpr Vec4 kRemovedColor{1.0F, 0.55F, 0.5F, 1.0F};
 inline constexpr Vec4 kDimColor{0.6F, 0.63F, 0.7F, 1.0F};
 
+// What stands in for a snapshot's picture when it has none.
+inline constexpr Vec4 kPlaceholderColor{0.2F, 0.22F, 0.27F, 1.0F};
+
 // The History tab's colors by who made a change: the editor itself, edits made outside the engine
 // and slash-cli have colors of their own; every other client takes one of kClientColors by its
 // name.
