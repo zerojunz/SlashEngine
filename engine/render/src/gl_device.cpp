@@ -934,15 +934,20 @@ public:
         gl_.bind_vertex_array(found.vertex_array);
         gl_.bind_buffer(gl::kElementArrayBuffer, found.indices);
         const auto bytes = static_cast<GLsizeiptr>(indices.size_bytes());
-        if (indices.size_bytes() <= found.index_capacity) {
+        std::size_t capacity = found.index_capacity;
+        if (indices.size_bytes() <= capacity) {
             gl_.buffer_sub_data(gl::kElementArrayBuffer, 0, bytes, indices.data());
         } else {
             gl_.buffer_data(gl::kElementArrayBuffer, bytes, indices.data(), gl::kStaticDraw);
-            found.index_capacity = indices.size_bytes();
+            capacity = indices.size_bytes();
         }
         gl_.bind_vertex_array(0);
+        if (auto checked = check_errors("updating a mesh's indices"); !checked) {
+            return checked;
+        }
+        found.index_capacity = capacity;
         found.ranges = {{.first = 0, .count = static_cast<std::uint32_t>(indices.size())}};
-        return check_errors("updating a mesh's indices");
+        return {};
     }
 
     void set_mesh_bounds(MeshId mesh, std::array<float, 3> low,

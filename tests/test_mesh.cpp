@@ -704,6 +704,15 @@ TEST_CASE("every device replaces a mesh's indices and draws them as a new mesh w
             CHECK(replaced.second.pixels == made.second.pixels);
             device->destroy_mesh(fresh.value());
         }
+        // Grown past its room to an odd number of triangles (a buffer a storage binding reads
+        // whole is a multiple of 4 bytes), and drawn as a new mesh draws.
+        std::vector<std::uint32_t> many;
+        for (int t = 0; t < 1001; ++t) {
+            many.insert(many.end(), {0, 1, 2});
+        }
+        REQUIRE(device->update_mesh_indices(mesh.value(), many).ok());
+        CHECK(drawn(mesh.value()).first == 1001);
+        REQUIRE(device->update_mesh_indices(mesh.value(), both).ok());
         // Its LODs went with the old indices.
         REQUIRE(device->begin_frame({.target = target.value(), .clear = {}, .scene = scene}).ok());
         CHECK(error_of(device->draw_mesh(mesh.value(), identity, white, 1,

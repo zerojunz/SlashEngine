@@ -1841,7 +1841,8 @@ public:
         std::uint32_t capacity = found.index_capacity;
         if (bytes > capacity) {
             // Room to grow into, so a cut that keeps growing doesn't make a buffer each time.
-            capacity = bytes + (bytes / 2);
+            // A multiple of 4, as storage bindings of the whole buffer need.
+            capacity = (bytes + (bytes / 2) + 3U) & ~3U;
             SDL_GPUBufferCreateInfo info{};
             info.usage = SDL_GPU_BUFFERUSAGE_INDEX | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ;
             info.size = capacity;

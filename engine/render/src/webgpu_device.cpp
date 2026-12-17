@@ -1591,7 +1591,9 @@ public:
         }
         if (indices.size_bytes() > found.index_capacity) {
             // Room to grow into, so a cut that keeps growing doesn't make a buffer each time.
-            const std::uint64_t capacity = indices.size_bytes() + (indices.size_bytes() / 2);
+            // A multiple of 4, as storage bindings of the whole buffer need.
+            const std::uint64_t capacity =
+                (indices.size_bytes() + (indices.size_bytes() / 2) + 3U) & ~std::uint64_t{3};
             WGPUBuffer grown = create_buffer(WGPUBufferUsage_Index | WGPUBufferUsage_CopyDst |
                                                  WGPUBufferUsage_Storage,
                                              capacity);
