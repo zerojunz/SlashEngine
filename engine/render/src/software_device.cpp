@@ -2230,6 +2230,8 @@ private:
             if (draw.material.shader != ShaderId::None ||
                 detail::box_in_view(multiply(seen_from, draw.transform), bounds.low, bounds.high)) {
                 order.push_back(i);
+            } else {
+                ++stats_.meshes_culled;
             }
         }
         std::vector<ClipVertex> corners;

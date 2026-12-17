@@ -507,9 +507,13 @@ struct MetalFxSupport {
 };
 
 struct Stats {
-    std::uint64_t frames = 0;        // frames drawn, not counting skipped ones
-    std::uint64_t draws = 0;         // draw calls sent to the GPU, after batching
-    std::uint64_t triangles = 0;     // triangles drawn
+    std::uint64_t frames = 0;    // frames drawn, not counting skipped ones
+    std::uint64_t draws = 0;     // draw calls sent to the GPU, after batching
+    std::uint64_t triangles = 0; // triangles drawn
+    // Mesh draws the camera's passes left out because their box is out of view, cumulative as
+    // draws is. Counted by the software and OpenGL devices, which cull on the CPU; the GPU
+    // devices cull in compute and don't read the result back, so they report 0.
+    std::uint64_t meshes_culled = 0;
     std::uint32_t textures = 0;      // textures alive
     std::uint64_t texture_bytes = 0; // what they take on the GPU (texture_bytes)
     // The last frame's graph of passes, as Unity's render graph keeps one: the passes it ran and

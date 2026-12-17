@@ -919,8 +919,8 @@ in a thread of its own (counts.w 1), writing the run's indexed indirect argument
 instances as draws in view, which the camera's passes draw with `shaders/mesh_instanced.hlsl` and
 `mesh_motion_instanced.hlsl` (`mesh.hlsl` with `INSTANCED`: `InstanceBase` says where its run's list
 starts) on the GPU device and WebGPU (`cull_meshes`, `prepare_cull` and `encode_cull`).
-`box_in_view` and `detail::cull_meshes` are its CPU twin, which the software device skips draws by;
-OpenGL draws everything, and shadow passes draw every caster. A draw with a game shader is never
+`box_in_view` and `detail::cull_meshes` are its CPU twin, which the software device and OpenGL skip draws by (`Stats::meshes_culled` counts them; the GPU
+devices cull in compute and report 0); shadow passes draw every caster. A draw with a game shader is never
 culled (an inside-out box), since `vertex()` moves its corners, and draws alone with its own stages.
 Opaque draws go in this order (`mesh_draw_order`: by depth in `kMeshDepthLayers` slices of the far
 plane, then mesh, then LOD, then nearest first), so a mesh's copies sit next to each other.

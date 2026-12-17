@@ -6,6 +6,7 @@
 #include "cpu_particles.hpp"
 #include "gpu_device.hpp"
 #include "material_shaders.hpp"
+#include "mesh_cull.hpp"
 #include "mesh_plain_shaders.hpp"
 #include "mesh_shaders.hpp"
 #include "mesh_shading.hpp"
@@ -2249,9 +2250,22 @@ private:
         const std::size_t camera_at = place_uniforms(&camera, sizeof(camera));
         const auto lights = std::make_unique<MeshSceneUniforms>(mesh_scene_uniforms(scene));
         const std::size_t scene_at = place_uniforms(lights.get(), sizeof(MeshSceneUniforms));
-        const std::vector<std::size_t> order =
-            mesh_draw_order(std::span<const MeshDraw>(mesh_draws_), scene,
-                            [&](std::size_t at) { return mesh_batches_[at].bounds; });
+        // The camera's passes leave out the draws the software device culls, by the same test.
+        // Draws with a game shader stay, and shadow passes draw every caster.
+        const Mat4 seen_from = multiply(scene.projection, scene.camera);
+        std::vector<std::size_t> order;
+        for (const std::size_t i :
+             mesh_draw_order(std::span<const MeshDraw>(mesh_draws_), scene,
+                             [&](std::size_t at) { return mesh_batches_[at].bounds; })) {
+            const Bounds& bounds = mesh_batches_[i].bounds;
+            if (mesh_draws_[i].material.shader != ShaderId::None ||
+                box_in_view(multiply(seen_from, mesh_draws_[i].transform), bounds.low,
+                            bounds.high)) {
+                order.push_back(i);
+            } else {
+                ++stats_.meshes_culled;
+            }
+        }
         const std::size_t shadows_at =
             place_uniforms(plan.uniforms.get(), sizeof(MeshShadowUniforms));
         std::vector<std::size_t> pass_uniforms;

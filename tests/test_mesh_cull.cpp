@@ -319,6 +319,30 @@ TEST_CASE("every device draws the meshes culling leaves as the software device d
     }
 }
 
+TEST_CASE("the software and OpenGL devices count the mesh draws they leave out of view") {
+    const std::vector<Vertex3D> vertices = square();
+    // One in view, one across the left edge, and four out of view.
+    const std::vector<Float3> places{{0.0F, 0.0F, 0.0F},  {-2.4F, 0.3F, 0.0F}, {3.4F, 0.0F, 0.0F},
+                                     {0.0F, -3.4F, 0.0F}, {0.0F, 0.0F, 6.0F},  {9.0F, 9.0F, 0.0F}};
+    bool counted = false;
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        const render::Backend backend = device->backend();
+        if (backend != render::Backend::Software && backend != render::Backend::OpenGl &&
+            backend != render::Backend::OpenGlEs) {
+            continue;
+        }
+        counted = true;
+        auto mesh = device->create_mesh(vertices, kSquareIndices);
+        REQUIRE(mesh.ok());
+        const std::uint64_t before = device->stats().meshes_culled;
+        (void)draw(*device, mesh.value(), places);
+        CHECK(device->stats().meshes_culled - before == 4);
+        device->destroy_mesh(mesh.value());
+    }
+    CHECK(counted);
+}
+
 TEST_CASE("devices that cull on the GPU leave out a mesh whose box is out of view") {
     // A skinned mesh's box is the one skin_mesh is given, so a box out of view culls a mesh whose
     // vertices are in it: what shows that the GPU, not the CPU, chose.
