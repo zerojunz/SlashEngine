@@ -39,8 +39,9 @@ class ShortIds {
 public:
     ShortIds() = default;
     explicit ShortIds(std::vector<std::string> ids);
-    // Adds an ID if it isn't there.
-    void add(std::string id);
+    // Adds the IDs that aren't there, merged in once: a batch costs one pass over the IDs, not one
+    // per ID added.
+    void add(std::vector<std::string> ids);
     // short_id(id, ids) for the IDs given.
     [[nodiscard]] std::string of(std::string_view id) const;
     // The IDs starting with prefix, sorted.
@@ -52,9 +53,10 @@ private:
 
 // read_changes with the short IDs of every entry's ID, kept by the store with the logs it was made
 // from, so a call with nothing new written is answered from it: one stat per log, no parsing and no
-// copy. Shared and never changed once handed out; a call after logs changed goes on from the last
-// one's changes with just the lines added (or builds them again when a log was rewritten), so it
-// costs what was written, not the whole history.
+// copy. It is the one parsed copy of the logs a store keeps. Shared and never changed once handed
+// out; a call after logs grew goes on from the last one's changes with just the lines added (in a
+// copy of them while a caller still holds them), merging those in once, so it costs what was
+// written, not the whole history. A log rewritten or removed has every log read whole again.
 struct ChangeLog {
     std::vector<Change> changes;
     std::vector<Writer> writers; // every writer with a log, sorted by key

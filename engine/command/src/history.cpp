@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <string>
 #include <string_view>
@@ -673,7 +674,8 @@ Reply history_status(Session& session, const json::Value& /*params*/) {
     json::Value open;
     if (const std::optional<std::int64_t> number = recorder->open_change(); number.has_value()) {
         const std::int64_t wanted = *number;
-        for (const history::Change& change : all) {
+        // The open change is this writer's newest, so it is found from the back.
+        for (const history::Change& change : std::views::reverse(all)) {
             if (change.writer == recorder->writer() && change.number == wanted) {
                 const Summary summary = summarize(change, ids);
                 json::Object open_object;

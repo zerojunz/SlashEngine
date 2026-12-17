@@ -36,16 +36,6 @@ json::Value cut_inline(json::Value value) {
 
 } // namespace
 
-std::vector<std::string> all_entry_ids(const std::vector<history::Change>& changes) {
-    std::vector<std::string> ids;
-    for (const history::Change& change : changes) {
-        for (const history::Entry& entry : change.entries) {
-            ids.push_back(entry.id);
-        }
-    }
-    return ids;
-}
-
 IdResolution resolve_id(const std::vector<history::Change>& changes, const history::ShortIds& ids,
                         std::string_view raw, bool one_entry) {
     IdResolution result;
