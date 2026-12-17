@@ -4,7 +4,7 @@ The design for the engine's own version control: every change to a project recor
 field and file by file, any change reverted in one call or click, snapshots restored in one step,
 and the history kept on one machine or shared with a team. For people and agents building it.
 
-Status: draft · Updated: 2026-12-16
+Status: draft · Updated: 2026-12-17
 
 ## Why
 
@@ -393,6 +393,23 @@ the commands above:
 - Conflicts in shared mode, each with Mine, Theirs and a field to type a value.
 
 Undo and Redo stay as they are; each is also an entry, so the feed shows them.
+
+As built in phase 4 ([editor reference](reference/editor.md#history)):
+
+- **The details take the inspector's place.** A change's or snapshot's details show in the
+  inspector column while the tab is shown, and leaving the tab gives the entity inspector back,
+  so the list keeps the scene panel's full height.
+- **Colors by client.** `editor`, `outside` and `slash-cli` have colors of their own; any other
+  client gets one of eight by a hash of its name (FNV-1a), so an agent keeps its color from run
+  to run with nothing stored.
+- **Reverting through the command.** Revert buttons call `history.revert` through the editor's
+  `run()`, as the command bar does. A conflict (-32005 with `data.conflicts`) lists what blocks
+  it, offering Revert those too only when a conflict has later entries that `include_later`
+  would take; any other refusal shows its message in red.
+- **`history.show` names a snapshot.** It takes `snapshot` (named as `history.restore` names it)
+  in place of `id` and, with `frame`, returns its picture as a PNG, so the tab shows snapshots
+  with no command of its own. The tab keeps pictures in the session's assets as `made:` paths.
+- Shared mode's conflicts (Mine, Theirs, a typed value) wait for phase 5.
 
 ## Phases
 

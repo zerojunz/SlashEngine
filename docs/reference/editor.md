@@ -4,7 +4,7 @@ The editor is a window for people to see, select, edit and tune a game while it 
 Mode is everything else: the CLI, MCP, JSON-RPC and REST, with or without a game window, which
 is how agents work and is unchanged.
 
-Status: current · Updated: 2026-12-07
+Status: current · Updated: 2026-12-17
 
 ## Two modes, one engine
 
@@ -75,7 +75,7 @@ The status bar says `attached to <session>`, and `editor.state` has `attached`.
 | Panel | Where | What it does |
 | --- | --- | --- |
 | Toolbar | Top | Play and Stop, Pause and Resume while playing, Step (one tick), Undo, Redo and Save; the viewport's tools (Select, Move, Rotate, Scale), Game view, Code and Commands (the [palette](#the-command-palette)); then the mode, scene, entity count and tick |
-| Scene | Left | Every entity with an ID, under its parent (through `Transform2D`, `Transform3D` and `Widget` `children`), roots in ID order. Click one to select it; Add entity makes one and selects it. Its Assets tab is the [asset library](#assets) |
+| Scene | Left | Every entity with an ID, under its parent (through `Transform2D`, `Transform3D` and `Widget` `children`), roots in ID order. Click one to select it; Add entity makes one and selects it. Its Assets tab is the [asset library](#assets), its Scenes tab the project's [scenes](#scenes) and its History tab the project's [history](#history) |
 | Viewport | Middle | The game, drawn at the window's pixel density into a render target the editor shows as `target:viewport` ([UI and text](ui-text.md)), through the editor camera in edit mode. Click to select, drag handles to move, turn and scale ([below](#the-viewport)). The game's controls lay out in it |
 | Code | Middle, in the viewport's place | The game's C++, with the files on the left, line numbers, and the last check's errors in the gutter and under the text ([below](#code)) |
 | Inspector | Right | The selected entity's components, each with Remove, and every field of each, defaults too, as text. Enter sets a field with `component.set`; the box below adds a component by name; Delete destroys the selection |
@@ -222,6 +222,69 @@ checked at any time. Click one to open it:
   Saving, or a batch that saves, leaves nothing unsaved; Play and Stop keep whether it was.
 
 The Entities tab shows the open scene's entities again.
+
+### History
+
+The scene panel's History tab shows the project's [history](history.md): every change any
+session, editor or terminal made, and the snapshots kept. It is made only from the `history.*`
+commands, so it shows what an agent sees. While it is shown, its details take the entity
+inspector's place; another tab gives the inspector back.
+
+**Changes**, the list it opens on, holds the changes newest first, each beside a strip of its
+client's color: `editor` light blue, `outside` (edits made outside any session) grey, `slash-cli`
+pale yellow, and any other client one of eight colors picked by a hash of its name
+(`editor::client_color`), so an agent keeps its color from run to run. A session records its
+changes under its client's name, or `agent` when it has none. A row's first line is the change's
+label; its second is `<client> · <HH:MM:SS> · <n> entries`, then `· +<added> −<removed>
+~<changed>` entities when any is not 0 and `· <n> files` when it touched files. Its tooltip lists
+up to 20 of its entities and files. A page is 50 changes; More shows the next.
+
+Clicking a change asks [`history.show`](commands.md#historyshow) once and shows its details: the
+row's two lines, Revert change, then each entry with its command and time, a Revert button, each
+field's before and after (`crate Transform2D/position: [3.0,0.0] → [5.0,0.0]`, `(default)` for a
+field at its default, `added lamp`, `removed lamp`) and each file's `+<a> −<b>` with its diff's
+lines in green and red (`binary`, `too_large` or `missing` when there is no text to compare). The
+details hold at most 200 lines, a file's diff 40 and a value 120 characters: the lines a cap
+leaves out are counted in `… <n> more lines`, and a value cut short ends in `…`.
+
+Revert change, and an entry's Revert (`entry: true`), call
+[`history.revert`](commands.md#historyrevert), which undoes it with a change of its own; the note
+under the list says `Reverted <n> entries`. When later changes touched what it would put back, the
+revert is refused and the details list what blocks it under `Blocked by`: up to 20 conflicts, each
+with up to 3 of the later entries' clients and labels, then Revert those too (`include_later`)
+when some conflict has later entries, and Cancel. Any other refusal (another session has the
+scene open, unsaved edits, a prompt running) shows in red in the note.
+
+**Snapshots** lists the snapshots newest first, ending with `start`. Each has a picture of the
+game, its label and `<HH:MM:SS> · <client>` (`checkpoint <n>` or `dropped` in the client's place),
+with `· unsaved` when the world held edits no file had. Pictures come from `history.show` with
+`frame`, one a tick while the list is shown and none while it is hidden, each shrunk to fit 192 by
+144 pixels and kept in the session's assets as `made:editor/history/<id>.png`, so
+[`asset.list`](commands.md#assetlist) shows them. A snapshot with no picture (files only, from
+`slash-cli history snapshot`; a dropped world; a frame lost from the store) shows a plain rect in
+its place. Type a label and press Snapshot, or Enter, to keep one with
+[`history.snapshot`](commands.md#historysnapshot): the field clears and the new snapshot shows
+first, opened. With no label nothing is kept and the note says `Name the snapshot first`.
+
+Clicking a snapshot shows its picture as `history.show` gives it (asked on each click, kept as
+`made:editor/history/open.png`), its label and time, `<n> files · <scene>` (`world only` for a
+dropped world), Restore, and Compare with now: `<n> files differ, <m> entities differ` from
+[`history.diff`](commands.md#historydiff), asked when it opens and again whenever the list is read,
+so it follows edits. A side the snapshot doesn't hold is left out (`Nothing to compare with` when
+neither is left), and a failed diff says `Can't compare: <why>` in red. Restore calls
+[`history.restore`](commands.md#historyrestore), one undo step: the note says `Restored <label>`
+(a dropped world's label is `dropped: <scene>`), or in red why not, such as another session having
+the scene open (named with its client) or `restores wait until the game stops playing`. A change
+and a snapshot are never open together: opening one closes the other.
+
+While the tab is shown the editor asks [`history.status`](commands.md#historystatus) every 30
+ticks (`kHistoryPollTicks`) and reads the list again only when its counts move, so another
+session's change shows within half a second at 60 ticks a second. Its own edits read the list at
+once, or at the next ask during a burst, so a burst costs at most two reads every 30 ticks. A read
+asks for as many changes as are shown, up to `history.log`'s 200, so More's pages stay. Hidden, the
+tab asks nothing. When `history.status` fails (no history, or `history.mode` `"off"`), the note
+says why, the lists' toggles pick nothing, Snapshot is disabled, and nothing more is asked until
+the tab is shown again.
 
 ### Play and Stop
 

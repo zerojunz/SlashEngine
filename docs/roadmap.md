@@ -1583,7 +1583,7 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
               `history.show`, `history.status`, `history.label`, and the `start` snapshot
         - [x] Revert and the merge module
         - [x] Snapshots and restore; checkpoints moved onto the store; `slash-cli history`
-        - [ ] The editor's History tab
+        - [x] The editor's History tab
         - [ ] Shared history through files: applying teammates' entries, conflicts and `resolve`
         - [ ] The history server, `history::Remote` and `history.sync`
 

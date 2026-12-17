@@ -73,3 +73,34 @@ undo {}
   unsaved edits: yes
   a new window: slash-cli edit main.scene.json
   opened: window
+-- the History tab
+  - entity.create
+    agent · 13:09:00 · 1 entry · +1 −0 ~0
+  - undo
+    agent · 13:08:44 · 1 entry · +0 −0 ~1
+  - prompt: turn this a little
+    agent · 13:08:16 · 1 entry · +0 −0 ~1
+-- click the newest change
+  entity.create
+  agent · 13:09:00 · 1 entry · +1 −0 ~0
+  entity.create · 13:09:00
+  added lamp
+-- Revert change
+  Reverted 1 entry
+  lamp: gone
+  - history.revert
+    agent · 13:10:20 · 1 entry · +0 −1 ~0
+-- type a label and press Enter
+  crate by the ship: a picture, kept as a thumbnail, unsaved
+  start: no picture
+-- move the crate, then Restore
+component.set {"components":{"Transform2D":{"position":[600,400]}},"id":"crate"}
+{"changed":{"Transform2D":{"position":[600.0,400.0]}},"id":"crate"}
+  crate by the ship
+  13:11:20 · agent · unsaved
+  5 files · main.scene.json
+  Compare with now
+  0 files differ, 1 entity differs
+  Restored crate by the ship
+entity.get {"components":["Transform2D"],"id":"crate"}
+{"components":{"Transform2D":{"children":[],"position":[240.0,90.0],"rotation":0.0,"scale":[1.0,1.0],"skew":0.0,"top_level":false}},"id":"crate"}

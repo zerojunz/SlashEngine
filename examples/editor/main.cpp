@@ -4,7 +4,8 @@
 // commands. Then a frame is drawn with the game in the viewport, where the crate is picked, dragged
 // by the move tool's handle and the editor camera zooms. Then a prompt asks a model for a change;
 // here a stand-in model answers as a real one would, with a command, then a sentence. Then the
-// command palette runs a command from a form, and the Scenes tab lists the project's scenes.
+// command palette runs a command from a form, and the Scenes tab lists the project's scenes. Last,
+// the History tab lists every change made so far, reverts one, takes a snapshot and restores it.
 
 #include "slash/ai/provider.hpp"
 #include "slash/canvas/canvas.hpp"
@@ -13,13 +14,16 @@
 #include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
 #include "slash/editor/editor.hpp"
+#include "slash/history/recorder.hpp"
 #include "slash/input/input.hpp"
 #include "slash/render/device.hpp"
 #include "slash/ui/ui.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -32,6 +36,7 @@ namespace ai = slash::ai;
 namespace canvas = slash::canvas;
 namespace command = slash::command;
 namespace editor = slash::editor;
+namespace history = slash::history;
 namespace input = slash::input;
 namespace json = slash::json;
 namespace render = slash::render;
@@ -115,6 +120,18 @@ void print_scene(const editor::Editor& panels) {
     }
 }
 
+// What one of the editor's buttons says, a line at a time.
+void print_button(const editor::Editor& panels, std::string_view id) {
+    const world::World& shown = *panels.world();
+    const std::string& text = shown.ecs().get<world::Button>(shown.find(id)).text;
+    std::size_t start = 0;
+    while (start <= text.size()) {
+        const std::size_t end = std::min(text.find('\n', start), text.size());
+        std::printf("  %s %s\n", start == 0 ? "-" : " ", text.substr(start, end - start).c_str());
+        start = end + 1;
+    }
+}
+
 void print_console(const editor::Editor& panels, std::size_t from) {
     for (std::size_t i = from; i < panels.console().size(); ++i) {
         const editor::ConsoleLine& line = panels.console()[i];
@@ -157,9 +174,22 @@ int main() {
     command::Registry commands;
     command::register_builtin_commands(commands);
     command::register_run_commands(commands);
+    // The project's history (docs/reference/history.md) records every change from the start. Its
+    // clock moves four seconds at each look, past the quiet that ends a change, so each edit is a
+    // change of its own; with the clock and writer fixed the output repeats.
+    std::int64_t now = 1795352700000; // 2026-11-22T13:05:00Z
+    history::RecorderOptions history_options;
+    history_options.writer = {"m1", "s1"};
+    history_options.clock = [&now] { return now += 4000; };
+    auto recorder = history::Recorder::open(std::move(history_options));
+    if (!recorder) {
+        std::fprintf(stderr, "%s\n", recorder.error().message.c_str());
+        return 1;
+    }
     command::SessionOptions options;
     options.capture_logs = false;
     options.write_files = false;
+    options.history = recorder.value().get();
     command::Session session(components, commands, options);
     if (const command::Reply opened =
             session.call("scene.open", json::parse(R"({"path": "main.scene.json"})").value());
@@ -291,6 +321,8 @@ int main() {
     wheel.position = viewport.position + Vec2{240.0F, 90.0F};
     wheel.pressed = true;
     (void)panels.handle(wheel);
+    wheel.pressed = false; // a wheel step is a press and a release, as SDL's reader sends it
+    (void)panels.handle(wheel);
     draw();
     call(session, "editor.camera", "{}");
     call(session, "editor.pick", R"({"at": [244, 90]})");
@@ -343,6 +375,54 @@ int main() {
         std::printf("  opened: %s\n", opened.value().c_str());
     }
     panels.show_scenes(false);
+
+    // The History tab: every change, newest first, each with who made it (an agent, here: the
+    // session has no client name), when, and how many entities it added, removed and changed.
+    std::puts("-- the History tab");
+    click(panels, session, center_of(panels, "history_tab"));
+    for (std::size_t i = 0; i < 3 && i < panels.history_rows().size(); ++i) {
+        print_button(panels, "history_row_" + std::to_string(i));
+    }
+
+    // A click shows a change's details: its commands and what each changed.
+    std::puts("-- click the newest change");
+    click(panels, session, center_of(panels, "history_row_0"));
+    for (const std::string& line : panels.history_detail_lines()) {
+        std::printf("  %s\n", line.c_str());
+    }
+
+    // Revert change undoes it with a new change, so the lamp is gone and the revert is in the feed.
+    std::puts("-- Revert change");
+    click(panels, session, center_of(panels, "history_revert_change"));
+    std::printf("  %s\n", panels.history_note().c_str());
+    std::printf("  lamp: %s\n", session.world().find("lamp") == entt::null ? "gone" : "here");
+    print_button(panels, "history_row_0");
+
+    // A label and Enter take a snapshot of the world and the files, with a picture of the game.
+    std::puts("-- type a label and press Enter");
+    click(panels, session, center_of(panels, "history_label"));
+    type(panels, session, "crate by the ship");
+    tick(panels, session); // pictures come one a tick
+    for (const editor::SnapshotRow& row : panels.snapshot_rows()) {
+        const bool kept =
+            session.assets().load<render::Image>("made:editor/history/" + row.id + ".png").ok();
+        std::printf("  %s: %s%s%s\n", row.label.c_str(), row.frame ? "a picture" : "no picture",
+                    kept ? ", kept as a thumbnail" : "", row.unsaved ? ", unsaved" : "");
+    }
+
+    // Move the crate, then Restore puts the world back as the snapshot has it.
+    std::puts("-- move the crate, then Restore");
+    call(session, "component.set",
+         R"({"id": "crate", "components": {"Transform2D": {"position": [600, 400]}}})");
+    for (std::uint64_t i = 0; i < editor::kHistoryPollTicks; ++i) {
+        tick(panels, session);
+    }
+    for (const std::string& line : panels.history_detail_lines()) {
+        std::printf("  %s\n", line.c_str());
+    }
+    click(panels, session, center_of(panels, "history_restore"));
+    std::printf("  %s\n", panels.history_note().c_str());
+    call(session, "entity.get", R"({"id": "crate", "components": ["Transform2D"]})");
     device->destroy_texture(window.value());
     return 0;
 }

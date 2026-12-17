@@ -3,10 +3,11 @@
 Project history records every command that changes a project's scene or files, field by field and
 file by file, so a person or an agent can see what changed, undo it later and share it with a
 team. This page covers the local store, recording, outside edits and the commands agents read and
-revert history with. The full design (revert, snapshots, shared history and the editor's History
-tab) is in [project-history.md](../project-history.md).
+revert history with. The editor shows the same history in its
+[History tab](editor.md#history). The full design (revert, snapshots, shared history and the
+editor's History tab) is in [project-history.md](../project-history.md).
 
-Status: current · Updated: 2026-12-16
+Status: current · Updated: 2026-12-17
 
 ## What is recorded
 
@@ -544,3 +545,7 @@ edit of the crate and of a text file, prints `history.diff` from the snapshot to
 the snapshot as one undo step, which `undo` takes back. Last it ends the session and does what
 `slash-cli history snapshot` and `restore` do from a terminal: `snapshot_files` keeps the files,
 a file is changed and `restore_project` puts the snapshot back, keeping what it replaced.
+
+[examples/editor](../../examples/editor/) ends in the editor's History tab: it lists the changes
+the example made, opens the newest and reverts it, keeps a snapshot with Enter in the label field,
+then moves the crate and restores the snapshot, which puts the crate back.
