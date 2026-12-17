@@ -1919,6 +1919,8 @@ public:
     // there: SDL's device is lost writing vertex buffers in compute on WARP.
     bool gpu_skinning() const override { return backend_ != Backend::D3D12; }
 
+    bool gpu_culling() const override { return true; }
+
     Result<SkinId> create_skin(const SkinDesc& desc) override {
         if (!gpu_skinning()) {
             return RenderDevice::create_skin(desc);

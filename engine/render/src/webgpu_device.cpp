@@ -1854,6 +1854,8 @@ public:
 
     bool gpu_skinning() const override { return true; }
 
+    bool gpu_culling() const override { return true; }
+
     Result<SkinId> create_skin(const SkinDesc& desc) override {
         auto words = skin_words(desc);
         if (!words) {

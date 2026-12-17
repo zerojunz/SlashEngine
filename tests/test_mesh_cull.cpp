@@ -9,6 +9,7 @@
 #include "slash/render/device.hpp"
 #include "slash/render/image.hpp"
 #include "slash/render/mesh.hpp"
+#include "slash/render/particles3d.hpp"
 
 #include <doctest/doctest.h>
 
@@ -344,8 +345,10 @@ TEST_CASE("the software and OpenGL devices count the mesh draws they leave out o
 }
 
 TEST_CASE("devices that cull on the GPU leave out a mesh whose box is out of view") {
-    // A skinned mesh's box is the one skin_mesh is given, so a box out of view culls a mesh whose
-    // vertices are in it: what shows that the GPU, not the CPU, chose.
+    // A mesh's box is not its vertices' when a skin or a particle system gives it one, so a box out
+    // of view culls a mesh whose vertices are in view: what shows that the GPU, not the CPU, chose.
+    // Devices that skin on the GPU are given the box by skin_mesh; every device that culls on the
+    // GPU, Direct3D 12 (which skins on the CPU) included, by fill_particle_mesh.
     const std::vector<Vertex3D> vertices = square();
     std::vector<render::SkinWeights> weights(vertices.size());
     for (render::SkinWeights& w : weights) {
@@ -354,13 +357,48 @@ TEST_CASE("devices that cull on the GPU leave out a mesh whose box is out of vie
     }
     const std::vector<render::SkinJoint> joints{render::SkinJoint{}};
     const std::vector<Float3> center{{0.0F, 0.0F, 0.0F}};
+    // One particle at the origin that doesn't move.
+    render::ParticleProcess3D process;
+    process.gravity = {0.0F, 0.0F, 0.0F};
+    render::ParticleStep3D step;
+    step.delta = 1.0F / 60.0F;
+    step.system_phase = step.delta;
+    step.lifetime = 1.0F;
+    step.explosiveness = 1.0F;
+    step.time = step.delta;
+    step.seed = 7;
+    step.clear = true;
     bool culled_any = false;
     for (auto& device : slash::test::hardware_devices()) {
         CAPTURE(render::backend_name(device->backend()));
-        if (!device->gpu_skinning()) {
+        if (!device->gpu_culling()) {
             continue;
         }
         culled_any = true;
+        {
+            auto system = device->create_particles_3d(1);
+            REQUIRE(system.ok());
+            REQUIRE(device->process_particles_3d(system.value(), process, {&step, 1}).ok());
+            auto mesh = device->create_mesh(std::vector<Vertex3D>(vertices.size()), kSquareIndices);
+            REQUIRE(mesh.ok());
+            render::ParticleMeshDraw3D in_view;
+            in_view.box_low = {-0.5F, -0.5F, -0.1F};
+            in_view.box_high = {0.5F, 0.5F, 0.1F};
+            REQUIRE(
+                device->fill_particle_mesh(system.value(), mesh.value(), vertices, in_view).ok());
+            CHECK(lit(draw(*device, mesh.value(), center)) > 50);
+            render::ParticleMeshDraw3D out_of_view;
+            out_of_view.box_low = {20.0F, -0.5F, -0.1F};
+            out_of_view.box_high = {21.0F, 0.5F, 0.1F};
+            REQUIRE(device->fill_particle_mesh(system.value(), mesh.value(), vertices, out_of_view)
+                        .ok());
+            CHECK(lit(draw(*device, mesh.value(), center)) == 0);
+            device->destroy_mesh(mesh.value());
+            device->destroy_particles_3d(system.value());
+        }
+        if (!device->gpu_skinning()) {
+            continue;
+        }
         auto skin = device->create_skin({.vertices = vertices, .weights = weights});
         REQUIRE(skin.ok());
         auto mesh = device->create_mesh(vertices, kSquareIndices);

@@ -708,6 +708,11 @@ public:
     // device on Vulkan and Metal and the WebGPU device. Elsewhere scene3d skins on the CPU and
     // calls update_mesh.
     [[nodiscard]] virtual bool gpu_skinning() const { return false; }
+    // Whether it culls the camera's mesh draws against the view on the GPU, in compute, and draws
+    // what is left by indirect draws (mesh_cull.hlsl): the GPU device on every backend, Direct3D
+    // 12 included, and the WebGPU device. The software and OpenGL devices cull on the CPU, and the
+    // null device draws nothing.
+    [[nodiscard]] virtual bool gpu_culling() const { return false; }
     // Keeps what a skin moves on the device: its rest vertices, weights and blend shapes.
     [[nodiscard]] virtual Result<SkinId> create_skin(const SkinDesc& /*desc*/) {
         return Error{ErrorCode::NotFound, "this device skins on the CPU"};
