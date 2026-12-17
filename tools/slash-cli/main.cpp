@@ -20,6 +20,7 @@
 #include "slash/canvas/tilemap.hpp"
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
+#include "slash/command/history.hpp"
 #include "slash/command/reference.hpp"
 #include "slash/command/replay.hpp"
 #include "slash/command/rpc.hpp"
@@ -281,9 +282,9 @@ Usage:
       --json                         As JSON
   slash-cli work compare [<a>] <b>   What changed from checkpoint a (default: the one before b)
                                      to b (default: the last): files and entities, as JSON
-  slash-cli work restore <n>         Put the files the session changed back as they were at
-                                     checkpoint n, keeping them as they are now as a new one;
-                                     refuses while any session in the project runs
+  slash-cli work restore <n>         Put the files the session wrote back as they were at
+                                     checkpoint n, keeping the project as it is now as a new
+                                     checkpoint; refuses while any other session runs
   slash-cli work video --out <file>  The checkpoints' frames as an .ivf video
       --fps <n>                      Checkpoints a second (default 1)
   slash-cli work timeline --out <file.png>  The last 12 checkpoints' frames as one image
@@ -295,6 +296,17 @@ Usage:
   slash-cli work resume              Let it edit again
   slash-cli work note "<text>"       Leave it a note, which its next reply carries
   slash-cli work plan                Print its plan (--json: as JSON)
+  slash-cli history log              The project's history, newest change first, as JSON
+      --client <c> --path <p> --entity <id> --since <time> --limit <n> --before <id>   Narrow it
+      --snapshots                    List snapshots instead of changes
+  slash-cli history show <id>        One change or entry: its commands, world changes and file
+                                     diffs (--paths: leave out the values)
+  slash-cli history snapshot "<label>"  Keep every tracked file as a snapshot; running sessions'
+                                     unsaved edits aren't in it, and each is warned about
+  slash-cli history restore <snapshot>  Put its files back, keeping the project as it is now as
+                                     "before restoring <label>"; refuses while a session runs
+      --path <p>                     Only this path (repeat for more)
+      --dry-run                      Say what would change and change nothing
   slash-cli init [dir]               Set a project up for Claude Code, Codex, Cursor, opencode,
                                      Antigravity, Hermes Agent and OpenClaw
       --force                        Replace files that already exist
@@ -2984,14 +2996,54 @@ int cmd_work_checkpoints(const std::vector<std::string>& args) {
             return usage_error(message);
         }
     }
+    if (what == "restore" && numbers.size() != 1) {
+        return usage_error("work restore needs one checkpoint number");
+    }
     const std::string id = command::work::pick_session(project, session);
     if (id.empty()) {
         return failure("no session",
                        slash::Error{slash::ErrorCode::NotFound,
                                     "no session has written a work journal in this project"});
     }
-    const std::vector<command::work::Checkpoint> list =
-        command::work::list_checkpoints(project, id);
+    // Checkpoints are kept in the project history, which a restore writes through a session of its
+    // own, as `slash-cli call` does. What a restore needs is checked before that is opened, since
+    // opening it makes the store.
+    command::work::CheckpointSet kept;
+    if (what == "checkpoints" || what == "restore" || what == "video") {
+        auto read = command::work::read_checkpoints(project, id);
+        if (!read) {
+            return failure("could not read the checkpoints", read.error());
+        }
+        kept = std::move(read).value();
+        if (kept.off) {
+            return failure("no checkpoints",
+                           slash::Error{slash::ErrorCode::InvalidArgument,
+                                        std::string(command::work::kHistoryOffMessage)});
+        }
+    }
+    const std::vector<command::work::Checkpoint>& list = kept.list;
+    if (what == "restore") {
+        const auto wanted = std::ranges::find(list, numbers[0], &command::work::Checkpoint::n);
+        if (wanted == list.end()) {
+            return failure("restore failed", slash::Error{slash::ErrorCode::NotFound,
+                                                          "session " + id + " has no checkpoint " +
+                                                              std::to_string(numbers[0])});
+        }
+    }
+    std::unique_ptr<slash::history::Recorder> history;
+    if (what == "restore") {
+        auto opened =
+            slash::server::open_history_recorder(project, {}, slash::server::HistoryWriter::Call);
+        if (!opened) {
+            return failure("restore failed", opened.error());
+        }
+        history = std::move(opened).value();
+        if (history == nullptr) {
+            return failure("restore failed",
+                           slash::Error{slash::ErrorCode::InvalidArgument,
+                                        std::string(command::work::kHistoryOffMessage)});
+        }
+    }
     if (what == "checkpoints") {
         if (as_json) {
             json::Array entries;
@@ -3018,10 +3070,11 @@ int cmd_work_checkpoints(const std::vector<std::string>& args) {
         return kExitOk;
     }
     if (what == "restore") {
-        if (numbers.size() != 1) {
-            return usage_error("work restore needs one checkpoint number");
-        }
-        auto restored = command::work::restore_checkpoint(project, id, numbers[0]);
+        command::SessionOptions restore_options;
+        restore_options.project_root = project;
+        restore_options.history = history.get();
+        Engine restoring(restore_options);
+        auto restored = command::work::restore_checkpoint(*restoring.session, id, numbers[0]);
         if (!restored) {
             return failure("restore failed", restored.error());
         }
@@ -3089,20 +3142,38 @@ int cmd_work_checkpoints(const std::vector<std::string>& args) {
     }
     json::Array frames;
     std::pair<std::uint32_t, std::uint32_t> size{0, 0};
+    // The frames are in the history's store; video.encode reads project files, so they are put in
+    // a folder of their own while it runs, and taken out on every way out of here.
+    const std::string frames_folder = ".slash/work/video/" + id;
+    const std::string frames_dir = project + "/" + frames_folder;
+    class FrameCleanup {
+    public:
+        FrameCleanup(const std::string& root, const json::Array& written, const std::string& folder)
+            : root_(root), written_(written), folder_(folder) {}
+        FrameCleanup(const FrameCleanup&) = delete;
+        FrameCleanup& operator=(const FrameCleanup&) = delete;
+        FrameCleanup(FrameCleanup&&) = delete;
+        FrameCleanup& operator=(FrameCleanup&&) = delete;
+        ~FrameCleanup() {
+            for (const json::Value& frame : written_) {
+                (void)slash::platform::remove_file(root_ + "/" + frame.as_string());
+            }
+            // Only empty folders go.
+            (void)slash::platform::remove_file(root_ + "/" + folder_);
+            (void)slash::platform::remove_file(root_ + "/.slash/work/video");
+        }
+
+    private:
+        const std::string& root_;
+        const json::Array& written_;
+        const std::string& folder_;
+    };
+    const FrameCleanup cleanup(project, frames, frames_folder);
     for (const auto& checkpoint : list) {
         if (!checkpoint.frame) {
             continue;
         }
-        std::string path(command::work::kCheckpointsFolder);
-        path += "/";
-        path += id;
-        path += "/";
-        path += std::to_string(checkpoint.n);
-        path += "/frame.png";
-        std::string full = project;
-        full += "/";
-        full += path;
-        auto png = slash::platform::read_file(full);
+        auto png = command::work::checkpoint_frame(kept, checkpoint.n);
         if (!png) {
             continue;
         }
@@ -3110,16 +3181,32 @@ int cmd_work_checkpoints(const std::vector<std::string>& args) {
         if (size.first == 0) {
             size = here;
         }
-        if (here == size) {
-            frames.emplace_back(path);
+        if (here != size) {
+            continue;
         }
+        if (frames.empty()) {
+            if (auto made = slash::platform::create_directories(frames_dir); !made) {
+                return failure("could not write the frames", made.error());
+            }
+        }
+        std::string path = frames_folder;
+        path += '/';
+        path += std::to_string(checkpoint.n);
+        path += ".png";
+        std::string file = project;
+        file += '/';
+        file += path;
+        if (auto written = slash::platform::write_file(file, png.value()); !written) {
+            return failure("could not write the frames", written.error());
+        }
+        frames.emplace_back(path);
     }
     if (frames.empty()) {
         return failure("no video", slash::Error{slash::ErrorCode::NotFound,
                                                 "session " + id + " has no checkpoint frames"});
     }
     json::Value params;
-    params["frames"] = std::move(frames);
+    params["frames"] = frames;
     params["out"] = out;
     params["fps"] = static_cast<std::int64_t>(fps);
     params["kf_interval"] = 0;
@@ -3279,6 +3366,149 @@ int cmd_work(const std::vector<std::string>& args) {
             }
         }
     }
+    return kExitOk;
+}
+
+// What a failed history call prints: the same {"error": {...}} as slash-cli call.
+int print_history_error(const slash::Error& error) {
+    print(error_json(command::Reply::failure(error)));
+    return kExitFailure;
+}
+
+// slash-cli history log, show, snapshot and restore: the project's history from a terminal, in a
+// session of its own that writes through the machine's call writer, as slash-cli call does.
+int cmd_history(const std::vector<std::string>& args) {
+    if (args.empty() ||
+        (args[0] != "log" && args[0] != "show" && args[0] != "snapshot" && args[0] != "restore")) {
+        return usage_error(R"(history needs "log", "show", "snapshot" or "restore")");
+    }
+    const std::string& what = args[0];
+    std::string project = ".";
+    json::Object params;
+    std::vector<std::string> paths;
+    std::string name;
+    bool have_name = false;
+    bool dry_run = false;
+    for (std::size_t i = 1; i < args.size(); ++i) {
+        const std::string& arg = args[i];
+        const bool has_value = i + 1 < args.size();
+        if (arg == "--project" && has_value) {
+            project = args[++i];
+        } else if (what == "log" && has_value &&
+                   (arg == "--client" || arg == "--path" || arg == "--entity" || arg == "--since" ||
+                    arg == "--before")) {
+            params[arg.substr(2)] = args[++i];
+        } else if (what == "log" && arg == "--limit") {
+            std::uint64_t limit = 0;
+            if (!has_value || !parse_u64(args[++i], limit) || limit == 0 || limit > 200) {
+                return usage_error("--limit needs a whole number from 1 to 200");
+            }
+            params["limit"] = static_cast<std::int64_t>(limit);
+        } else if (what == "log" && arg == "--snapshots") {
+            params["snapshots"] = true;
+        } else if (what == "show" && arg == "--paths") {
+            params["values"] = false;
+        } else if (what == "restore" && arg == "--path" && has_value) {
+            paths.emplace_back(args[++i]);
+        } else if (what == "restore" && arg == "--dry-run") {
+            dry_run = true;
+        } else if ((what == "show" || what == "snapshot" || what == "restore") && !have_name &&
+                   !arg.starts_with("--")) {
+            name = arg;
+            have_name = true;
+        } else {
+            std::string message = "unexpected argument for history ";
+            message += what;
+            message += ": ";
+            message += arg;
+            return usage_error(message);
+        }
+    }
+    if (have_name && name.empty() && what == "snapshot") {
+        return usage_error("history snapshot needs a label that is not empty");
+    }
+    if (have_name && command::label_length(name) > command::kMaxSnapshotLabel &&
+        what == "snapshot") {
+        return usage_error("history snapshot's label is at most 200 characters");
+    }
+    if (!have_name && what != "log") {
+        if (what == "show") {
+            return usage_error("history show needs a change or entry ID");
+        }
+        if (what == "snapshot") {
+            return usage_error(R"(history snapshot needs a label, as "<label>")");
+        }
+        return usage_error("history restore needs a snapshot");
+    }
+    auto opened =
+        slash::server::open_history_recorder(project, {}, slash::server::HistoryWriter::Call);
+    if (!opened) {
+        return failure("history failed", opened.error());
+    }
+    const std::unique_ptr<slash::history::Recorder> history = std::move(opened).value();
+    if (history == nullptr) {
+        return print_history_error(
+            slash::Error{slash::ErrorCode::InvalidArgument, "project history is off"});
+    }
+    if (what == "snapshot") {
+        const auto taken = command::snapshot_files(*history, name);
+        if (!taken) {
+            return print_history_error(taken.error());
+        }
+        if (const json::Value* elsewhere = taken.value().find("unsaved_elsewhere");
+            elsewhere != nullptr && elsewhere->is_array()) {
+            for (const json::Value& item : elsewhere->as_array()) {
+                slash::log::warn(
+                    "a running session has edits no file holds; the snapshot can't keep them",
+                    {{"session", json::string_at(item, "session")},
+                     {"client", json::string_at(item, "client")},
+                     {"scene", json::string_at(item, "scene")}});
+            }
+        }
+        print(taken.value());
+        return kExitOk;
+    }
+    command::SessionOptions options;
+    options.project_root = project;
+    options.history = history.get();
+    Engine engine(options);
+    engine.session->set_client("slash-cli");
+    if (what == "restore") {
+        const command::Reply restored =
+            command::restore_project(*engine.session, name, paths, dry_run);
+        if (!restored.ok) {
+            print(error_json(restored));
+            return kExitFailure;
+        }
+        // A dry run wraps the command's reply in "result".
+        const json::Value* result = dry_run ? restored.value.find("result") : &restored.value;
+        const json::Value* world = result != nullptr ? result->find("world") : nullptr;
+        if (world != nullptr) {
+            const json::Value* unsaved = world->find("unsaved");
+            if (unsaved != nullptr && unsaved->is_bool() && unsaved->as_bool()) {
+                slash::log::warn(
+                    dry_run ? "the snapshot holds a world with edits no file has; slash-cli "
+                              "would only put its files back, and the entry records a world "
+                              "nothing keeps"
+                            : "the snapshot held a world with edits no file had; slash-cli can "
+                              "only put its files back, and the entry records a world nothing "
+                              "keeps",
+                    {{"snapshot", json::string_at(*result, "snapshot")}});
+            }
+        }
+        print(restored.value);
+        return kExitOk;
+    }
+    if (what == "show") {
+        params["id"] = name;
+    }
+    const command::Reply reply =
+        engine.session->call(what == "log" ? "history.log" : "history.show", json::Value(params));
+    if (!reply.ok) {
+        print(error_json(reply));
+        return kExitFailure;
+    }
+    print(reply.value);
     return kExitOk;
 }
 
@@ -3891,6 +4121,9 @@ int main(int argc, char** argv) {
     }
     if (name == "work") {
         return cmd_work(args);
+    }
+    if (name == "history") {
+        return cmd_history(args);
     }
     if (name == "init") {
         return cmd_init(args);

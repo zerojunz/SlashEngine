@@ -5,6 +5,8 @@
 #include "slash/command/work.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/text.hpp"
+#include "slash/history/recorder.hpp"
+#include "slash/history/snapshot.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/platform/process.hpp"
 #include "slash/render/image.hpp"
@@ -19,6 +21,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -33,6 +36,7 @@
 
 namespace json = slash::json;
 namespace command = slash::command;
+namespace history = slash::history;
 namespace work = slash::command::work;
 namespace server = slash::server;
 using namespace std::chrono_literals;
@@ -53,22 +57,28 @@ std::string fresh_project(std::string_view name) {
     return root;
 }
 
-// 2026-11-22T13:00:00Z, moved on by a millisecond each time it is read, so lines repeat.
-work::Clock test_clock() {
-    auto time = std::make_shared<std::int64_t>(1795352400000);
+// 2026-11-22T13:00:00Z, plus `offset_ms`, moved on by a millisecond each time it is read, so
+// lines repeat.
+work::Clock test_clock(std::int64_t offset_ms = 0) {
+    auto time = std::make_shared<std::int64_t>(1795352400000 + offset_ms);
     return [time] { return (*time)++; };
 }
 
-// A session keeping a journal under a fixed ID and clock.
+// A session keeping a journal under a fixed ID and clock, and a project history recorder whose
+// writer has the journal's ID, as the hosts open them, unless asked not to: checkpoints are kept in
+// the history. `clock_offset_ms` sets the recorder's clock apart, as another machine's may be.
 struct Journaled {
     slash::world::ComponentRegistry components;
     command::Registry commands;
     std::unique_ptr<work::Journal> journal;
+    std::unique_ptr<history::Recorder> recorder;
     std::unique_ptr<command::Session> session;
 
     explicit Journaled(const std::string& root,
                        std::uint64_t max_bytes = work::Settings{}.max_bytes,
-                       std::string id = "20261122-130000-test", bool checkpoints = true) {
+                       std::string id = "20261122-130000-test", bool checkpoints = true,
+                       bool with_history = true, bool capture_logs = false,
+                       std::string machine = "m1", std::int64_t clock_offset_ms = 0) {
         slash::world::register_builtin_components(components);
         command::register_builtin_commands(commands);
         work::JournalOptions options;
@@ -83,8 +93,19 @@ struct Journaled {
         journal = std::move(opened).value();
         command::SessionOptions session_options;
         session_options.project_root = root;
-        session_options.capture_logs = false;
+        session_options.capture_logs = capture_logs;
         session_options.journal = journal.get();
+        if (with_history) {
+            history::RecorderOptions history_options;
+            history_options.project_root = root;
+            history_options.writer = {std::move(machine), journal->id()};
+            history_options.clock = test_clock(clock_offset_ms);
+            auto recording = history::Recorder::open(std::move(history_options));
+            REQUIRE_MESSAGE(recording.ok(),
+                            (recording.ok() ? std::string() : recording.error().message));
+            recorder = std::move(recording).value();
+            session_options.history = recorder.get();
+        }
         session = std::make_unique<command::Session>(components, commands, session_options);
     }
 
@@ -472,6 +493,17 @@ TEST_CASE("journal times read and write as UTC") {
     CHECK_FALSE(work::line_time(parse(R"({"n": 1})")).has_value());
 }
 
+namespace {
+
+// Whether `text` is 64 lowercase hex digits, as a snapshot's ID is.
+bool is_snapshot_id(const std::string& text) {
+    return text.size() == 64 && std::ranges::all_of(text, [](char c) {
+               return std::isxdigit(static_cast<unsigned char>(c)) != 0;
+           });
+}
+
+} // namespace
+
 TEST_CASE("checkpoints keep the files and world, compare them and put the files back") {
     const std::string root = fresh_project("checkpoints");
     // Files the agent will write over, as they were before.
@@ -489,6 +521,8 @@ TEST_CASE("checkpoints keep the files and world, compare them and put the files 
         REQUIRE(marked.ok); // 2
         CHECK(marked.value.find("n")->as_int() == 2);
         CHECK(marked.value.find("files")->as_array().empty());
+        CHECK(is_snapshot_id(marked.value.find("snapshot")->as_string()));
+        CHECK(marked.value.find("session")->as_string() == id);
         CHECK(run.call("scene.save", R"({"path": "notes.scene.json"})").ok); // 3
         CHECK(run.call("scene.save", R"({"path": "new.scene.json"})").ok);   // 4
         // A failing test.run takes none; the journal says when each was taken.
@@ -501,47 +535,85 @@ TEST_CASE("checkpoints keep the files and world, compare them and put the files 
         }
         CHECK(described);
 
+        // Each is a snapshot in the store that names the session, and nothing is kept in the old
+        // folder.
+        const auto snapshots = history::list_snapshots(run.recorder->store());
+        REQUIRE(snapshots.ok());
+        std::vector<std::int64_t> kept;
+        for (const history::SnapshotInfo& info : snapshots.value()) {
+            if (info.checkpoint.is_object()) {
+                CHECK(json::string_at(info.checkpoint, "session") == id);
+                CHECK(info.frame);
+                kept.push_back(info.checkpoint.find("n")->as_int());
+            }
+        }
+        std::ranges::sort(kept);
+        CHECK(kept == std::vector<std::int64_t>{1, 2, 3, 4});
+        CHECK_FALSE(slash::platform::exists(root + "/.slash/work/checkpoints"));
+
         const command::Reply listed = run.call("work.checkpoints", R"({"after": 2})");
         REQUIRE(listed.ok);
-        CHECK(listed.value.find("checkpoints")->as_array().size() == 2);
+        REQUIRE(listed.value.find("checkpoints")->as_array().size() == 2);
+        for (const json::Value& entry : listed.value.find("checkpoints")->as_array()) {
+            CHECK(is_snapshot_id(entry.find("snapshot")->as_string()));
+        }
         const command::Reply compared = run.call("work.compare", R"({"from": 1, "to": 4})");
         REQUIRE(compared.ok);
-        CHECK(*compared.value.find("files") == parse(R"({"added": ["new.scene.json"],
-                        "changed": [{"path": "notes.scene.json", "lines": "+15 -1"}]})"));
+        const json::Value* files = compared.value.find("files");
+        REQUIRE(files != nullptr);
+        CHECK(*files->find("added") == parse(R"(["new.scene.json"])"));
+        CHECK(*files->find("removed") == parse("[]"));
+        CHECK(*files->find("changed") ==
+              parse(R"([{"path": "notes.scene.json", "lines": "+15 -1"}])"));
         CHECK(*compared.value.find("entities")->find("added") == parse(R"(["crate"])"));
+        CHECK(compared.value.find("from")->find("n")->as_int() == 1);
         CHECK(run.call("work.compare", R"({"image": true})").value.find("to")->find("png") !=
               nullptr);
 
-        // Nothing is restored while a session runs.
+        // Nothing is restored while another session runs.
         work::SessionEntry entry;
-        entry.id = id;
+        entry.id = "20261122-150000-peer";
+        entry.host = "slash-cli rpc";
         entry.pid = slash::platform::process_id();
         REQUIRE(work::add_session(root, entry).ok());
-        CHECK_FALSE(work::restore_checkpoint(root, id, 1).ok());
-        REQUIRE(work::remove_session(root, id).ok());
+        const auto refused = work::restore_checkpoint(*run.session, id, 1);
+        REQUIRE_FALSE(refused.ok());
+        CHECK(refused.error().code == slash::ErrorCode::Conflict);
+        CHECK(refused.error().message.find(entry.id) != std::string::npos);
+        REQUIRE(work::remove_session(root, entry.id).ok());
     }
     const std::vector<work::Checkpoint> list = work::list_checkpoints(root, id);
     REQUIRE(list.size() == 4);
     CHECK(list[0].reason == "scene.save");
     CHECK(list[0].files == std::vector<std::string>{"level.scene.json"});
     CHECK(list[1].label == "crate placed");
+    CHECK(list[1].files.empty());
+    CHECK(list[2].files == std::vector<std::string>{"notes.scene.json"});
     CHECK(list[0].frame);
+    CHECK(is_snapshot_id(list[0].snapshot));
 
-    // Back to the first: notes as it was before the session, the new file gone, the level with
-    // the floor alone; what was there is kept as checkpoint 5.
+    // Back to the first, from a session of its own: notes as it was before the session, the new
+    // file gone, the level with the floor alone; what was there is kept as checkpoint 5.
+    Journaled restorer(root, work::Settings{}.max_bytes, "20261122-140000-peer");
     const auto level_now = slash::platform::read_file(root + "/level.scene.json").value();
-    auto restored = work::restore_checkpoint(root, id, 1);
+    auto restored = work::restore_checkpoint(*restorer.session, id, 1);
     REQUIRE_MESSAGE(restored.ok(), (restored.ok() ? std::string() : restored.error().message));
     CHECK(restored.value().find("kept")->as_int() == 5);
-    CHECK(*restored.value().find("files") == parse(R"(["new.scene.json", "notes.scene.json"])"));
+    CHECK(restored.value().find("restored")->as_int() == 1);
+    CHECK(restored.value().find("snapshot")->as_string().size() >= 8);
+    CHECK(*restored.value().find("files")->find("paths") ==
+          parse(R"(["new.scene.json", "notes.scene.json"])"));
+    CHECK(restored.value().find("files")->find("written")->as_int() == 1);
+    CHECK(restored.value().find("files")->find("removed")->as_int() == 1);
+    CHECK(restored.value().find("overwritten") == nullptr);
     CHECK(slash::platform::read_file(root + "/notes.scene.json").value() == "ORIGINAL\n");
     CHECK_FALSE(slash::platform::exists(root + "/new.scene.json"));
     CHECK(slash::platform::read_file(root + "/level.scene.json").value() == level_now);
     // And back again.
-    REQUIRE(work::restore_checkpoint(root, id, 5).ok());
+    REQUIRE(work::restore_checkpoint(*restorer.session, id, 5).ok());
     CHECK(slash::platform::exists(root + "/new.scene.json"));
     CHECK(slash::platform::read_file(root + "/notes.scene.json").value() != "ORIGINAL\n");
-    CHECK_FALSE(work::restore_checkpoint(root, id, 9).ok());
+    CHECK_FALSE(work::restore_checkpoint(*restorer.session, id, 9).ok());
 
     // Turned off, there are none.
     const std::string off = fresh_project("checkpoints_off");
@@ -549,6 +621,554 @@ TEST_CASE("checkpoints keep the files and world, compare them and put the files 
     CHECK(quiet.call("scene.save", R"({"path": "a.scene.json"})").ok);
     CHECK_FALSE(quiet.call("work.checkpoint").ok);
     CHECK(work::list_checkpoints(off, "20261122-130000-off").empty());
+}
+
+TEST_CASE("restore_checkpoint restores the session's files from the store and keeps a checkpoint "
+          "first") {
+    const std::string root = fresh_project("restore_checkpoint");
+    const std::string agent = "20261122-130000-aaaa";
+    const std::string other = "20261122-131000-bbbb";
+    const std::string reviewer = "20261122-140000-cccc";
+    const auto read_agent_file = [&] {
+        return slash::platform::read_file(root + "/a.scene.json").value();
+    };
+    std::string first_text;
+    std::string second_text;
+    {
+        Journaled a(root, work::Settings{}.max_bytes, agent);
+        REQUIRE(a.call("entity.create",
+                       R"({"id": "crate", "components": {"Transform2D": {"position": [1, 0]}}})")
+                    .ok);
+        REQUIRE(a.call("scene.save", R"({"path": "a.scene.json"})").ok); // 1
+        first_text = read_agent_file();
+        {
+            // Another writer saves a file of its own and ends.
+            Journaled b(root, work::Settings{}.max_bytes, other);
+            REQUIRE(
+                b.call("entity.create", R"({"id": "sky", "components": {"Transform2D": {}}})").ok);
+            REQUIRE(b.call("scene.save", R"({"path": "other.scene.json"})").ok);
+        }
+        REQUIRE(a.call("component.set",
+                       R"({"id": "crate", "components": {"Transform2D": {"position": [9, 0]}}})")
+                    .ok);
+        REQUIRE(a.call("scene.save", R"({"path": "a.scene.json"})").ok); // 2
+        second_text = read_agent_file();
+        REQUIRE(first_text != second_text);
+
+        // While it runs, the session is named and nothing is restored.
+        const std::vector<work::RunningSession> running = work::running_sessions(root, reviewer);
+        REQUIRE(running.size() == 1);
+        CHECK(running[0].session == agent);
+        CHECK(running[0].scene == "a.scene.json");
+        CHECK(work::running_sessions(root, agent).empty());
+        Journaled c(root, work::Settings{}.max_bytes, reviewer);
+        const auto refused = work::restore_checkpoint(*c.session, agent, 1);
+        REQUIRE_FALSE(refused.ok());
+        CHECK(refused.error().code == slash::ErrorCode::Conflict);
+        CHECK(refused.error().message.find(agent) != std::string::npos);
+        CHECK(read_agent_file() == second_text);
+    }
+
+    Journaled c(root, work::Settings{}.max_bytes, reviewer);
+    // Only the reviewer, which is the one restoring, is left.
+    CHECK(work::running_sessions(root, reviewer).empty());
+    const auto other_before = slash::platform::read_file(root + "/other.scene.json").value();
+    auto restored = work::restore_checkpoint(*c.session, agent, 1);
+    REQUIRE_MESSAGE(restored.ok(), (restored.ok() ? std::string() : restored.error().message));
+    // Its own file is back; the other writer's is left alone.
+    CHECK(*restored.value().find("files")->find("paths") == parse(R"(["a.scene.json"])"));
+    CHECK(read_agent_file() == first_text);
+    CHECK(slash::platform::read_file(root + "/other.scene.json").value() == other_before);
+
+    // What it replaced is the session's next checkpoint, a "restore" one holding the files alone.
+    const std::int64_t kept = restored.value().find("kept")->as_int();
+    CHECK(kept == 3);
+    const std::vector<work::Checkpoint> list = work::list_checkpoints(root, agent);
+    REQUIRE(list.size() == 3);
+    CHECK(list[2].n == kept);
+    CHECK(list[2].reason == "restore");
+    CHECK(list[2].label == "before restoring checkpoint 1");
+    CHECK_FALSE(list[2].frame);
+    CHECK(list[2].files.empty()); // the session wrote nothing since its last checkpoint
+    const auto snapshots = history::list_snapshots(c.recorder->store());
+    REQUIRE(snapshots.ok());
+    const auto kept_info =
+        std::ranges::find(snapshots.value(), list[2].snapshot, &history::SnapshotInfo::id);
+    REQUIRE(kept_info != snapshots.value().end());
+    CHECK(json::string_at(kept_info->checkpoint, "reason") == "restore");
+    CHECK_FALSE(kept_info->scene.has_value());
+
+    // Restoring it puts the files back as they were before.
+    auto again = work::restore_checkpoint(*c.session, agent, kept);
+    REQUIRE_MESSAGE(again.ok(), (again.ok() ? std::string() : again.error().message));
+    CHECK(read_agent_file() == second_text);
+    CHECK(again.value().find("kept")->as_int() == 4);
+    // The files differ from the session's last write, but only by the first restore, which is no
+    // one's edit.
+    CHECK(again.value().find("overwritten") == nullptr);
+    CHECK(slash::platform::read_file(root + "/other.scene.json").value() == other_before);
+}
+
+TEST_CASE("a restore reads the session's writes from every machine's log") {
+    const std::string root = fresh_project("restore_machines");
+    const std::string agent = "20261122-130000-aaaa";
+    const std::string reviewer = "20261122-140000-cccc";
+    {
+        Journaled first(root, work::Settings{}.max_bytes, agent, true, true, false, "m1");
+        REQUIRE(first.call("entity.create", R"({"id": "crate", "components": {"Transform2D": {}}})")
+                    .ok);
+        REQUIRE(first.call("scene.save", R"({"path": "x.scene.json"})").ok); // 1
+    }
+    {
+        // The same session goes on from another machine (another SLASH_HOME).
+        Journaled second(root, work::Settings{}.max_bytes, agent, true, true, false, "m2");
+        REQUIRE(
+            second.call("entity.create", R"({"id": "sky", "components": {"Transform2D": {}}})").ok);
+        REQUIRE(second.call("scene.save", R"({"path": "y.scene.json"})").ok); // 2
+    }
+    const auto listed = work::read_checkpoints(root, agent);
+    REQUIRE(listed.ok());
+    REQUIRE(listed.value().list.size() == 2);
+    const work::Checkpoint& first_kept = listed.value().list[0];
+    const work::Checkpoint& second_kept = listed.value().list[1];
+    CHECK(first_kept.files == std::vector<std::string>{"x.scene.json"});
+    CHECK(first_kept.entries.count("m1") == 1);
+    CHECK(first_kept.entries.count("m2") == 0);
+    // The second counts only what the machines wrote since the first.
+    CHECK(second_kept.files == std::vector<std::string>{"y.scene.json"});
+    CHECK(second_kept.entries.count("m1") == 1);
+    CHECK(second_kept.entries.count("m2") == 1);
+    CHECK(second_kept.entries.at("m1") == first_kept.entries.at("m1"));
+
+    // A recorder on a third machine puts back what the session wrote on the other two.
+    Journaled c(root, work::Settings{}.max_bytes, reviewer, true, true, false, "m3");
+    auto restored = work::restore_checkpoint(*c.session, agent, 1);
+    REQUIRE_MESSAGE(restored.ok(), (restored.ok() ? std::string() : restored.error().message));
+    CHECK(restored.value().find("kept")->as_int() == 3);
+    CHECK(restored.value().find("files")->find("removed")->as_int() == 1);
+    CHECK(slash::platform::exists(root + "/x.scene.json"));
+    CHECK_FALSE(slash::platform::exists(root + "/y.scene.json"));
+    const auto after = work::read_checkpoints(root, agent);
+    REQUIRE(after.ok());
+    REQUIRE(after.value().list.size() == 3);
+    const work::Checkpoint& kept_now = after.value().list[2];
+    CHECK(kept_now.reason == "restore");
+    CHECK(kept_now.entries == second_kept.entries);
+}
+
+TEST_CASE("a restore puts back files the session removed and leaves ones it created and "
+          "removed") {
+    const std::string root = fresh_project("restore_removed");
+    const std::string agent = "20261122-130000-aaaa";
+    const std::string reviewer = "20261122-140000-cccc";
+    {
+        Journaled a(root, work::Settings{}.max_bytes, agent);
+        REQUIRE(
+            a.call("entity.create", R"({"id": "crate", "components": {"Transform2D": {}}})").ok);
+        REQUIRE(a.call("scene.save", R"({"path": "back.scene.json"})").ok); // 1
+        REQUIRE(a.call("scene.save", R"({"path": "temp.scene.json"})").ok); // 2
+        // The session takes both away again: one it created and removed, one it removed after
+        // checkpoint 1 kept it.
+        REQUIRE(
+            a.call("history.restore", R"({"snapshot": "start", "paths": ["temp.scene.json"]})").ok);
+        REQUIRE(
+            a.call("history.restore", R"({"snapshot": "start", "paths": ["back.scene.json"]})").ok);
+        CHECK_FALSE(slash::platform::exists(root + "/back.scene.json"));
+        CHECK_FALSE(slash::platform::exists(root + "/temp.scene.json"));
+        const command::Reply third = a.call("work.checkpoint");
+        REQUIRE(third.ok); // 3
+        CHECK(third.value.find("files")->as_array().empty());
+        CHECK(*third.value.find("removed") == parse(R"(["back.scene.json", "temp.scene.json"])"));
+    }
+    Journaled c(root, work::Settings{}.max_bytes, reviewer);
+    auto restored = work::restore_checkpoint(*c.session, agent, 1);
+    REQUIRE_MESSAGE(restored.ok(), (restored.ok() ? std::string() : restored.error().message));
+    // Back as checkpoint 1 had it; the one made and removed since stays gone.
+    CHECK(slash::platform::exists(root + "/back.scene.json"));
+    CHECK_FALSE(slash::platform::exists(root + "/temp.scene.json"));
+    CHECK(restored.value().find("files")->find("written")->as_int() == 1);
+    CHECK(restored.value().find("overwritten") == nullptr);
+}
+
+TEST_CASE("a checkpoint's snapshot label is cut to 200 characters, so it names the snapshot") {
+    const std::string root = fresh_project("checkpoint_long_label");
+    const std::string agent = "20261122-130000-aaaa";
+    Journaled a(root, work::Settings{}.max_bytes, agent);
+    const std::string label(200, 'x');
+    REQUIRE(a.call("work.checkpoint", "{\"label\": \"" + label + "\"}").ok);
+    const auto snapshots = history::list_snapshots(a.recorder->store());
+    REQUIRE(snapshots.ok());
+    const auto named =
+        std::ranges::find_if(snapshots.value(), [](const history::SnapshotInfo& info) {
+            return info.checkpoint.is_object();
+        });
+    REQUIRE(named != snapshots.value().end());
+    const std::string prefix = "checkpoint 1 of " + agent + ": ";
+    CHECK(named->label == prefix + label.substr(0, 200 - prefix.size()));
+    // The label names it for history.restore.
+    json::Value params;
+    params["snapshot"] = named->label;
+    params["dry_run"] = true;
+    const command::Reply named_restore = a.session->call("history.restore", params);
+    CHECK_MESSAGE(named_restore.ok, named_restore.message);
+}
+
+TEST_CASE("a restore says what someone else changed and fails for a session that wrote nothing") {
+    const std::string root = fresh_project("restore_overwritten");
+    const std::string agent = "20261122-130000-aaaa";
+    const std::string quiet = "20261122-131000-qqqq";
+    const std::string reviewer = "20261122-140000-cccc";
+    std::string written;
+    {
+        Journaled a(root, work::Settings{}.max_bytes, agent);
+        REQUIRE(
+            a.call("entity.create", R"({"id": "crate", "components": {"Transform2D": {}}})").ok);
+        REQUIRE(a.call("scene.save", R"({"path": "a.scene.json"})").ok); // 1
+        written = slash::platform::read_file(root + "/a.scene.json").value();
+        // Snapshots name their session, with its whole ID.
+        const auto snapshots = history::list_snapshots(a.recorder->store());
+        REQUIRE(snapshots.ok());
+        const auto named =
+            std::ranges::find_if(snapshots.value(), [](const history::SnapshotInfo& info) {
+                return info.checkpoint.is_object();
+            });
+        REQUIRE(named != snapshots.value().end());
+        CHECK(named->label == "checkpoint 1 of 20261122-130000-aaaa: scene.save");
+    }
+    {
+        Journaled q(root, work::Settings{}.max_bytes, quiet);
+        REQUIRE(q.call("work.checkpoint").ok);
+    }
+    // Someone else changes the file after the session wrote it.
+    REQUIRE(slash::platform::write_file(root + "/a.scene.json", "{\"format\": 1}\n").ok());
+    Journaled c(root, work::Settings{}.max_bytes, reviewer);
+    const auto none = work::restore_checkpoint(*c.session, quiet, 1);
+    REQUIRE_FALSE(none.ok());
+    CHECK(none.error().code == slash::ErrorCode::NotFound);
+    CHECK(none.error().message == "session " + quiet + " wrote no files in the project history");
+
+    auto restored = work::restore_checkpoint(*c.session, agent, 1);
+    REQUIRE_MESSAGE(restored.ok(), (restored.ok() ? std::string() : restored.error().message));
+    CHECK(slash::platform::read_file(root + "/a.scene.json").value() == written);
+    const json::Value* overwritten = restored.value().find("overwritten");
+    REQUIRE(overwritten != nullptr);
+    CHECK(overwritten->find("count")->as_int() == 1);
+    CHECK(*overwritten->find("paths") == parse(R"(["a.scene.json"])"));
+}
+
+TEST_CASE("a restore leaves out files that already are the checkpoint's version") {
+    const std::string root = fresh_project("restore_same_bytes");
+    const std::string agent = "20261122-130000-aaaa";
+    const std::string reviewer = "20261122-140000-cccc";
+    std::string first_text;
+    {
+        Journaled a(root, work::Settings{}.max_bytes, agent);
+        REQUIRE(a.call("entity.create",
+                       R"({"id": "crate", "components": {"Transform2D": {"position": [1, 0]}}})")
+                    .ok);
+        REQUIRE(a.call("scene.save", R"({"path": "a.scene.json"})").ok); // 1
+        first_text = slash::platform::read_file(root + "/a.scene.json").value();
+        REQUIRE(a.call("component.set",
+                       R"({"id": "crate", "components": {"Transform2D": {"position": [9, 0]}}})")
+                    .ok);
+        REQUIRE(a.call("scene.save", R"({"path": "a.scene.json"})").ok); // 2
+    }
+    // Someone else puts the file back to what checkpoint 1 holds: the restore writes nothing there.
+    REQUIRE(slash::platform::write_file(root + "/a.scene.json", first_text).ok());
+    Journaled c(root, work::Settings{}.max_bytes, reviewer);
+    auto restored = work::restore_checkpoint(*c.session, agent, 1);
+    REQUIRE_MESSAGE(restored.ok(), (restored.ok() ? std::string() : restored.error().message));
+    CHECK(slash::platform::read_file(root + "/a.scene.json").value() == first_text);
+    CHECK(restored.value().find("overwritten") == nullptr);
+}
+
+TEST_CASE("edits of one path from two machines are taken in the order they were made") {
+    const std::string root = fresh_project("restore_same_path");
+    const std::string agent = "20261122-130000-aaaa";
+    {
+        // No automatic checkpoints, so one checkpoint holds both machines' edits.
+        Journaled first(root, work::Settings{}.max_bytes, agent, false, true, false, "m1");
+        REQUIRE(first.call("entity.create", R"({"id": "crate", "components": {"Transform2D": {}}})")
+                    .ok);
+        REQUIRE(first.call("scene.save", R"({"path": "x.scene.json"})").ok);
+    }
+    {
+        // The session goes on from another machine, whose clock is two seconds behind the
+        // first's, so its removal is stamped before the first machine's write. It had seen that
+        // write, which its first line, an edit of the world alone, says; the removal's line says
+        // nothing of it, as nothing moved since.
+        Journaled second(root, work::Settings{}.max_bytes, agent, true, true, false, "m2", -2000);
+        REQUIRE(
+            second.call("entity.create", R"({"id": "sky", "components": {"Transform2D": {}}})").ok);
+        REQUIRE(
+            second.call("history.restore", R"({"snapshot": "start", "paths": ["x.scene.json"]})")
+                .ok);
+        CHECK_FALSE(slash::platform::exists(root + "/x.scene.json"));
+        const command::Reply marked = second.call("work.checkpoint");
+        REQUIRE_MESSAGE(marked.ok, marked.message);
+        // The last edit of the path is the removal, whatever the clocks say.
+        const json::Value* written = marked.value.find("files");
+        const json::Value* removed = marked.value.find("removed");
+        REQUIRE(written != nullptr);
+        CHECK(written->as_array().empty());
+        REQUIRE(removed != nullptr);
+        CHECK(*removed == parse(R"(["x.scene.json"])"));
+    }
+}
+
+TEST_CASE("an edit after a restore that leaves the bytes the restore left is still an edit") {
+    const std::string root = fresh_project("restore_same_bytes_later");
+    const std::string agent = "20261122-130000-aaaa";
+    const std::string reviewer = "20261122-140000-cccc";
+    const std::string editor = "20261122-150000-dddd";
+    const auto read_file = [&] {
+        return slash::platform::read_file(root + "/a.scene.json").value();
+    };
+    std::string first_text;
+    {
+        Journaled a(root, work::Settings{}.max_bytes, agent);
+        REQUIRE(a.call("entity.create",
+                       R"({"id": "crate", "components": {"Transform2D": {"position": [1, 0]}}})")
+                    .ok);
+        REQUIRE(a.call("scene.save", R"({"path": "a.scene.json"})").ok); // 1
+        first_text = read_file();
+        REQUIRE(a.call("component.set",
+                       R"({"id": "crate", "components": {"Transform2D": {"position": [9, 0]}}})")
+                    .ok);
+        REQUIRE(a.call("scene.save", R"({"path": "a.scene.json"})").ok); // 2
+    }
+    {
+        Journaled c(root, work::Settings{}.max_bytes, reviewer);
+        REQUIRE(work::restore_checkpoint(*c.session, agent, 1).ok());
+        REQUIRE(read_file() == first_text);
+    }
+    {
+        // Someone else changes the file, then puts the restore's bytes back.
+        Journaled d(root, work::Settings{}.max_bytes, editor);
+        REQUIRE(d.call("scene.open", R"({"path": "a.scene.json"})").ok);
+        REQUIRE(d.call("component.set",
+                       R"({"id": "crate", "components": {"Transform2D": {"position": [5, 0]}}})")
+                    .ok);
+        REQUIRE(d.call("scene.save", R"({"path": "a.scene.json"})").ok);
+        REQUIRE(d.call("component.set",
+                       R"({"id": "crate", "components": {"Transform2D": {"position": [1, 0]}}})")
+                    .ok);
+        REQUIRE(d.call("scene.save", R"({"path": "a.scene.json"})").ok);
+        REQUIRE(read_file() == first_text);
+    }
+    Journaled c(root, work::Settings{}.max_bytes, reviewer);
+    auto restored = work::restore_checkpoint(*c.session, agent, 2);
+    REQUIRE_MESSAGE(restored.ok(), (restored.ok() ? std::string() : restored.error().message));
+    // The bytes are the restore's, but the last edit was the editor's.
+    const json::Value* overwritten = restored.value().find("overwritten");
+    REQUIRE(overwritten != nullptr);
+    CHECK(*overwritten->find("paths") == parse(R"(["a.scene.json"])"));
+}
+
+TEST_CASE("a restore whose dry run fails keeps no checkpoint") {
+    const std::string root = fresh_project("restore_dry_run");
+    const std::string agent = "20261122-130000-aaaa";
+    const std::string reviewer = "20261122-140000-cccc";
+    {
+        Journaled a(root, work::Settings{}.max_bytes, agent);
+        REQUIRE(a.call("entity.create",
+                       R"({"id": "crate", "components": {"Transform2D": {"position": [1, 0]}}})")
+                    .ok);
+        REQUIRE(a.call("scene.save", R"({"path": "a.scene.json"})").ok); // 1
+        REQUIRE(a.call("component.set",
+                       R"({"id": "crate", "components": {"Transform2D": {"position": [9, 0]}}})")
+                    .ok);
+        REQUIRE(a.call("scene.save", R"({"path": "a.scene.json"})").ok); // 2
+    }
+    // Checkpoint 1's bytes of the file are gone from the store.
+    const auto kept = work::read_checkpoints(root, agent);
+    REQUIRE(kept.ok());
+    REQUIRE(kept.value().list.size() == 2);
+    history::SnapshotInfo info;
+    info.id = kept.value().list[0].snapshot;
+    const auto store = history::Store::open(root + "/.slash/history");
+    REQUIRE(store.ok());
+    const auto manifest = history::load_snapshot(store.value(), info);
+    REQUIRE(manifest.ok());
+    const std::string hash = json::string_at(*manifest.value().find("files"), "a.scene.json");
+    REQUIRE(hash.size() == 64);
+    REQUIRE(std::filesystem::remove(root + "/.slash/history/objects/" + hash.substr(0, 2) + "/" +
+                                    hash.substr(2)));
+    const std::string before = slash::platform::read_file(root + "/a.scene.json").value();
+
+    Journaled c(root, work::Settings{}.max_bytes, reviewer);
+    const auto failed = work::restore_checkpoint(*c.session, agent, 1);
+    REQUIRE_FALSE(failed.ok());
+    CHECK(failed.error().code != slash::ErrorCode::Conflict);
+    CHECK(slash::platform::read_file(root + "/a.scene.json").value() == before);
+    // The dry run failed first, so no "restore" checkpoint was kept.
+    const auto after = work::read_checkpoints(root, agent);
+    REQUIRE(after.ok());
+    CHECK(after.value().list.size() == 2);
+}
+
+#ifndef _WIN32
+TEST_CASE("a store that can't be listed fails checkpoint commands and only warns for automatic "
+          "ones") {
+    const std::string root = fresh_project("checkpoint_list_errors");
+    const std::string id = "20261122-130000-aaaa";
+    Journaled run(root, work::Settings{}.max_bytes, id, true, true, true);
+    // The project's first snapshot, "start", can't be read.
+    const std::string manifest = root + "/.slash/history/snapshots/start.json";
+    REQUIRE(slash::platform::exists(manifest));
+    // Gives the file its permissions back however the test ends.
+    struct Readable {
+        std::string path;
+        ~Readable() {
+            std::error_code ignored;
+            std::filesystem::permissions(
+                path, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+                ignored);
+        }
+    };
+    const Readable readable{manifest};
+    std::filesystem::permissions(manifest, std::filesystem::perms::none);
+    const bool unreadable = !std::ifstream(manifest).good();
+    if (unreadable) {
+        REQUIRE(
+            run.call("entity.create", R"({"id": "crate", "components": {"Transform2D": {}}})").ok);
+        // The automatic checkpoint after a save can't list the store: the save still succeeds
+        // and the warning says why there is no checkpoint.
+        const command::Reply saved = run.call("scene.save", R"({"path": "a.scene.json"})");
+        CHECK_MESSAGE(saved.ok, saved.message);
+        const command::Reply logs = run.call("log.tail", R"({"level": "warn", "lines": 100})");
+        REQUIRE(logs.ok);
+        const std::string text = json::write(logs.value, json::Style::Compact);
+        CHECK(text.find("no checkpoint was taken") != std::string::npos);
+        // The commands that ask for checkpoints fail with that error.
+        const command::Reply refused = run.call("work.checkpoint");
+        CHECK_FALSE(refused.ok);
+        CHECK(refused.message.find("start.json") != std::string::npos);
+        CHECK_FALSE(run.call("work.checkpoints").ok);
+        CHECK_FALSE(work::read_checkpoints(root, id).ok());
+    } else {
+        MESSAGE("permissions don't stop this user from reading, as root's don't");
+    }
+}
+#endif
+
+TEST_CASE("work.checkpoint is refused inside a batch and keeps no snapshot") {
+    const std::string root = fresh_project("checkpoint_batch");
+    Journaled run(root);
+    const command::Reply refused =
+        run.call("batch",
+                 R"({"commands": [{"command": "entity.create", "params": {"id": "a"}},
+                         {"command": "work.checkpoint", "params": {}}]})");
+    REQUIRE_FALSE(refused.ok);
+    CHECK(refused.message.find("inside a batch") != std::string::npos);
+    const auto snapshots = history::list_snapshots(run.recorder->store());
+    REQUIRE(snapshots.ok());
+    CHECK(std::ranges::none_of(snapshots.value(), [](const history::SnapshotInfo& info) {
+        return info.checkpoint.is_object();
+    }));
+    // Outside a batch it is fine.
+    CHECK(run.call("work.checkpoint").ok);
+}
+
+TEST_CASE("with history off in project.json, a store on disk takes no checkpoints") {
+    const std::string root = fresh_project("history_off_store");
+    REQUIRE(slash::platform::write_file(root + "/project.json", R"({"history": {"mode": "off"}})")
+                .ok());
+    REQUIRE(history::Store::open(root + "/.slash/history").ok());
+    const std::string id = "20261122-130000-test";
+    // A host opens its recorder the way the hosts do: with history off, there is none, and the
+    // store on disk gains no writer.
+    const auto opened = server::open_history_recorder(root, id);
+    REQUIRE_MESSAGE(opened.ok(), (opened.ok() ? std::string() : opened.error().message));
+    CHECK(opened.value() == nullptr);
+    CHECK(std::ranges::none_of(
+        std::filesystem::recursive_directory_iterator(root + "/.slash/history/logs"),
+        [](const std::filesystem::directory_entry& entry) { return entry.is_regular_file(); }));
+    Journaled run(root, work::Settings{}.max_bytes, id, true, false);
+    REQUIRE(run.call("scene.save", R"({"path": "a.scene.json"})").ok);
+    for (const char* name :
+         {"work.checkpoint", "work.checkpoints", "work.compare", "work.timeline"}) {
+        const command::Reply refused = run.call(name);
+        INFO(name);
+        CHECK_FALSE(refused.ok);
+        CHECK(refused.message.find(std::string(work::kHistoryOffMessage)) != std::string::npos);
+    }
+    auto store = history::Store::open(root + "/.slash/history");
+    REQUIRE(store.ok());
+    const auto snapshots = history::list_snapshots(store.value());
+    REQUIRE(snapshots.ok());
+    CHECK(std::ranges::none_of(snapshots.value(), [](const history::SnapshotInfo& info) {
+        return info.checkpoint.is_object();
+    }));
+}
+
+TEST_CASE("with history off there are no checkpoints and no warnings") {
+    const std::string root = fresh_project("history_off");
+    REQUIRE(slash::platform::create_directories(root + "/tests").ok());
+    REQUIRE(slash::platform::write_file(
+                root + "/project.json",
+                R"({"format": 1, "name": "Tests", "main_scene": "main.scene.json",
+                    "version": "1.0.0", "window": {"width": 320, "height": 180}})")
+                .ok());
+    REQUIRE(slash::platform::write_file(root + "/main.scene.json",
+                                        R"({"format": 1, "entities": {"a": {}}})")
+                .ok());
+    REQUIRE(slash::platform::write_file(root + "/tests/ok.test.json",
+                                        R"({"scene": "main.scene.json", "tests": {
+        "steps": {"steps": [{"command": "step", "params": {"ticks": 2}}]}}})")
+                .ok());
+    const std::string id = "20261122-130000-test";
+    Journaled run(root, work::Settings{}.max_bytes, id, true, false, true);
+    REQUIRE(run.recorder == nullptr);
+    REQUIRE(run.call("entity.create", R"({"id": "crate", "components": {"Transform2D": {}}})").ok);
+    REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
+    const command::Reply tested = run.call("test.run", R"({"paths": ["tests/ok.test.json"]})");
+    REQUIRE_MESSAGE(tested.ok, tested.message);
+    CHECK(tested.value.find("failed")->as_array().empty());
+
+    CHECK(work::list_checkpoints(root, id).empty());
+    const command::Reply logs = run.call("log.tail", R"({"level": "warn", "lines": 100})");
+    REQUIRE(logs.ok);
+    CHECK(logs.value.find("lines")->as_array().empty());
+    const command::Reply refused = run.call("work.checkpoint");
+    CHECK_FALSE(refused.ok);
+    CHECK(refused.message.find("history is off") != std::string::npos);
+    CHECK_FALSE(slash::platform::exists(root + "/.slash/history"));
+    CHECK_FALSE(slash::platform::exists(root + "/.slash/work/checkpoints"));
+    // The journal itself goes on.
+    CHECK(find_command(run.lines(), "scene.save") != nullptr);
+}
+
+TEST_CASE("old checkpoint folders are ignored and still pruned with their journal") {
+    const std::string root = fresh_project("old_checkpoints");
+    const std::string old_id = "20261121-090000-aaaa";
+    {
+        Journaled run(root, work::Settings{}.max_bytes, old_id);
+        REQUIRE(
+            run.call("entity.create", R"({"id": "crate", "components": {"Transform2D": {}}})").ok);
+    }
+    // A folder the way earlier versions kept checkpoints, with a big file in it.
+    const std::string folder = root + "/.slash/work/checkpoints/" + old_id + "/1";
+    REQUIRE(slash::platform::create_directories(folder).ok());
+    REQUIRE(slash::platform::write_file(
+                folder + "/checkpoint.json",
+                R"({"n": 1, "time": "2026-11-21T09:00:00.000Z", "reason": "scene.save",
+                    "files": ["level.scene.json"], "frame": false,
+                    "stored": {"level.scene.json": "f0"}})")
+                .ok());
+    REQUIRE(slash::platform::write_file(folder + "/f0", std::string(256 * 1024, 'x')).ok());
+
+    CHECK(work::list_checkpoints(root, old_id).empty());
+    const std::vector<work::JournalFile> journals = work::list_journals(root);
+    REQUIRE(journals.size() == 1);
+    CHECK(journals[0].id == old_id);
+    CHECK(journals[0].bytes < 64 * 1024); // the journal alone
+
+    // The next session finds the project over its share and removes the oldest journal, with the
+    // folder.
+    Journaled next(root, 1, "20261122-130000-bbbb");
+    CHECK(work::list_journals(root).empty());
+    CHECK_FALSE(slash::platform::exists(root + "/.slash/work/checkpoints/" + old_id));
 }
 
 TEST_CASE("project.json's work block turns the journal and watch server off") {
@@ -813,6 +1433,16 @@ TEST_CASE("work.view, work.timeline and work.report show a session to someone fa
             ++images;
         }
         CHECK(images == 3);
+        // The frames come from the history's store, not from a folder of their own.
+        const auto listed = work::read_checkpoints(root, id);
+        REQUIRE(listed.ok());
+        for (const std::int64_t n : {1, 2, 3}) {
+            const auto png = work::checkpoint_frame(listed.value(), n);
+            REQUIRE(png.ok());
+            CHECK(png.value().starts_with("\x89PNG"));
+        }
+        CHECK_FALSE(work::checkpoint_frame(listed.value(), 9).ok());
+        CHECK_FALSE(slash::platform::exists(root + "/.slash/work/checkpoints"));
         CHECK(run.call("work.report", R"({"since": "soon"})").code ==
               command::code::kInvalidParams);
     }

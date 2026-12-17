@@ -66,6 +66,7 @@ constexpr std::string_view kInstructions =
 - The game's own components and systems are C++ in the folders project.json's "gameplay" "sources" names (src/), registered in its SLASH_GAME_MODULE function. Before calling engine C++ you haven't seen, api_search it by name or by what it does: it returns the real signature, doc and header, and lines of verified examples that call it. After each edit, call build_check: it compiles only the files that changed and returns errors and warnings with file, line and the compiler's fix. Then call gameplay_build: it swaps the new code into the open world, which keeps its entities and the fields the code still has. Keep gameplay state in registered components.
 - Edited files reload on their own before each call: prefab instances update and keep their overrides. asset_list shows what is loaded.
 - Errors give the JSON Pointer of the bad value and suggest the right name when one is misspelled, so fix it and retry.
+- Before a large or risky change, history_snapshot keeps the project; history_restore puts it back as one undo step.
 - Paths are relative to the project folder. Call scene_save when you are done.)";
 
 struct Resource {
@@ -105,7 +106,7 @@ constexpr std::string_view kWatchInstructions =
 
 // Kept to the commands nearly every session uses, so the tools fit every client and cost few
 // tokens; the bench's setup counts them.
-constexpr std::array<std::string_view, 46> kCoreCommands{
+constexpr std::array<std::string_view, 48> kCoreCommands{
     "engine.describe",
     "schema.get",
     "project.map",
@@ -152,6 +153,8 @@ constexpr std::array<std::string_view, 46> kCoreCommands{
     "asset.use",
     "asset.generate",
     "editor.open",
+    "history.snapshot",
+    "history.restore",
 };
 
 bool has(const Command& command, Capability capability) {

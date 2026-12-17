@@ -55,6 +55,8 @@ std::vector<OpenScene> open_scenes(std::string_view project_root) {
         entry.scene = scene->as_string();
         entry.client = client->as_string();
         entry.pid = pid->as_int();
+        const json::Value* unsaved = value.find("unsaved");
+        entry.unsaved = unsaved != nullptr && unsaved->is_bool() && unsaved->as_bool();
         out.push_back(std::move(entry));
     }
     std::sort(out.begin(), out.end(),

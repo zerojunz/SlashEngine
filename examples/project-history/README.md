@@ -8,7 +8,20 @@ the engine. `history.log` lists both changes newest first, `history.show` opens 
 outside edit) with its file's unified line diff and sizes, and `history.status` says what the store holds.
 The crate is then moved twice more in separate changes: reverting the first move fails with a
 conflict naming the later move, `include_later` reverts both, and reverting that revert puts both
-moves back. The clock and writer are fixed, so [expected.txt](expected.txt) repeats.
+moves back. Last, `history.snapshot` keeps the project (its files, the open world and a small frame) under
+a label, and `history.log` with `snapshots` lists the snapshots (the new one and `start`). After a bad edit
+of the crate and of the text file, `history.diff` shows what changed since "before cleanup" and
+now, `history.restore` of "before cleanup" puts both back as one undo step, and `undo` makes the
+bad edit again. The clock and writer are fixed, so [expected.txt](expected.txt) repeats.
+
+**From a terminal.** When the session ends, a second one does what `slash-cli history snapshot` and
+`slash-cli history restore` do ([cli](../../docs/reference/cli.md#history)): `snapshot_files` keeps
+the project's files under a label (no world, no frame, and `unsaved_elsewhere` names any running
+session whose world holds edits no file has), a file is scribbled on, and `restore_project` puts
+the snapshot back after keeping what it replaced as `before restoring from a terminal`. It would
+refuse, naming the session, while another session ran, and refuses a dropped world, which only a
+running session can keep open. Like the CLI, the session names itself `slash-cli` first, so the
+entries it writes carry that client.
 
 ```text
 history.log {}
@@ -24,6 +37,25 @@ history.revert {"id":"...","include_later":true}
 {"files":[],"reverted":["...","..."],"scenes":["main.scene.json"]}
 history.revert {"id":"..."}
 {"files":[],"reverted":["..."],"scenes":["main.scene.json"]}
+history.snapshot {"label": "before cleanup"}
+{"files":3,"frame":{"height":270,"width":480},"id":"75ec0b49","scene":"main.scene.json","stored":2,"unsaved":true}
+history.log {"snapshots": true}
+["before cleanup","start"]
+history.diff {"from": "before cleanup"}
+{"files":{"added":[],"changed":[{"lines":"+1 -2","path":"notes.txt"}],"counts":{"added":0,"changed":1,"removed":0},"removed":[]},"from":"75ec0b49","to":"now","world":{"entities":{"changed":{"crate":{"Transform2D":["/position"]}},"counts":{"added":0,"changed":1,"removed":0}},"from":{"scene":"main.scene.json","unsaved":true},"to":{"scene":"main.scene.json","unsaved":true}}}
+history.restore {"snapshot": "before cleanup"}
+{"files":{"paths":["notes.txt"],"removed":0,"written":1},"label":"before cleanup","snapshot":"75ec0b49","world":{"reopened":true,"scene":"main.scene.json","unsaved":true}}
+crate at [128.0,180.0], notes.txt first line\nsecond line edited\n
+undo {}
+{"can_redo":1,"can_undo":8,"undone":"history.restore"}
+crate at [0.0,0.0], notes.txt oops\n
+snapshot_files "from a terminal"
+{"files":3,"id":"...","label":"from a terminal","stored":0,"unsaved_elsewhere":[]}
+restore_project "from a terminal"
+{"files":{"paths":["notes.txt"],"removed":0,"written":1},"kept":"...","label":"from a terminal","snapshot":"...","world":null}
+notes.txt oops
+history.log {"snapshots": true, "limit": 2}
+["before restoring from a terminal","from a terminal"]
 ```
 
 - A session records every command that changed the world or a project file: its client, the
@@ -43,6 +75,12 @@ history.revert {"id":"..."}
   canonical form. It refuses with the conflicts and the later entries that block them, or reverts
   those first with `include_later`; a dry run reports what it would do. Reverting a revert puts
   the change back.
+- `history.snapshot` keeps every tracked file, the open world (even unsaved) and a frame fitting
+  480x480 px under a label, writing only to the store; `history.log`'s `snapshots` lists them,
+  with the worlds sessions dropped. It is refused inside a batch.
+- `history.restore` puts a snapshot back (its files, and its world when `paths` doesn't limit it)
+  as one history entry (`restores`) and one undo step; undo also puts back the open scene and
+  whether it was unsaved. It refuses while another live session has open a scene it would write.
 - `project.json`'s `history` object turns recording off (`"mode": "off"`) or keeps it in a shared
   folder (`"mode": "shared"`). Every host that serves a session opens a recorder unless its mode
   is off.

@@ -667,15 +667,28 @@ its size and whether its session runs.
 The rest read and use a session's [checkpoints](watching-agents.md#checkpoints), the newest live
 session's unless `--session` names one:
 
+- `work checkpoints`, `work compare` and `work timeline` read the checkpoints from the project
+  history, so with history off they print `project history is off; checkpoints are kept in it`
+  and exit 1.
 - `work checkpoints` prints one line a checkpoint (number, time, label or reason, how many files
-  it holds); `--json` prints [`work.checkpoints`](commands.md#workcheckpoints)' result.
+  the session wrote since the previous one); `--json` prints
+  [`work.checkpoints`](commands.md#workcheckpoints)' result, whose `files` are the files the
+  session wrote since the previous checkpoint.
 - `work compare [<a>] [<b>]` prints [`work.compare`](commands.md#workcompare)'s result from
   checkpoint `a` (default: the one before `b`) to `b` (default: the last).
 - `work restore <n>` puts the files the session wrote back as they were at checkpoint `n`,
-  removing those it made after, and first keeps them as they are now as a new checkpoint, so a
-  restore can be undone by restoring that one. It refuses while any session in the project runs.
-  It prints the files it changed, the checkpoint that kept them and, when `n` holds a world, its
-  path, which [`scene.open`](commands.md#sceneopen) can load.
+  removing those it made after, and first keeps them as they are now as a new files-only
+  checkpoint, so a restore can be undone by restoring that one. It restores through
+  [`history.restore`](commands.md#historyrestore), and refuses while any session in the project
+  runs, a session that wrote more than 1,000 paths and a session that wrote no files in the
+  history. It reads the session's writes from the history logs of every machine. It prints
+  `files` (`written` and `removed` counts and the first 50 `paths`), the checkpoint that kept the
+  files (`kept`) and `overwritten` (a `count` and up to 50 `paths`) for files whose bytes differ
+  from the session's last write of them and from the checkpoint's version, which the restore puts
+  the session's version back over (not what an earlier restore of the session's checkpoints left
+  when no edit has touched the file since, so undoing a restore lists none).
+  The session and checkpoint number are checked before anything is opened; with history off it
+  prints `project history is off; checkpoints are kept in it` and exits 1, as `work video` does.
 - `work video --out <file.ivf>` encodes the checkpoints' frames as an AV1 video with
   [`video.encode`](commands.md#videoencode), `--fps` of them a second.
 - `work timeline --out <file.png>` writes the checkpoints' frames in one picture and prints
@@ -703,7 +716,7 @@ Build the boss room, 2 of 3 steps done; next: Run the tests
 ```
 
 ```json
-{"files":["main.scene.json"],"kept":5,"restored":3,"session":"20261122-150646-d839","world":".slash/work/checkpoints/20261122-150646-d839/3/world.scene.json"}
+{"files":{"paths":["main.scene.json"],"removed":0,"written":1},"kept":5,"restored":3,"session":"20261122-150646-d839","snapshot":"b7d2e901"}
 ```
 
 | Flag | Meaning |
@@ -714,6 +727,63 @@ Build the boss room, 2 of 3 steps done; next: Run the tests
 | `--json` | `digest`, `checkpoints`, `plan`: JSON rather than lines |
 | `--out <file>` | `video`: the `.ivf` file to write, in the project |
 | `--fps <n>` | `video`: checkpoints a second, 1 to 240 (default 1) |
+
+### history
+
+The project's [history](history.md) from a terminal, in a session of its own that writes through
+the machine's call writer, as [`call`](#call) does. Each prints JSON on stdout. With history off
+(`project.json`'s `history.mode`, or no `project.json`) each prints
+`{"error": {"code": -32002, "message": "project history is off"}}` and exits 1.
+
+- `history log` prints [`history.log`](commands.md#historylog)'s reply, newest change first.
+  `--client`, `--path`, `--entity` and `--since` filter it, `--limit` sets how many (1 to 200,
+  default 20), `--before <id>` pages on from the `next` ID a reply gave, and `--snapshots` lists
+  snapshots instead of changes.
+- `history show <id>` prints [`history.show`](commands.md#historyshow)'s reply for a change or
+  entry ID (a unique prefix of 4 or more hex digits); `--paths` leaves the values out.
+- `history snapshot "<label>"` (1 to 200 characters, as `history.restore` takes) keeps every
+  tracked file as a snapshot under the client `slash-cli`, with no world and no frame. It prints the snapshot's short ID, its label, how many
+  files it lists, how many objects it newly stored and `unsaved_elsewhere`, the running sessions
+  whose worlds hold edits no file has, which it can't keep. Each is also a warning on stderr.
+- `history restore <snapshot>` puts a snapshot's files back (its full ID, a unique hex prefix, `start`
+  or an exact label), first keeping the project as it is as a files-only snapshot labelled
+  `before restoring <label>` (cut to 200 characters), so a restore can be restored. `--path` limits it to some files
+  (repeat it for more) and `--dry-run` says what would change and changes nothing: it prints the
+  session's dry-run wrapper, `{"changes":…,"dry_run":true,"result":…}`, with `history.restore`'s
+  reply as `result`, keeps no snapshot and writes no file. Otherwise it prints
+  [`history.restore`](commands.md#historyrestore)'s reply and `kept`, that snapshot's short ID.
+  - It refuses with `-32005`, naming the session and its client (in `data` with its host), while
+    any other session runs in the project.
+  - It refuses a dropped world (`dropped: unsaved world`, from `history log --snapshots`) with
+    `-32002` at `/snapshot`, with or without `--path`, before keeping anything: a dropped world has no files, and a terminal's
+    session ends with the command, so only a running session can keep it open (`history.restore`
+    there).
+  - Any other failure prints the failing command's own code and `data`, as `call history.restore`
+    does. One after the "before restoring" snapshot was kept says so in its message and in
+    `data.kept`.
+  - A snapshot's unsaved world is not kept (a terminal holds none), so it warns on stderr when the
+    snapshot had one (a dry run too), and says the entry records a world nothing keeps.
+  - Everything it writes is recorded under the client `slash-cli`.
+
+```text
+$ slash-cli history snapshot "before the boss room"
+{"files":10,"id":"d1ff37cf","label":"before the boss room","stored":3,"unsaved_elsewhere":[]}
+$ slash-cli history restore "before the boss room"
+{"files":{"paths":["notes.txt"],"removed":0,"written":1},"kept":"0d41ec22","label":"before the boss room","snapshot":"d1ff37cf","world":null}
+$ slash-cli history restore "before the boss room" --dry-run
+{"changes":{},"dry_run":true,"result":{"files":{"paths":["notes.txt"],"removed":0,"written":1},"label":"before the boss room","snapshot":"d1ff37cf","world":null}}
+$ slash-cli history restore start
+{"error":{"code":-32005,"data":{"client":"claude-code","host":"slash-mcp","session":"20261216-212650-4f2a"},"message":"session 20261216-212650-4f2a (claude-code) is running; restore once no agent is working in the project"}}
+```
+
+`resolve`, `compact` and `serve` are not there yet and exit 2, as does any other subcommand.
+
+| Flag | Meaning |
+| --- | --- |
+| `--project <dir>` | Project folder (default `.`) |
+| `--client`, `--path`, `--entity`, `--since`, `--limit`, `--before`, `--snapshots` | `log`: filters, page size, the next page, snapshots in place of changes |
+| `--paths` | `show`: file paths only, no values |
+| `--path <p>`, `--dry-run` | `restore`: only these paths (repeatable); change nothing |
 
 ### init
 

@@ -108,7 +108,7 @@ as `entity.get`, reject it as an unknown param.
 | Run | [`step`](#step), [`run.until`](#rununtil), [`play`](#play), [`pause`](#pause) |
 | Replays | [`replay.record`](#replayrecord), [`replay.stop`](#replaystop), [`replay.run`](#replayrun), [`replay.seek`](#replayseek) |
 | Tests | [`test.run`](#testrun), [`playtest.run`](#playtestrun) |
-| History | [`undo`](#undo), [`redo`](#redo), [`history.get`](#historyget), [`history.log`](#historylog), [`history.show`](#historyshow), [`history.status`](#historystatus), [`history.label`](#historylabel), [`history.revert`](#historyrevert) |
+| History | [`undo`](#undo), [`redo`](#redo), [`history.get`](#historyget), [`history.log`](#historylog), [`history.show`](#historyshow), [`history.diff`](#historydiff), [`history.status`](#historystatus), [`history.label`](#historylabel), [`history.snapshot`](#historysnapshot), [`history.restore`](#historyrestore), [`history.revert`](#historyrevert) |
 | Work | [`work.feed`](#workfeed), [`work.digest`](#workdigest), [`work.checkpoint`](#workcheckpoint), [`work.checkpoints`](#workcheckpoints), [`work.compare`](#workcompare), [`work.view`](#workview), [`work.timeline`](#worktimeline), [`work.report`](#workreport), [`work.plan`](#workplan), [`work.pause`](#workpause), [`work.resume`](#workresume), [`work.note`](#worknote) |
 | Several at once | [`batch`](#batch) |
 | Observe | [`events.subscribe`](#eventssubscribe), [`events.read`](#eventsread), [`events.unsubscribe`](#eventsunsubscribe), [`log.tail`](#logtail), [`frame.capture`](#framecapture), [`frame.summary`](#framesummary), [`canvas.convert`](#canvasconvert) |
@@ -7296,7 +7296,8 @@ sorted. The scanning session's waiting outside edits are recorded first. Needs: 
 | `path` | string | every file | Only changes that touched this project file path |
 | `since` | string | | Only changes whose last entry is at or after this duration (`45s`, `90m`, `3h`, `2d`) or UTC time (`2026-11-22T13:05:00Z`) |
 | `limit` | integer, 1 to 200 | `20` | The most changes to return |
-| `before` | string | | A change ID from a previous reply's `next`, to page past it |
+| `before` | string | | A change ID (or, with `snapshots`, a snapshot ID or any unique prefix of 4 or more hex digits, or `start`) from a previous reply's `next`, to page past it |
+| `snapshots` | boolean | `false` | List [snapshots](history.md#snapshots) and dropped worlds instead of changes |
 
 ```json
 {"changes":[{"added":0,"changed":0,"client":"outside","entities":[],"entries":1,"files":["notes.txt"],"id":"2bffa3b4","label":"outside","removed":0,"time":"2026-11-22T13:05:06.000Z","until":"2026-11-22T13:05:06.000Z"},{"added":1,"changed":1,"client":"claude-code","entities":["crate"],"entries":3,"files":[],"id":"bd2eedbe","label":"entity.create","removed":0,"time":"2026-11-22T13:05:01.000Z","until":"2026-11-22T13:05:02.500Z"}]}
@@ -7304,6 +7305,16 @@ sorted. The scanning session's waiting outside edits are recorded first. Needs: 
 
 `next` is present when more changes match after this page: pass it as `before` to get the older
 ones. Without a recorder for the session it fails with `history is off for this session`.
+
+With `snapshots: true` it returns `{"snapshots": [...]}` instead, newest first (ties by ID): each
+item has its short `id`, `label`, `time`, `client` (left out when empty, as for `start`), the
+number of `files`, `frame` (whether it keeps a picture), `scene` and `unsaved` when it keeps a
+world, `dropped: true` for a world a session threw away (its `label` is `dropped: <scene>`, or
+`dropped: unsaved world`), and `checkpoint` (`{"session", "n"}`) for a checkpoint. `limit` and
+`since` apply. When there are more, `more: true` comes with `next`, the short ID of the last
+snapshot listed: pass it as `before` to list the older ones. A `before` that names no snapshot, or
+more than one, fails with `-32002` at `/before`. `client`, `entity` and `path` filter changes, so
+with `snapshots` they fail with `-32002` at their own pointer.
 
 ### history.show
 
@@ -7331,6 +7342,49 @@ fill the reply with bytes. Needs: `read`.
 An unknown or ambiguous ID fails with `-32002`, listing up to 5 matching IDs. Showing an entry
 returns the same change summary and only that entry; showing the change's ID returns all its
 entries.
+
+### history.diff
+
+Compares two [history](history.md#diff) snapshots, or two history entries or changes.
+
+`from` is resolved as a snapshot name first (full ID, unique prefix of 4 or more hex digits,
+`start` or exact label, newest label wins) and then as a change or entry ID (any unique prefix of
+4 or more hex digits). A hex-looking label resolves as a snapshot before entry IDs, and a prefix
+that matches both a snapshot and a change or entry fails with `-32002` listing both. A name that
+matches no snapshot, change or entry fails with `-32001` at its pointer ("no snapshot, change or
+entry is named or numbered ...") with "did you mean" over the labels when one is close; an
+ambiguous prefix stays `-32002`. `to` is the other side; a snapshot's default is the project now
+(`"now"` is accepted explicitly too), and an entry's default is the newest entry (`"now"` is
+refused for entries with `-32002` at `/to`). Comparing a snapshot with an entry fails with
+`-32002` at `/to` ("compare a snapshot with a snapshot, or an entry with an entry"), and an
+entry older than `from` fails with `-32002` at `/to`. Needs: `read`.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `from` | string, required | | A snapshot's ID, prefix, `start` or label, or a change's or entry's ID or prefix |
+| `to` | string | now, or the newest entry | The other side, of the same kind (for snapshots `"now"` too) |
+| `values` | boolean | `false` | For entries only, give each changed pointer's `[before, after]` values instead of only the pointer |
+
+Between two snapshots the reply has `from` and `to` (short IDs, or `"now"`), and `files` with
+`added`, `removed` and `changed` path lists (`changed` entries are `{"path", "lines"}`, where
+`lines` is `"+a -b"`, `"binary"`, `"too_large"` or `"missing"`), or `null` when either side is a
+dropped world (which holds no files). `files.counts` gives the totals; only the first 100 changed
+paths (sorted) are read. `world` gives each side's `{"scene", "unsaved"}` or null, with
+`"missing"` on a side whose world object is gone (and then no `entities`); when both hold a world
+and differ, `entities` has `added`, `removed` and `changed` (`{id: {Component: [pointers]}}`, no
+values) plus `counts`; a component only one side's entity has is listed as `[""]`. A snapshot
+whose stored file list object is missing fails the diff. Between entries the reply has `from`,
+`to`, `entries` (how many entries were summed), `files` as above, `scenes` and `scene_count`;
+each scene has `added` and `removed` entity IDs, `changed` entity IDs by component and pointers,
+and `counts` of its entity totals; each component is netted from its edits and whole-component
+adds and removes (an entity whose needed object is missing is `{"missing": "<hash>"}` in place of
+its components), and with `values: true` a component is an object mapping each pointer to
+`[before, after]` instead of an array of pointers. Every list and map is cut to 100 items, with
+counts or `scene_count` giving the totals.
+
+```json
+{"files":{"added":[],"changed":[{"lines":"+1 -2","path":"notes.txt"}],"counts":{"added":0,"changed":1,"removed":0},"removed":[]},"from":"75ec0b49","to":"now","world":{"entities":{"changed":{"crate":{"Transform2D":["/position"]}},"counts":{"added":0,"changed":1,"removed":0}},"from":{"scene":"main.scene.json","unsaved":true},"to":{"scene":"main.scene.json","unsaved":true}}}
+```
 
 ### history.status
 
@@ -7360,6 +7414,60 @@ calls share).
 {"change":"bd2eedbe","label":"crate placed"}
 ```
 
+### history.snapshot
+
+Keeps the whole project in the [history](history.md#snapshots) under a label: every tracked file,
+the open world and, unless `frame` is false, a picture of it drawn on the CPU that fits in a
+480 by 480 px box (1920x1080 gives 480x270, 1080x1920 gives 270x480). The world is kept when a
+scene is open or the world has edits (even when it was never saved); a session with no scene and
+no edits keeps files only, and the reply has no `scene` or `unsaved`. Waiting outside edits are
+recorded first, as their own entry, and the open change is closed. It writes only to the history
+store: no entry, no undo step and no file in the project, and a snapshot of an unchanged project
+adds no objects (`stored` is 0; only its manifest is written). It fails with `-32002` inside a `batch`, while the editor plays, and without
+a recorder (`history is off for this session`). Needs: `edit`.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `label` | string, required | | What the snapshot is for, 1 to 200 characters |
+| `frame` | boolean | `true` | Keep a picture of the world |
+
+```json
+{"files":3,"frame":{"height":270,"width":480},"id":"75ec0b49","label":"before cleanup","scene":"main.scene.json","stored":2,"unsaved":true}
+```
+
+`id` is the shortest form of the snapshot's SHA-256 that no other snapshot shares (8 hex digits or
+more), `files` how many tracked files it holds, `stored` how many objects it added to the store
+(files, world and frame), `scene` the open scene's path (`""` for an unsaved world; absent when no
+world was kept) and `frame` its size, or null.
+
+### history.restore
+
+Puts a [history](history.md#restore) snapshot back, its files and its world, as one history entry
+(`restores` names the snapshot) and one undo step. The snapshot is named by its ID, a unique prefix
+of 4 or more hex digits, `start` or an exact label (the newest wins); a dropped world from
+`history.log` with `snapshots` opens unsaved and writes no file. Every tracked file that differs
+is written back, added again or removed; the snapshot's world is opened unless `paths` limits the
+restore, when the open world is reloaded only if the restore writes its scene file. Undo puts back
+the world, the scene path and the unsaved flag. It fails with `-32001` and "did you mean" for an
+unknown name, `-32002` for an ambiguous prefix, a bad path (at `/paths/<i>`), `paths` with a
+dropped world, an empty `paths` list (`-32602`), a call inside a `batch`, a snapshot whose world
+names a scene path that isn't a restorable `.scene.json` file (at `/snapshot`) and a call while the
+game plays (restores wait until it stops), and `-32005` with `{"scene", "session", "client"}` when
+another live session has open a scene file it would write or remove (a dry run too). A dry run
+returns the same reply and changes nothing. Needs: `edit`, `filesystem`.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `snapshot` | string, required | | A snapshot's ID or unique prefix, `start`, or its exact label |
+| `paths` | array of strings, 1 to 1,000 | all files | Put back only these files and folders |
+
+```json
+{"files":{"paths":["notes.txt"],"removed":0,"written":1},"label":"before cleanup","snapshot":"75ec0b49","world":{"reopened":true,"scene":"main.scene.json","unsaved":true}}
+```
+
+`snapshot` is the snapshot's short ID, `files` counts the files written and removed with the first
+50 paths, and `world` is null when the world was left alone.
+
 ### history.revert
 
 Reverses a [history](history.md#revert) change or entry on the project as it is now, as one undo
@@ -7373,8 +7481,9 @@ newest first, and as one undo step. When an edit can't be reverted, the command 
 `removed`, `file`, `missing` or `scene`), the non-empty `scene`, `id`, `component`, `pointer`,
 `path`, `expected`, `now` (large values cut to 4,096 bytes) and `at` fields, and `later` (the
 later entries that touched the same thing, newest first, each `{"id", "client", "label"}`); a
-scanned outside edit of a file is an ordinary entry and is listed; only a `scene` conflict for an
-outside edit, and a file or scene that can't be read, name no later entry. A dry run
+scanned outside edit of a file is an ordinary entry and is listed; only `scene` conflicts (an
+outside edit, or a closed scene that a restore and world edits would put back differently: open
+it and revert again), and a file or scene that can't be read, name no later entry. A dry run
 leaves the project unchanged and succeeds with `"conflicts"` in its result when it found some. It
 refuses with `-32005` and `{"scene", "session", "client"}` when a scene it must change is open in
 another live session (the open scene's file included, when it would be rewritten), with `-32005`
@@ -7442,26 +7551,34 @@ earlier in the stretch), with the same in a dozen plain `lines`. Needs: `read`.
 ### work.checkpoint
 
 Marks a checkpoint in the calling session's work, as `scene.save` and a `test.run` with no
-failures do by themselves: the files the session wrote since the last checkpoint, the world and
-a frame drawn on the CPU, so a person can [compare](#workcompare) it and go back to it
-([checkpoints](watching-agents.md#checkpoints)). Needs: `read`.
+failures do by themselves: a [project history](history.md) snapshot of the files, the world and a
+frame drawn on the CPU, so a person can [compare](#workcompare) it and go back to it
+([checkpoints](watching-agents.md#checkpoints)). `files` and `removed` are the paths the session
+wrote and deleted since its previous checkpoint; `snapshot` is the snapshot's full ID. Needs: `read`.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `label` | string, at most 200 characters | | What the work has reached, in a few words |
 
 ```json
-{"files":[],"frame":true,"label":"crate placed","line":5,"n":2,"reason":"work.checkpoint","session":"20261122-150646-d839","time":"2026-11-22T15:06:47.358Z"}
+{"files":[],"frame":true,"label":"crate placed","line":5,"n":2,"reason":"work.checkpoint","session":"20261122-150646-d839","snapshot":"3f1c9a52e07b84d6a1c3f5e8b920d47c6a1e3b5f7d9024c8e6a4b2f0d8c6e4a2","time":"2026-11-22T15:06:47.358Z"}
 ```
 
 It fails in a session that keeps no checkpoints (no journal, or `project.json`'s
-`work.checkpoints` off) and for watchers.
+`work.checkpoints` off), for watchers, inside a [`batch`](#batch) (as `history.snapshot` does:
+the snapshot would hold a world the batch may undo) and, with `project history is off;
+checkpoints are kept in it`, when the session has no history recorder. The snapshot's label is
+`checkpoint <n> of <session ID>: <label or reason>`, cut to 200 characters, so a label names
+one checkpoint of one session.
 
 ### work.checkpoints
 
 A session's checkpoints, oldest first: each one's number, time, reason (the command that took
-it), label, journal line, the files it holds and removed and whether it has a frame. Needs:
-`read`.
+it), label, journal line, `files`, the files the session wrote since the previous checkpoint
+(`removed` lists those it deleted), the snapshot ID that keeps it and whether it has a frame.
+The files are read from the history logs of every machine the session wrote from. Checkpoints
+come from the history store; with history off the command fails with `project history is off;
+checkpoints are kept in it`, as `work.compare` and `work.timeline` do. Needs: `read`.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -7470,14 +7587,17 @@ it), label, journal line, the files it holds and removed and whether it has a fr
 | `image` | boolean | `false` | Each one's frame as a base64 PNG, as `png` |
 
 ```json
-{"checkpoints":[{"files":["main.scene.json"],"frame":true,"line":8,"n":3,"reason":"scene.save","time":"2026-11-22T15:06:47.360Z"}],"session":"20261122-150646-d839"}
+{"checkpoints":[{"files":["main.scene.json"],"frame":true,"line":8,"n":3,"reason":"scene.save","snapshot":"b7d2e9014a6c3f58d1e0a92b4c7f6385e1d0a9b8c7f6e5d4a3b2c1d0e9f8a7b6","time":"2026-11-22T15:06:47.360Z"}],"session":"20261122-150646-d839"}
 ```
 
 ### work.compare
 
-What changed between two of a session's checkpoints: the files added, removed and changed (with
-the lines added and removed), and the entities as [`world.diff`](#worlddiff) gives them when
-both checkpoints hold a world. Needs: `read`.
+What changed between two of a session's checkpoints, as the two snapshots differ
+([`history.diff`](#historydiff)): the files added, removed and changed (with the lines added and
+removed), and the entities as [`history.diff`](#historydiff) gives them when both checkpoints hold
+a world: the IDs added and removed, and for each changed entity the JSON Pointers of the changed
+fields of each component (no values), with `counts`. `from` and `to` say each checkpoint's number,
+time, reason, label, journal line and whether it has a frame, not its snapshot. Needs: `read`.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -7487,7 +7607,7 @@ both checkpoints hold a world. Needs: `read`.
 | `image` | boolean | `false` | Both frames as base64 PNGs, as `from.png` and `to.png`, to set side by side |
 
 ```json
-{"entities":{"changed":{"crate":{"Transform2D":{"position":[420.0,200.0]}}}},"files":{"changed":[{"lines":"+1 -1","path":"main.scene.json"}]},"from":{"frame":true,"line":8,"n":3,"reason":"scene.save","time":"2026-11-22T15:06:47.360Z"},"session":"20261122-150646-d839","to":{"frame":true,"line":11,"n":4,"reason":"scene.save","time":"2026-11-22T15:06:47.362Z"}}
+{"entities":{"changed":{"crate":{"Transform2D":["/position"]}},"counts":{"added":0,"changed":1,"removed":0}},"files":{"added":[],"changed":[{"lines":"+1 -1","path":"main.scene.json"}],"counts":{"added":0,"changed":1,"removed":0},"removed":[]},"from":{"frame":true,"line":8,"n":3,"reason":"scene.save","time":"2026-11-22T15:06:47.360Z"},"session":"20261122-150646-d839","to":{"frame":true,"line":11,"n":4,"reason":"scene.save","time":"2026-11-22T15:06:47.362Z"}}
 ```
 
 A checkpoint the session doesn't have fails with `-32001` and the path of the param that named
@@ -7518,8 +7638,9 @@ A session that isn't running and has no journal here fails with `-32001`.
 ### work.timeline
 
 A session's checkpoints' frames in one picture, oldest first, in rows of `columns`, with each
-one's number, reason, label, time and how many files it holds: the way the work went, for a person
-far away. Needs: `read`.
+one's number, reason, label, time and how many files the session wrote since the previous
+checkpoint: the way the work went, for a person far away. With history off it fails with `project
+history is off; checkpoints are kept in it`. Needs: `read`.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |

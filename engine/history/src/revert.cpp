@@ -88,6 +88,7 @@ struct ParsedEntry {
     const json::Value* added = nullptr;
     const json::Value* removed = nullptr;
     const json::Value* files = nullptr;
+    bool restores = false; // a history.restore: its scene file edits may be more than saves
 };
 
 const json::Value* object_member(const json::Value* object, std::string_view key) {
@@ -112,6 +113,7 @@ ParsedEntry parse_entry(const Entry& entry, std::string label) {
         parsed.removed = object_member(world, "removed");
     }
     parsed.files = object_member(&entry.line, "files");
+    parsed.restores = entry.line.find("restores") != nullptr;
     return parsed;
 }
 
@@ -166,6 +168,12 @@ bool touches_world(const ParsedEntry& entry, std::string_view scene, std::string
 
 bool touches_file(const ParsedEntry& entry, std::string_view path) {
     return entry.files != nullptr && entry.files->find(path) != nullptr;
+}
+
+bool edits_world_of(const ParsedEntry& entry) {
+    return (entry.changed != nullptr && !entry.changed->as_object().empty()) ||
+           (entry.added != nullptr && !entry.added->as_object().empty()) ||
+           (entry.removed != nullptr && !entry.removed->as_object().empty());
 }
 
 // Whether the entity (and, for a field below it, the object holding the field) exists now.
@@ -386,11 +394,7 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
             if (!selected_now.contains(entry.id)) {
                 continue;
             }
-            const bool edits_world =
-                (entry.changed != nullptr && !entry.changed->as_object().empty()) ||
-                (entry.added != nullptr && !entry.added->as_object().empty()) ||
-                (entry.removed != nullptr && !entry.removed->as_object().empty());
-            if (edits_world) {
+            if (edits_world_of(entry)) {
                 world_edited_scenes.insert(entry.scene);
             }
         }
@@ -451,6 +455,7 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
             const bool has_added = entry.added != nullptr && !entry.added->as_object().empty();
             const bool has_removed =
                 entry.removed != nullptr && !entry.removed->as_object().empty();
+            const std::size_t conflicts_before = plan.conflicts.size();
             if (has_changed || has_added || has_removed) {
                 ensure_scene(entry.scene);
                 SceneState& state = scenes[entry.scene];
@@ -637,9 +642,33 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
                 }
             }
 
+            // Whether this entry's own world edits all reverted.
+            const bool world_applied = (has_changed || has_added || has_removed) &&
+                                       plan.conflicts.size() == conflicts_before;
             if (entry.files != nullptr) {
                 for (const auto& [path, pair] : entry.files->as_object()) {
-                    if (world_edited_scenes.contains(path)) {
+                    // A restore's write of a scene file whose world the revert changes is a save
+                    // of that world when the world edits cover it, and more than a save when it
+                    // put the file back apart from the world: then reverting puts back both, but
+                    // only while the file, as this revert has planned it so far (the newer
+                    // entries first), is still what the restore wrote (a later save took it over)
+                    // and the restore's own world edits revert.
+                    bool restores_file = false;
+                    if (entry.restores && world_applied && entry.scene == path && pair.is_array() &&
+                        pair.as_array().size() == 2) {
+                        ensure_file(path);
+                        const FileState& current = files[path];
+                        const json::Value& after_side = pair.as_array()[1];
+                        if (!current.failed) {
+                            restores_file =
+                                after_side.is_string()
+                                    ? current.bytes.has_value() &&
+                                          slash::sha256_hex(*current.bytes) ==
+                                              after_side.as_string()
+                                    : after_side.is_null() && !current.bytes.has_value();
+                        }
+                    }
+                    if (world_edited_scenes.contains(path) && !restores_file) {
                         // A session's write of the scene is a save of its world, which the world
                         // edits revert; an outside edit of it can't be reverted with them.
                         if (entry.client == "outside") {

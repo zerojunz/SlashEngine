@@ -290,7 +290,10 @@ json::Value view_from_files(std::string_view root, const std::string& id, bool i
         }
         result["recent"] = recent(journal.value(), lines);
     }
-    const std::vector<Checkpoint> checkpoints = list_checkpoints(root, id);
+    // A status is a glance: a store that can't be read leaves out its frame.
+    const auto kept = read_checkpoints(root, id);
+    const std::vector<Checkpoint> none;
+    const std::vector<Checkpoint>& checkpoints = kept ? kept.value().list : none;
     for (const Checkpoint& last : std::ranges::reverse_view(checkpoints)) {
         if (!last.frame) {
             continue;
@@ -300,7 +303,7 @@ json::Value view_from_files(std::string_view root, const std::string& id, bool i
         frame["time"] = last.time;
         result["frame"] = std::move(frame);
         if (image) {
-            if (auto png = checkpoint_frame(root, id, last.n); png) {
+            if (auto png = checkpoint_frame(kept.value(), last.n); png) {
                 result["png"] = base64_encode(png.value());
             }
         }
@@ -370,7 +373,7 @@ std::optional<Reply> forward_elsewhere(Session& session, std::string_view comman
     return out;
 }
 
-Result<std::string> timeline_strip(std::string_view project_root, std::string_view session,
+Result<std::string> timeline_strip(const CheckpointSet& kept,
                                    const std::vector<Checkpoint>& checkpoints, std::uint32_t width,
                                    std::uint32_t columns) {
     if (checkpoints.empty() || width == 0 || columns == 0) {
@@ -381,7 +384,7 @@ Result<std::string> timeline_strip(std::string_view project_root, std::string_vi
     for (const Checkpoint& checkpoint : checkpoints) {
         std::optional<render::Image> frame;
         if (checkpoint.frame) {
-            if (auto png = checkpoint_frame(project_root, session, checkpoint.n); png) {
+            if (auto png = checkpoint_frame(kept, checkpoint.n); png) {
                 if (auto decoded = render::decode_image(png.value()); decoded) {
                     frame = std::move(decoded).value();
                 }
@@ -470,11 +473,15 @@ Result<std::string> write_report(std::string_view project_root, std::string_view
 
     // Checkpoints in the stretch, the latest kReportFrames, each with what changed since the one
     // before it.
+    // A report is best effort: a store that can't be read leaves out the checkpoints.
     std::vector<Checkpoint> checkpoints;
-    for (Checkpoint& checkpoint : list_checkpoints(project_root, id)) {
-        const auto time = line_time(json::Object{{"time", json::Value(checkpoint.time)}});
-        if (!time || *time >= since) {
-            checkpoints.push_back(std::move(checkpoint));
+    const auto kept = read_checkpoints(project_root, id);
+    if (kept) {
+        for (const Checkpoint& checkpoint : kept.value().list) {
+            const auto time = line_time(json::Object{{"time", json::Value(checkpoint.time)}});
+            if (!time || *time >= since) {
+                checkpoints.push_back(checkpoint);
+            }
         }
     }
     if (!checkpoints.empty()) {
@@ -499,7 +506,7 @@ Result<std::string> write_report(std::string_view project_root, std::string_view
             html += " <span class=\"muted\">" + escape(checkpoint.time.substr(11, 8)) +
                     " UTC</span></figcaption>";
             if (checkpoint.frame) {
-                if (auto png = checkpoint_frame(project_root, id, checkpoint.n); png) {
+                if (auto png = checkpoint_frame(kept.value(), checkpoint.n); png) {
                     std::string bytes = std::move(png).value();
                     if (auto decoded = render::decode_image(bytes);
                         decoded && decoded.value().width > kReportFrameWidth) {
@@ -518,7 +525,7 @@ Result<std::string> write_report(std::string_view project_root, std::string_view
             }
             if (before) {
                 if (auto compared =
-                        compare_checkpoints(project_root, id, *before, checkpoint.n, components);
+                        compare_checkpoints(kept.value(), *before, checkpoint.n, components);
                     compared) {
                     html += changes_html(compared.value());
                 }
@@ -701,14 +708,21 @@ void register_view_commands(Registry& registry) {
                 if (!id) {
                     return Reply::failure(id.error());
                 }
-                const std::string& root = session.options().project_root;
                 const json::Value* after = params.find("after");
                 const json::Value* limit = params.find("limit");
                 const auto most = static_cast<std::size_t>(limit != nullptr ? limit->as_int() : 12);
+                auto kept = read_checkpoints(session, id.value());
+                if (!kept) {
+                    return Reply::failure(kept.error());
+                }
+                if (kept.value().off) {
+                    return Reply::failure(
+                        make_error(ErrorCode::InvalidArgument, std::string(kHistoryOffMessage)));
+                }
                 std::vector<Checkpoint> all;
-                for (Checkpoint& checkpoint : list_checkpoints(root, id.value())) {
+                for (const Checkpoint& checkpoint : kept.value().list) {
                     if (after == nullptr || checkpoint.n > after->as_int()) {
-                        all.push_back(std::move(checkpoint));
+                        all.push_back(checkpoint);
                     }
                 }
                 if (all.empty()) {
@@ -729,7 +743,7 @@ void register_view_commands(Registry& registry) {
                 const json::Value* width = params.find("width");
                 const json::Value* columns = params.find("columns");
                 auto strip = timeline_strip(
-                    root, id.value(), picked,
+                    kept.value(), picked,
                     static_cast<std::uint32_t>(width != nullptr ? width->as_int() : 192),
                     static_cast<std::uint32_t>(columns != nullptr ? columns->as_int() : 4));
                 if (!strip) {

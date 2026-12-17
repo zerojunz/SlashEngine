@@ -36,7 +36,7 @@ An entry's ID is the first 8 hex digits of the SHA-256 of its line, longer when 
 it. Read-only commands, failed commands, dry runs, the editor's Play and Stop and commands while
 the game plays write nothing, and neither do the sessions a command runs on its own (`test.run`'s
 tests, previews, playtests, `style.mark`'s captures, the library's reviews). `undo` and `redo` are
-entries carrying `reverts` or `reapplies`, arrays naming the entry each reverts or reapplies. When `scene.open`, `scene.new` or `world.restore` throws away unsaved edits, a `dropped` line keeps the
+entries carrying `reverts` or `reapplies`, arrays naming the entry each reverts or reapplies; a `history.restore` entry carries `restores`, naming the snapshot it put back. When `scene.open`, `scene.new` or `world.restore` throws away unsaved edits, a `dropped` line keeps the
 world as an object. A batch with one of them records the files it writes (a `scene.save`, a
 `storyboard.edit`) as its entry, without the world.
 
@@ -86,7 +86,7 @@ the write and its record.
 | `mode` | `"local"` | `"local"`, `"shared"` or `"off"`; off opens no recorder and the history commands fail |
 | `dir` | `.slash/history` local, `history` shared | Folder the store is kept in, relative to the project |
 | `ignore` | `[".slash/", "build/", ".git/", "node_modules/"]` | Path prefixes never tracked, plus the store itself |
-| `max_mb` | `1024` | Local only: the most the store should hold; not enforced yet (phase 3 trims old values) |
+| `max_mb` | `1024` | Local only: the most the store should hold; not enforced yet (a later phase trims old values) |
 | `server` | | A history server's URL (phase 6) |
 | `token_env` | `"SLASH_HISTORY_TOKEN"` | The variable holding the server's token |
 
@@ -100,12 +100,71 @@ One format for both modes, append-only so any file sync merges two copies by tak
   objects/ab/cdef…                raw contents by SHA-256, with a codec byte: '0' raw bytes or
                                   'z' a zlib stream
   logs/<machine>/<session>.jsonl  one writer's entries, appended only, one JSON object a line
-  snapshots/<id>.json             snapshot manifests; the first open writes the "start" snapshot
+  snapshots/<id>.json             snapshot manifests; the first open writes the "start" snapshot,
+                                  `Recorder::snapshot` the rest
 ```
 
 The first open stores every tracked file for the `start` snapshot (saying so in the log when there
 are over 1,000) before it takes the index lock, so other sessions keep recording meanwhile; it
 then writes the manifest and the machine's index only if no other session wrote them first.
+
+A snapshot's manifest extends `start`'s:
+
+```json
+{"id": "<64 hex>", "label": "before cleanup", "time": "2026-11-22T13:05:27.000Z",
+ "writer": "m1/s1", "client": "claude-code",
+ "files": {"notes.txt": "<hash>"}, "count": 1,
+ "world": {"scene": "main.scene.json", "unsaved": false, "object": "<hash>"},
+ "frame": {"object": "<hash>", "width": 480, "height": 270}}
+```
+
+`id` is the SHA-256 of the manifest's compact JSON written without `"id"`, so a snapshot's name
+follows from its content (`start` keeps its own name and has no `count`). `files` maps each
+tracked path to its object, up to 256 paths; past that it is `{"$object": hash}` of that map, and
+`count` always says how many files there are. A manifest's list is stored only when `count` is over
+256 and `files` is exactly one `$object` key, so a project file named `$object` in a small
+snapshot is an ordinary file. `world` is the scene file the world was opened from or saved to
+(`scene` is `""` for a world never saved to a file; `unsaved` says the world has edits the file
+lacks), in the scene file's form, and `frame` a PNG, each null when the snapshot has none. A
+checkpoint adds a `checkpoint` block; `extra` can add any key but the ones the snapshot writes
+itself (`id`, `label`, `time`, `writer`, `client`, `files`, `count`, `world`, `frame`), and a bad
+`extra` is refused before anything is written, as is a snapshot while the recorder is paused: a
+refused snapshot records no entry, stores no object and writes no manifest.
+
+`Recorder::snapshot` takes the index lock and holds it from the scan for outside edits until the
+manifest is written, waiting for it where a command's scan never does. The outside edits land as
+an `outside` entry before the snapshot, and no other session records or scans in between, so the
+snapshot holds no bytes another session's entry could have explained. The lock keeps out
+recorders, not editors: a file saved while the snapshot runs, after the scan looked at it, is kept
+with its new bytes, and the next scan records the edit after the snapshot. Then it stores the
+files whose index stamp changed, the world and the frame, writes the manifest and closes the open
+change. `stored` counts the objects the store didn't hold before the call, the scan's included,
+but not the files a missing index is made again from. A tracked file that can't be read fails the
+snapshot (and `Recorder::tracked_hashes`), naming it; a file that has gone is skipped. A snapshot
+that fails after its scan may leave the scan's `outside` entry and some objects (harmless, since
+objects are named by their bytes); only a refused one leaves nothing. `tracked_hashes` also waits
+for the index lock, and makes a missing index again from the files and saves it, as every read of
+the index does.
+
+A name given for a snapshot (`history::find_snapshot`) is its full ID, a unique hex prefix of 4 or
+more digits (in either case), `start`, or an exact label (the newest wins), tried in that order: a
+label that looks like hex (`cafe`, `2026`) is found only when no snapshot ID starts with it. A world
+a session dropped (`Recorder::dropped`) is listed with the snapshots under its object's hash, as
+`dropped: <scene>`, or `dropped: unsaved world` when the world had no file; the same world dropped
+twice is listed once, at its newest time.
+
+`history::plan_restore` turns a snapshot and the files now into the edits that put its files
+back, sorted by path, optionally limited to some paths and folders (`d` and `d/` limit it to what
+is under `d`, not to `dd`). Paths the history ignores (`Recorder::ignored`: the `ignore` folders
+and the store's own folder, which in shared mode sits among the project's files) are left out,
+whatever the snapshot lists. The edit's `before` is the file as `read_now` returns it, for every
+path planned, so undoing a restore puts back exactly what was there.
+`restore_path_problem` refuses an empty path, an absolute one (`/x`, `\x`, `C:x`), one with a `..`
+segment, one under `.slash/` (in any case), one with a name ending in `.` or a space (Windows drops
+those, so `.slash./x` would reach `.slash/`), and one that is not a project path: it must be
+relative, with `/` between names and no empty or `.` segments, no `\` and no `:`; one trailing `/`
+is allowed. `plan_restore` runs it on every path in the snapshot's own `files` and fails, naming
+the path, when the snapshot lists one it refuses, or when a `files` value is not a hash string.
 
 An object's name is the SHA-256 of its raw bytes whatever its codec. Its first byte is the codec:
 `'0'` is followed by the raw bytes, and `'z'` by the raw size (8 bytes, little-endian) and a zlib
@@ -125,25 +184,29 @@ plus a random suffix (`20261122-130500-4f2a`). Tests set `SLASH_HOME` to a folde
 tree, so they never write the person's own `~/.slash`.
 
 Each session with a recorder publishes the scene it has open in
-`.slash/history-state/open/<session>.json`, holding its client, process ID and the scene's project
-path, or an empty scene for an unsaved world. It is written atomically when the session starts,
-when its client names itself, and after each command that leaves another scene open (a dry run or
-a failed command never shows the scene it tried), and removed when the history recorder closes.
+`.slash/history-state/open/<session>.json`, holding its client, process ID, the scene's project
+path (an empty scene for an unsaved world) and `unsaved`, whether its world holds edits no file
+has. It is written atomically when the session starts, when its client names itself, and after
+each command that leaves another scene open or changes whether the world is saved (a dry run or a
+failed command never shows the scene it tried), and removed when the history recorder closes.
 An editor working through the session doesn't change the client it names. Readers skip files
 that don't parse or whose process is gone.
 
 ## Commands
 
-The five commands are served like every other command; full params and examples are in
+The eight commands are served like every other command; full params and examples are in
 [commands.md](commands.md#history). Every one calls `maybe_scan()` first and fails with "history is
 off for this session" when the session has no recorder.
 
 | Command | Does | Needs |
 | --- | --- | --- |
-| [`history.log`](commands.md#historylog) | Changes newest first, with ID, time, until, client, label, entry and entity counts, and up to 20 entities and files. Filters: `client`, `entity`, `path`, `since`; pages with `limit` (20) and `before` | `read` |
+| [`history.log`](commands.md#historylog) | Changes newest first, with ID, time, until, client, label, entry and entity counts, and up to 20 entities and files. Filters: `client`, `entity`, `path`, `since`; pages with `limit` (20) and `before`. `snapshots: true` lists snapshots and dropped worlds instead | `read` |
 | [`history.show`](commands.md#historyshow) | One change or entry by a unique prefix of 4 or more hex digits: the change summary, and each entry's command, params, world change and each file's line diff with its before and after sizes (`full: true` adds the text of a side that is small UTF-8 text). `values: false` leaves `$object` references and lists file paths only | `read` |
+| [`history.diff`](commands.md#historydiff) | What differs between two snapshots (or a snapshot and now), or sums the entries between two entries or changes; `values` gives each changed pointer's before and after | `read` |
 | [`history.status`](commands.md#historystatus) | Mode, folder, writers, changes, entries, snapshots, bytes and the open change (`id`, `label`, `entries`) or null | `read` |
 | [`history.label`](commands.md#historylabel) | Names the calling client's latest change in this session (1 to 200 characters); fails when the client has recorded nothing in this session | `edit` |
+| [`history.snapshot`](commands.md#historysnapshot) | Keeps the project (tracked files, the open world even when unsaved, and a frame fitting 480x480 px unless `frame` is false) under a 1 to 200 character `label`; refused inside a batch | `edit` |
+| [`history.restore`](commands.md#historyrestore) | Puts a snapshot (or a dropped world) back, its files and its world, as one entry and one undo step; `paths` limits it to some files; refused while another session has open a scene it would write | `edit`, `filesystem` |
 | [`history.revert`](commands.md#historyrevert) | Reverses a change or entry on the project as it is now, as one undo step; refuses with conflicts and the later entries that block them (`include_later` reverts those first); `dry_run` reports what it would do | `edit`, `filesystem` |
 
 `history.show`'s `diff` is a unified diff with 3 lines of context over text, else `"binary"`
@@ -156,6 +219,174 @@ the reply unless `full` asks and it is text, so a recorded image or model costs 
 `"diff": "missing"` and the rest of the change still reads. In `slash-cli call`,
 `history.status`'s `open_change` is the call writer's change while its last entry is under 3
 seconds old, and `history.label` names the calling client's latest change in the call writer.
+
+## Snapshots
+
+`history.snapshot` keeps the whole project in the store (`Recorder::snapshot`; the manifest is
+described under [Store](#store)). It is a read command that needs the `edit` capability, because it
+writes only to the store: it makes no entry, no undo step and no project file, and takes no
+`dry_run`. It first records waiting outside edits as an `outside` entry, so the snapshot holds no
+bytes an entry doesn't explain, then closes the open change, so the next edit starts a new one.
+The world is recorded, as it is now, when a scene is open or the world has edits: its scene path
+(`""` for an unsaved world), whether it has edits the file lacks, and its scene-file form. A
+session with neither (no scene, no edits) keeps files only, so a restore leaves the world another
+session has open alone. The frame is the world drawn on the CPU with `canvas::capture`, scaled
+down to fit a 480 by 480 px box with its aspect ratio kept (`draw_thumbnail`, which checkpoints
+use too); when it can't
+be drawn, the snapshot is kept with `frame: null` and a warning is logged. A snapshot is refused
+inside a `batch`, while the editor plays and when history is off.
+
+`history.log` with `snapshots: true` lists snapshots and the worlds sessions dropped, newest first,
+in place of changes; a dropped world is listed as `dropped: <scene>` with `dropped: true`. It pages
+as changes do: `limit` and `since` narrow it, and when `more` is true, `next` is the short ID of the
+last snapshot listed, to pass as `before`.
+
+## Checkpoints
+
+A journaled session's [checkpoints](watching-agents.md#checkpoints) are snapshots. Its
+`scene.save`s, passing `test.run`s and `work.checkpoint` calls take one through
+`Recorder::snapshot`, whose manifest gets a `checkpoint` block: `{"session", "n", "reason",
+"label", "line", "files", "removed", "entries"}`. `n` is one more than the highest `n` among the
+session's checkpoints; `files` and `removed` are the paths the session's entries wrote since its
+previous checkpoint, read from the logs of every writer of that session ID on any machine and
+merged with each machine's lines kept in log order (the next taken is the earliest by time among those whose writer had seen only lines already merged, by their `seen`, so an edit made after seeing another machine's comes after it whatever the clocks say); `line` is the work journal's line; `entries` is
+`{"<machine>": n}`, each machine's last log line then, where the next "since" starts. The
+snapshot's label is `checkpoint <n> of <session ID>: <label or reason>`, cut to 200 characters.
+Checkpoints are listed from the snapshots' manifests alone (`list_snapshots(store, false)` leaves
+the logs unread), once per command, and the open journal remembers its last one, so an automatic
+checkpoint lists nothing after the first. With history off or no recorder none is taken, and
+`work.checkpoint` is refused inside a batch. `work.compare` is `history.diff` of two of them, and
+`slash-cli work restore` first tries `history.restore` with `dry_run`, then keeps a files-only
+`restore` checkpoint, then calls `history.restore` with the session's paths.
+
+## Restore
+
+`history.restore` puts a snapshot back (`snapshot`: its full ID, a unique hex prefix of 4 or more
+digits, `start`, or an exact label, where the newest snapshot with that label wins; a dropped
+world, listed by `history.log` with `snapshots`, is named the same way). It is an `edit` command
+that needs `filesystem`, runs only as the outermost command (not inside a `batch`) and is refused
+while the editor plays. A restore is one history entry with `restores` (the snapshot's full ID)
+and one undo step, so `history.revert` of the entry or `undo` puts the project back.
+
+- **Files.** Every tracked file that differs from the snapshot is written back, added again or
+  removed, as the snapshot had it, byte for byte; paths the history leaves out (its `ignore`
+  folders and the store's own) are left alone. `paths` (1 to 1,000 files or folders; an empty
+  list fails, as it would otherwise mean everything) limits it; a path that is absolute, has a
+  `..` segment, sits under `.slash/` or is not a project path fails with `-32002` at
+  `/paths/<i>`. The writes are staged like any command's, so the recorder
+  already knows them: another session's next look finds no outside edit.
+- **World.** Without `paths`, a snapshot that holds a world opens it: the scene path and the
+  unsaved flag come back with the entities, loaded on a scratch world that reads prefabs through
+  the staged files, so a prefab the same restore writes is the one the world uses. With `paths`,
+  or with a files-only snapshot, the world is reloaded from the restored file only when the
+  restore writes the open scene's file; a restore that removes it leaves the world and marks it
+  unsaved; any other restore leaves the world alone. A dropped world opens unsaved under the
+  scene it was dropped from and writes no file (`paths` fails with `-32002` at `/paths`). The
+  scene path a snapshot's world names (a manifest from a teammate or written by hand) must be a
+  `.scene.json` file the history can restore, not one under `.slash/`, in an ignored folder or in
+  the store's own folder (a shared store's `history/`): otherwise the restore
+  fails with `-32002` at `/snapshot`, so the next `scene.save` can't write somewhere else.
+- **Undo.** Every undo step knows where the session was before it: its scene path and unsaved
+  flag. Undoing a step that opened a world (a restore) goes back there exactly, and redo goes
+  back to where the session was when the undo ran; a merged step (the editor merges a prompt's
+  steps) takes the place from its first step, so undoing a prompt that edited a new world and then
+  restored a scene returns to the world before the prompt, not to a world that believes it is the
+  restored scene (whose file the next `scene.save` would overwrite). A
+  step that opened no world keeps the scene path and marks the world unsaved. When the step goes
+  to another scene, undo and redo record their entry as the restore does: under the scene
+  entered, its diff starting from that scene's file as it was before the step's own file writes
+  (nothing for an unsaved world), with the unsaved world they leave as a `dropped` line (none
+  when that world equals its scene file), and the unsaved world's own drafts can be reverted
+  again once undo brings it back.
+- **Dropped worlds.** The unsaved world a restore replaces is written as a `dropped` line when
+  the restore switches scenes, and also when it opens a saved world together with that scene's
+  file, so `history.restore` can reopen it either way. A restore that opens a world always
+  records its world diff in its entry: from the scene file as it was when it switches scenes,
+  else from the world it replaces, which keeps the edits.
+- **Other sessions.** Hot reload reloads prefabs, not an open scene, so a session with a restored
+  scene open would keep its old world, and its next `scene.save` would write over the restore. A
+  restore therefore refuses, a dry run too, with `-32005` and `{"scene", "session", "client"}` in
+  `data` when another live session has open a scene file the restore writes or removes: close it
+  there before restoring it. Scenes the restore leaves alone never block it.
+
+The reply is `{"snapshot", "label", "files": {"written", "removed", "paths"}, "world"}`, with
+`paths` cut to the first 50 and `world` null when the world is left alone, else `{"scene",
+"unsaved", "reopened"}`. A dry run returns the same reply and changes nothing. An unknown name
+fails with `-32001` and a "did you mean" over the labels, and a prefix several snapshots share
+with `-32002`, listing up to 5 of them.
+
+## Diff
+
+`history.diff` compares two snapshots or two history entries/changes (`from` and `to`). `from` is
+resolved as a snapshot name first (full ID, unique hex prefix of 4 or more digits, `start` or
+exact label, newest label wins), then as a change or entry ID (any unique prefix of 4 or more hex
+digits): a hex-looking label resolves as a snapshot before entry IDs, and a prefix that matches
+both a snapshot ID and a change or entry fails with `-32002`, listing both. A name that matches
+no snapshot, change or entry fails with `-32001` at its pointer ("no snapshot, change or entry is
+named or numbered ..."), with "did you mean" over the labels when one is close; an ambiguous
+prefix stays `-32002`, listing up to 5 matches. `to` is the other side of the same kind; a
+snapshot's missing `to` means the project now (`tracked_hashes(false)` and the open world,
+reported as `"now"`), and `"to": "now"` is accepted for snapshots too. A snapshot labelled `now`
+can't be named as `to`, because `"to": "now"` always means the project now. An entry's missing
+`to` means the newest entry, and `"now"` is refused for entries with `-32002` at `/to`. A change
+ID as `from` starts after the whole change. Mixing a snapshot and an entry fails with `-32002` at
+`/to`, with "compare a snapshot with a snapshot, or an entry with an entry"; an entry older than
+`from` also fails with `-32002` at `/to`.
+
+Two snapshots compare their file maps: paths only in `to` are `added`, paths only in `from` are
+`removed`, and paths whose hashes differ are `changed`, each with `"+a -b"` line counts counted as
+multisets of lines by `history::line_counts`, or `"binary"` or `"too_large"` when either side is
+not diffable text (a NUL byte or invalid UTF-8, or over 256 KiB), or `"missing"` when an object
+is gone from the store. Only the first 100 changed paths (sorted) are read and counted; the rest
+count only toward `counts.changed`. `counts` gives each list's total, as every list is cut to 100
+items (`kDiffListLimit`). `world` gives each side's `{"scene", "unsaved"}` or null, with
+`"missing"` when its world object is gone (and no `entities`); when both have a world and differ,
+`entities` has the same scene shape as an entry range's scene below, with no field values and
+prefab instances compared by their overrides (the prefab file shows under `files`). A component
+that only one side's entity has is listed as `[""]`, never as an empty pointer list. A snapshot
+whose stored file list object (a snapshot with more than 256 files keeps its list in an object)
+is missing fails the diff. A side that is a dropped world holds no files (Decision 7), so `files`
+is `null` and only the worlds are compared. `values` applies to entry ranges only.
+
+Two entries or changes sum the entries after `from` through `to` in `history::ordered_entries`
+order (a change ID's entries all belong to it). Each file keeps its first `before` and last
+`after` (only the first 100 changed paths are read and counted, as for snapshots). Per entity the
+net existence is from whether it existed before the range (its first event is a removal or field
+change, not an addition) to whether it exists after (its last event is an addition or field
+change): an entity added and destroyed within the range cancels; one that existed before and is
+gone after is `removed`; one added and still there is `added` and lists no `changed` pointers
+(nor do `removed` ones); one that existed at both ends is `changed`. An entity that existed at
+both ends is compared per component: per `(scene, entity, component)`, its events in entry order
+are each field change in `world.changed`, plus for an entity removed with form F a whole-component
+event `("", F[C], absent)` for each component C in F, and for an entity added with form F
+`("", absent, F[C])`. The entity's own keys besides its components (such as `extends`) are the
+pseudo-component `$entity`, as the recorder diffs them, with an event per key at `/<key>`. Two
+partial views are built: rolling the events back in reverse order with
+each `before` gives the `from` view, and forward with each `after` gives the `to` view. An event
+at pointer p applies inside the view's key that is p or an ancestor of p (setting that path, or
+removing it when the value is absent); otherwise it drops keys under p and sets p. The keys of
+both views, with any key that has an ancestor among them dropped, are compared: equal values
+report nothing; the empty pointer with one side absent reports the component added or removed;
+two objects are diffed key by key, recursing into objects and reporting each differing leaf
+(arrays and scalars are leaves); anything else reports its pointer. An entity whose components
+all report nothing is left out. Values may be `$object` references: two references are equal when
+their hashes match, and a reference is resolved only when patching into it, comparing it with an
+inline value, or diffing inside it. If an object a component needs is missing from the store, the
+entity is reported as `{"missing": "<hash>"}` in place of its components (the first missing hash),
+with no pointers made up for it. Entry ranges sum the recorded edits per scene key, so `scene.new`
+or `scene.open` throwing away an unsaved world (a `dropped` line, not an entry) is not seen;
+comparing that dropped world as a snapshot shows what was lost. The reply has `from`, `to`,
+`entries` (how many entries were summed), `files` as above, `scenes`, and `scene_count` (the total
+number of scenes with changes). Each scene has `counts` of its entity totals (`added`, `removed`,
+`changed`), `added` and `removed` entity ID lists, and `changed` by entity, component and pointer
+list; the unsaved world is keyed `""` and an entity may also be listed under the scene it was
+saved as. With `values: true`, a component's pointer list becomes an object mapping each pointer
+to `[before, after]`, with `$object` values resolved and cut to 4,096 bytes as `history.show` does
+(null for a side that doesn't exist; a missing object makes the entity `{"missing": "<hash>"}`).
+Every list and map in the reply is cut to 100 items, with `counts` or `scene_count` giving the
+totals: at most 100 scenes (by path), 100 entities per list or `changed` map (in ID order), 100
+components per entity and 100 pointers per component. Like the other history commands it fails
+with "history is off for this session" without a recorder.
 
 ## Revert
 
@@ -177,7 +408,27 @@ A field's or entity's world edit goes to this session's open world when the entr
 scene this session has open (`""` for an unsaved world), restored in memory with its links and
 undoable; it goes to the scene file otherwise, read from disk and written in canonical form
 (`world::format_scene`, so CRLF line endings and non-canonical layout are normalized). A revert
-that changes a scene's world skips the file edits of that scene file (its saves). File edits are
+that changes a scene's world skips the file edits of that scene file (its saves), except those of
+a `history.restore` entry, which wrote the file apart from the world: a restore's edit of a scene
+file is reverted as a file when the restore's own world edits revert and the file, as this revert
+has planned it so far (newest entries first, so a restore and one after it that wrote the same
+file revert together), still holds what the restore wrote. Reverting then puts back both the
+world edits and the file. Once a later save, an outside edit or another entry not in the revert
+took the file over, the file edit is a save again: the world edits revert, the world stays
+unsaved and the next save writes the file. A world edit that conflicts leaves the file alone, so
+a dry run reports the conflict. The open world is marked saved only when it equals the file the
+revert leaves, and unsaved when it doesn't, even if the revert left the world itself as it was.
+A scene that isn't open is put back once: when its world edits and a restore's edit of its file
+would leave it the same, the file edit writes it; when they differ (edits older than the restore
+revert along with it, or the restore went over unsaved edits since left), only an open scene can
+take both, so the revert is a `scene` conflict on the restore entry: open the scene and revert
+again. A restore that opened a saved world with its own scene file records that world's
+diff too, so its entry reverts edit by edit like any other and `history.log` with `entity` finds
+it. Edits that no entry records (such as those a batch that opens a scene and then edits it
+leaves unsaved) are never touched: a revert changes only what its entries name, so they stay in
+the world and the world stays unsaved.
+
+A redo of a restore is reverted as an edit: its file write counts as a save. File edits are
 staged through the session and recorded for undo, and a merged `.scene.json` or `.prefab.json`
 is formatted canonically too.
 
@@ -190,9 +441,10 @@ entries not in the revert that touched the same thing, newest first, each as `{"
 "label"}`. With `"include_later": true`, the later entries named by conflicts are reverted first,
 newest first, as one revert, until no conflict remains (at most 1,000 entries). Conflicts from
 a scanned outside edit of a file are ordinary entries, so a `file` conflict lists them in `later`
-and `include_later` reverts them. Only the `scene` conflict for an outside edit of a scene file
-whose world the same revert changes, files and scenes that can't be read, and outside edits not
-yet scanned name no later entry.
+and `include_later` reverts them. Only the `scene` conflicts (an outside edit of a scene file
+whose world the same revert changes, and a closed scene a restore and world edits would put back
+differently), files and scenes that can't be read, and outside edits not yet scanned name no
+later entry.
 
 A dry run returns the same reply and, when it found conflicts, adds `"conflicts"` to the result
 instead of failing; it changes nothing. The reply is `{"reverted": [short entry IDs, newest
@@ -211,7 +463,8 @@ reverted here (a `scene` conflict if targeted). The command refuses, changing no
 - the revert would delete this session's open scene file: `-32005`, "the scene this session has open
   reverts through its world edits; revert the change that made them";
 - the revert would write this session's open scene file as a file edit (reverting a revert of a
-  closed scene, after opening that scene) while the world has unsaved edits: `-32005`, "this
+  closed scene, after opening that scene), with no world revert of that scene in the same
+  revert, while the world has unsaved edits: `-32005`, "this
   session has unsaved edits to <scene>, which this revert rewrites; save or reopen it first"; or
   after an earlier command in the same batch changed the world or files: `-32005`, "an earlier
   command in this call changed the project; a revert that rewrites <scene> must run on its own".
@@ -234,10 +487,34 @@ session of the same writer made (`world.restore` edits the world and doesn't rep
 (unlike git), two insertions at the same place conflict, and a file deleted on one side and
 changed on the other is a whole-file conflict.
 
+## From a terminal
+
+`slash-cli history` is the history from a shell, with no agent running ([cli](cli.md#history)).
+`log` and `show` print `history.log`'s and `history.show`'s replies. `snapshot "<label>"` keeps
+every tracked file as a snapshot for the client `slash-cli`, with no world and no frame (a
+terminal holds no world), and names the running sessions whose worlds hold edits no file has
+(`unsaved_elsewhere`, from the `unsaved` flag of their open-scene files), which the snapshot can't
+keep. `restore <snapshot>` refuses (`-32005`, naming the session and its client) while any other
+session runs in the project, and refuses a dropped world (`-32002` at `/snapshot`: a dropped world
+has no files, and a terminal's session ends with the command, so only a running session can keep it
+open with `history.restore`), both before keeping anything. Otherwise it keeps the project as it is
+as a files-only snapshot labelled `before restoring <label>` (cut to 200 characters) and runs `history.restore` in a session
+of its own, so the reply is `history.restore`'s plus `kept`, the short ID of that snapshot, and its
+entry is recorded under the client `slash-cli`. A failure is the failing command's own code and
+`data`; one after the snapshot was kept names it in the message and `data.kept`. `--dry-run` keeps
+nothing and prints the session's dry-run wrapper around `history.restore`'s reply. A snapshot's
+unsaved world isn't kept by a terminal restore: only its files are put back, and the command warns
+on stderr that the entry records a world nothing keeps. `log` takes `--before <id>` to page past its
+`next`. `snapshot_files` and `restore_project` (`slash/command/history.hpp`) are what it calls.
+
 ## Example
 
 [examples/project-history](../../examples/project-history/) opens a two-entity project, creates a
 crate and moves and turns it, then an outside edit changes a text file, and prints `history.log`,
 `history.show` of the newest change (the outside edit) and `history.status`. It then moves the
 crate twice in separate changes: reverting the first move fails with a conflict naming the second,
-`include_later` reverts both moves, and reverting that revert puts both back.
+`include_later` reverts both moves, and reverting that revert puts both back. It then keeps a snapshot, makes a bad
+edit of the crate and of a text file, prints `history.diff` from the snapshot to now, and restores
+the snapshot as one undo step, which `undo` takes back. Last it ends the session and does what
+`slash-cli history snapshot` and `restore` do from a terminal: `snapshot_files` keeps the files,
+a file is changed and `restore_project` puts the snapshot back, keeping what it replaced.

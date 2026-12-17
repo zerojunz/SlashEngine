@@ -190,8 +190,9 @@ std::string Recorder::open_scene_path() const {
     return join_path(join_path(state_dir(), "open"), options_.writer.session + ".json");
 }
 
-Result<void> Recorder::set_open_scene(const std::string& scene, const std::string& client) {
-    if (last_open_scene_ == scene && last_open_client_ == client) {
+Result<void> Recorder::set_open_scene(const std::string& scene, const std::string& client,
+                                      bool unsaved) {
+    if (last_open_scene_ == scene && last_open_client_ == client && last_open_unsaved_ == unsaved) {
         return {};
     }
     const std::string folder = join_path(state_dir(), "open");
@@ -202,6 +203,7 @@ Result<void> Recorder::set_open_scene(const std::string& scene, const std::strin
     body["client"] = client;
     body["pid"] = platform::process_id();
     body["scene"] = scene;
+    body["unsaved"] = unsaved;
     const std::string text = json::write(json::Value(std::move(body)), json::Style::Compact) + "\n";
     const std::string target = open_scene_path();
     const std::string temp = join_path(folder, options_.writer.session + "." +
@@ -215,6 +217,7 @@ Result<void> Recorder::set_open_scene(const std::string& scene, const std::strin
     }
     last_open_scene_ = scene;
     last_open_client_ = client;
+    last_open_unsaved_ = unsaved;
     return {};
 }
 
@@ -616,22 +619,28 @@ Result<std::vector<std::string>> Recorder::scan_outside() {
     if (paused_) {
         return std::vector<std::string>{};
     }
-    // A scan runs before a command, so it never waits: when another session holds the lock
-    // (recording, scanning or storing a start snapshot), this look finds nothing and the next,
-    // a second later, tries again.
-    auto lock = platform::try_lock_file(join_path(state_dir(), "index.lock"));
-    if (!lock) {
-        return lock.error();
+    // A scan before a command never waits: when another session holds the lock (recording,
+    // scanning or storing a start snapshot), this look finds nothing and the next, a second
+    // later, tries again. A snapshot waits (and holds the lock to its end), since bytes no
+    // entry explains would be kept in it.
+    auto tried = platform::try_lock_file(join_path(state_dir(), "index.lock"));
+    if (!tried) {
+        return tried.error();
     }
-    if (!lock.value().has_value()) {
+    if (!tried.value().has_value()) {
         return std::vector<std::string>{};
     }
-    // Loaded inside the lock: another session may have moved it on.
+    // `tried` holds the lock until this returns. Loaded inside it: another session may have
+    // moved the index on.
     auto loaded = load_index();
     if (!loaded) {
         return loaded.error();
     }
     FileIndex index = std::move(loaded).value();
+    return scan_locked(index, nullptr);
+}
+
+Result<std::vector<std::string>> Recorder::scan_locked(FileIndex& index, std::size_t* new_objects) {
     auto listed = tracked_files();
     if (!listed) {
         return listed.error();
@@ -696,6 +705,18 @@ Result<std::vector<std::string>> Recorder::scan_outside() {
         input.client = "outside";
         input.command = "outside";
         input.files = std::move(edits);
+        if (new_objects != nullptr) {
+            std::set<std::string, std::less<>> fresh;
+            for (const FileEdit& edit : input.files) {
+                if (edit.after.has_value()) {
+                    const std::string hash = sha256_hex(*edit.after);
+                    if (!store_.has(hash)) {
+                        fresh.insert(hash);
+                    }
+                }
+            }
+            *new_objects += fresh.size();
+        }
         auto recorded = record_entry(input, nullptr);
         if (!recorded) {
             return recorded.error();

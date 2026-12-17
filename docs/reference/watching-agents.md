@@ -122,20 +122,30 @@ Policy that lets it reach only its own server.
 
 ## Checkpoints
 
-A journaled session keeps checkpoints of its work in `.slash/work/checkpoints/<session>/`, so a
+A journaled session keeps checkpoints of its work as [project history](history.md) snapshots, so a
 person can see how it got where it is, compare two points and go back to one. It takes one after
 each `scene.save`, each `test.run` with no failures and each
 [`work.checkpoint`](commands.md#workcheckpoint), which an agent calls with a `label` when its
-work reaches a point worth keeping. A checkpoint holds:
+work reaches a point worth keeping. A checkpoint is a snapshot of the project's files, the world
+and a frame of it drawn on the CPU (scaled down to fit 480 by 480 pixels), whose manifest carries
+a `checkpoint` block: the session, its number `n` (one more than the session's highest), the
+reason, the label, the journal's `line`, the `files` and `removed` paths the session wrote since
+its previous checkpoint, and `entries`, `{"<machine>": n, ...}`: for each machine the session
+wrote from, the number of its last history log line then, which is where the next checkpoint's
+"since" starts. The session's writes are read from the logs of every machine that wrote under its
+ID, merged with each machine's lines kept in log order (by `seen`, then time), since a session can go on from another machine (another `SLASH_HOME`).
+The snapshot's label is `checkpoint <n> of <session ID>: <label or reason>`, cut to 200 characters.
 
-- The files the session wrote since the last one, as they are then (the first time the session
-  writes a file, it keeps the file as it was before too, so the project can go back to before the
-  session started).
-- The world, as `scene.save` writes it, and a frame of it drawn on the CPU, at most 480 pixels
-  wide.
-
-Each is a line in the journal too (`checkpoint 2: crate on the shelf`). Checkpoints share the
-journals' room (`work.max_mb`) and go with their session's journal.
+Each is a line in the journal too (`checkpoint 2: crate on the shelf`). The snapshots live in the
+history store, not in the journals' room, so they no longer count toward `work.max_mb`, and
+nothing limits their size until a later phase of the history trims old values (`history.max_mb`
+is not enforced yet). Their `snapshot` id is in every checkpoint's JSON. Checkpoints need project
+history: with `history` off, or a session with no history recorder, none is taken (an automatic
+one is skipped without a word) and `work.checkpoint`, `work.checkpoints`, `work.compare`,
+`work.timeline` and `work restore` fail with `project history is off; checkpoints are kept in it`.
+`work.checkpoint` also fails inside a `batch`, as `history.snapshot` does. Checkpoints
+that older engines kept in `.slash/work/checkpoints/` are neither read nor counted; delete that
+folder by hand, though it still goes with its session's journal when that is pruned.
 
 ```bash
 slash-cli work checkpoints            # the timeline: number, time, label, files
@@ -146,12 +156,25 @@ slash-cli work video --out work.ivf   # the frames as a video, one a second
 
 [`work.checkpoints`](commands.md#workcheckpoints) lists them and
 [`work.compare`](commands.md#workcompare) compares two: the files added, removed and changed,
-with lines, and the entities as `world.diff` gives them, with both frames when asked
-(`image`). `work restore` ([CLI](cli.md#work)) is the CLI's alone, never a command, since it runs only
-while no session does, an agent's included: it keeps the files as they are now as a new checkpoint
-first, then writes each one the session touched back as it was at the checkpoint (removing those
-it made after), and refuses while any session in the project runs. It names the checkpoint's
-world file, which [`scene.open`](commands.md#sceneopen) loads.
+with lines, and the entities as [`history.diff`](commands.md#historydiff) gives them (the IDs
+added and removed, and the JSON Pointers of each changed component's fields, with `counts`, no
+values), with both frames when asked (`image`). `work restore` ([CLI](cli.md#work)) is the CLI's alone, never a command, since it runs only
+while no session does, an agent's included: it keeps the files as they are now as a new
+files-only checkpoint (reason `restore`) first, then has
+[`history.restore`](commands.md#historyrestore) write each file the session touched back as it was
+at the checkpoint (removing those it made after), and refuses while any session in the project
+runs. With history off it prints `project history is off; checkpoints are kept in it` and exits
+1; so does a session that wrote no files in the history, logging code `not_found`. Its reply says `files`
+(`history.restore`'s `written` and `removed` counts and the first 50 `paths`) and `overwritten`
+(only when there are some: `count` and up to 50 `paths` of files whose bytes now differ from the session's last write of
+them and from the checkpoint's version, such as an edit someone else made since, which this
+restore puts the session's version back over; the checkpoint it kept first holds them; files
+the restore writes nothing to, and what an earlier restore of the session's own checkpoints
+left when it was the last entry to touch the file, are not listed, so undoing a restore reports
+nothing; an entry knows which came first by what it had seen of the other's writer, else by
+time). It no
+longer names a world file: `history.restore` of the checkpoint's snapshot with the world puts
+that back.
 
 ## Steering
 
@@ -214,6 +237,8 @@ from a second agent's session.
 {"work": {"journal": true, "serve": true, "checkpoints": true, "max_mb": 64}}
 ```
 
+`checkpoints` also needs `history` on (`history.mode` not `off`); `max_mb` counts the journals only.
+
 ## Engine notes
 
 `slash/command/work.hpp` is the journal: `work::Journal` writes it, `Session::call` hands it a
@@ -239,13 +264,14 @@ Steering is `Session::steering()`: `Session::call_command` refuses what a watche
 while `paused` is set, with `code::kPaused`, and `Session::call` moves the waiting `notes` into
 the agent's next reply; `Journal::steer` writes the lines, and `server::call_watched` runs a
 command on a live session through its watch server for the CLI.
-Checkpoints are `engine/command/src/checkpoints.cpp`: `Journal::before_write` keeps a file's
-first contents in the session's `base/` folder before `Session::write_file` or `commit_files`
-writes it, `take_checkpoint` saves the world and draws it with `canvas::capture`, and
-`Journal::checkpoint` stores the files written since the last one in `<n>/` with a
-`checkpoint.json`, so a file's contents at checkpoint n are those of the last checkpoint up to n
-that holds it, else `base/`'s. `list_checkpoints`, `compare_checkpoints` and
-`restore_checkpoint` read them back.
+Checkpoints are `engine/command/src/checkpoints.cpp`: `take_checkpoint` flushes the journal, works
+out the files written since the previous checkpoint from the session's history log lines
+(`written_since`), and keeps a snapshot with `history::Recorder::snapshot`, whose manifest holds
+the `checkpoint` block, and `Journal::note_checkpoint` writes the journal line. `Session::call`
+takes the automatic ones only with a recorder that isn't paused. `list_checkpoints`,
+`checkpoint_frame` and `compare_checkpoints` read the snapshots back (`compare_checkpoints` is
+`diff_sides` of the two), and `restore_checkpoint` keeps the files-only checkpoint and calls
+`history.restore` with the session's paths (at most 1000).
 `debug::WatchView` (`slash/debug/watch_view.hpp`) is the window's UI, controls in a world of their
 own drawn with `CanvasOptions::overlay`: it places outlines from the frame's
 `canvas::FrameContents` in 2D, and in 3D from `navigation::world_geometry`'s boxes projected

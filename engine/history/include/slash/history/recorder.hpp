@@ -25,6 +25,9 @@ inline constexpr std::int64_t kChangeIdleMs = 3000;
 inline constexpr std::size_t kInlineValueBytes = 4096;
 inline constexpr std::int64_t kScanIntervalMs = 1000;
 
+struct SnapshotInput;
+struct SnapshotResult;
+
 struct FileEdit {
     std::string path;                  // project-relative
     std::optional<std::string> before; // nullopt: no file
@@ -60,10 +63,12 @@ public:
     [[nodiscard]] Result<std::string> record(const EntryInput& input);
     void close_change() noexcept;
     // Says which scene this writer's session has open: writes open/<session>.json with
-    // {"scene", "client", "pid"} under the project's history-state folder, atomically (a temp file
-    // then rename), and only when the scene or client differs from what it last wrote. Works
-    // while paused or with no project root.
-    [[nodiscard]] Result<void> set_open_scene(const std::string& scene, const std::string& client);
+    // {"scene", "client", "pid", "unsaved"} under the project's history-state folder, atomically
+    // (a temp file then rename), and only when the scene, client or unsaved flag differs from what
+    // it last wrote. `unsaved` says the session's world holds edits no file has. Works while
+    // paused or with no project root.
+    [[nodiscard]] Result<void> set_open_scene(const std::string& scene, const std::string& client,
+                                              bool unsaved = false);
     // Appends the same label line for `client`'s latest change in this writer's log, open or
     // closed, and returns its number; fails when the client has recorded nothing in this writer.
     // While paused it writes nothing and returns the number.
@@ -95,6 +100,21 @@ public:
     // scan_outside() if at least kScanIntervalMs passed since the last scan (opening a history
     // that had to index every file counts as one), else nothing.
     [[nodiscard]] Result<std::vector<std::string>> maybe_scan();
+    // The hash of every tracked file now, reusing the index's where the file's stamp matches;
+    // with `store`, the bytes of the others are written as objects (counted in *stored when
+    // given). Waits for the index lock. A missing index is made again from the files and saved,
+    // as every read of it does. A tracked file that can't be read fails the call, naming it.
+    [[nodiscard]] Result<std::map<std::string, std::string, std::less<>>>
+    tracked_hashes(bool store, std::size_t* stored = nullptr);
+    // Records outside edits (waiting for the index lock, which it keeps until the manifest is
+    // written), then every tracked file, the world and the frame as a snapshot, closes the open
+    // change and returns the snapshot. The manifest is
+    // the start snapshot's with the world and frame filled in and an ID that is the SHA-256 of
+    // its compact JSON without "id". Fails while paused.
+    [[nodiscard]] Result<SnapshotResult> snapshot(const SnapshotInput& input);
+    // Whether the history leaves a project path (a file or folder) out: it is under one of the
+    // settings' `ignore` folders or the store's own folder.
+    [[nodiscard]] bool ignored(std::string_view path) const;
     [[nodiscard]] Store& store() noexcept;
     [[nodiscard]] const Writer& writer() const noexcept;
     [[nodiscard]] const RecorderOptions& options() const noexcept;
@@ -114,7 +134,6 @@ private:
     [[nodiscard]] std::string state_dir() const;
     [[nodiscard]] std::string open_scene_path() const;
     [[nodiscard]] std::string project_path(std::string_view path) const;
-    [[nodiscard]] bool ignored(std::string_view path) const;
     [[nodiscard]] Result<std::vector<std::string>> tracked_files() const;
     // Stores every tracked file once and makes `index` hold them, returning each one's hash.
     // `start_snapshot` says so in the log first when there are over kAnnouncedFiles files.
@@ -125,6 +144,14 @@ private:
     [[nodiscard]] Result<FileIndex> load_index();
     void update_index(const std::vector<FileEdit>& edits,
                       const std::map<std::string, std::string>& after_hashes);
+    // scan_outside()'s work with the index lock held by the caller, who loaded `index` inside
+    // it; `index` is updated in place (and saved when it changed). `new_objects`, when given,
+    // counts the distinct objects the recorded edits newly stored.
+    [[nodiscard]] Result<std::vector<std::string>> scan_locked(FileIndex& index,
+                                                               std::size_t* new_objects);
+    // tracked_hashes() over an index the caller loaded under the lock.
+    [[nodiscard]] Result<std::map<std::string, std::string, std::less<>>>
+    hashes_from(const FileIndex& index, bool store, std::size_t* stored);
     [[nodiscard]] Result<json::Value> take_seen();
     // Replaces each value in a world change's JSON (WorldChange::to_json) whose compact JSON is
     // over kInlineValueBytes with {"$object": hash}, storing it.
@@ -160,6 +187,7 @@ private:
     // The scene and client set_open_scene last wrote, or none yet.
     std::optional<std::string> last_open_scene_;
     std::optional<std::string> last_open_client_;
+    bool last_open_unsaved_ = false;
 };
 
 } // namespace slash::history

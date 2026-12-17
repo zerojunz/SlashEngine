@@ -15,7 +15,7 @@ without losing what came after. Today:
 | --- | --- | --- |
 | Undo and redo (`Session::undo_`) | A `SavedWorld` and the file and undo calls of each command, in memory | Only the last step goes back; it is gone when the session ends |
 | `world.snapshot` | Up to 100 copies of the entities, in memory | No files; gone with the session |
-| Checkpoints (`engine/command/src/checkpoints.cpp`) | Files, the world and a frame, in `.slash/work/checkpoints/` | Pruned at `work.max_mb`; `slash-cli work restore` runs only while no session does |
+| Checkpoints (`engine/command/src/checkpoints.cpp`) | Snapshots in the history store with a `checkpoint` block (files, world, frame) | Need history on; `slash-cli work restore` runs only while no session does |
 
 Decisions (owner, 16 Dec 2026):
 
@@ -185,9 +185,10 @@ made them (owner, 16 Dec 2026: teammates get edits at save).
   applies the same fields to its world, so its next save keeps them. A field that session changed
   without saving is a conflict.
 - Each session with a recorder publishes the scene it has open in
-  `.slash/history-state/open/<session>.json` (`{"scene", "client", "pid"}`), written atomically
-  when the session starts, when its client names itself and after each command that leaves
-  another scene open, and removed when the recorder closes. Readers skip files that don't parse
+  `.slash/history-state/open/<session>.json` (`{"scene", "client", "pid", "unsaved"}`), written
+  atomically when the session starts, when its client names itself and after each command that
+  leaves another scene open or changes whether its world is saved, and removed when the recorder
+  closes. Readers skip files that don't parse
   or whose process is gone.
 - Entries whose world is unsaved are recorded with scene `""`. Another writer's `""` entry is
   about that session's own unsaved world, not this one's: a revert treats it under a name no file
@@ -275,8 +276,11 @@ Binary files merge whole: any change on both sides is one whole-file conflict.
 - `history.restore {"snapshot"}` writes every tracked file back as it was (adding, changing and
   removing), and opens the snapshot's world. It is one entry and one undo step, so it can be
   reverted. `paths` limits it to some files; `dry_run` lists what would change.
-- Other sessions in the project see the restored files as outside changes, through their hot
-  reload.
+- Hot reload reloads prefabs but not an open scene, so a session with a restored scene open would
+  keep its old world and its next `scene.save` would write over the restore. A restore, a dry
+  run included, therefore refuses (`-32005`, naming the session and its client) when another
+  session has open a scene file it would write or remove: "close it there before restoring it".
+  Scenes it leaves alone never block it.
 - Checkpoints become snapshots. `work.checkpoint`, the automatic ones at `scene.save` and at a
   passing `test.run`, `work.checkpoints`, `work.compare` and `slash-cli work restore` keep
   working, reading the store. `work.max_mb` stops covering them.
@@ -353,6 +357,28 @@ running sessions):
   any running session that has unsaved edits.
 - `slash-cli history restore` refuses while a session runs in the project, naming it, as
   `slash-cli work restore` does today; inside a session, `history.restore` does it.
+
+Decisions taken building `slash-cli history` (phase 3):
+
+- `slash-cli history snapshot` stores files only (no `world`, no `frame`) under the client
+  `slash-cli`, and names the running sessions with unsaved edits, from their open-scene files,
+  which gained `"unsaved"` (`OpenScene::unsaved`, `snapshot_files`'s `unsaved_elsewhere`).
+- `slash-cli history restore` refuses while any session runs, naming it and its client, keeps a
+  files-only `before restoring <label>` snapshot, then runs `history.restore` in a session of its
+  own (the call writer, client `slash-cli`); the label is the restored snapshot's, else the name
+  given. A snapshot's unsaved world is not kept by a terminal restore, which warns on stderr.
+- `log` and `show` print the command's reply as JSON, as `slash-cli call` does; there is no text
+  mode. `resolve`, `compact` and `serve` wait for the phases that need them and exit 2.
+- A terminal restore refuses a dropped world (`/snapshot`), with or without `--path`: its world
+  would open only in the restore's own session, which ends with the process. A running session
+  restores it with `history.restore`.
+- Failures keep the command's own code and `data`. One after the `before restoring` snapshot was
+  kept names that snapshot in the message and in `data.kept`, so the project as it was can be
+  found again.
+- `history log --before <id>` pages back through changes, or through snapshots with
+  `--snapshots`; an ID that names nothing is refused at `/before`.
+- Snapshot labels are 1 to 200 characters everywhere, since `history.restore` names snapshots by
+  label.
 
 ## Editor
 

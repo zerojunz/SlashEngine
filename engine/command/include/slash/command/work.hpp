@@ -3,10 +3,12 @@
 #include "slash/command/command.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/result.hpp"
+#include "slash/history/store.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -31,7 +33,8 @@ namespace slash::command::work {
 
 inline constexpr std::string_view kFolder = ".slash/work";
 inline constexpr std::string_view kSessionsFile = ".slash/work/sessions.json";
-// Each session's checkpoints, in a folder named after it.
+// Where checkpoints were kept before they became history snapshots: a folder per session. They are
+// no longer read or counted, and pruning a journal still removes its session's folder.
 inline constexpr std::string_view kCheckpointsFolder = ".slash/work/checkpoints";
 // Each session's report (work.report).
 inline constexpr std::string_view kReportsFolder = ".slash/work/reports";
@@ -42,9 +45,10 @@ struct Settings {
     bool journal = true;
     // Whether sessions serve themselves read-only on the loopback interface for watchers.
     bool serve = true;
-    // Whether sessions take checkpoints (scene.save, a passing test.run, work.checkpoint).
+    // Whether sessions take checkpoints (scene.save, a passing test.run, work.checkpoint). They
+    // are kept in the project history, so they need it on.
     bool checkpoints = true;
-    // The most the project's journals and checkpoints hold together; the oldest sessions' go first.
+    // The most the project's journals hold together; the oldest sessions' go first.
     std::uint64_t max_bytes = std::uint64_t{64} << 20U;
 };
 
@@ -87,9 +91,13 @@ struct Call {
     std::string_view client;
 };
 
-// A moment of a session's work to look back at and go back to: the files it had changed since
-// the last one as they were, its world and a frame of it. Taken at each scene.save, each test.run
-// that passes and each work.checkpoint, in .slash/work/checkpoints/<session>/<n>/.
+// How many lines of each machine's log (by machine ID) a count covers.
+using EntryCounts = std::map<std::string, std::int64_t, std::less<>>;
+
+// A moment of a session's work to look back at and go back to: a project history snapshot (every
+// tracked file, the world and a frame) whose manifest has a "checkpoint" block naming the session,
+// its number and the files the session's history writer wrote since the checkpoint before. Taken
+// at each scene.save, each test.run that passes and each work.checkpoint.
 struct Checkpoint {
     std::int64_t n = 0;
     std::string time;
@@ -98,11 +106,17 @@ struct Checkpoint {
     std::string label;
     // The journal line it follows.
     std::int64_t line = 0;
-    // Project paths it holds, as they were then; removed ones too.
+    // Project paths the session's history writer wrote since the checkpoint before; the ones it
+    // removed are in `removed`.
     std::vector<std::string> files;
     std::vector<std::string> removed;
     // Whether it holds a frame.
     bool frame = false;
+    // The snapshot that holds it: 64 hex digits.
+    std::string snapshot;
+    // The number of each machine's last log line of the session's writes when it was taken: where
+    // the next checkpoint's files begin. Kept in the manifest's block, not in to_json.
+    EntryCounts entries;
 
     [[nodiscard]] json::Value to_json() const;
     [[nodiscard]] static std::optional<Checkpoint> from_json(const json::Value& value);
@@ -136,13 +150,21 @@ public:
     // people watching, or {"plan": {...}} from the agent.
     void steer(json::Value line);
 
-    // The session calls this before it writes or removes a project file: the first time for each
-    // path, it keeps what the file held, so a restore can put it back.
-    void before_write(std::string_view path);
-    // Takes a checkpoint: the files written since the last one, the world as scene-file JSON and
-    // a frame as PNG bytes ("" for none), with a journal line saying so.
-    [[nodiscard]] Result<Checkpoint> checkpoint(std::string_view reason, std::string_view label,
-                                                const json::Value& world, std::string_view png);
+    // Writes a checkpoint's journal line, which says its number, why, its label and its files,
+    // and remembers its number and entries, so the next one lists nothing.
+    void note_checkpoint(const Checkpoint& checkpoint);
+    // The last checkpoint this journal kept, with the entries it covered; none until it keeps one.
+    struct LastCheckpoint {
+        std::int64_t n = 0;
+        EntryCounts entries;
+    };
+    [[nodiscard]] const std::optional<LastCheckpoint>& last_checkpoint() const noexcept {
+        return last_checkpoint_;
+    }
+    // Forgets it, after a checkpoint was kept for the session some other way.
+    void forget_last_checkpoint() noexcept { last_checkpoint_.reset(); }
+    // The number of the journal's last line.
+    [[nodiscard]] std::int64_t line() const noexcept;
     [[nodiscard]] bool keeps_checkpoints() const noexcept { return options_.checkpoints; }
 
 private:
@@ -163,11 +185,7 @@ private:
     std::int64_t reads_from_ = 0;
     std::int64_t reads_until_ = 0;
     std::string reads_client_;
-    // Each path whose first contents are kept: the file holding them, or null where there was
-    // none. And the paths written since the last checkpoint.
-    json::Value kept_ = json::Object{}; // NOLINT(readability-redundant-member-init)
-    std::vector<std::string> written_;
-    std::int64_t checkpoints_ = 0;
+    std::optional<LastCheckpoint> last_checkpoint_;
 };
 
 // A session's journal as it is in the project.
@@ -241,25 +259,70 @@ struct SessionEntry {
 [[nodiscard]] json::Value digest(std::string_view project_root, std::int64_t since,
                                  std::string_view session = {});
 
-// A session's checkpoints, oldest first.
+// A session running in the project: one of sessions.json's live ones and each session with a
+// scene open in the history's open-scene files, one item per session ID.
+struct RunningSession {
+    std::string session;
+    // Who is using it (the open scene's client), or "".
+    std::string client;
+    // The program keeping it, such as "slash-mcp", or "".
+    std::string host;
+    // The scene it has open: a project path, "" for an unsaved world or none.
+    std::string scene;
+};
+
+// The sessions running in the project, sorted by ID, leaving out `except_session`.
+[[nodiscard]] std::vector<RunningSession> running_sessions(std::string_view project_root,
+                                                           std::string_view except_session = {});
+
+// The message every command that needs checkpoints fails with when project history is off.
+inline constexpr std::string_view kHistoryOffMessage =
+    "project history is off; checkpoints are kept in it";
+
+// A session's checkpoints, oldest first: the project history's snapshots whose "checkpoint" block
+// names the session, listed once from the snapshots' manifests (no logs are read), with the store
+// that holds them. Commands list once and pass this to checkpoint_frame and compare_checkpoints.
+struct CheckpointSet {
+    std::vector<Checkpoint> list;
+    // The store they are in: the session's recorder's, or the project's own when read from a
+    // path. Null when there is none to read.
+    const history::Store* store = nullptr;
+    // True when project.json turns the history off.
+    bool off = false;
+    std::unique_ptr<history::Store> owned;
+};
+// Reads from the session's recorder's store, else the project's. Fails when the store can't be
+// listed.
+[[nodiscard]] Result<CheckpointSet> read_checkpoints(const Session& session,
+                                                     std::string_view journal_session);
+// Reads from the project's store as project.json names it: no store (history off, or no folder
+// yet) is an empty set.
+[[nodiscard]] Result<CheckpointSet> read_checkpoints(std::string_view project_root,
+                                                     std::string_view journal_session);
+// The checkpoints in the project's store, or none when it is off or can't be read.
 [[nodiscard]] std::vector<Checkpoint> list_checkpoints(std::string_view project_root,
                                                        std::string_view session);
 // A checkpoint's frame as PNG bytes.
-[[nodiscard]] Result<std::string> checkpoint_frame(std::string_view project_root,
-                                                   std::string_view session, std::int64_t n);
+[[nodiscard]] Result<std::string> checkpoint_frame(const CheckpointSet& kept, std::int64_t n);
 // What changed from one checkpoint to another: "files" added, removed and changed (with lines
-// added and removed), and "entities" as world::diff_scenes says.
-[[nodiscard]] Result<json::Value> compare_checkpoints(std::string_view project_root,
-                                                      std::string_view session, std::int64_t from,
+// added and removed), and "entities" as history.diff gives them.
+[[nodiscard]] Result<json::Value> compare_checkpoints(const CheckpointSet& kept, std::int64_t from,
                                                       std::int64_t to,
                                                       const world::ComponentRegistry& components);
-// Puts the files the session changed back as they were at a checkpoint, first keeping them as
-// they are now as a checkpoint of their own. Refuses while any session in the project runs.
-// Returns the files it changed, the new checkpoint and the checkpoint's world file.
-[[nodiscard]] Result<json::Value> restore_checkpoint(std::string_view project_root,
-                                                     std::string_view session, std::int64_t n);
-// Takes a checkpoint of a session's world and the files its journal saw written, with a frame
-// of the world drawn on the CPU. Fails when the session keeps no journal or is serving a watcher.
+// Puts back, as they were at checkpoint n, the files `journal_session` wrote (through history
+// writers on any machine), with history.restore, after keeping the project as it is as a
+// "restore" checkpoint of that session. Refuses (-32005) while another session runs and fails
+// (-32001) when the session wrote nothing in the history. Returns {"restored": n, "snapshot": the
+// checkpoint's snapshot, short, "kept": the new checkpoint's number, "files": history.restore's
+// {"written", "removed", "paths": the first 50}, "overwritten": {"count", "paths"} (up to 50
+// paths changed by someone else since the session wrote them; left out when none)}. Fails when
+// the session's history is off.
+[[nodiscard]] Result<json::Value>
+restore_checkpoint(Session& session, std::string_view journal_session, std::int64_t n);
+// Takes a checkpoint of the session as a project history snapshot, with its world and a frame of
+// it drawn on the CPU, and writes its journal line. Fails when the session keeps no journal, is
+// serving a watcher, is inside a batch or has no project history to keep it in
+// (kHistoryOffMessage).
 [[nodiscard]] Result<Checkpoint> take_checkpoint(Session& session, std::string_view reason,
                                                  std::string_view label);
 
@@ -272,8 +335,7 @@ void set_forwarder(Forwarder forwarder);
 
 // The checkpoints' frames side by side, a row of `columns` at a time, each `width` pixels wide,
 // as PNG bytes, oldest first.
-[[nodiscard]] Result<std::string> timeline_strip(std::string_view project_root,
-                                                 std::string_view session,
+[[nodiscard]] Result<std::string> timeline_strip(const CheckpointSet& kept,
                                                  const std::vector<Checkpoint>& checkpoints,
                                                  std::uint32_t width, std::uint32_t columns);
 // Writes one self-contained HTML page of a session's work since a time (0 for all of it): the

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -13,7 +14,7 @@
 namespace slash::history {
 namespace {
 
-constexpr std::size_t kMaxTextBytes = std::size_t{256} * 1024;
+constexpr std::size_t kMaxTextBytes = kMaxDiffBytes;
 constexpr std::size_t kContext = 3;
 
 bool valid_utf8(std::string_view text) {
@@ -149,6 +150,39 @@ std::string unified(const std::vector<Op>& ops) {
 
 bool is_diffable_text(std::string_view text) {
     return text.size() <= kMaxTextBytes && valid_utf8(text);
+}
+
+std::pair<std::size_t, std::size_t> line_counts(std::string_view before, std::string_view after) {
+    // Split as work.compare always has: a trailing newline ends the last line and adds no empty
+    // one.
+    const auto lines_of = [](std::string_view text) {
+        std::vector<std::string_view> lines;
+        std::size_t at = 0;
+        while (at < text.size()) {
+            const std::size_t end = std::min(text.find('\n', at), text.size());
+            lines.push_back(text.substr(at, end - at));
+            at = end + 1;
+        }
+        return lines;
+    };
+    std::map<std::string_view, std::ptrdiff_t> count;
+    for (const std::string_view line : lines_of(before)) {
+        --count[line];
+    }
+    for (const std::string_view line : lines_of(after)) {
+        ++count[line];
+    }
+    std::size_t added = 0;
+    std::size_t removed = 0;
+    for (const auto& [line, n] : count) {
+        (void)line;
+        if (n > 0) {
+            added += static_cast<std::size_t>(n);
+        } else {
+            removed += static_cast<std::size_t>(-n);
+        }
+    }
+    return {added, removed};
 }
 
 std::string line_diff(std::string_view before, std::string_view after) {

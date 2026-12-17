@@ -5,11 +5,18 @@
 // history.show opens the first of them with its file's sizes and line diff (full: true would add
 // the text), and history.status says what the store holds. Then the crate is moved twice more in
 // separate changes; reverting the first move conflicts with the second and names it, reverting
-// with include_later undoes both, and reverting that revert puts both moves back. The clock and
-// writer are fixed so the output repeats.
+// with include_later undoes both, and reverting that revert puts both moves back. Last, the
+// history.snapshot keeps the project (files, the open world and a frame) under a label, and
+// history.log lists the snapshots. After a bad edit of the crate and of the text file,
+// history.diff shows what changed since the snapshot, history.restore puts the snapshot back as
+// one undo step, and undo makes the bad edit again. Then the session ends and a second does what
+// slash-cli history snapshot and restore do from a terminal: snapshot_files keeps the files, a
+// file is scribbled on, and restore_project puts the snapshot back, keeping what it replaced as
+// "before restoring ...". The clock and writer are fixed so the output repeats.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
+#include "slash/command/history.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
 #include "slash/history/recorder.hpp"
@@ -20,6 +27,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <string_view>
 
@@ -35,6 +43,11 @@ void write(const std::string& root, std::string_view path, std::string_view text
     const std::size_t separator = full.find_last_of('/');
     (void)platform::create_directories(full.substr(0, separator));
     (void)platform::write_file(full, text);
+}
+
+std::string read_text(const std::string& root, std::string_view path) {
+    auto text = platform::read_file(root + "/" + std::string(path));
+    return text ? text.value() : std::string("?\n");
 }
 
 void print(const json::Value& value) {
@@ -91,7 +104,8 @@ int main() {
     session_options.project_root = root;
     session_options.capture_logs = false;
     session_options.history = recorder.get();
-    command::Session session(components, commands, session_options);
+    auto session_owner = std::make_unique<command::Session>(components, commands, session_options);
+    command::Session& session = *session_owner;
     session.set_client("claude-code");
 
     (void)invoke(session, "scene.open", R"({"path": "main.scene.json"})");
@@ -159,6 +173,113 @@ int main() {
     const command::Reply back =
         report(session, "history.revert", revert_params(revert_change, false));
 
+    // history.snapshot keeps every tracked file, the open world and a small frame under a label.
+    // The files are already in the store, so only the world and the frame are newly stored. The
+    // ID follows from the clock, the writer and the bytes kept, which are the same every run.
+    now = kStart + 27000;
+    const command::Reply taken =
+        invoke(session, "history.snapshot", R"({"label": "before cleanup"})");
+    bool snapshots_ok = taken.ok;
+    std::printf("history.snapshot {\"label\": \"before cleanup\"}\n");
+    if (taken.ok) {
+        const json::Value* frame = taken.value.find("frame");
+        print(json::Value(json::Object{{"id", *taken.value.find("id")},
+                                       {"files", *taken.value.find("files")},
+                                       {"stored", *taken.value.find("stored")},
+                                       {"scene", *taken.value.find("scene")},
+                                       {"unsaved", *taken.value.find("unsaved")},
+                                       {"frame", frame != nullptr ? *frame : json::Value()}}));
+    } else {
+        std::printf("%s\n", taken.message.c_str());
+    }
+    const command::Reply listed = invoke(session, "history.log", R"({"snapshots": true})");
+    snapshots_ok = snapshots_ok && listed.ok;
+    if (listed.ok) {
+        json::Array labels;
+        for (const json::Value& item : listed.value.find("snapshots")->as_array()) {
+            labels.emplace_back(json::string_at(item, "label"));
+        }
+        std::printf("history.log {\"snapshots\": true}\n");
+        print(json::Value(std::move(labels)));
+    }
+
+    // A bad edit of the world and of a file, then history.diff shows what differs from the
+    // snapshot, history.restore puts the snapshot back (files and world) as one undo step, and
+    // undo brings the bad edit back.
+    now = kStart + 31000;
+    (void)invoke(session, "component.set",
+                 R"({"id": "crate", "components": {"Transform2D": {"position": [0, 0]}}})");
+    write(root, "notes.txt", "oops\n");
+    now = kStart + 36000;
+    const auto crate_position = [&]() {
+        const command::Reply got = invoke(session, "entity.get", R"({"id": "crate"})");
+        const json::Value* found = got.ok ? got.value.find("components") : nullptr;
+        const json::Value* transform = found != nullptr ? found->find("Transform2D") : nullptr;
+        const json::Value* position = transform != nullptr ? transform->find("position") : nullptr;
+        return position != nullptr ? json::write(*position, json::Style::Compact) : std::string();
+    };
+    const command::Reply diff = report(session, "history.diff", R"({"from": "before cleanup"})");
+    const command::Reply restored =
+        report(session, "history.restore", R"({"snapshot": "before cleanup"})");
+    std::printf("crate at %s, notes.txt %s", crate_position().c_str(),
+                read_text(root, "notes.txt").c_str());
+    const command::Reply undone = report(session, "undo");
+    std::printf("crate at %s, notes.txt %s", crate_position().c_str(),
+                read_text(root, "notes.txt").c_str());
+
+    // The session ends, as when the agent is done. A terminal's session (slash-cli history
+    // snapshot and restore) keeps the files as a snapshot with no world, and restore_project puts
+    // them back after a stray edit, first keeping what it replaces.
+    session_owner.reset();
+    recorder.reset();
+    now = kStart + 40000;
+    history::RecorderOptions terminal_options;
+    terminal_options.project_root = root;
+    terminal_options.writer = {"m1", "s2"};
+    terminal_options.clock = [&now] { return now; };
+    auto terminal_recorder = history::Recorder::open(std::move(terminal_options)).value();
+    command::SessionOptions terminal_session_options;
+    terminal_session_options.project_root = root;
+    terminal_session_options.capture_logs = false;
+    terminal_session_options.history = terminal_recorder.get();
+    command::Session terminal(components, commands, terminal_session_options);
+    // As slash-cli history does before any call.
+    terminal.set_client("slash-cli");
+
+    const slash::Result<json::Value> terminal_snapshot =
+        command::snapshot_files(*terminal_recorder, "from a terminal");
+    std::printf("snapshot_files \"from a terminal\"\n");
+    if (terminal_snapshot.ok()) {
+        print(terminal_snapshot.value());
+    } else {
+        std::printf("%s\n", terminal_snapshot.error().message.c_str());
+    }
+    now = kStart + 41000;
+    write(root, "notes.txt", "scribble\n");
+    now = kStart + 42000;
+    const command::Reply terminal_restore =
+        command::restore_project(terminal, "from a terminal", {}, false);
+    std::printf("restore_project \"from a terminal\"\n");
+    if (terminal_restore.ok) {
+        print(terminal_restore.value);
+    } else {
+        std::printf("%s\n", terminal_restore.message.c_str());
+    }
+    std::printf("notes.txt %s", read_text(root, "notes.txt").c_str());
+    const command::Reply terminal_log =
+        invoke(terminal, "history.log", R"({"snapshots": true, "limit": 2})");
+    if (terminal_log.ok) {
+        json::Array labels;
+        for (const json::Value& item : terminal_log.value.find("snapshots")->as_array()) {
+            labels.emplace_back(json::string_at(item, "label"));
+        }
+        std::printf("history.log {\"snapshots\": true, \"limit\": 2}\n");
+        print(json::Value(std::move(labels)));
+    }
+
     std::filesystem::remove_all(root);
-    return back.ok ? 0 : 1;
+    return back.ok && snapshots_ok && diff.ok && restored.ok && undone.ok &&
+                   terminal_snapshot.ok() && terminal_restore.ok && terminal_log.ok
+               ? 0
+               : 1;
 }

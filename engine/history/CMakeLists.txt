@@ -13,6 +13,7 @@ add_library(slash_history
     src/recorder.cpp
     src/revert.cpp
     src/settings.cpp
+    src/snapshot.cpp
     src/store.cpp
     src/text_diff.cpp)
 add_library(slash::history ALIAS slash_history)

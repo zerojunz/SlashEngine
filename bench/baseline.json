@@ -1,8 +1,8 @@
 {
   "setup": {
-    "instructions": 4140,
-    "tool_definitions": 11501,
-    "tools": 44
+    "instructions": 4095,
+    "tool_definitions": 12161,
+    "tools": 46
   },
   "tasks": {
     "add-enemy": {

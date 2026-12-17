@@ -46,7 +46,8 @@ struct LaterEntry {
 // One edit a revert can't make, and the later entries that touched the same thing.
 struct RevertConflict {
     // "field", "added", "removed", "file", "missing", or "scene": a scene that can't be read,
-    // or an outside edit of a scene file whose world the same revert changes.
+    // an outside edit of a scene file whose world the same revert changes, or (added by
+    // history.revert) a closed scene a restore's file edit and world edits put back differently.
     std::string kind;
     std::string entry;     // the 64-hex ID of the entry whose edit can't be reverted
     std::string scene;     // the scene file the edit belongs to ("" for an unsaved world)

@@ -115,6 +115,27 @@ TEST_CASE("open_scenes lists live writers' scenes and skips dead ones") {
     CHECK(scenes[0].session == "b");
 }
 
+TEST_CASE("open_scenes reports unsaved worlds") {
+    const TempDir root("history_recorder_open_unsaved");
+    auto now = std::make_shared<std::int64_t>(0);
+    auto a = open_recorder(root.path, [now] { return *now; }, {"m1", "a"});
+    REQUIRE(a->set_open_scene("a.scene.json", "agent").ok());
+    std::vector<history::OpenScene> scenes = history::open_scenes(root.path);
+    REQUIRE(scenes.size() == 1);
+    CHECK_FALSE(scenes[0].unsaved);
+
+    // Only a change of the flag rewrites the file.
+    REQUIRE(a->set_open_scene("a.scene.json", "agent", true).ok());
+    scenes = history::open_scenes(root.path);
+    REQUIRE(scenes.size() == 1);
+    CHECK(scenes[0].unsaved);
+    CHECK(scenes[0].scene == "a.scene.json");
+    REQUIRE(a->set_open_scene("a.scene.json", "agent", false).ok());
+    scenes = history::open_scenes(root.path);
+    REQUIRE(scenes.size() == 1);
+    CHECK_FALSE(scenes[0].unsaved);
+}
+
 TEST_CASE("edits within 3 seconds by one client are one change") {
     const TempDir root("history_recorder_change");
     auto now = std::make_shared<std::int64_t>(0);

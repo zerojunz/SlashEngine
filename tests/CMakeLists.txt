@@ -138,6 +138,8 @@ add_executable(slash_tests
     test_history_recorder.cpp
     test_history_revert.cpp
     test_history_session.cpp
+    test_history_snapshot.cpp
+    test_history_snapshots.cpp
     test_history_store.cpp
     test_skeleton2d.cpp
     test_library.cpp
@@ -961,6 +963,12 @@ if(SLASH_BUILD_TOOLS)
             -DINPUT=${scenes}/mcp_live_offline.jsonl -DEXPECT=${scenes}/mcp_live_offline.expected
             -DWORKDIR=${CMAKE_CURRENT_BINARY_DIR}/live_project -P ${run_stdio})
 
+    # An agent's session through slash-cli rpc, then work restore and work video.
+    add_test(NAME cli_work
+        COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:slash-cli>
+            -DWORKDIR=${CMAKE_CURRENT_BINARY_DIR}/cli_work_project
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cli_work.cmake)
+
     # The wayland-scanner Linux exports run through slash-cli and slash-mcp is Wayland 1.18's.
     if(TARGET slash_wayland_scanner)
         add_test(NAME cli_wayland_scanner_version COMMAND slash-cli wayland-scanner --version)
@@ -1129,6 +1137,12 @@ if(SLASH_BUILD_TOOLS)
     # reference slash-cli docs writes has no holes. It prints what lacks one.
     add_test(NAME cli_docs_strict
         COMMAND slash-cli docs --strict --out ${CMAKE_CURRENT_BINARY_DIR}/api-docs)
+
+    # slash-cli history: snapshot, change, restore and read the log in a project of its own.
+    add_test(NAME cli_history
+        COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:slash-cli>
+            -DWORKDIR=${CMAKE_CURRENT_BINARY_DIR}/history_project
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cli_history.cmake)
 endif()
 
 # No test writes the person's own ~/.slash (the machine's history ID): SLASH_HOME points into the

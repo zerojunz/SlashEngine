@@ -44,6 +44,7 @@ add_library(slash_command
     src/net.cpp
     src/face_capture.cpp
     src/history.cpp
+    src/history_diff.cpp
     src/xr.cpp
     src/services.cpp
     src/session.cpp
@@ -57,7 +58,8 @@ add_library(slash_command
     src/test.cpp
     src/work.cpp
     src/work_view.cpp
-    src/checkpoints.cpp)
+    src/checkpoints.cpp
+    src/thumbnail.cpp)
 add_library(slash::command ALIAS slash_command)
 
 target_include_directories(slash_command PUBLIC include)

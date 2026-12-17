@@ -13,6 +13,9 @@ struct OpenScene {
     std::string scene;   // project path, "" for an unsaved world
     std::string client;
     std::int64_t pid = 0;
+    // Whether the session's world holds edits no file has (an unsaved world, or a saved scene
+    // changed since); a snapshot of the files alone leaves them out.
+    bool unsaved = false;
 };
 
 // The scenes the project's live sessions have open, from
