@@ -7,6 +7,7 @@
 #include "slash/canvas/canvas.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/math.hpp"
+#include "slash/render/device.hpp"
 #include "slash/scene3d/cluster_streaming.hpp"
 #include "slash/scene3d/model.hpp"
 #include "slash/scene3d/primitive.hpp"
@@ -28,6 +29,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -443,6 +445,196 @@ TEST_CASE("a cluster's cone faces its triangles' way and culls only clusters see
     CHECK(std::ranges::none_of(hierarchy.clusters, [&](const scene3d::Cluster& cluster) {
         return scene3d::cluster_culled(cluster, view, left);
     }));
+}
+
+namespace {
+
+// The software device, counting the meshes made and the indices replaced.
+class CountingDevice final : public slash::render::RenderDevice {
+public:
+    using Id = slash::render::TextureId;
+
+    std::size_t meshes_made = 0;
+    std::size_t indices_replaced = 0;
+
+    [[nodiscard]] slash::render::Backend backend() const override { return inner_->backend(); }
+    [[nodiscard]] bool supports(slash::render::TextureFormat format) const override {
+        return inner_->supports(format);
+    }
+    slash::Result<Id> create_texture(const slash::render::TextureDesc& desc,
+                                     std::span<const std::uint8_t> texels) override {
+        return inner_->create_texture(desc, texels);
+    }
+    slash::Result<void> update_texture(Id texture, std::span<const std::uint8_t> texels) override {
+        return inner_->update_texture(texture, texels);
+    }
+    void destroy_texture(Id texture) override { inner_->destroy_texture(texture); }
+    slash::Result<slash::render::ShaderId>
+    create_shader(const slash::render::CompiledShader& shader) override {
+        return inner_->create_shader(shader);
+    }
+    void destroy_shader(slash::render::ShaderId shader) override { inner_->destroy_shader(shader); }
+    slash::Result<slash::render::ParticlesId> create_particles(std::uint32_t amount,
+                                                               std::uint32_t trail) override {
+        return inner_->create_particles(amount, trail);
+    }
+    void destroy_particles(slash::render::ParticlesId particles) override {
+        inner_->destroy_particles(particles);
+    }
+    slash::Result<void>
+    process_particle_chain(std::span<const slash::render::ParticleRun> chain) override {
+        return inner_->process_particle_chain(chain);
+    }
+    slash::Result<void> draw_particles(slash::render::ParticlesId particles, Id texture,
+                                       const slash::render::ParticleDraw& look,
+                                       const slash::render::Material& material) override {
+        return inner_->draw_particles(particles, texture, look, material);
+    }
+    slash::Result<std::vector<slash::render::Particle>>
+    read_particles(slash::render::ParticlesId particles) override {
+        return inner_->read_particles(particles);
+    }
+    slash::Result<slash::render::MeshId>
+    create_mesh(std::span<const slash::render::Vertex3D> vertices,
+                std::span<const std::uint32_t> indices,
+                std::span<const std::span<const std::uint32_t>> lods) override {
+        ++meshes_made;
+        return inner_->create_mesh(vertices, indices, lods);
+    }
+    slash::Result<void> update_mesh(slash::render::MeshId mesh,
+                                    std::span<const slash::render::Vertex3D> vertices) override {
+        return inner_->update_mesh(mesh, vertices);
+    }
+    slash::Result<void> update_mesh_indices(slash::render::MeshId mesh,
+                                            std::span<const std::uint32_t> indices) override {
+        ++indices_replaced;
+        return inner_->update_mesh_indices(mesh, indices);
+    }
+    void destroy_mesh(slash::render::MeshId mesh) override { inner_->destroy_mesh(mesh); }
+    slash::Result<bool> begin_frame(const slash::render::Frame& frame) override {
+        return inner_->begin_frame(frame);
+    }
+    slash::Result<void> draw(Id texture, std::span<const slash::render::Vertex2D> vertices,
+                             const slash::render::Material& material) override {
+        return inner_->draw(texture, vertices, material);
+    }
+    slash::Result<void> draw_mesh(slash::render::MeshId mesh, const slash::render::Mat4& transform,
+                                  const slash::render::Material3D& material, std::uint32_t layers,
+                                  slash::render::ShadowCasting shadows,
+                                  const std::optional<slash::render::Mat4>& previous,
+                                  std::uint32_t lod) override {
+        return inner_->draw_mesh(mesh, transform, material, layers, shadows, previous, lod);
+    }
+    slash::Result<void> end_frame() override { return inner_->end_frame(); }
+    slash::Result<slash::render::Image> read_texture(Id texture) override {
+        return inner_->read_texture(texture);
+    }
+    slash::render::VsyncMode set_vsync(slash::render::VsyncMode mode) override {
+        return inner_->set_vsync(mode);
+    }
+    [[nodiscard]] slash::render::VsyncMode vsync() const override { return inner_->vsync(); }
+    [[nodiscard]] slash::render::Stats stats() const override { return inner_->stats(); }
+
+private:
+    std::unique_ptr<slash::render::RenderDevice> inner_ = slash::render::create_software_device();
+};
+
+} // namespace
+
+TEST_CASE(
+    "a virtualized Model3D keeps its cut's meshes, sending only indices when the cut changes") {
+    std::map<std::string, std::string, std::less<>> files{{"ground.gltf", ground_gltf()}};
+    slash::asset::Assets assets{slash::asset::FileSource{
+        .read = [&](std::string_view path) -> slash::Result<std::string> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+            }
+            return it->second;
+        },
+        .stamp = [&](std::string_view path) -> std::optional<slash::asset::FileStamp> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return std::nullopt;
+            }
+            return slash::asset::FileStamp{.modified = 1, .size = it->second.size()};
+        }}};
+    slash::world::ComponentRegistry components;
+    slash::world::World world{components};
+    slash::world::register_builtin_components(components);
+    slash::canvas::install(world, assets);
+    slash::ui::Settings ui;
+    ui.viewport = {160.0F, 120.0F};
+    slash::ui::set_settings(world, ui);
+    const entt::entity camera = world.create("camera").value();
+    world.ecs().emplace<slash::world::Transform3D>(camera);
+    world.ecs().emplace<slash::world::Camera3D>(camera);
+    const entt::entity ground = world.create("ground").value();
+    auto& place = world.ecs().emplace<slash::world::Transform3D>(ground);
+    place.position = {0.0F, -3.0F, -25.0F};
+    auto& instance = world.ecs().emplace<slash::world::Model3D>(ground);
+    instance.mesh = "ground.gltf";
+    instance.virtualized = true;
+
+    const auto draw_on = [&](CountingDevice& device, slash::canvas::CanvasRenderer& renderer) {
+        auto target = device.create_texture({.width = 160,
+                                             .height = 120,
+                                             .filter = slash::render::Filter::Linear,
+                                             .render_target = true},
+                                            {});
+        REQUIRE(target.ok());
+        slash::canvas::CanvasOptions options;
+        options.target = target.value();
+        options.width = 160.0F;
+        options.height = 120.0F;
+        options.pixel_width = 160;
+        options.pixel_height = 120;
+        options.interpolation = 1.0;
+        REQUIRE(renderer.draw(world, options).ok());
+        auto image = device.read_texture(target.value());
+        REQUIRE(image.ok());
+        device.destroy_texture(target.value());
+        return std::move(image).value();
+    };
+    // The view as a renderer on a device of its own draws it, every mesh new.
+    const auto fresh = [&] {
+        CountingDevice other;
+        slash::canvas::CanvasRenderer clean(other, assets);
+        const slash::render::Image image = draw_on(other, clean);
+        CHECK(other.indices_replaced == 0);
+        return image;
+    };
+
+    CountingDevice device;
+    slash::canvas::CanvasRenderer renderer(device, assets);
+    const slash::render::Image near_view = draw_on(device, renderer);
+    // The ground's own mesh, its cut, and the part of the cut the camera sees, which reaches past
+    // the view.
+    const std::size_t made = device.meshes_made;
+    CHECK(made == 3);
+    CHECK(device.indices_replaced == 0);
+    CHECK(renderer.clusters_culled() > 0);
+    const std::size_t near_clusters = renderer.clusters_drawn();
+
+    // Drawn again as it is, nothing is sent.
+    CHECK(draw_on(device, renderer).pixels == near_view.pixels);
+    CHECK(device.meshes_made == made);
+    CHECK(device.indices_replaced == 0);
+
+    // A different cut and different clusters in view: the meshes stay and their indices change.
+    place.position = {0.0F, -3.0F, -2000.0F};
+    const slash::render::Image far_view = draw_on(device, renderer);
+    CHECK(device.meshes_made == made);
+    CHECK(device.indices_replaced > 0);
+    CHECK(renderer.clusters_drawn() != near_clusters);
+    CHECK(far_view.pixels == fresh().pixels);
+    CHECK(far_view.pixels != near_view.pixels);
+
+    // And back: the first cut's pixels again, with no mesh made.
+    place.position = {0.0F, -3.0F, -25.0F};
+    CHECK(draw_on(device, renderer).pixels == near_view.pixels);
+    CHECK(device.meshes_made == made);
+    CHECK(renderer.clusters_drawn() == near_clusters);
 }
 
 TEST_CASE("a virtualized Model3D leaves out the clusters the camera can't see") {

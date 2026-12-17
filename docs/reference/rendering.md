@@ -901,7 +901,10 @@ meshoptimizer 1.0's simplifier, built with `-ffp-contract=off` so LODs are the s
 corners merged, each LOD about half the last, skinned surfaces simplified in their rest pose, and
 lightmapped meshes' LODs made again from their unwrap. `RenderDevice::create_mesh` takes a mesh's
 LOD index lists and `draw_mesh` the LOD to draw, which every device draws from one index buffer
-(`mesh_index_buffer`, `IndexRange`). `scene3d::Renderer::pick_lods` picks each draw's LOD
+(`mesh_index_buffer`, `IndexRange`). `RenderDevice::update_mesh_indices` replaces a mesh's
+indices and keeps its vertices and bounds (and drops its LODs), as a virtualized surface's cut
+changes; devices fill the index buffer in place while the new indices fit and make a larger one
+when they don't. `scene3d::Renderer::pick_lods` picks each draw's LOD
 (`pick_lod`), by `Model3D.lod_bias` and project.json's `rendering.lod.threshold_pixels`; shadow maps
 draw the camera's LODs and reflection probes pick their own. `examples/mesh-lods` draws boulders
 near and far.

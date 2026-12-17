@@ -1761,6 +1761,7 @@ public:
         }
         const auto id = static_cast<MeshId>(next_mesh_++);
         mesh.version = ++mesh_versions_;
+        mesh.index_capacity = index_bytes;
         meshes_[id] = mesh;
         return id;
     }
@@ -1820,6 +1821,70 @@ public:
             return sdl_error("uploading a mesh's vertices failed");
         }
         it->second.bounds = mesh_bounds(vertices);
+        return {};
+    }
+
+    Result<void> update_mesh_indices(MeshId mesh, std::span<const std::uint32_t> indices) override {
+        if (in_frame_) {
+            return frame_in_progress("update_mesh_indices");
+        }
+        const auto it = meshes_.find(mesh);
+        if (it == meshes_.end()) {
+            return unknown_mesh(mesh);
+        }
+        Mesh& found = it->second;
+        if (auto checked = check_mesh_indices(indices, found.vertex_count); !checked) {
+            return checked;
+        }
+        const auto bytes = static_cast<std::uint32_t>(indices.size_bytes());
+        SDL_GPUBuffer* grown = nullptr;
+        std::uint32_t capacity = found.index_capacity;
+        if (bytes > capacity) {
+            // Room to grow into, so a cut that keeps growing doesn't make a buffer each time.
+            capacity = bytes + (bytes / 2);
+            SDL_GPUBufferCreateInfo info{};
+            info.usage = SDL_GPU_BUFFERUSAGE_INDEX | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ;
+            info.size = capacity;
+            grown = SDL_CreateGPUBuffer(device_, &info);
+            if (grown == nullptr) {
+                return sdl_error("making room for a mesh's indices failed");
+            }
+        }
+        const TransferBuffer transfer(device_, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, bytes);
+        void* mapped = transfer.get() == nullptr
+                           ? nullptr
+                           : SDL_MapGPUTransferBuffer(device_, transfer.get(), false);
+        SDL_GPUCommandBuffer* commands =
+            mapped == nullptr ? nullptr : SDL_AcquireGPUCommandBuffer(device_);
+        if (commands == nullptr) {
+            if (grown != nullptr) {
+                SDL_ReleaseGPUBuffer(device_, grown);
+            }
+            return sdl_error("uploading a mesh's indices failed");
+        }
+        std::memcpy(mapped, indices.data(), bytes);
+        SDL_UnmapGPUTransferBuffer(device_, transfer.get());
+        SDL_GPUBuffer* target = grown != nullptr ? grown : found.indices;
+        SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
+        const SDL_GPUTransferBufferLocation source{.transfer_buffer = transfer.get(), .offset = 0};
+        const SDL_GPUBufferRegion destination{.buffer = target, .offset = 0, .size = bytes};
+        // Cycling gives the buffer new memory if a frame sent before still reads it.
+        SDL_UploadToGPUBuffer(copy, &source, &destination, true);
+        SDL_EndGPUCopyPass(copy);
+        if (!SDL_SubmitGPUCommandBuffer(commands)) {
+            if (grown != nullptr) {
+                SDL_ReleaseGPUBuffer(device_, grown);
+            }
+            return sdl_error("uploading a mesh's indices failed");
+        }
+        if (grown != nullptr) {
+            // Frames sent before may still read the old one; SDL frees it once they are done.
+            SDL_ReleaseGPUBuffer(device_, found.indices);
+            found.indices = grown;
+            found.index_capacity = capacity;
+        }
+        found.ranges = {{.first = 0, .count = static_cast<std::uint32_t>(indices.size())}};
+        found.version = ++mesh_versions_;
         return {};
     }
 
@@ -3396,8 +3461,10 @@ private:
         // fill_particle_mesh makes them.
         bool storage = false;
         bool previous_storage = false;
-        // Changes whenever its vertices do, so rays build its structure again.
+        // Changes whenever its vertices or indices do, so rays build its structure again.
         std::uint64_t version = 0;
+        // The bytes the index buffer holds, which update_mesh_indices fills while they fit.
+        std::uint32_t index_capacity = 0;
     };
 
     // A skin (create_skin): its rest vertices', weights' and blend shapes' buffers, and the

@@ -690,6 +690,13 @@ public:
     // moves its pixels by how far each vertex moved since the last such frame that drew it.
     [[nodiscard]] virtual Result<void> update_mesh(MeshId mesh,
                                                    std::span<const Vertex3D> vertices) = 0;
+    // Replaces a mesh's triangles with indices, keeping its vertices, as a virtualized surface's
+    // cut changes each time the camera moves; not during a frame. The indices are more than none,
+    // a multiple of 3 and each below the mesh's vertex count (a mesh never draws its vertices in
+    // order here, as create_mesh's none do). They may be more than the mesh had. The mesh's bounds
+    // stay as they were, and its LODs go: draw_mesh draws lod 0 only afterwards.
+    [[nodiscard]] virtual Result<void>
+    update_mesh_indices(MeshId mesh, std::span<const std::uint32_t> indices) = 0;
     // A mesh in use by the frame being built goes once the frame is sent.
     virtual void destroy_mesh(MeshId mesh) = 0;
 

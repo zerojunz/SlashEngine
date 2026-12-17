@@ -477,6 +477,10 @@ public:
                                     std::span<const slash::render::Vertex3D> vertices) override {
         return null_->update_mesh(mesh, vertices);
     }
+    slash::Result<void> update_mesh_indices(slash::render::MeshId mesh,
+                                            std::span<const std::uint32_t> indices) override {
+        return null_->update_mesh_indices(mesh, indices);
+    }
     void destroy_mesh(slash::render::MeshId mesh) override { null_->destroy_mesh(mesh); }
     slash::Result<bool> begin_frame(const Frame& frame) override {
         return null_->begin_frame(frame);

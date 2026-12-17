@@ -886,6 +886,7 @@ public:
         gl_.bind_buffer(gl::kElementArrayBuffer, mesh.indices);
         gl_.buffer_data(gl::kElementArrayBuffer, static_cast<GLsizeiptr>(indices.size_bytes()),
                         indices.data(), gl::kStaticDraw);
+        mesh.index_capacity = indices.size_bytes();
         gl_.bind_vertex_array(0);
         if (auto checked = check_errors("creating a mesh"); !checked) {
             delete_mesh(mesh);
@@ -914,6 +915,34 @@ public:
         gl_.bind_buffer(gl::kArrayBuffer, 0);
         it->second.bounds = mesh_bounds(vertices);
         return check_errors("updating a mesh");
+    }
+
+    Result<void> update_mesh_indices(MeshId mesh, std::span<const std::uint32_t> indices) override {
+        if (in_frame_) {
+            return frame_in_progress("update_mesh_indices");
+        }
+        const auto it = meshes_.find(mesh);
+        if (it == meshes_.end()) {
+            return unknown_mesh(mesh);
+        }
+        GlMesh& found = it->second;
+        if (auto checked = check_mesh_indices(indices, found.vertex_count); !checked) {
+            return checked;
+        }
+        make_current();
+        // The vertex array keeps the index buffer bound to it, so it is bound to reach the buffer.
+        gl_.bind_vertex_array(found.vertex_array);
+        gl_.bind_buffer(gl::kElementArrayBuffer, found.indices);
+        const auto bytes = static_cast<GLsizeiptr>(indices.size_bytes());
+        if (indices.size_bytes() <= found.index_capacity) {
+            gl_.buffer_sub_data(gl::kElementArrayBuffer, 0, bytes, indices.data());
+        } else {
+            gl_.buffer_data(gl::kElementArrayBuffer, bytes, indices.data(), gl::kStaticDraw);
+            found.index_capacity = indices.size_bytes();
+        }
+        gl_.bind_vertex_array(0);
+        found.ranges = {{.first = 0, .count = static_cast<std::uint32_t>(indices.size())}};
+        return check_errors("updating a mesh's indices");
     }
 
     void set_mesh_bounds(MeshId mesh, std::array<float, 3> low,
@@ -1478,6 +1507,8 @@ private:
         Bounds bounds;
         // Its own triangles' indices, then each LOD's.
         std::vector<IndexRange> ranges{}; // NOLINT(readability-redundant-member-init)
+        // The bytes the index buffer holds, which update_mesh_indices fills in place while it fits.
+        std::size_t index_capacity = 0;
     };
 
     // A shadow atlas: a depth texture the shadow passes draw into and the mesh pass samples.

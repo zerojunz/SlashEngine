@@ -62,9 +62,11 @@ their [LODs](scene-format.md#mesh-lods):
   [`rendering.lod.threshold_pixels`](project-format.md#mesh-lods) (default `1`).
   The pixels are counted across the view's width, as LODs count them, and the entity's largest
   scale grows the errors.
-- Each frame the renderer cuts each virtualized surface for the camera. It makes the cut's mesh
-  again on the device only when the clusters chosen change. Shadow maps draw the camera's cut,
-  and reflection probes draw the last one.
+- Each frame the renderer cuts each virtualized surface for the camera. The cut's mesh is made
+  on the device once, with all the surface's vertices; when the clusters chosen change, only its
+  indices are replaced (`RenderDevice::update_mesh_indices`), and the device grows its index buffer
+  if the cut has more triangles than any before. A cut with no triangles draws nothing and keeps
+  its mesh. Shadow maps draw the camera's cut, and reflection probes draw the last one.
 - The camera's own draw then leaves out the clusters of the cut it can't see (see
   [Culling](#culling)).
 - An orthogonal camera draws the surface's own triangles.
@@ -90,8 +92,8 @@ a cut that it can't see:
   meshes have, unless the `Model3D` has `skip_occlusion`.
 
 Culling never changes what the frame shows. A cut with culled clusters draws its visible
-clusters as a second mesh, made again only when they change, and its whole cut into shadow maps
-only. A cut whose every cluster is culled draws only into shadow maps, or not at all when it
+clusters as a second mesh, made once and with its indices replaced only when they change, and
+its whole cut into shadow maps only. A cut whose every cluster is culled draws only into shadow maps, or not at all when it
 casts no shadow. Draws that cast from both sides (`cast_shadow` `"double_sided"`) and
 shadow-only draws keep their whole cut. Clusters are not culled when the frame needs them from
 elsewhere: path-traced frames, frames with [ray-traced](project-format.md#ray-tracing) effects,
@@ -147,12 +149,12 @@ In C++, `slash/scene3d/virtual_geometry.hpp` has the parts:
 
 This is a spike to measure the idea. It still does these things the simple way:
 
-- **The CPU picks the cut.** Each cut is drawn as one ordinary mesh, made again when the cut
-  changes. Nanite culls and selects clusters on the GPU each frame and draws them in a
+- **The CPU picks the cut.** Each cut is drawn as one ordinary mesh whose indices the CPU sends
+  again when the cut changes (its vertices go up once). Nanite culls and selects clusters on the GPU each frame and draws them in a
   persistent buffer.
 - **Culling is per cut, on the CPU.** Nanite culls clusters on the GPU against the last frame's
   depth pyramid, in two passes. Here the camera's culled clusters become a mesh of their own,
-  made again whenever the camera turns enough to change them.
+  with its indices sent again whenever the camera turns enough to change them.
 - **No software rasterizer** for triangles smaller than a pixel. They go to the hardware
   rasterizer like any other.
 - **Streaming reads from memory.** The page file is written in memory when a surface first draws

@@ -5919,12 +5919,27 @@ void Renderer::cut_clusters(Draw& draw, const Vec3& camera_position, float pixel
                                             : select_clusters(*clustered.hierarchy, view);
     if (cut.id == render::MeshId::None || chosen != cut.clusters) {
         const std::vector<std::uint32_t> indices = cluster_indices(clustered.active(), chosen);
-        auto made = device_->create_mesh(clustered.vertices, indices);
-        if (made) {
-            if (cut.id != render::MeshId::None) {
-                device_->destroy_mesh(cut.id);
+        if (indices.empty()) {
+            // A device mesh has triangles, so nothing is drawn until a cut has some; the mesh
+            // stays for it.
+            cut.clusters = std::move(chosen);
+            cut.triangles = 0;
+            draw.hidden = true;
+            return;
+        }
+        // The vertices go up once, with the mesh; a later cut replaces only its indices.
+        Result<void> made;
+        if (cut.id == render::MeshId::None) {
+            auto created = device_->create_mesh(clustered.vertices, indices);
+            if (created) {
+                cut.id = created.value();
+            } else {
+                made = created.error();
             }
-            cut.id = made.value();
+        } else {
+            made = device_->update_mesh_indices(cut.id, indices);
+        }
+        if (made) {
             cut.clusters = std::move(chosen);
             cut.triangles = indices.size() / 3;
         } else {
@@ -5932,6 +5947,10 @@ void Renderer::cut_clusters(Draw& draw, const Vec3& camera_position, float pixel
         }
     }
     if (cut.id == render::MeshId::None) {
+        return;
+    }
+    if (cut.triangles == 0) {
+        draw.hidden = true; // the cut is still empty
         return;
     }
     draw.mesh = cut.id;
@@ -6055,16 +6074,22 @@ void Renderer::cull_clusters(Draw& draw, Cut& cut, const ClusterView& cluster_vi
     }
     if (cut.seen_id == render::MeshId::None || seen != cut.seen) {
         const std::vector<std::uint32_t> indices = cluster_indices(hierarchy, seen);
-        auto made = device_->create_mesh(clustered_.at(cut.clustered).vertices, indices);
+        Result<void> made;
+        if (cut.seen_id == render::MeshId::None) {
+            auto created = device_->create_mesh(clustered_.at(cut.clustered).vertices, indices);
+            if (created) {
+                cut.seen_id = created.value();
+            } else {
+                made = created.error();
+            }
+        } else {
+            made = device_->update_mesh_indices(cut.seen_id, indices);
+        }
         if (!made) {
             problems_.push_back({draw.entity, std::string(kMeshField), made.error().message});
             keep_all();
             return;
         }
-        if (cut.seen_id != render::MeshId::None) {
-            device_->destroy_mesh(cut.seen_id);
-        }
-        cut.seen_id = made.value();
         cut.seen = std::move(seen);
         cut.seen_triangles = indices.size() / 3;
     }

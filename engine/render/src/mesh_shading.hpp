@@ -497,6 +497,11 @@ mesh_index_buffer(std::size_t vertex_count, std::span<const std::uint32_t> indic
 [[nodiscard]] Result<void> check_lod(std::uint32_t lod, std::size_t lod_count);
 // The checks every device makes on new vertices for a mesh of count vertices (update_mesh).
 [[nodiscard]] Result<void> check_mesh_update(std::span<const Vertex3D> vertices, std::size_t count);
+// The checks every device makes on new indices for a mesh of vertex_count vertices
+// (update_mesh_indices): more than none, a multiple of 3, at most kMaxMeshIndices, each below
+// vertex_count.
+[[nodiscard]] Result<void> check_mesh_indices(std::span<const std::uint32_t> indices,
+                                              std::size_t vertex_count);
 // That a scene's numbers are usable and it has at most kMaxDirectionalLights3D directional lights
 // and kMaxClusteredLights3D omni and spot lights.
 [[nodiscard]] Result<void> check_scene(const Scene3D& scene);
