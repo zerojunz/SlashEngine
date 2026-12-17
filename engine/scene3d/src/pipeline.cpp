@@ -221,11 +221,13 @@ PipelineChoice pipeline_of(const world::World& world, entt::entity camera) {
             .at = "/components/Environment3D/compositor"};
 }
 
+bool pipeline_pass_off(const std::map<std::string, bool>& passes, std::string_view name) {
+    const auto found = passes.find(std::string(name));
+    return found != passes.end() && !found->second;
+}
+
 void apply_pipeline_passes(const std::map<std::string, bool>& passes, render::Scene3D& scene) {
-    const auto off = [&](std::string_view name) {
-        const auto found = passes.find(std::string(name));
-        return found != passes.end() && !found->second;
-    };
+    const auto off = [&](std::string_view name) { return pipeline_pass_off(passes, name); };
     if (off("ssao")) {
         scene.ssao.enabled = false;
     }

@@ -4050,7 +4050,10 @@ An effect's fields:
 
 `passes` turns off what the environment and project.json would draw, by name: `ssao`, `ssr`,
 `glow`, `adjustments`, `subsurface`, `volumetric_fog`, `sdfgi`, `dof`, `auto_exposure`, `taa`,
-`decals`, `fog` and `mesh_blend`. `true`, or leaving one out, leaves it to them.
+`decals`, `fog` and `mesh_blend`. `true`, or leaving one out, leaves it to them. The renderer reads
+the file before it gathers anything, so with `decals`, `volumetric_fog` or `taa` off it gathers no
+decals or fog volumes and keeps no previous transforms for TAA; `apply_pipeline_passes` then runs
+again after the project's settings as the final say for every pass.
 
 In a compositor shader's `fragment()`:
 

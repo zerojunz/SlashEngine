@@ -5063,7 +5063,10 @@ std::optional<Frame3D> Renderer::prepare(
     add_projectors(world, light_entities, time, frame.scene.lights);
     frame.scene.shadows = shadows;
     frame.scene.voxel_gi_high_quality = voxel_gi_high_quality;
-    frame.scene.use_taa = use_taa;
+    // The pipeline's passes come first, so what a pass that is off would use is never gathered.
+    add_effects(world, camera, method, frame);
+    const bool taa_on = use_taa && !pipeline_pass_off(frame.pipeline_passes, "taa");
+    frame.scene.use_taa = taa_on;
     frame.scene.frame_generation = frame_generation_;
     frame.scene.frame_generator = frame_generator_;
     frame.scene.ray_tracing = ray_tracing;
@@ -5073,11 +5076,13 @@ std::optional<Frame3D> Renderer::prepare(
     find_lightmaps(world, env.exposure, global);
     frame.scene.decals.filter = decal_filter;
     if (method == render::RenderMethod::ForwardPlus) {
-        add_decals(world, tree, global, lens.layer_filter, env.exposure, frame.scene.decals);
+        if (!pipeline_pass_off(frame.pipeline_passes, "decals")) {
+            add_decals(world, tree, global, lens.layer_filter, env.exposure, frame.scene.decals);
+        }
         add_splats(world, tree, global, lens.layer_filter, frame.scene.splats);
     }
-    add_effects(world, camera, method, frame);
-    if (method == render::RenderMethod::ForwardPlus && frame.scene.volumetric_fog.enabled) {
+    if (method == render::RenderMethod::ForwardPlus && frame.scene.volumetric_fog.enabled &&
+        !pipeline_pass_off(frame.pipeline_passes, "volumetric_fog")) {
         add_fog_volumes(world, tree, global, lens.layer_filter, frame.scene.volumetric_fog.volumes);
     }
 
@@ -5262,7 +5267,7 @@ std::optional<Frame3D> Renderer::prepare(
     // TAA, FSR 2, frame generation and motion blur move each mesh's pixels by how far it moved
     // since the last frame: each entity's draws, in order, keep where they were drawn.
     std::map<std::pair<entt::entity, std::size_t>, std::array<float, 16>> drawn;
-    const bool moving = use_taa || fsr2 || frame_generation_ || frame.scene.post.motion_blur > 0.0F;
+    const bool moving = taa_on || fsr2 || frame_generation_ || frame.scene.post.motion_blur > 0.0F;
     if (moving && method == render::RenderMethod::ForwardPlus) {
         std::map<entt::entity, std::size_t> counts;
         for (Draw& draw : draws_) {

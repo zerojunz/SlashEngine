@@ -774,8 +774,10 @@ checks the graph, and each feature's test the pool it shares.
 Pipeline files set a frame's passes and effects: a `.pipeline.json` file (`$cli
 schema pipeline`; `slash/scene3d/pipeline.hpp`, `src/pipeline.cpp`) that the current `Camera3D`'s
 `compositor`, else the first `Environment3D`'s, names turns the frame's passes off over the
-environment's and the project's (`passes`, `apply_pipeline_passes`, after `CanvasRenderer`'s
-`apply_settings`) and lists effects. An effect is a material with `"shader_type": "compositor"`,
+environment's and the project's (`passes`: `Renderer::prepare` reads them first, so it gathers no
+decals or fog volumes and keeps no previous transforms for a pass that is off, `pipeline_pass_off`
+being the one test; `apply_pipeline_passes`, after `CanvasRenderer`'s `apply_settings`, is the
+final say) and lists effects. An effect is a material with `"shader_type": "compositor"`,
 whose `fragment()` reads `SCREEN_TEXTURE` through `screen_texture()`, `depth_texture()` and
 `normal_roughness_texture()` and writes `COLOR` (`ShaderType::Compositor`, `compile_compositor` in
 `tools/shader_compiler`), drawn over the world at one of the callback points
