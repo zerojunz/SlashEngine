@@ -586,9 +586,14 @@ private:
     bool scenes_shown_ = false;
     bool scenes_dirty_ = true;
     bool history_shown_ = false;
-    bool history_dirty_ = true;      // read the log again
-    bool history_rows_dirty_ = true; // make the rows again
-    bool history_off_ = false;       // history.status failed: ask nothing until shown again
+    bool history_dirty_ = true;         // read the log again
+    bool history_rows_dirty_ = true;    // make the rows again
+    bool history_off_ = false;          // history.status failed: ask nothing until shown again
+    bool history_edit_waiting_ = false; // a move of the editor's revision waits for the next ask
+    bool history_details_dirty_ = true; // make the detail controls again
+    bool history_revert_entry_ = false; // the blocked revert is of an entry, not a change
+    bool history_message_error_ = false;
+    bool history_inspector_hidden_ = false; // the entity inspector gives way to the details
     std::vector<HistoryRow> history_rows_;
     std::vector<std::string> history_tips_; // each row's tooltip
     std::string history_note_;
@@ -597,23 +602,17 @@ private:
     std::array<std::int64_t, 4> history_counts_{-1, -1, -1, -1};
     std::uint64_t history_revision_ = ~std::uint64_t{0}; // the session's when the log was read
     std::uint64_t history_poll_ = 0;                     // ticks since the last history.status
-    // Ticks since the editor's own revision last asked for the log, and whether a move of it waits
-    // for the next ask.
+    // Ticks since the editor's own revision last asked for the log.
     std::uint64_t history_since_edit_ = kHistoryPollTicks;
-    bool history_edit_waiting_ = false;
     std::uint64_t history_calls_ = 0;
     std::string history_selected_;
     json::Value history_detail_;                 // history.show's reply for the selection
     std::vector<HistoryDetail> history_details_; // the lines made from it
     std::vector<std::string> history_entry_ids_; // the entries behind history_revert_entry_<i>
-    bool history_details_dirty_ = true;          // make the controls again
     json::Array history_conflicts_;              // what blocks the last revert
     std::string history_revert_id_;              // the blocked revert's change or entry
-    bool history_revert_entry_ = false;
-    std::string history_message_; // what the last click did, over the note
-    bool history_message_error_ = false;
-    bool history_inspector_hidden_ = false; // the entity inspector gives way to the details
-    std::size_t history_made_ = 0;          // the detail rows the controls hold
+    std::string history_message_;                // what the last click did, over the note
+    std::size_t history_made_ = 0;               // the detail rows the controls hold
 };
 
 // Draws the editor's frames: the game into a render target the size of the viewport (at the
