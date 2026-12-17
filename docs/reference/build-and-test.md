@@ -71,7 +71,7 @@ MSVC's STL; in both, `std::array`, `std::string_view` and `std::span` iterators 
 than pointers and headers include fewer others, so code GCC accepts can fail there. Run it before
 every push that changes C++. It needs `slash-cli toolchain install web`.
 
-The unit tests run as seven ctest shards (`unit_1` to `unit_7`, by test file name). A test case
+The unit tests run as eight ctest shards (`unit_1` to `unit_8`, by test file name). A test case
 that runs over eight minutes is stuck: the watchdog in `tests/test_main.cpp` names it and stops
 the shard, and `tests/retry_stuck.cmake` runs the shard once more, so a hang that comes back
 still fails. On macOS the watchdog first prints every thread's stack (`sample`), so the log shows
