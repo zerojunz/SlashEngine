@@ -182,6 +182,17 @@ candidates within them, and `character.place` puts one in a 3D or 2D scene.
 `BoneLookAt3D`s, and a `Character2D`'s `look_at`, `jaw_open` and hands pose its cut-out
 (`pose_character`). `examples/character-design` designs a cast and `examples/character-rig`
 looks, grips and twists.
+
+`character.generate`'s `brief` reads a character's words (height, build, outfit, colors; the face's
+go through `face.generate`'s reader) and says what it `understood` and `ignored`. `character.sheet`
+(`engine/command/src/character_sheet.cpp`) draws a recipe's model sheet into one PNG: a title row,
+a 3D turnaround with a ruler, the 2D cut-out both ways, five expressions in 3D and 2D, palette
+swatches flagged against the storyboard's palettes, and callouts. It draws on the software device,
+so the same recipe makes the same bytes. `portrait.cpp` is the private stage sessions it shares with
+`face.portrait`, `sheet.cpp` the canvas (blits, text, swatches) and `staging.cpp` the staging with
+undo. `examples/character-and-prop-sheets` makes Old Brann from a brief and draws his sheet; the
+design is [character-and-prop-generators.md](../character-and-prop-generators.md).
+
 Faces are MetaHuman Creator's too: a `.face.json` file or a recipe's inline `face`
 (`slash/world/face.hpp`, `engine/world/src/face.cpp`, built with `-ffp-contract=off`;
 `$cli schema face`) names 46 sculpt controls (`face_controls`, each -1 to 1), carves (dents,

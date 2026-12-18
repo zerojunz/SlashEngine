@@ -8,6 +8,7 @@ add_library(slash_command
     src/mcp.cpp
     src/mesh_maps.cpp
     src/paint.cpp
+    src/staging.cpp
     src/model_cleanup.cpp
     src/code.cpp
     src/navigation.cpp
@@ -20,6 +21,8 @@ add_library(slash_command
     src/ragdoll.cpp
     src/skeleton2d.cpp
     src/character.cpp
+    src/character_brief.cpp
+    src/character_sheet.cpp
     src/face.cpp
     src/animation_layers.cpp
     src/creature.cpp
@@ -58,6 +61,8 @@ add_library(slash_command
     src/test.cpp
     src/work.cpp
     src/work_view.cpp
+    src/portrait.cpp
+    src/sheet.cpp
     src/checkpoints.cpp
     src/thumbnail.cpp)
 add_library(slash::command ALIAS slash_command)
@@ -73,7 +78,9 @@ if(TARGET slash_tinyexr)
     target_compile_definitions(slash_command PRIVATE SLASH_HAS_TINYEXR=1)
 endif()
 # Placing is the same everywhere, as the navigation geometry it reads, and so are
-# lighting.check's measures and generated characters, faces and creatures.
-set_source_files_properties(src/place.cpp src/lighting.cpp src/character.cpp src/face.cpp src/creature.cpp
-    src/animation_layers.cpp src/skeleton2d.cpp PROPERTIES
+# lighting.check's measures, generated characters, faces and creatures, and character sheets'
+# portraits and layout.
+set_source_files_properties(src/place.cpp src/lighting.cpp src/character.cpp src/character_brief.cpp src/character_sheet.cpp src/face.cpp src/creature.cpp
+    src/animation_layers.cpp src/skeleton2d.cpp src/portrait.cpp
+    src/sheet.cpp PROPERTIES
     COMPILE_OPTIONS "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>")

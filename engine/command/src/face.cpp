@@ -1,16 +1,16 @@
 #include "slash/command/face.hpp"
 
+#include "face_brief.hpp"
 #include "params.hpp"
+#include "portrait.hpp"
 #include "stage.hpp"
 #include "values.hpp"
 
-#include "slash/canvas/canvas.hpp"
 #include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/math.hpp"
 #include "slash/core/text.hpp"
 #include "slash/platform/file.hpp"
-#include "slash/procedural/texture.hpp"
 #include "slash/render/image.hpp"
 #include "slash/storyboard/storyboard.hpp"
 #include "slash/world/character.hpp"
@@ -733,28 +733,6 @@ struct Random {
     }
 };
 
-// What a brief asks of a face: control values it leans toward (those it names fixed more
-// tightly), and the rest of the face.
-struct Wish {
-    std::map<std::string, float, std::less<>> controls;
-    std::optional<float> wrinkles;
-    std::optional<float> blotches;
-    std::optional<std::string> beard;
-    std::optional<std::string> brows;
-    std::optional<std::string> style;
-    std::vector<std::string> marks;
-    std::optional<float> asymmetry;
-    std::vector<std::string> understood;
-    std::vector<std::string> ignored;
-
-    void lean(std::string_view control, float value) {
-        auto [it, added] = controls.emplace(std::string(control), value);
-        if (!added) {
-            it->second = std::clamp(it->second + value, -1.0F, 1.0F);
-        }
-    }
-};
-
 struct Lean {
     std::string_view control;
     float value;
@@ -1061,25 +1039,62 @@ struct Extra {
     std::string_view beard;
     std::string_view brows;
     std::string_view style;
+    // A mark's adjective form ("scarred"), which describes the person and is not itself a mark.
+    bool adjective = false;
 };
 
 const std::vector<Extra>& extras() {
     static const std::vector<Extra> list = {
         {.word = "scar", .mark = "scar", .beard = "", .brows = "", .style = ""},
-        {.word = "scarred", .mark = "scar", .beard = "", .brows = "", .style = ""},
+        {.word = "scarred",
+         .mark = "scar",
+         .beard = "",
+         .brows = "",
+         .style = "",
+         .adjective = true},
         {.word = "freckles", .mark = "freckles", .beard = "", .brows = "", .style = ""},
-        {.word = "freckled", .mark = "freckles", .beard = "", .brows = "", .style = ""},
+        {.word = "freckled",
+         .mark = "freckles",
+         .beard = "",
+         .brows = "",
+         .style = "",
+         .adjective = true},
         {.word = "mole", .mark = "mole", .beard = "", .brows = "", .style = ""},
         {.word = "tattoo", .mark = "tattoo", .beard = "", .brows = "", .style = ""},
-        {.word = "tattooed", .mark = "tattoo", .beard = "", .brows = "", .style = ""},
+        {.word = "tattooed",
+         .mark = "tattoo",
+         .beard = "",
+         .brows = "",
+         .style = "",
+         .adjective = true},
         {.word = "warpaint", .mark = "paint", .beard = "", .brows = "", .style = ""},
-        {.word = "painted", .mark = "paint", .beard = "", .brows = "", .style = ""},
+        {.word = "painted",
+         .mark = "paint",
+         .beard = "",
+         .brows = "",
+         .style = "",
+         .adjective = true},
         {.word = "burn", .mark = "burn", .beard = "", .brows = "", .style = ""},
-        {.word = "burned", .mark = "burn", .beard = "", .brows = "", .style = ""},
+        {.word = "burned",
+         .mark = "burn",
+         .beard = "",
+         .brows = "",
+         .style = "",
+         .adjective = true},
         {.word = "bruise", .mark = "bruise", .beard = "", .brows = "", .style = ""},
-        {.word = "bruised", .mark = "bruise", .beard = "", .brows = "", .style = ""},
+        {.word = "bruised",
+         .mark = "bruise",
+         .beard = "",
+         .brows = "",
+         .style = "",
+         .adjective = true},
         {.word = "wound", .mark = "wound", .beard = "", .brows = "", .style = ""},
-        {.word = "wounded", .mark = "wound", .beard = "", .brows = "", .style = ""},
+        {.word = "wounded",
+         .mark = "wound",
+         .beard = "",
+         .brows = "",
+         .style = "",
+         .adjective = true},
         {.word = "birthmark", .mark = "birthmark", .beard = "", .brows = "", .style = ""},
         {.word = "rash", .mark = "rash", .beard = "", .brows = "", .style = ""},
         {.word = "beard", .mark = "", .beard = "short", .brows = "", .style = ""},
@@ -1121,8 +1136,23 @@ void lean_trait(Wish& wish, const Trait& trait) {
     }
 }
 
-// A brief, read as words: traits, modifiers before features, shapes, marks, beards and styles.
-Wish read_brief(std::string_view brief) {
+} // namespace
+
+bool is_face_feature_word(std::string_view word) {
+    return feature_words().contains(word);
+}
+
+bool is_face_filler_word(std::string_view word) {
+    return filler(word);
+}
+
+bool is_face_mark_noun(std::string_view word) {
+    return std::ranges::any_of(extras(), [&](const Extra& extra) {
+        return extra.word == word && !extra.mark.empty() && !extra.adjective;
+    });
+}
+
+std::vector<std::string> brief_words(std::string_view brief) {
     std::vector<std::string> words;
     std::string word;
     const auto flush = [&] {
@@ -1152,6 +1182,11 @@ Wish read_brief(std::string_view brief) {
             words.erase(words.begin() + static_cast<std::ptrdiff_t>(i) + 1);
         }
     }
+    return words;
+}
+
+Wish read_brief(std::string_view brief) {
+    const std::vector<std::string> words = brief_words(brief);
     Wish wish;
     std::optional<Change> pending;
     std::string pending_word;
@@ -1254,6 +1289,8 @@ Wish read_brief(std::string_view brief) {
     flush_pending();
     return wish;
 }
+
+namespace {
 
 // Where a kind of mark goes on a generated face, and its own look.
 world::FaceMark mark_for(std::string_view kind, Random& random) {
@@ -1439,6 +1476,10 @@ json::Value face_json(const world::CharacterFace& face, std::string_view name) {
     return out;
 }
 
+} // namespace
+
+namespace {
+
 std::string slug(std::string_view name) {
     std::string out;
     for (const char c : name) {
@@ -1456,12 +1497,38 @@ std::string slug(std::string_view name) {
     return out.empty() ? std::string("face") : out;
 }
 
-json::Array text_list(const std::vector<std::string>& items) {
-    json::Array out;
-    for (const std::string& item : items) {
-        out.emplace_back(item);
+// The style a face is made in: asked for, else the brief's, else the first the rules allow.
+std::string style_for(const Wish& wish, const json::Value* given,
+                      const std::vector<const Rules*>& covering) {
+    if (given != nullptr) {
+        return given->as_string();
     }
-    return out;
+    if (wish.style) {
+        return *wish.style;
+    }
+    for (const Rules* rule : covering) {
+        if (!rule->styles.empty()) {
+            return rule->styles.front();
+        }
+    }
+    return "realistic";
+}
+
+// The wish without the marks the rules don't allow, and with no more than they allow.
+Wish allowed_by(const Wish& wish, const std::vector<const Rules*>& covering) {
+    Wish allowed = wish;
+    std::erase_if(allowed.marks, [&](const std::string& kind) {
+        return std::ranges::any_of(covering, [&](const Rules* rule) {
+            return rule->marks && std::ranges::find(*rule->marks, kind) == rule->marks->end();
+        });
+    });
+    for (const Rules* rule : covering) {
+        if (rule->max_marks && static_cast<std::int64_t>(allowed.marks.size()) > *rule->max_marks) {
+            allowed.marks.resize(
+                static_cast<std::size_t>(std::max<std::int64_t>(0, *rule->max_marks)));
+        }
+    }
+    return allowed;
 }
 
 Reply face_generate(Session& session, const json::Value& params) {
@@ -1496,33 +1563,8 @@ Reply face_generate(Session& session, const json::Value& params) {
         return Reply::failure(rules.error());
     }
     const std::vector<const Rules*> covering = rules_for(rules.value().rules, out);
-    // The style: asked for, else the brief's, else the first the rules allow.
-    std::string style = "realistic";
-    if (const json::Value* given = params.find("style"); given != nullptr) {
-        style = given->as_string();
-    } else if (wish.style) {
-        style = *wish.style;
-    } else {
-        for (const Rules* rule : covering) {
-            if (!rule->styles.empty()) {
-                style = rule->styles.front();
-                break;
-            }
-        }
-    }
-    // Marks the rules don't allow are left out.
-    Wish allowed = wish;
-    std::erase_if(allowed.marks, [&](const std::string& kind) {
-        return std::ranges::any_of(covering, [&](const Rules* rule) {
-            return rule->marks && std::ranges::find(*rule->marks, kind) == rule->marks->end();
-        });
-    });
-    for (const Rules* rule : covering) {
-        if (rule->max_marks && static_cast<std::int64_t>(allowed.marks.size()) > *rule->max_marks) {
-            allowed.marks.resize(
-                static_cast<std::size_t>(std::max<std::int64_t>(0, *rule->max_marks)));
-        }
-    }
+    const std::string style = style_for(wish, params.find("style"), covering);
+    const Wish allowed = allowed_by(wish, covering);
     std::vector<std::string> files_but_out;
     for (const std::string& path : files.value()) {
         if (path != out) {
@@ -1537,7 +1579,8 @@ Reply face_generate(Session& session, const json::Value& params) {
     const std::int64_t count =
         params.find("candidates") != nullptr ? params.find("candidates")->as_int() : 12;
     Random random{hash_text(name) ^ hash_text(brief) ^ (seed * 0x9e3779b97f4a7c15ULL)};
-    std::optional<world::CharacterFace> best;
+    world::CharacterFace best;
+    bool have_best = false;
     real_t best_score = -1.0F;
     std::size_t best_nearest = 0;
     Apart best_apart;
@@ -1561,21 +1604,22 @@ Reply face_generate(Session& session, const json::Value& params) {
             }
         }
         // Past what the rules ask, the one nearest the brief: the first.
-        if (score > best_score && (best_score < 1.0F || !best)) {
+        if (score > best_score && (best_score < 1.0F || !have_best)) {
             best_score = score;
             best = std::move(face);
+            have_best = true;
             best_nearest = nearest;
             best_apart = nearest_apart;
         }
     }
-    if (!best) {
+    if (!have_best) {
         return Reply::failure(code::kInternalError, "no candidate was made");
     }
     auto before = session.read_project_file(out);
     if (!before) {
         return Reply::failure(before.error());
     }
-    std::string after = json::write(face_json(*best, name));
+    std::string after = json::write(face_json(best, name));
     if (before.value() != after) {
         if (auto staged = session.stage_file(out, after); !staged) {
             return Reply::failure(staged.error());
@@ -1584,7 +1628,7 @@ Reply face_generate(Session& session, const json::Value& params) {
     }
     json::Value result;
     result["out"] = out;
-    result["style"] = best->style;
+    result["style"] = best.style;
     if (!wish.understood.empty()) {
         result["understood"] = text_list(wish.understood);
     }
@@ -1611,143 +1655,6 @@ Reply face_generate(Session& session, const json::Value& params) {
 }
 
 // ---- face.portrait ----
-
-json::Value vec3(Vec3 v) {
-    return json::Array{static_cast<double>(v.x), static_cast<double>(v.y),
-                       static_cast<double>(v.z)};
-}
-
-// Euler angles (YXZ, radians) that turn a camera or light at from to look at to.
-Vec3 looking(Vec3 from, Vec3 to) {
-    const Vec3f d = to_float(to - from);
-    const float across = std::sqrt((d.x * d.x) + (d.z * d.z));
-    return {slash::atan2(d.y, across), slash::atan2(-d.x, -d.z), 0.0F};
-}
-
-Result<void> create(Session& stage, std::string_view id, json::Value components) {
-    json::Value params;
-    params["id"] = id;
-    params["components"] = std::move(components);
-    return called(stage.call("entity.create", params), "making the portrait's stage");
-}
-
-// The 3D stage: the head framed by a long lens from the front, at three quarters or from the
-// side, lit by a key light from the camera's side and a dimmer fill.
-Result<void> stage_3d(Session& stage, const std::string& recipe, const world::HeadShape& head,
-                      std::string_view view, const json::Value& expressions, Vec4 background) {
-    const Vec3 c = head.center;
-    const Vec3 r = head.radii;
-    // Turned toward the face's left (+x), which the 2D profile shows too.
-    float turn = 0.6F;
-    if (view == "front") {
-        turn = 0.0F;
-    } else if (view == "side") {
-        turn = kPi / 2.0F;
-    }
-    const Vec2f round = cos_sin(turn);
-    // A 30 degree lens, the head and neck filling about four fifths of the frame.
-    const real_t reach = (r.y * 1.55F) / 0.2679F;
-    const Vec3 target{c.x, c.y - (r.y * 0.12F), c.z};
-    const Vec3 eye{c.x + (round.y * reach), c.y + (r.y * 0.1F), c.z + (round.x * reach)};
-    if (auto made = create(
-            stage, "camera",
-            json::Object{{"Camera3D", json::Object{{"current", true}, {"fov", 30.0}}},
-                         {"Transform3D", json::Object{{"position", vec3(eye)},
-                                                      {"rotation", vec3(looking(eye, target))}}}});
-        !made) {
-        return made;
-    }
-    const Vec3 key_from{c.x + (round.y * 0.6F) + 0.5F, c.y + 0.7F, c.z + (round.x * 0.6F) + 0.4F};
-    const Vec3 fill_from{c.x - 0.7F, c.y + 0.1F, c.z + 0.5F};
-    if (auto made = create(
-            stage, "key",
-            json::Object{{"SunLight3D", json::Object{{"light_energy", 1.1}}},
-                         {"Transform3D", json::Object{{"rotation", vec3(looking(key_from, c))}}}});
-        !made) {
-        return made;
-    }
-    if (auto made = create(
-            stage, "fill",
-            json::Object{{"SunLight3D", json::Object{{"light_energy", 0.35}}},
-                         {"Transform3D", json::Object{{"rotation", vec3(looking(fill_from, c))}}}});
-        !made) {
-        return made;
-    }
-    if (auto made = create(
-            stage, "environment",
-            json::Object{
-                {"Environment3D",
-                 json::Object{
-                     {"background_mode", "color"},
-                     {"background_color", json::Array{static_cast<double>(background.x),
-                                                      static_cast<double>(background.y),
-                                                      static_cast<double>(background.z), 1.0}},
-                     {"ambient_light_source", "color"},
-                     {"ambient_light_color", json::Array{0.35, 0.35, 0.38, 1.0}}}}});
-        !made) {
-        return made;
-    }
-    json::Value mesh = json::Object{{"mesh", recipe}};
-    if (!expressions.as_object().empty()) {
-        mesh["blend_shapes"] = expressions;
-    }
-    return create(stage, "subject",
-                  json::Object{{"Model3D", std::move(mesh)}, {"Transform3D", json::Object{}}});
-}
-
-// The 2D stage: the recipe's side-on cut-out, scaled so its head fills the frame, over a sprite
-// of the background's color.
-Result<void> stage_2d(Session& stage, const std::string& recipe, const world::HeadShape& head,
-                      const json::Value& expressions, Vec4 background, Vec2 size) {
-    render::Image white;
-    white.width = 4;
-    white.height = 4;
-    white.pixels.assign(std::size_t{4} * 4 * 4, 255);
-    auto texture = procedural::make_texture(stage.world(), "portrait_background", std::move(white));
-    if (!texture) {
-        return texture.error();
-    }
-    if (auto made = create(
-            stage, "background",
-            json::Object{
-                {"Sprite2D",
-                 json::Object{{"texture", texture.value()},
-                              {"centered", false},
-                              {"sort_order", -100},
-                              {"tint", json::Array{static_cast<double>(background.x),
-                                                   static_cast<double>(background.y),
-                                                   static_cast<double>(background.z), 1.0}}}},
-                {"Transform2D",
-                 json::Object{{"scale", json::Array{static_cast<double>(size.x) / 4.0,
-                                                    static_cast<double>(size.y) / 4.0}}}}});
-        !made) {
-        return made;
-    }
-    // The head fills about seven tenths of the frame's height, in its middle.
-    const real_t ppm = (size.y * 0.7F) / (head.radii.y * 2.0F);
-    json::Value place;
-    place["recipe"] = recipe;
-    place["id"] = "subject";
-    place["at"] = json::Array{static_cast<double>((size.x * 0.5F) - (head.center.z * ppm)),
-                              static_cast<double>((size.y * 0.5F) + (head.center.y * ppm))};
-    place["pixels_per_meter"] = static_cast<double>(ppm);
-    if (auto placed = called(stage.call("character.place", place), "placing the cut-out");
-        !placed) {
-        return placed;
-    }
-    if (!expressions.as_object().empty()) {
-        json::Value set;
-        set["id"] = "subject";
-        set["components"]["Character2D"]["expressions"] = expressions;
-        if (auto done = called(stage.call("component.set", set), "setting its expressions");
-            !done) {
-            return done;
-        }
-    }
-    json::Value step;
-    step["ticks"] = 1;
-    return called(stage.call("step", step), "stepping the cut-out");
-}
 
 Reply face_portrait(Session& session, const json::Value& params) {
     const std::string& path = params.find("face")->as_string();
@@ -1799,7 +1706,7 @@ Reply face_portrait(Session& session, const json::Value& params) {
         return param_error(code::kInvalidParams, "/face", recipe.error().message);
     }
     const world::HeadShape head = world::character_head(world::character_measures(recipe.value()));
-    json::Value expressions = json::Object{};
+    std::vector<std::pair<std::string, float>> expressions;
     if (const json::Value* given = params.find("expressions"); given != nullptr) {
         for (const auto& [shape, weight] : given->as_object()) {
             if (!world::face_expression_index(shape)) {
@@ -1811,7 +1718,7 @@ Reply face_portrait(Session& session, const json::Value& params) {
                 }
                 return param_error(code::kInvalidParams, "/expressions/" + shape, message);
             }
-            expressions[shape] = weight;
+            expressions.emplace_back(shape, static_cast<float>(weight.as_double()));
         }
     }
     std::array<std::uint32_t, 2> size{256, 256};
@@ -1838,25 +1745,37 @@ Reply face_portrait(Session& session, const json::Value& params) {
     if (!full) {
         return param_error(code::kInvalidParams, "/out", full.error().message);
     }
-    SessionOptions options = stage_options_with_network(session);
-    if (face_file) {
-        options.files[recipe_path] = recipe_text;
-    }
-    Session stage(session.components(), session.commands(), options);
     const Vec2 viewport{static_cast<real_t>(size[0]), static_cast<real_t>(size[1])};
-    const Result<void> built =
-        view == "cutout" ? stage_2d(stage, recipe_path, head, expressions, background, viewport)
-                         : stage_3d(stage, recipe_path, head, view, expressions, background);
-    if (!built) {
-        return Reply::failure(built.error());
+    const auto build = [&](Session& stage) -> Result<void> {
+        if (view == "cutout") {
+            // The head fills about seven tenths of the frame's height, in its middle.
+            const real_t ppm = (viewport.y * 0.7F) / (head.radii.y * 2.0F);
+            return portrait::stage_2d(stage, recipe_path, static_cast<float>(ppm), false,
+                                      expressions, background, viewport,
+                                      {head.center.z, head.center.y});
+        }
+        // Turned toward the face's left (+x), which the 2D profile shows too.
+        float turn = 0.6F;
+        if (view == "front") {
+            turn = 0.0F;
+        } else if (view == "side") {
+            turn = kPi / 2.0F;
+        }
+        return portrait::stage_3d(stage,
+                                  {.recipe = recipe_path,
+                                   .turn = turn,
+                                   .framing = portrait::Framing::Head,
+                                   .expressions = expressions,
+                                   .background = background},
+                                  viewport);
+    };
+    auto image = portrait::draw(session, recipe_path,
+                                face_file ? std::optional<std::string>(recipe_text) : std::nullopt,
+                                build, viewport);
+    if (!image) {
+        return Reply::failure(image.error());
     }
-    canvas::CaptureOptions capture;
-    capture.viewport = viewport;
-    auto captured = canvas::capture(stage.world(), stage.assets(), capture);
-    if (!captured) {
-        return Reply::failure(captured.error());
-    }
-    auto png = render::encode_png(captured.value().image);
+    auto png = render::encode_png(image.value());
     if (!png) {
         return Reply::failure(png.error());
     }
@@ -1865,12 +1784,55 @@ Reply face_portrait(Session& session, const json::Value& params) {
     }
     json::Value result;
     result["out"] = out;
-    result["width"] = static_cast<std::int64_t>(captured.value().image.width);
-    result["height"] = static_cast<std::int64_t>(captured.value().image.height);
+    result["width"] = static_cast<std::int64_t>(image.value().width);
+    result["height"] = static_cast<std::int64_t>(image.value().height);
     return Reply::success(std::move(result));
 }
 
 } // namespace
+
+json::Array text_list(const std::vector<std::string>& items) {
+    json::Array out;
+    for (const std::string& item : items) {
+        out.emplace_back(item);
+    }
+    return out;
+}
+
+Result<json::Value> wish_face_json(Session& session, const Wish& wish, std::string_view path,
+                                   std::uint64_t random_seed) {
+    auto rules = load_rules(session);
+    if (!rules) {
+        return rules.error();
+    }
+    const std::vector<const Rules*> covering = rules_for(rules.value().rules, path);
+    const std::string style = style_for(wish, nullptr, covering);
+    const Wish allowed = allowed_by(wish, covering);
+    Random random{random_seed};
+    const world::CharacterFace face = candidate(allowed, covering, style, random, {});
+    json::Value out = face_json(face, "");
+    out.as_object().erase("format");
+    out.as_object().erase("name");
+    // What the wish names is written even where it is a .face.json file's default, since the
+    // patch goes over a face that may have set it otherwise.
+    out["style"] = style;
+    if (allowed.beard) {
+        out["beard"] = *allowed.beard;
+    }
+    if (allowed.wrinkles) {
+        out["skin"]["wrinkles"] = rounded(face.skin.wrinkles, 100.0);
+    }
+    if (allowed.blotches) {
+        out["skin"]["blotches"] = rounded(face.skin.blotches, 100.0);
+    }
+    if (allowed.asymmetry) {
+        out["asymmetry"] = rounded(face.asymmetry, 100.0);
+    }
+    if (allowed.brows) {
+        out["brows"]["shape"] = *allowed.brows;
+    }
+    return out;
+}
 
 void register_face_commands(Registry& registry) {
     using enum Capability;

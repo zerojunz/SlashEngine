@@ -175,26 +175,6 @@ Result<json::Value> resolve(const json::Value& doc, const FileReader& read_file,
     return merge_patch(parent.value(), patch);
 }
 
-// Which garments share a place on the body, so two of them can't both be worn.
-std::string_view slot_of(std::string_view kind) {
-    if (kind == "shirt" || kind == "dress") {
-        return "top";
-    }
-    if (kind == "jacket" || kind == "coat" || kind == "robe") {
-        return "outer";
-    }
-    if (kind == "pants" || kind == "shorts" || kind == "skirt") {
-        return "legs";
-    }
-    if (kind == "boots" || kind == "shoes") {
-        return "feet";
-    }
-    if (kind == "hat" || kind == "hood" || kind == "helmet") {
-        return "head";
-    }
-    return kind;
-}
-
 Vec4 darker(Vec4 color, float by) {
     return {color.x * by, color.y * by, color.z * by, color.w};
 }
@@ -524,6 +504,25 @@ json::Value character_schema() {
     return schema;
 }
 
+std::string_view garment_slot(std::string_view kind) {
+    if (kind == "shirt" || kind == "dress") {
+        return "top";
+    }
+    if (kind == "jacket" || kind == "coat" || kind == "robe") {
+        return "outer";
+    }
+    if (kind == "pants" || kind == "shorts" || kind == "skirt") {
+        return "legs";
+    }
+    if (kind == "boots" || kind == "shoes") {
+        return "feet";
+    }
+    if (kind == "hat" || kind == "hood" || kind == "helmet") {
+        return "head";
+    }
+    return kind;
+}
+
 const std::vector<std::string_view>& garment_kinds() {
     static const std::vector<std::string_view> kinds{
         "shirt", "jacket", "coat", "robe", "dress",  "skirt", "pants", "shorts", "boots",
@@ -542,7 +541,7 @@ std::vector<json::ValidationError> validate_character(const json::Value& doc) {
         const json::Array& items = clothing->as_array();
         for (std::size_t i = 0; i < items.size(); ++i) {
             const std::string_view kind = items[i].find("kind")->as_string();
-            const std::string_view slot = slot_of(kind);
+            const std::string_view slot = garment_slot(kind);
             if (const auto [at, fresh] = slots.emplace(slot, i); !fresh) {
                 errors.push_back({"/clothing/" + std::to_string(i) + "/kind",
                                   "garment " + std::to_string(at->second) +

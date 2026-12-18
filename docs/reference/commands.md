@@ -1218,8 +1218,77 @@ characters, writing it to `out` (default `characters/<name>.character.json`) wit
 `silhouette` and `color` are; a `warning` says none was as far apart as the rules ask. The same
 name, seed and project make the same file. Needs: `read`, `edit`, `filesystem`.
 
+A `brief` (at most 512 characters) says the character in words, as
+[`face.generate`](#facegenerate)'s does the face. Height words (`tall`, `short`, `towering`,
+`petite`) and build words (`thin`, `stocky`, `heavy`, `muscular`) lean the candidates to that
+fraction of the allowed height or build range (the later word wins); a height or build word
+before a face feature or a mark noun, past any colors between (`short nose`, `short grey hair`,
+`a small scar`), is about the face, and is still listed as understood; only feature and mark
+nouns (`scar`, `freckles`, `mole`, `tattoo`, ...) do this, so a mark's adjective (`a tall scarred
+veteran`, `a thin freckled girl`) leaves the height or build to lean the body. Garment words (`coat`,
+`cloak`, `boots`, `hat`, ...) put that garment on in place of the one that covers the same
+place, or besides it when the outfit has none; a color word right before one, with only filler
+or other colors between (`red coat`, `a dark blue cloak`), colors it, and the garment is worn at
+its full length, so its color shows. The other color words color the other garments in the order
+they are worn. When the brief colors a garment, `character.generate` prefers candidates whose
+main color is that color (the first colored garment's) over those whose isn't; how far they are
+from the other characters ranks them within each group. Every other word is read by
+`face.generate`'s reader into the recipe's face (`old`, `stern`, `a scar`, `clean-shaven`): the
+face is made as `face.generate` makes one, drawn from the name and seed and the same for every
+candidate, within the storyboard's `face_rules` that cover the recipe's file (the style, the
+marks they allow and the ranges of the controls), and what the brief names (a beard, `none`
+included) is written over the candidate's own. The candidates' other random choices are made as
+they are without a brief, so the same seed makes the same candidates but for what the brief
+says. The reply adds `understood`, the words read (once each, filler left out, in the brief's
+order), and `ignored`, the words nothing read.
+
 ```json
 {"name": "Mira Vale", "seed": 1}
+```
+
+```json
+{"name": "Old Brann", "seed": 2, "brief": "a tall, stern old soldier with a scar, in a red coat and boots"}
+```
+
+### character.sheet
+
+Draws a `.character.json` `recipe`'s model sheet into one PNG, `<out>/<slug(name)>.sheet.png`,
+and stages it with undo (the same bytes for the same recipe and project; a dry run writes nothing
+and still lists the file). It draws the recipe, and the files it names, as the session reads them, so
+in a `batch` its turnaround, palette and callouts draw what an earlier `character.generate` staged;
+the 2D cut-out (the `cutout` row and the cut-out heads of `expressions`) reads the recipe from disk
+for now, so draw those rows after the batch has written a new recipe. `name` is set in the title row and slugged for the file (each run of
+characters but letters and digits, a non-ASCII byte included, is one `_`); it defaults to the
+recipe's file name without its folder and `.character.json`, so `hero.old.character.json` is
+named "hero.old" and writes `hero_old.sheet.png` (the dot is one of the characters slugged to
+`_`, so it never takes the place of `hero.character.json`'s `hero.sheet.png`). `out` is a folder, default the recipe's. `size` is
+`[width, height]`, each 256 to 4096 (default `[2048, 1536]`), and `background` a color, `[r, g, b]`
+or `[r, g, b, a]` from 0 to 1 (default `[0.95, 0.94, 0.91, 1]`). `export` lists what to write; the
+only entry so far is `"sheet"`, the default. Every cell is drawn with a clear background and shows
+the sheet's own.
+
+`views` picks the rows (default all, in this order); a row left out gives its space to the rest:
+
+| View | Row | Draws |
+| --- | --- | --- |
+| `title` | 6% | The name, role, faction (when set) and height in meters. |
+| `turnaround` | 46% | The full body from the front, three quarters, the side and the back, in 3D, beside a ruler marked every 0.5 m (labels on whole meters). All four share one scale, set by how far the model reaches (props and capes included), so a long sword makes the figures smaller. |
+| `cutout` | 30%, shared | The 2D cut-out facing right, then left. |
+| `expressions` | 30%, shared | Neutral, smile, anger, surprise and blink: each a 3D head close-up above the cut-out's head, moved by the ARKit shapes that expression names. |
+| `palette` | 18%, shared | The recipe's main colors, largest share first, as swatches with their share and hex code; a swatch has a red corner when a `character_rules` palette covering the recipe lacks the color. |
+| `callouts` | 18%, shared | The outfit by layer (the recipe's order, inner to outer) with each garment's material, and the props by point (a character with no props has no props column, and the outfit takes the row). The text is sized from the height its stamps measure, down to 9 pixels; lines that still don't fit end with a line `+N more` rather than being dropped. |
+
+Returns `sheet` (the file), `width`, `height`, `rows` (the views drawn), `palette` (`hex`, `share`
+and `in_palette`, false when any covering rule's palette lacks the color) and `files` (`path`,
+`bytes` and `hash`, the first 12 hex digits of the PNG's SHA-256). A misspelt view fails at its
+place in `views` with the closest name. Needs: `read`, `edit`, `filesystem`.
+
+```json
+{"recipe": "characters/mira_vale.character.json"}
+```
+
+```json
+{"recipe": "characters/mira_vale.character.json", "name": "Mira", "out": "art/sheets", "views": ["title", "turnaround", "palette"], "size": [1024, 768]}
 ```
 
 ### character.check
