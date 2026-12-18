@@ -44,19 +44,23 @@ struct BuiltGlb {
 };
 
 // What export_glb does but stage the file: checks `path` and `out`, loads the model through the
-// session's assets and writes the .glb's bytes. character.sheet builds on a stage of its own,
-// which reads the files its host has staged but not written, then stages the bytes on the host.
+// session's assets and writes the .glb's bytes. Callers build on a stage of their own made with
+// stage_options_seeing, which reads the files the host has staged but not written, then stage
+// the bytes on the host.
 [[nodiscard]] Result<BuiltGlb> build_glb(Session& session, std::string_view path,
                                          const std::string& out);
 
-// Loads the model at `path` (through the session's assets) and writes it to the .glb file `out`
-// with its skins and animations, staged with its undo (nothing is staged if the file already
-// holds the bytes). Checks `path` and `out` first, with check_export_path and check_export_out;
-// callers that report a failure by JSON Pointer run those checks themselves. The reply's counts
-// and names describe the file read back, so the loop clips carry their "-loop" names.
-// `left_out` is "hair" for a character recipe that names a groom, which a Hair3D grows strands
-// for, and nothing for its forms ("::skeleton", "::muscles"), which draw none.
+// Loads the model at `path` and writes it to the .glb file `out` with its skins and animations,
+// staged with its undo (nothing is staged if the file already holds the bytes). The model is
+// built on a stage that reads the text the command, or its batch, has staged, so a recipe an
+// earlier command of a batch wrote is the one exported; nothing is loaded into the session's
+// assets. Checks `path` and `out` first, with check_export_path and check_export_out; callers
+// that report a failure by JSON Pointer run those checks themselves. `at` is "/path" when the
+// model doesn't load, else empty. The reply's counts and names describe the file read back, so
+// the loop clips carry their "-loop" names. `left_out` is "hair" for a character recipe that
+// names a groom, which a Hair3D grows strands for, and nothing for its forms ("::skeleton",
+// "::muscles"), which draw none.
 [[nodiscard]] Result<ExportedGlb> export_glb(Session& session, std::string_view path,
-                                             const std::string& out);
+                                             const std::string& out, std::string& at);
 
 } // namespace slash::command

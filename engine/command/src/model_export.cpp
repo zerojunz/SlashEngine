@@ -1,5 +1,6 @@
 #include "model_export.hpp"
 
+#include "stage.hpp"
 #include "staging.hpp"
 
 #include "slash/asset/assets.hpp"
@@ -130,8 +131,24 @@ Result<BuiltGlb> build_glb(Session& session, std::string_view path, const std::s
     return BuiltGlb{.info = std::move(exported), .bytes = std::move(glb).value()};
 }
 
-Result<ExportedGlb> export_glb(Session& session, std::string_view path, const std::string& out) {
-    auto built = build_glb(session, path, out);
+Result<ExportedGlb> export_glb(Session& session, std::string_view path, const std::string& out,
+                               std::string& at) {
+    at.clear();
+    // Built on a stage that reads what the command, or the batch it is in, has staged, so a
+    // recipe an earlier command wrote is the one exported, and nothing is loaded into the
+    // session's assets. The stage runs Blender when the session may, as a .blend model needs.
+    SessionOptions options = stage_options_seeing(session);
+    if (session.allowed(Capability::Build)) {
+        options.capabilities.push_back(Capability::Build);
+    }
+    Session stage(session.components(), session.commands(), std::move(options));
+    // The model is loaded first, so one that doesn't load (or a file it names) is the path's
+    // error; build_glb then finds it loaded.
+    if (auto loaded = stage.assets().load<scene3d::Model>(std::string(path)); !loaded) {
+        at = "/path";
+        return loaded.error();
+    }
+    auto built = build_glb(stage, path, out);
     if (!built) {
         return built.error();
     }

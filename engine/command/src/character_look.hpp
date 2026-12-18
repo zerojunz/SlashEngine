@@ -153,17 +153,16 @@ struct SpriteRequest {
 // ---- what character.sheet exports beside its sheets (character_prefabs.cpp) ----
 
 // The recipe's .glb file at `out`, as model.export writes it, built on a stage of its own that
-// reads `files` (the recipe and the files it names, staged text included) in place of the disk.
-// Nothing is staged. On an error about the recipe, `at` is "/recipe"; otherwise it is empty.
-[[nodiscard]] Result<BuiltGlb> character_glb(Session& host, const portrait::Files& files,
-                                             const std::string& recipe_path, const std::string& out,
-                                             std::string& at);
+// reads the text the host's command, or its batch, has staged (stage_options_seeing) in place
+// of the disk. Nothing is staged. On an error about the recipe, `at` is "/recipe"; otherwise it
+// is empty.
+[[nodiscard]] Result<BuiltGlb> character_glb(Session& host, const std::string& recipe_path,
+                                             const std::string& out, std::string& at);
 
 // The text of a scene file whose root, `id`, is the recipe placed in 3D at the origin as
 // character.place places it, with its modifier children, so that other scenes instance it with
-// "extends". Placed on a stage of its own that reads `files` in place of the disk.
-[[nodiscard]] Result<std::string> character_scene(Session& host, const portrait::Files& files,
-                                                  const std::string& recipe_path,
+// "extends". Placed on a stage of its own that reads the host's staged text, as character_glb's.
+[[nodiscard]] Result<std::string> character_scene(Session& host, const std::string& recipe_path,
                                                   const std::string& id);
 
 // The text of a prefab file of the recipe's 2D cut-out: a Transform2D and a Character2D at

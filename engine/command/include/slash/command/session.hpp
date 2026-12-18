@@ -180,6 +180,12 @@ public:
     // Removes a project file when the outermost command succeeds; only while a command that stages
     // files runs, as stage_file. Removing a file that isn't there changes nothing.
     Result<void> stage_remove(std::string_view path);
+    // The text of each file the command running now, or the batch it is part of, has staged with
+    // stage_file and not removed, by project path, as read_project_file reads it: what a stage
+    // session of its own is given as SessionOptions::files to see the batch's work. A file the
+    // batch removed isn't listed, so such a stage still reads it from disk. Empty between
+    // commands.
+    [[nodiscard]] std::map<std::string, std::string, std::less<>> staged_texts() const;
 
     // Undo for changes outside the world: a command that changes files records the call that
     // reverses it and the call that makes it again. Undo and redo run those calls as one staged

@@ -82,13 +82,10 @@ Reply model_export(Session& session, const json::Value& params) {
     if (auto checked = check_export_out(session, path, out); !checked) {
         return param_error(checked.error(), "/out");
     }
-    // The core loads it again, from the assets' cache.
-    if (auto loaded = session.assets().load<scene3d::Model>(path); !loaded) {
-        return param_error(loaded.error(), "/path");
-    }
-    auto exported = export_glb(session, path, out);
+    std::string at;
+    auto exported = export_glb(session, path, out, at);
     if (!exported) {
-        return Reply::failure(exported.error());
+        return at.empty() ? Reply::failure(exported.error()) : param_error(exported.error(), at);
     }
     const ExportedGlb& glb = exported.value();
     json::Value result;

@@ -380,6 +380,43 @@ TEST_CASE("sessions read .blend files as glTF, running Blender only with the bui
     fs::remove_all(root);
 }
 
+TEST_CASE("model.export runs Blender on its stage only with the build capability") {
+    const fs::path root = "blend_export_project";
+    fs::remove_all(root);
+    write(root / "models/house.blend", stand_in("Brick"));
+    Variable path("SLASH_BLENDER_PATH", SLASH_FAKE_BLENDER);
+    Variable fail("FAKE_BLENDER_FAIL", "");
+    Variable version("FAKE_BLENDER_VERSION", "");
+    world::ComponentRegistry components;
+    world::register_builtin_components(components);
+    command::Registry commands;
+    command::register_builtin_commands(commands);
+    const auto export_house = [&](bool build) {
+        command::SessionOptions options;
+        options.project_root = root.string();
+        options.capture_logs = false;
+        options.capabilities = {command::Capability::Read, command::Capability::Edit,
+                                command::Capability::Filesystem};
+        if (build) {
+            options.capabilities.push_back(command::Capability::Build);
+        }
+        command::Session session(components, commands, std::move(options));
+        auto params = json::parse(R"({"path": "models/house.blend"})");
+        REQUIRE(params.ok());
+        return session.call("model.export", params.value());
+    };
+
+    command::Reply reply = export_house(false);
+    REQUIRE_FALSE(reply.ok);
+    CHECK(contains(reply.message, "/path"));
+    CHECK(contains(reply.message, "only with the build capability"));
+    CHECK_FALSE(fs::exists(root / "models/house.glb"));
+    reply = export_house(true);
+    REQUIRE_MESSAGE(reply.ok, reply.message);
+    CHECK(fs::exists(root / "models/house.glb"));
+    fs::remove_all(root);
+}
+
 TEST_CASE("USD and Alembic files import into an empty scene in Blender and read as glTF") {
     CHECK(scene3d::converts_with_blender("models/house.blend"));
     CHECK(scene3d::converts_with_blender("models/kitchen.usda"));

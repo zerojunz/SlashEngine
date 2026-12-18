@@ -853,7 +853,7 @@ Reply character_sheet(Session& session, const json::Value& params) {
     }
     if (make_glb) {
         std::string at;
-        auto built = character_glb(session, files, path, glb_file, at);
+        auto built = character_glb(session, path, glb_file, at);
         if (!built) {
             return at.empty() ? Reply::failure(built.error()) : param_error(built.error(), at);
         }
@@ -878,7 +878,7 @@ Reply character_sheet(Session& session, const json::Value& params) {
                 id.pop_back();
             }
         }
-        auto scene = character_scene(session, files, path, id);
+        auto scene = character_scene(session, path, id);
         if (!scene) {
             return Reply::failure(scene.error());
         }

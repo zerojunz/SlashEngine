@@ -1430,6 +1430,20 @@ Result<void> Session::stage_remove(std::string_view path) {
     return {};
 }
 
+std::map<std::string, std::string, std::less<>> Session::staged_texts() const {
+    std::map<std::string, std::string, std::less<>> texts;
+    if (!staging_) {
+        return texts;
+    }
+    for (const auto& [path, file] : staged_) {
+        if (file.remove || !file.text) {
+            continue;
+        }
+        texts.emplace(path, *file.text + file.append);
+    }
+    return texts;
+}
+
 Result<void> Session::stage_append(std::string_view path, std::string_view text) {
     auto file = staged(path);
     if (!file) {

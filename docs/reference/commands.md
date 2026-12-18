@@ -2171,7 +2171,9 @@ Needs: `read`, `edit`, `filesystem`. Undo takes the file back; writing the same 
 nothing (`unchanged`), and a dry run writes nothing and lists the file it would. A `path` that isn't
 a model, or doesn't load, is refused at `/path`, and an `out` that isn't a `.glb` file, leaves the
 project or is the model's own file at `/out` (a `.glb` given with no `out` is its own file: give
-another `out`, so an artist's file isn't rewritten).
+another `out`, so an artist's file isn't rewritten). In a `batch`, the model is built from what the
+batch has staged, so a recipe an earlier command (such as `character.generate`) wrote is the one
+exported, not the file on disk; nothing is loaded into the session's assets.
 
 ```json
 {"path": "characters/ada.character.json"}

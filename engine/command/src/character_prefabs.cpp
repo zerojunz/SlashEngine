@@ -1,11 +1,9 @@
 #include "character_look.hpp"
 #include "model_export.hpp"
-#include "portrait.hpp"
 #include "stage.hpp"
 
 #include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
-#include "slash/core/text.hpp"
 #include "slash/scene3d/model.hpp"
 #include "slash/world/components.hpp"
 #include "slash/world/scene.hpp"
@@ -16,20 +14,12 @@
 
 // What character.sheet exports beside its sheets: the recipe's .glb, a scene of the character
 // placed in 3D for other scenes to instance, and prefabs of its 2D cut-out and of its sprites.
-// The .glb and the scene are made on stages of their own that read the files the command saw
-// (staged text included), so a recipe written earlier in a batch is the one exported, and
-// nothing is loaded into the host's assets. Built with -ffp-contract=off, like the sheet.
+// The .glb and the scene are made on stages of their own that read the text the command, or its
+// batch, has staged (stage_options_seeing), so a recipe written earlier in a batch is the one
+// exported, and nothing is loaded into the host's assets. Built with -ffp-contract=off, like the
+// sheet.
 namespace slash::command::character {
 namespace {
-
-// A stage made from `host` that reads `files` in place of what is on disk and writes nothing.
-SessionOptions stage_reading(const Session& host, const portrait::Files& files) {
-    SessionOptions options = stage_options(host);
-    for (const auto& [path, text] : files) {
-        options.files[path] = text;
-    }
-    return options;
-}
 
 // One entity of a scratch world as a prefab file's text, checked as it would load. A prefab that
 // wouldn't load is the command's own error, so it names the file.
@@ -47,11 +37,10 @@ Result<std::string> prefab_text(const Session& session, const world::World& scra
 
 } // namespace
 
-Result<BuiltGlb> character_glb(Session& host, const portrait::Files& files,
-                               const std::string& recipe_path, const std::string& out,
-                               std::string& at) {
+Result<BuiltGlb> character_glb(Session& host, const std::string& recipe_path,
+                               const std::string& out, std::string& at) {
     at.clear();
-    Session stage(host.components(), host.commands(), stage_reading(host, files));
+    Session stage(host.components(), host.commands(), stage_options_seeing(host));
     // The model is built first, so a recipe (or a file it names) that doesn't build is the
     // recipe's error; build_glb then finds it loaded.
     if (auto loaded = stage.assets().load<scene3d::Model>(recipe_path); !loaded) {
@@ -61,9 +50,9 @@ Result<BuiltGlb> character_glb(Session& host, const portrait::Files& files,
     return build_glb(stage, recipe_path, out);
 }
 
-Result<std::string> character_scene(Session& host, const portrait::Files& files,
-                                    const std::string& recipe_path, const std::string& id) {
-    Session stage(host.components(), host.commands(), stage_reading(host, files));
+Result<std::string> character_scene(Session& host, const std::string& recipe_path,
+                                    const std::string& id) {
+    Session stage(host.components(), host.commands(), stage_options_seeing(host));
     json::Value place;
     place["recipe"] = recipe_path;
     place["id"] = id;

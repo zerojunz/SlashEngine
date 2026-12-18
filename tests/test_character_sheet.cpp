@@ -2395,6 +2395,8 @@ TEST_CASE("character.sheet: a .glb exported in a batch is of the recipe the batc
     green["candidates"] = 2;
     green["brief"] = "a man in a green coat";
     REQUIRE(project.session->call("character.generate", green).ok);
+    project.ok("character.sheet", recipe_call(recipe, R"("export": ["glb"])"));
+    const std::string green_glb = bytes_at(project, glb);
     // The batch regenerates the recipe, then exports it before the new text is on disk.
     project.ok("batch", R"({"commands": [
         {"command": "character.generate", "params": {"name": "Guy", "seed": 1, "candidates": 2,
@@ -2402,8 +2404,77 @@ TEST_CASE("character.sheet: a .glb exported in a batch is of the recipe the batc
         {"command": "character.sheet", "params": {"recipe": ")" +
                             std::string(recipe) + R"(", "export": ["glb"]}}]})");
     const std::string in_batch = bytes_at(project, glb);
-    // The committed recipe exports the same bytes, so the batch's was the new recipe's.
+    // Not the green recipe's model...
+    CHECK(in_batch != green_glb);
+    // ...but the committed recipe's: it exports the same bytes.
     json::Value again = project.ok("character.sheet", recipe_call(recipe, R"("export": ["glb"])"));
+    CHECK(bytes_at(project, glb) == in_batch);
+    CHECK(at(at(again, "files").as_array()[0], "hash").as_string() ==
+          slash::sha256_hex(in_batch).substr(0, 12));
+}
+
+namespace {
+
+// A batch that generates a character, then exports its recipe with model.export.
+std::string export_batch(std::string_view name, std::string_view brief, std::string_view recipe) {
+    return R"({"commands": [
+        {"command": "character.generate", "params": {"name": ")" +
+           std::string(name) + R"(", "seed": 1, "candidates": 2, "brief": ")" + std::string(brief) +
+           R"("}},
+        {"command": "model.export", "params": {"path": ")" +
+           std::string(recipe) + R"("}}]})";
+}
+
+// The hash model.export's reply in a batch's results lists for the file it wrote.
+std::string exported_hash(const json::Value& batch) {
+    const json::Value& results = at(batch, "results");
+    REQUIRE(results.as_array().size() == 2);
+    return at(at(results.as_array()[1], "files").as_array()[0], "hash").as_string();
+}
+
+} // namespace
+
+TEST_CASE("model.export: a recipe generated earlier in the same batch is the one exported") {
+    Project project("export_new_batch_project", kFiles);
+    constexpr std::string_view recipe = "characters/new_guy.character.json";
+    constexpr std::string_view glb = "characters/new_guy.glb";
+    json::Value reply =
+        project.ok("batch", export_batch("New Guy", "a short man in a blue coat", recipe));
+    REQUIRE(exists_at(project, recipe));
+    REQUIRE(exists_at(project, glb));
+    const std::string in_batch = bytes_at(project, glb);
+    CHECK(exported_hash(reply) == slash::sha256_hex(in_batch).substr(0, 12));
+    // The export was built on a stage: the session's assets hold no character.
+    CHECK(slash::json::write(project.ok("asset.list")).find(".character.json") ==
+          std::string::npos);
+    // The recipe on disk now exports the same bytes.
+    json::Value again = project.ok("model.export", R"({"path": ")" + std::string(recipe) + R"("})");
+    CHECK(bytes_at(project, glb) == in_batch);
+    CHECK(at(again, "unchanged").as_bool());
+}
+
+TEST_CASE("model.export: a character regenerated in the same batch is exported as regenerated") {
+    Project project("export_regenerate_batch_project", kFiles);
+    constexpr std::string_view recipe = "characters/guy.character.json";
+    constexpr std::string_view glb = "characters/guy.glb";
+    const std::string call = R"({"path": ")" + std::string(recipe) + R"("})";
+    json::Value green = json::Object{};
+    green["name"] = "Guy";
+    green["seed"] = 1;
+    green["candidates"] = 2;
+    green["brief"] = "a man in a green coat";
+    REQUIRE(project.session->call("character.generate", green).ok);
+    project.ok("model.export", call);
+    const std::string green_glb = bytes_at(project, glb);
+
+    // The batch regenerates the recipe, then exports it before the new text is on disk.
+    json::Value reply = project.ok("batch", export_batch("Guy", "a man in a red coat", recipe));
+    const std::string in_batch = bytes_at(project, glb);
+    CHECK(exported_hash(reply) == slash::sha256_hex(in_batch).substr(0, 12));
+    // Not the old recipe's model...
+    CHECK(in_batch != green_glb);
+    // ...but the committed recipe's: exported alone, it is the same bytes.
+    json::Value again = project.ok("model.export", call);
     CHECK(bytes_at(project, glb) == in_batch);
     CHECK(at(at(again, "files").as_array()[0], "hash").as_string() ==
           slash::sha256_hex(in_batch).substr(0, 12));
