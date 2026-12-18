@@ -54,12 +54,12 @@ struct BuiltGlb {
 // staged with its undo (nothing is staged if the file already holds the bytes). The model is
 // built on a stage that reads the text the command, or its batch, has staged, so a recipe an
 // earlier command of a batch wrote is the one exported; nothing is loaded into the session's
-// assets. Checks `path` and `out` first, with check_export_path and check_export_out; callers
-// that report a failure by JSON Pointer run those checks themselves. `at` is "/path" when the
-// model doesn't load, else empty. The reply's counts and names describe the file read back, so
-// the loop clips carry their "-loop" names. `left_out` is "hair" for a character recipe that
-// names a groom, which a Hair3D grows strands for, and nothing for its forms ("::skeleton",
-// "::muscles"), which draw none.
+// assets. The model is loaded before `path` and `out` are checked (build_glb runs
+// check_export_path and check_export_out), so callers that report a failure by JSON Pointer run
+// those checks themselves first. `at` is "/path" when the model doesn't load, else empty. The
+// reply's counts and names describe the file read back, so the loop clips carry their "-loop"
+// names. `left_out` is "hair" for a character recipe that names a groom, which a Hair3D grows
+// strands for, and nothing for its forms ("::skeleton", "::muscles"), which draw none.
 [[nodiscard]] Result<ExportedGlb> export_glb(Session& session, std::string_view path,
                                              const std::string& out, std::string& at);
 
