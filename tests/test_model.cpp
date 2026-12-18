@@ -1987,11 +1987,20 @@ TEST_CASE("write_gltf gives morph targets with no offsets accessors with no data
     files.files["face.gltf"] = slash::test::face().gltf();
     const auto loaded = load(files, "face.gltf");
     REQUIRE_MESSAGE(loaded.ok(), error_of(loaded));
-    // A second surface of the mesh has none of the mesh's shapes.
+    // A second surface of the mesh has none of the mesh's shapes, and a third has them with
+    // normal and tangent offsets that are all zero.
     scene3d::Model model = loaded.value();
     scene3d::ModelSurface bare = model.meshes.at(0).surfaces.at(0);
     bare.blend_shapes.clear();
     model.meshes.at(0).surfaces.push_back(bare);
+    scene3d::ModelSurface still = bare;
+    const std::vector<std::array<float, 3>> zeros(still.vertices.size(),
+                                                  std::array<float, 3>{0.0F, 0.0F, 0.0F});
+    scene3d::SurfaceBlendShape unmoved;
+    unmoved.normals = zeros;
+    unmoved.tangents = zeros;
+    still.blend_shapes.assign(2, unmoved);
+    model.meshes.at(0).surfaces.push_back(still);
 
     const auto written = scene3d::write_gltf(model, "copy.gltf");
     REQUIRE_MESSAGE(written.ok(), error_of(written));
@@ -2006,7 +2015,7 @@ TEST_CASE("write_gltf gives morph targets with no offsets accessors with no data
     const json::Array& accessors = at(document.value(), "accessors").as_array();
     const json::Array& primitives =
         at(document.value().find("meshes")->as_array().at(0), "primitives").as_array();
-    REQUIRE(primitives.size() == 2);
+    REQUIRE(primitives.size() == 3);
     const auto position_of = [&](const json::Value& target) -> const json::Value& {
         return accessors.at(static_cast<std::size_t>(at(target, "POSITION").as_int()));
     };
@@ -2026,13 +2035,26 @@ TEST_CASE("write_gltf gives morph targets with no offsets accessors with no data
     }
     // Both zero targets share one accessor.
     CHECK(at(empty[0], "POSITION").as_int() == at(empty[1], "POSITION").as_int());
+    // Zero normal and tangent offsets share one accessor with no data too.
+    const json::Array& unturned = at(primitives[2], "targets").as_array();
+    REQUIRE(unturned.size() == 2);
+    const std::int64_t zero_offsets = at(unturned[0], "NORMAL").as_int();
+    for (const json::Value& target : unturned) {
+        for (const std::string_view attribute : {"NORMAL", "TANGENT"}) {
+            INFO(attribute);
+            CHECK(at(target, attribute).as_int() == zero_offsets);
+        }
+    }
+    const json::Value& offsets = accessors.at(static_cast<std::size_t>(zero_offsets));
+    CHECK(offsets.find("bufferView") == nullptr);
+    CHECK(at(offsets, "count").as_int() == static_cast<std::int64_t>(still.vertices.size()));
 
     // Read back, the shaped surface has its offsets and the other zeros.
     files.files["copy.gltf"] = written.value();
     const auto copy = load(files, "copy.gltf");
     REQUIRE_MESSAGE(copy.ok(), error_of(copy));
     const scene3d::ModelMesh& mesh = copy.value().meshes.at(0);
-    REQUIRE(mesh.surfaces.size() == 2);
+    REQUIRE(mesh.surfaces.size() == 3);
     const scene3d::ModelSurface& original = loaded.value().meshes.at(0).surfaces.at(0);
     REQUIRE(mesh.surfaces[0].blend_shapes.size() == 2);
     for (std::size_t k = 0; k < 2; ++k) {
@@ -2044,6 +2066,16 @@ TEST_CASE("write_gltf gives morph targets with no offsets accessors with no data
         REQUIRE(mesh.surfaces[1].blend_shapes.size() == 2);
         for (const std::array<float, 3>& offset : mesh.surfaces[1].blend_shapes[k].positions) {
             CHECK(near(offset, std::array<float, 3>{0.0F, 0.0F, 0.0F}));
+        }
+        // The zero normal and tangent offsets read back as zeros, one a vertex.
+        REQUIRE(mesh.surfaces[2].blend_shapes.size() == 2);
+        const scene3d::SurfaceBlendShape& read = mesh.surfaces[2].blend_shapes[k];
+        CHECK(read.normals.size() == mesh.surfaces[2].vertices.size());
+        CHECK(read.tangents.size() == mesh.surfaces[2].vertices.size());
+        for (const auto* list : {&read.normals, &read.tangents}) {
+            for (const std::array<float, 3>& offset : *list) {
+                CHECK(near(offset, std::array<float, 3>{0.0F, 0.0F, 0.0F}));
+            }
         }
     }
 }

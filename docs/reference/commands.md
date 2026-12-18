@@ -1273,7 +1273,7 @@ default all four, in this order:
 | `"sheet"` | `<slug>.sheet.png` | The model sheet below. |
 | `"sprites"` | `<slug>.png`, `<slug>.frames.json` | The sprite sheet below. A `sprites` param adds them to an `export` that leaves them out. |
 | `"glb"` | `<slug>.glb` | The model as `model.export` writes it: skins, the character's own animations (`idle-loop`, `walk-loop`, its hand poses) and blend shapes, some 8 to 10 MB. |
-| `"prefabs"` | `<slug>.scene.json`, `<slug>_2d.prefab.json`, `<slug>_sprites.prefab.json` | A scene holding the character as `character.place` puts it in 3D (ID the slug, at the origin, and the scene's `root`), which another scene's entity `"extends"` to instance it, its twist bones' child included; a prefab of its 2D cut-out (`Transform2D` and a `Character2D` naming the recipe); and, only when the sprites are written, a prefab of the sprites (`Transform2D`, a `Flipbook2D` playing the `.frames.json`'s first animation, `idle` by default or `idle_s` with 4 or 8 directions, and a `Sprite2D`). |
+| `"prefabs"` | `<slug>.scene.json`, `<slug>_2d.prefab.json`, `<slug>_sprites.prefab.json` | A scene holding the character as `character.place` puts it in 3D (ID the slug, cut to 53 characters so its children's IDs fit in 64, at the origin, and the scene's `root`), which another scene's entity `"extends"` to instance it, its twist bones' child included; a prefab of its 2D cut-out (`Transform2D` and a `Character2D` naming the recipe); and, only when the sprites are written, a prefab of the sprites (`Transform2D`, a `Flipbook2D` playing the first animation drawn, the first of `animations` facing the viewer with 4 or 8 directions, so `idle` by default or `idle_s`, and a `Sprite2D`). |
 
 The two 2D prefabs show the character at one size, standing on the entity's origin: the cut-out's
 `pixels_per_meter` is the sprites' (given, or the default for the given or default `cell`, written
@@ -1298,13 +1298,13 @@ sheet's own.
 `sprites` draws the character's animations frame by frame into a sprite sheet beside the
 model sheet: `<out>/<slug(name)>.png`, an atlas of equal cells, and `<out>/<slug(name)>.frames.json`
 naming them (one animation per name, the atlas's `hframes` and `vframes`, `fps` and `loop` true),
-which a `Sprite2D` or `AnimatedSprite2D` plays as it is. Its fields, all optional:
+which a `Flipbook2D` plays as it is. Its fields, all optional:
 
 | Field | Default | What it sets |
 | --- | --- | --- |
 | `animations` | `["idle", "walk"]` | The animations to draw, in order: the loops every character plays, a model's own clips (its hand poses and `jaw_open` too) or an `animation_library`'s. |
 | `from` | `"cutout"` | `"cutout"` draws the 2D cut-out facing right, `"model"` the 3D model through an orthographic camera, so a meter is the same number of pixels in every frame. |
-| `animation_library` | none | A `.anim.json` file whose animations to draw. With the cut-out, its tracks name the cut-out's bones (`upper_leg_front`, `chest`) as targets; with the model, it plays on the model as an `Animator`'s library. |
+| `animation_library` | none | A `.anim.json` file whose animations to draw. With the cut-out, its tracks name the cut-out's bones (`upper_leg_front`, `chest`) as targets; with the model, it plays on the model as an `Animator`'s library, and its tracks on the character's own rotation replace the facing. |
 | `view` | `"side"` | Model only: `"side"` (level), `"three_quarter"` (pitched 30 degrees down) or `"top"` (straight down). |
 | `directions` | 1 | Model only: 1 (facing right), 4 or 8. With 4, each animation is drawn four ways, named with `_s` (toward the viewer), `_e` (right), `_n` and `_w`; with 8, then `_se`, `_ne`, `_nw` and `_sw` too (`walk_s`, `walk_ne`). |
 | `frames` | 8 | Frames an animation, 2 to 32, sampled at `i * length / frames`, so a loop's last frame leads back into its first. |
@@ -1315,7 +1315,7 @@ which a `Sprite2D` or `AnimatedSprite2D` plays as it is. Its fields, all optiona
 
 The atlas lays the frames out left to right and down, `frames` to a row (fewer where a row would
 pass 8192 pixels), an animation's facings in the order above and the animations in the order of
-`animations`; a sheet that would be over 8192 pixels tall fails at `sprites/cell` before anything
+`animations`; a sheet that would be over 8192 pixels tall fails at `/sprites/cell` before anything
 is drawn. Within one animation every frame
 has one scale and one horizontal place, the middle of all its frames' extent, so the figure
 doesn't slide in its cell. From the side or three quarters each frame stands its lowest opaque
@@ -1332,10 +1332,10 @@ when none is) and `glb` (`triangles`, the `animations` the file holds, and `left
 for a recipe whose groom a `Hair3D` grows, left out when nothing is), and `files` lists the files
 in the order of the table above. The
 `sprites` param is checked before anything is drawn, the sheet included: an animation the source
-lacks fails at its place in `sprites/animations` with the closest name (a model's clips are
+lacks fails at its place in `/sprites/animations` with the closest name (a model's clips are
 checked once its stage has built it); `view` or `directions` with the cut-out fails at its place,
 as they are the model's; and a library that can't be read, or whose animation comes `from` a
-model that doesn't load, fails at `sprites/animation_library`.
+model that doesn't load, fails at `/sprites/animation_library`.
 
 Returns `sheet` (the file), `width`, `height`, `rows` (the views drawn), `palette` (`hex`, `share`
 and `in_palette`, false when any covering rule's palette lacks the color) and `files` (`path`,

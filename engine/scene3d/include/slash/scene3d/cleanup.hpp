@@ -77,7 +77,8 @@ struct DelightReport {
 
 // Cleans a model up in place: turned, delit, simplified, sized, moved, unwrapped and given
 // collision, in that order; collision it already has is turned, sized and moved with it. A model
-// with skins or animations is refused for now, since write_glb leaves them out; so is a triangle
+// with skins or animations is refused for now, since the steps don't carry its joints, weights
+// and animation tracks along (write_glb keeps them, as model.export does); so is a triangle
 // budget the simplifier can't get under, a height for a model flat along y, an up it doesn't
 // know, a texture it can't read to delight, and collision it can't make.
 [[nodiscard]] Result<CleanupReport> cleanup_model(Model& model, const CleanupOptions& options);

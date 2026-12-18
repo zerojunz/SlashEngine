@@ -5871,7 +5871,7 @@ from 0.5 to 1.5.
 | `format` | required | `1` |
 | `extends` | | A `.character.json` file this one changes, as a JSON Merge Patch: objects merge, other values (`clothing` and `props` included) replace; at most 8 deep |
 | `name`, `role`, `faction` | `""`, `"npc"`, `""` | Who it is, `"player"` or `"npc"`, and a storyboard faction's ID |
-| `seed` | none | A whole number from 0: the seed `character.generate` made it with, for the record. Building ignores it, and `character.sheet` shows it in its title row |
+| `seed` | none | A whole number from 0: the seed `character.generate` made it with, for the record. Building ignores it, and `character.sheet` shows it in its title row. A recipe that `extends` another takes its seed, as it takes any field it doesn't set |
 | `body` | | `height` (`1.75` meters to the top of the head, 0.4 to 3), `build` (`0.5`, 0 slight to 1 heavy), `head`, `neck`, `shoulders`, `hips`, `arms`, `legs` (`1`), `skin`, `muscle` (`0.5`, 0 to 1: how big its muscles are) and `fat` (`0.3`, 0 to 1: how thick the fat over them is, which softens how much they show) |
 | `face` | | A [face](#faces): a `.face.json` file's fields inline, with `from` naming a `.face.json` file they are a merge patch over |
 | `vfx` | `{}` | Effects it plays: a `.vfx.json` recipe by world event about it ([effects from the tools](#effects-from-the-tools)) |
@@ -5918,10 +5918,10 @@ cloth, and only one prop may be at a point; `scene validate` reports each at its
   quarter of the way through and the right half a loop behind (the upper legs swing ±25°); each
   knee bends back 0 to 40° only while its leg swings forward; the upper arms swing ±20° against
   the legs on their side; and the hips sink 2% of the height at each contact and rise to their
-  rest as the legs pass, twice a loop. [`model.export`](commands.md#modelexport) and
-  [`character.sheet`](commands.md#charactersheet)'s `.glb` write the loops as `idle-loop` and
-  `walk-loop`, so they loop when the file is loaded, and `character.sheet` also draws both as
-  sprite frames.
+  rest as the legs pass, twice a loop. A `.glb` of the character, written by
+  [`model.export`](commands.md#modelexport) or by [`character.sheet`](commands.md#charactersheet),
+  holds the loops as `idle-loop` and `walk-loop`, so they loop when the file is loaded, and
+  `character.sheet` also draws both as sprite frames.
 - **The 2D cut-out** is seen from the side, facing right (`flip_h` faces left): bones `pelvis`,
   `chest`, `head` (its outline the face sculpt's profile, with an ear, eye, brow and upper lip)
   with its `jaw` (the chin below the lips' seam, lower lip and beard) and `eye` (the iris), and

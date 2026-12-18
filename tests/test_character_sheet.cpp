@@ -2293,6 +2293,9 @@ TEST_CASE("character.sheet: export glb writes only the .glb, and says the hair i
     constexpr std::string_view recipe = "characters/groomed.character.json";
     json::Value reply = project.ok("character.sheet", recipe_call(recipe, R"("export": ["glb"])"));
     CHECK(paths_of(reply) == "characters/groomed.glb");
+    // The .glb was built on a stage: the session's assets hold no character.
+    CHECK(slash::json::write(project.ok("asset.list")).find(".character.json") ==
+          std::string::npos);
     CHECK(reply.find("sheet") == nullptr);
     CHECK(reply.find("sprites") == nullptr);
     for (const std::string_view other :
@@ -2478,4 +2481,28 @@ TEST_CASE("model.export: a character regenerated in the same batch is exported a
     CHECK(bytes_at(project, glb) == in_batch);
     CHECK(at(at(again, "files").as_array()[0], "hash").as_string() ==
           slash::sha256_hex(in_batch).substr(0, 12));
+}
+
+TEST_CASE("character.sheet: a long name leaves room in its scene for the character's children") {
+    Project project("export_long_name_project", kFiles);
+    const std::string name =
+        "Sir Bartholomew Aldous Fennimore Quentin Harrowgate the Third of Lowmere";
+    REQUIRE(name.size() >= 70);
+    json::Value params = parse(recipe_call(kFarmerPath, R"("export": ["prefabs"])"));
+    params["name"] = name;
+    json::Value reply = project.ok("character.sheet", slash::json::write(params));
+    const std::string slugged = command::character::slug(name);
+    REQUIRE(slugged.size() >= 70);
+    const std::string scene_file = "characters/" + slugged + ".scene.json";
+    CHECK(at(at(reply, "files").as_array()[0], "path").as_string() == scene_file);
+    const json::Value scene = file_json(project, scene_file);
+    // The root is the slug, cut short enough that every child's ID fits in 64 characters.
+    const std::string& root = at(scene, "root").as_string();
+    CHECK(root.size() <= 64 - std::string_view("_look_right").size());
+    CHECK(slugged.starts_with(root));
+    const json::Value& entities = at(scene, "entities");
+    const std::string twists = root + "_twists";
+    CHECK(entities.find(twists) != nullptr);
+    const json::Value& transform = at(at(at(entities, root), "components"), "Transform3D");
+    CHECK(contains(at(transform, "children"), twists));
 }

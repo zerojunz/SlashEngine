@@ -63,6 +63,11 @@ constexpr std::string_view kSpritePrefabSuffix = "_sprites.prefab.json";
 constexpr std::array<std::string_view, 4> kOutputs{"sheet", "sprites", "glb", "prefabs"};
 // The longest entity ID a world takes.
 constexpr std::size_t kMaxId = 64;
+// The longest suffix character.place adds to the ID of a child it makes (an eye's look modifier),
+// which the 3D character's own ID leaves room for, so each child's ID is one a world takes.
+constexpr std::string_view kLongestChildSuffix = "_look_right";
+// The longest ID the 3D character, the scene's root, is given.
+constexpr std::size_t kMaxCharacterId = kMaxId - kLongestChildSuffix.size();
 constexpr std::array<std::string_view, 6> kViews{"title",       "turnaround", "cutout",
                                                  "expressions", "palette",    "callouts"};
 
@@ -812,7 +817,7 @@ Reply character_sheet(Session& session, const json::Value& params) {
     json::Value result = json::Object{};
     json::Array written;
     // Stages a file with its undo and lists it.
-    const auto stage_file = [&](const std::string& target, std::string bytes) -> Result<void> {
+    const auto stage_and_list = [&](const std::string& target, std::string bytes) -> Result<void> {
         json::Value entry = file_entry(target, bytes);
         if (auto staged = stage_with_undo(session, target, std::move(bytes)); !staged) {
             return staged.error();
@@ -840,14 +845,16 @@ Reply character_sheet(Session& session, const json::Value& params) {
             return sprites_error(drawn.error(), at);
         }
         SpriteSheet& sheet = drawn.value();
-        if (auto staged = stage_file(job.texture, std::move(sheet.png)); !staged) {
+        if (auto staged = stage_and_list(job.texture, std::move(sheet.png)); !staged) {
             return Reply::failure(staged.error());
         }
-        if (auto staged = stage_file(stem + std::string(kFramesSuffix), std::move(sheet.frames));
+        if (auto staged =
+                stage_and_list(stem + std::string(kFramesSuffix), std::move(sheet.frames));
             !staged) {
             return Reply::failure(staged.error());
         }
-        // The sprite prefab plays the first animation the .frames.json lists.
+        // The sprite prefab plays the first animation drawn: the first asked for, facing the
+        // viewer when there are 4 or 8 directions.
         first_animation = sheet.summary["animations"].as_array().front().as_string();
         result["sprites"] = std::move(sheet.summary);
     }
@@ -864,7 +871,7 @@ Reply character_sheet(Session& session, const json::Value& params) {
         if (!info.left_out.empty()) {
             glb["left_out"] = json::Array(info.left_out.begin(), info.left_out.end());
         }
-        if (auto staged = stage_file(glb_file, std::move(built.value().bytes)); !staged) {
+        if (auto staged = stage_and_list(glb_file, std::move(built.value().bytes)); !staged) {
             return Reply::failure(staged.error());
         }
         result["glb"] = std::move(glb);
@@ -872,8 +879,8 @@ Reply character_sheet(Session& session, const json::Value& params) {
     if (make_prefabs) {
         // The 3D character is placed under its slug, which a scene instancing it extends.
         std::string id = slug(name);
-        if (id.size() > kMaxId) {
-            id.resize(kMaxId);
+        if (id.size() > kMaxCharacterId) {
+            id.resize(kMaxCharacterId);
             while (id.ends_with('_')) {
                 id.pop_back();
             }
@@ -882,7 +889,8 @@ Reply character_sheet(Session& session, const json::Value& params) {
         if (!scene) {
             return Reply::failure(scene.error());
         }
-        if (auto staged = stage_file(stem + std::string(kSceneSuffix), std::move(scene).value());
+        if (auto staged =
+                stage_and_list(stem + std::string(kSceneSuffix), std::move(scene).value());
             !staged) {
             return Reply::failure(staged.error());
         }
@@ -896,7 +904,7 @@ Reply character_sheet(Session& session, const json::Value& params) {
         if (!cutout) {
             return Reply::failure(cutout.error());
         }
-        if (auto staged = stage_file(cutout_file, std::move(cutout).value()); !staged) {
+        if (auto staged = stage_and_list(cutout_file, std::move(cutout).value()); !staged) {
             return Reply::failure(staged.error());
         }
         if (make_sprites) {
@@ -906,7 +914,7 @@ Reply character_sheet(Session& session, const json::Value& params) {
             if (!sprite) {
                 return Reply::failure(sprite.error());
             }
-            if (auto staged = stage_file(sprite_file, std::move(sprite).value()); !staged) {
+            if (auto staged = stage_and_list(sprite_file, std::move(sprite).value()); !staged) {
                 return Reply::failure(staged.error());
             }
         }

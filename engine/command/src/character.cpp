@@ -579,11 +579,12 @@ void dress(std::vector<world::Garment>& outfit, const CharacterWish& wish, const
     }
 }
 
-// A candidate recipe. With a brief's wish, every random choice is made as it is without one, then
-// the value it asks for put in place of the one drawn, so the same seed makes the same
-// character with and without it, but for what the brief says.
-world::CharacterRecipe candidate(Random& random, const json::Value& params, const Colors& colors,
-                                 double min_height, double max_height, const CharacterWish& wish) {
+// A candidate recipe, recording `seed`, the call's. With a brief's wish, every random choice is
+// made as it is without one, then the value it asks for put in place of the one drawn, so the
+// same seed makes the same character with and without it, but for what the brief says.
+world::CharacterRecipe candidate(Random& random, const json::Value& params, std::int64_t seed,
+                                 const Colors& colors, double min_height, double max_height,
+                                 const CharacterWish& wish) {
     world::CharacterRecipe recipe;
     recipe.name = params.find("name")->as_string();
     if (const json::Value* role = params.find("role"); role != nullptr) {
@@ -592,11 +593,7 @@ world::CharacterRecipe candidate(Random& random, const json::Value& params, cons
     if (const json::Value* faction = params.find("faction"); faction != nullptr) {
         recipe.faction = faction->as_string();
     }
-    if (const json::Value* seed = params.find("seed"); seed != nullptr) {
-        recipe.seed = seed->as_int();
-    } else {
-        recipe.seed = 0;
-    }
+    recipe.seed = seed;
     const auto r2 = [](float v) { return static_cast<float>(rounded(v, 100.0)); };
     world::CharacterBody& body = recipe.body;
     body.height =
@@ -789,8 +786,8 @@ Reply character_generate(Session& session, const json::Value& params) {
     std::size_t best_nearest = 0;
     Apart best_apart;
     for (std::int64_t k = 0; k < count; ++k) {
-        world::CharacterRecipe made =
-            candidate(random, params, colors, min_height, max_height, wish);
+        world::CharacterRecipe made = candidate(random, params, static_cast<std::int64_t>(seed),
+                                                colors, min_height, max_height, wish);
         std::optional<json::Value> made_file;
         if (face_patch.is_object()) {
             // The face the brief describes goes over the candidate's own, and what is measured

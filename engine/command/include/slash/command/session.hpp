@@ -73,7 +73,8 @@ struct SessionOptions {
     std::string library_dir{}; // NOLINT(readability-redundant-member-init)
     // Files the session reads in place of what is on disk, by project path, as if they were
     // written: a command's private session tries a file it hasn't written yet (vehicle.design
-    // test-drives the recipe it is fitting).
+    // test-drives the recipe it is fitting). A session given files must not write them (give it
+    // write_files off), since it would go on reading the given text, not what it wrote.
     std::map<std::string, std::string, std::less<>>
         files{}; // NOLINT(readability-redundant-member-init)
     // The work journal (slash/command/work.hpp) the session writes each command it runs to, with
