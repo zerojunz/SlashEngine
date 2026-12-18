@@ -5,6 +5,7 @@
 #include "slash/core/result.hpp"
 #include "slash/render/image.hpp"
 
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>
@@ -27,7 +28,8 @@ struct View3D {
     Framing framing = Framing::Head;
     // ARKit expression shapes by name, 0 to 1.
     std::vector<std::pair<std::string, float>> expressions;
-    // The background color; an alpha of 0 leaves it clear.
+    // The background color: an alpha of 0 leaves it clear, 1 fills it. Alphas between are not
+    // drawn alike in 3D and 2D, so give 0 or 1.
     Vec4 background{0.22F, 0.23F, 0.26F, 1.0F};
 };
 
@@ -39,7 +41,7 @@ struct View3D {
 // Makes the 2D stage: the recipe's side-on cut-out at `pixels_per_meter`, facing left when
 // `flip`, with `focus` (meters forward and up from its feet) at the middle of a viewport of the
 // given size, over a sprite of the background's color (none, and a clear frame, when its alpha
-// is 0). Steps the stage once, which the cut-out's parts take their places in.
+// is 0; give 0 or 1). Steps the stage once, which the cut-out's parts take their places in.
 [[nodiscard]] Result<void> stage_2d(Session& stage, const std::string& recipe,
                                     float pixels_per_meter, bool flip,
                                     const std::vector<std::pair<std::string, float>>& expressions,

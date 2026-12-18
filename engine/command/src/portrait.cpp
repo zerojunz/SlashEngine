@@ -5,14 +5,11 @@
 #include "slash/canvas/canvas.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/math.hpp"
-#include "slash/core/text.hpp"
 #include "slash/procedural/texture.hpp"
 #include "slash/world/character.hpp"
 
 #include <cmath>
 #include <cstddef>
-#include <cstdint>
-#include <memory>
 #include <string_view>
 
 namespace slash::command::portrait {
@@ -105,7 +102,9 @@ Result<void> stage_3d(Session& stage, const View3D& view, Vec2 /*viewport*/) {
     key_from = {c.x + (round.y * 0.6F) + 0.5F, c.y + 0.7F, c.z + (round.x * 0.6F) + 0.4F};
     fill_from = {c.x - 0.7F, c.y + 0.1F, c.z + 0.5F};
     if (view.framing == Framing::Body) {
-        // The lights stand off from the character by its height, not the head's.
+        // Sun lights shine by their direction alone. A whole body takes its key light from
+        // further round toward the camera's side than a head does (the turn's whole share, not
+        // 0.6 of it), so a turned figure stays lit down its front.
         const real_t scale = measures.value().top * 0.5F;
         key_from = {c.x + (round.y * scale) + (0.5F * scale), c.y + (0.7F * scale),
                     c.z + (round.x * scale) + (0.4F * scale)};
@@ -218,7 +217,7 @@ Result<render::Image> draw(Session& host, const std::string& recipe_path,
                            const std::function<Result<void>(Session&)>& stage, Vec2 viewport) {
     SessionOptions options = stage_options_with_network(host);
     if (recipe_text) {
-        options.files[recipe_path] = *recipe_text;
+        options.files[recipe_path] = std::move(*recipe_text);
     }
     Session session(host.components(), host.commands(), options);
     if (auto built = stage(session); !built) {

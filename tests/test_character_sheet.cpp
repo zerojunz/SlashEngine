@@ -209,6 +209,15 @@ TEST_CASE("character sheet: a 2D view keeps a clear background clear") {
         viewport);
     REQUIRE_MESSAGE(image.ok(), image.error().message);
     CHECK(alpha_at(image.value(), 0, 0) == 0);
-    const auto [top, bottom] = opaque_rows(image.value());
-    CHECK(top >= 0);
+    // The body, 0.8 m up from the feet, is at the middle of the frame.
+    CHECK(alpha_at(image.value(), 128, 128) == 255);
+    auto filled = portrait::draw(
+        *project.session, kFarmerPath, {},
+        [&](command::Session& stage) {
+            return portrait::stage_2d(stage, kFarmerPath, 120.0F, true, {},
+                                      {0.2F, 0.3F, 0.4F, 1.0F}, viewport, {0.0F, 0.8F});
+        },
+        viewport);
+    REQUIRE_MESSAGE(filled.ok(), filled.error().message);
+    CHECK(alpha_at(filled.value(), 0, 0) == 255);
 }

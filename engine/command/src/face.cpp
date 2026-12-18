@@ -5,13 +5,11 @@
 #include "stage.hpp"
 #include "values.hpp"
 
-#include "slash/canvas/canvas.hpp"
 #include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/math.hpp"
 #include "slash/core/text.hpp"
 #include "slash/platform/file.hpp"
-#include "slash/procedural/texture.hpp"
 #include "slash/render/image.hpp"
 #include "slash/storyboard/storyboard.hpp"
 #include "slash/world/character.hpp"
