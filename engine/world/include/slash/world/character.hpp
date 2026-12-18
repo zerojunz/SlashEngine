@@ -206,8 +206,9 @@ inline constexpr float kRestArmOut = 0.2094395F;
 // between them use the same keys.
 inline constexpr int kCycleKeys = 8;
 
-// One bone's place in a cut-out cycle. rotation is a swing in radians, counterclockwise in the
-// cut-out's space (y up, facing +x), so a positive one carries a hanging limb forward toward +x;
+// One bone's place in a cut-out cycle. rotation is a swing in radians from the bone's rest, in its
+// parent bone's space (a shin's is from its thigh), counterclockwise with y up and facing +x, so a
+// positive one carries a hanging limb forward toward +x;
 // offset is a move from the bone's rest position in meters. A Transform2D sits in pixels with y
 // down, so apply them as `position + (offset.x * ppm * facing, -offset.y * ppm)` and
 // `rotation = -facing * pose.rotation`, facing being -1 when Character2D's flip_h is on, else 1.

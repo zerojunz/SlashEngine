@@ -708,7 +708,7 @@ TEST_CASE("character: an Animator's track on a target turns a cut-out's part") {
     const float turned = rotation_of("farmer_upper_leg_front");
     CHECK(turned > 0.4F);
     CHECK(turned < 0.6F);
-    // The character system doesn't put it back, and the other leg stays where it was.
+    // The clip keeps turning it, and the other leg stays where it was.
     project.ok("step", R"({"ticks": 6})");
     CHECK(rotation_of("farmer_upper_leg_front") > turned);
     CHECK(rotation_of("farmer_upper_leg_back") == 0.0F);

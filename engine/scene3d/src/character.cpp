@@ -1130,7 +1130,7 @@ Quat arm_turn(float side, float out_radians, float swing_radians) {
 
 // A clip's angles at a share of its loop.
 world::CycleAngles angles_of(std::string_view clip, float phase) {
-    return world::cycle_angles(clip, phase).value();
+    return world::cycle_angles(clip, phase).value_or(world::CycleAngles{});
 }
 
 world::CycleSide side_angles(std::string_view clip, bool left, float phase) {

@@ -1466,15 +1466,17 @@ std::vector<CutoutPose> cutout_cycle(const CharacterRecipe& recipe, std::string_
     if (length <= 0.0F) {
         return {};
     }
-    // The two keys the time falls between, and how far along the line between them.
-    const float phase = time / length;
+    // The two keys the time falls between, and how far along the line between them; a time that
+    // isn't finite counts as 0.
+    const float phase = std::isfinite(time) ? time / length : 0.0F;
     const float at = (phase - std::floor(phase)) * static_cast<float>(kCycleKeys);
     const float key = std::floor(at);
     const float along = at - key;
     const int first = static_cast<int>(key) % kCycleKeys;
     const int second = (first + 1) % kCycleKeys;
     const auto keyed = [&](int k) {
-        return cycle_angles(clip, static_cast<float>(k) / static_cast<float>(kCycleKeys)).value();
+        return cycle_angles(clip, static_cast<float>(k) / static_cast<float>(kCycleKeys))
+            .value_or(CycleAngles{});
     };
     const CycleAngles a = keyed(first);
     const CycleAngles b = keyed(second);
