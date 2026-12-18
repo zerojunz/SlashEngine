@@ -1255,7 +1255,9 @@ order), and `ignored`, the words nothing read.
 Draws a `.character.json` `recipe`'s model sheet into one PNG, `<out>/<slug(name)>.sheet.png`,
 and stages it with undo (the same bytes for the same recipe and project; a dry run writes nothing
 and still lists the file). It draws the recipe, and the files it names, as the session reads them, so
-in a `batch` it draws what an earlier `character.generate` staged. `name` is set in the title row and slugged for the file (each run of
+in a `batch` its turnaround, palette and callouts draw what an earlier `character.generate` staged;
+the 2D cut-out (the `cutout` row and the cut-out heads of `expressions`) reads the recipe from disk
+for now, so draw those rows after the batch has written a new recipe. `name` is set in the title row and slugged for the file (each run of
 characters but letters and digits, a non-ASCII byte included, is one `_`); it defaults to the
 recipe's file name without its folder and `.character.json`, so `hero.old.character.json` is
 named "hero.old" and writes `hero_old.sheet.png` (the dot is one of the characters slugged to

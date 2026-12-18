@@ -22,8 +22,8 @@ heights between 1.5 and 1.9 meters.
    `title` (name, role and height), `turnaround` (front, three-quarter, side and back in 3D beside a
    ruler marked every half meter), `cutout` (the 2D cut-out facing right and left), `expressions`
    (neutral, smile, anger, surprise and blink, each a 3D head over the cut-out's head), `palette`
-   (the main colors as swatches with their share and hex code) and `callouts` (the outfit by layer
-   and the props by point). The reply gives the file's size and hash, and the palette with
+   (the main colors as swatches with their share and hex code) and `callouts` (the outfit by layer,
+   and the props by point for a character that carries any). The reply gives the file's size and hash, and the palette with
    `in_palette`, which is false for a color the storyboard's palette lacks; all three are in it here.
    The drawing is on the software device, so the same recipe makes the same bytes on every machine.
 3. `character.sheet` again with `views` and `size`: only the title and the palette, at 512 by 256,

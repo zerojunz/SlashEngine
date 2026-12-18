@@ -1579,7 +1579,8 @@ Reply face_generate(Session& session, const json::Value& params) {
     const std::int64_t count =
         params.find("candidates") != nullptr ? params.find("candidates")->as_int() : 12;
     Random random{hash_text(name) ^ hash_text(brief) ^ (seed * 0x9e3779b97f4a7c15ULL)};
-    std::optional<world::CharacterFace> best;
+    world::CharacterFace best;
+    bool have_best = false;
     real_t best_score = -1.0F;
     std::size_t best_nearest = 0;
     Apart best_apart;
@@ -1603,21 +1604,22 @@ Reply face_generate(Session& session, const json::Value& params) {
             }
         }
         // Past what the rules ask, the one nearest the brief: the first.
-        if (score > best_score && (best_score < 1.0F || !best)) {
+        if (score > best_score && (best_score < 1.0F || !have_best)) {
             best_score = score;
             best = std::move(face);
+            have_best = true;
             best_nearest = nearest;
             best_apart = nearest_apart;
         }
     }
-    if (!best) {
+    if (!have_best) {
         return Reply::failure(code::kInternalError, "no candidate was made");
     }
     auto before = session.read_project_file(out);
     if (!before) {
         return Reply::failure(before.error());
     }
-    std::string after = json::write(face_json(*best, name));
+    std::string after = json::write(face_json(best, name));
     if (before.value() != after) {
         if (auto staged = session.stage_file(out, after); !staged) {
             return Reply::failure(staged.error());
@@ -1626,7 +1628,7 @@ Reply face_generate(Session& session, const json::Value& params) {
     }
     json::Value result;
     result["out"] = out;
-    result["style"] = best->style;
+    result["style"] = best.style;
     if (!wish.understood.empty()) {
         result["understood"] = text_list(wish.understood);
     }

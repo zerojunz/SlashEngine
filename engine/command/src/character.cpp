@@ -552,9 +552,12 @@ void dress(std::vector<world::Garment>& outfit, const CharacterWish& wish, const
             continue;
         }
         // Put on where it goes, in the color it was given, else the first garment's.
-        const Vec4 color =
-            given ? snapped(*given)
-                  : (outfit.empty() ? Vec4{0.5F, 0.5F, 0.5F, 1.0F} : outfit.front().color);
+        Vec4 color{0.5F, 0.5F, 0.5F, 1.0F};
+        if (given) {
+            color = snapped(*given);
+        } else if (!outfit.empty()) {
+            color = outfit.front().color;
+        }
         std::size_t at = 0;
         for (std::size_t g = 0; g < outfit.size(); ++g) {
             if (layer_of(outfit[g].kind) <= layer_of(kind)) {

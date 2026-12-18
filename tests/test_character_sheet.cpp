@@ -380,7 +380,7 @@ TEST_CASE("character sheet: a blit blends its alpha over what is there") {
     CHECK(covered.width == 10);
     CHECK(covered.height == 10);
     const slash::render::Image& out = canvas.image();
-    for (const auto [x, y] : {std::pair{0, 0}, std::pair{5, 5}, std::pair{9, 9}}) {
+    for (const auto& [x, y] : {std::pair{0, 0}, std::pair{5, 5}, std::pair{9, 9}}) {
         CHECK(channel_at(out, x, y, 0) == 255);
         CHECK(std::abs(static_cast<int>(channel_at(out, x, y, 1)) - 128) <= 1);
         CHECK(std::abs(static_cast<int>(channel_at(out, x, y, 2)) - 128) <= 1);

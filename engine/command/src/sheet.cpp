@@ -109,7 +109,7 @@ Rect Canvas::blit(const render::Image& image, Rect into) {
         image_.width == 0 || image_.height == 0) {
         return {into.x, into.y, 0, 0};
     }
-    std::uint32_t fit_width = static_cast<std::uint32_t>(into.width);
+    auto fit_width = static_cast<std::uint32_t>(into.width);
     auto fit_height = static_cast<std::uint32_t>(
         (static_cast<std::uint64_t>(image.height) * fit_width) / image.width);
     if (fit_height > static_cast<std::uint32_t>(into.height)) {

@@ -35,7 +35,8 @@ struct View3D {
     float turn = 0.0F;
     Framing framing = Framing::Head;
     // ARKit expression shapes by name, 0 to 1.
-    std::vector<std::pair<std::string, float>> expressions;
+    std::vector<std::pair<std::string, float>>
+        expressions{}; // NOLINT(readability-redundant-member-init)
     // The background color: an alpha of 0 leaves it clear, 1 fills it. Alphas between are not
     // drawn alike in 3D and 2D, so give 0 or 1.
     Vec4 background{0.22F, 0.23F, 0.26F, 1.0F};

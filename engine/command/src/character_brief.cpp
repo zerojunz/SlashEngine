@@ -182,7 +182,7 @@ std::vector<Token> classify(const std::vector<std::string>& words) {
             token.kind_name = *garment;
         } else if (is_color(i)) {
             token.kind = Kind::Color;
-            token.color = *color_of(word);
+            token.color = color_of(word).value_or(Vec4{});
         } else if (const auto shade = number_of(kShades, word); shade && is_color(i + 1)) {
             token.kind = Kind::Shade;
             token.number = *shade;

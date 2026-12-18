@@ -111,7 +111,7 @@ int to_int(float value) {
 // in width (rounded up, so the frame is never narrower than `aspect` asks), shrunk into the cell
 // when that is wider.
 Vec2 frame_for(sheet::Rect cell, float aspect) {
-    const float height = static_cast<float>(cell.height);
+    const auto height = static_cast<float>(cell.height);
     const float width = std::max(static_cast<float>(cell.width), aspect * height);
     return {std::ceil(width), std::floor(height)};
 }
@@ -396,6 +396,7 @@ Result<void> draw_palette(Sheet& s, const std::vector<PaletteEntry>& palette, sh
     }
     const int below = head.value().height;
     std::vector<sheet::Swatch> swatches;
+    swatches.reserve(palette.size());
     for (const PaletteEntry& entry : palette) {
         swatches.push_back({entry.color, entry.in_palette});
     }
@@ -434,7 +435,11 @@ Result<void> draw_lines(Sheet& s, std::string_view head, const std::vector<std::
     const int step = std::max(stamp_height(s, size), 1);
     const std::size_t room =
         static_cast<std::size_t>(std::max(column.y + column.height - y, 0) / step);
-    const std::size_t shown = lines.size() <= room ? lines.size() : (room > 0 ? room - 1 : 0);
+    // When the lines don't all fit, the last row left says how many more there are.
+    std::size_t shown = lines.size();
+    if (shown > room) {
+        shown = room > 0 ? room - 1 : 0;
+    }
     for (std::size_t i = 0; i < shown; ++i) {
         auto put = s.canvas.text(s.session, lines[i], column.x, y, size, s.ink);
         if (!put) {
@@ -476,6 +481,7 @@ Result<void> draw_callouts(Sheet& s, const world::CharacterRecipe& recipe, sheet
         outfit.push_back(std::move(line));
     }
     std::vector<std::string> props;
+    props.reserve(recipe.props.size());
     for (const world::CharacterProp& prop : recipe.props) {
         props.push_back(prop.point + ": " + model_stem(prop.model));
     }
@@ -698,7 +704,7 @@ Reply character_sheet(Session& session, const json::Value& params) {
     if (!png) {
         return Reply::failure(png.error());
     }
-    const std::int64_t bytes = static_cast<std::int64_t>(png.value().size());
+    const auto bytes = static_cast<std::int64_t>(png.value().size());
     const std::string hash = sha256_hex(png.value()).substr(0, 12);
     if (auto staged = stage_with_undo(session, file, std::move(png).value()); !staged) {
         return Reply::failure(staged.error());
