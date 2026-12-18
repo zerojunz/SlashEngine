@@ -2,8 +2,9 @@
 
 A character made from words and drawn as the model sheet an artist works from, as the
 [design](../../docs/character-and-prop-generators.md) says: `character.generate` reads a `brief`,
-and `character.sheet` draws the recipe it wrote into one PNG. The props half of the design comes in
-later PRs; this example grows with them.
+and `character.sheet` draws the recipe it wrote into one PNG. Props come in later PRs: here
+`model.export` writes a prop as a `.glb`, from a recipe written by hand until `prop.generate`
+writes such recipes from a brief.
 
 The storyboard is [character-design](../character-design/)'s: a `palette/cast` of eight colors
 ([style.json](storyboard/style.json)) and a `character_rules/cast` entry covering the `characters`
@@ -42,6 +43,11 @@ heights between 1.5 and 1.9 meters.
 {"error": {"code": -32602, "data": {"path": "/views/1"},
  "message": "/views/1: expected one of \"title\", \"turnaround\", \"cutout\", \"expressions\", \"palette\", \"callouts\", got \"cutouts\"; did you mean \"cutout\"?"}}
 ```
+
+5. `model.export` turns `props/stool.model.json`, a recipe written by hand (a round oak seat on
+   four iron legs, with no variants), into `props/stool.glb`. The reply lists the file (20,108
+   bytes), its 2 nodes and 192 triangles, and no animations or skins. The `.glb` holds its own
+   buffers and images, so it loads anywhere with no files beside it. `undo` removes it.
 
 The sheets are files in the project, written with undo: one `undo` removes every file a call
 wrote, and a dry run lists the files and writes none. `ctest` runs this example in a copy of the folder under

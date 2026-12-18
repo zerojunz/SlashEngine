@@ -5918,7 +5918,10 @@ cloth, and only one prop may be at a point; `scene validate` reports each at its
   quarter of the way through and the right half a loop behind (the upper legs swing ±25°); each
   knee bends back 0 to 40° only while its leg swings forward; the upper arms swing ±20° against
   the legs on their side; and the hips sink 2% of the height at each contact and rise to their
-  rest as the legs pass, twice a loop.
+  rest as the legs pass, twice a loop. [`model.export`](commands.md#modelexport) and
+  [`character.sheet`](commands.md#charactersheet)'s `.glb` write the loops as `idle-loop` and
+  `walk-loop`, so they loop when the file is loaded, and `character.sheet` also draws both as
+  sprite frames.
 - **The 2D cut-out** is seen from the side, facing right (`flip_h` faces left): bones `pelvis`,
   `chest`, `head` (its outline the face sculpt's profile, with an ear, eye, brow and upper lip)
   with its `jaw` (the chin below the lips' seam, lower lip and beard) and `eye` (the iris), and
