@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -774,7 +775,6 @@ namespace {
 
 constexpr std::string_view kFarmerSheet = "characters/farmer.sheet.png";
 // Each view costs a stage of its own, so most tests draw a few rows at a small size.
-constexpr std::string_view kFigures = R"("size": [512, 384], "views": ["title", "turnaround"])";
 constexpr std::string_view kCutouts = R"("size": [512, 384], "views": ["cutout", "palette"])";
 constexpr std::string_view kText = R"("size": [512, 384], "views": ["title", "palette"])";
 
@@ -828,6 +828,23 @@ int marked_in(const slash::render::Image& image, int top, int bottom) {
         }
     }
     return count;
+}
+
+// How many separate rows of marks the columns from left to right (exclusive) hold: runs of
+// pixel rows with a pixel that is not the sheet's background, which lines of text make.
+int text_lines_in(const slash::render::Image& image, int left, int right) {
+    const std::array<std::uint8_t, 3> background{242, 240, 232};
+    int runs = 0;
+    bool inside = false;
+    for (int y = 0; y < static_cast<int>(image.height); ++y) {
+        bool marked = false;
+        for (int x = left; x < right && !marked; ++x) {
+            marked = rgb_at(image, x, y) != background;
+        }
+        runs += marked && !inside ? 1 : 0;
+        inside = marked;
+    }
+    return runs;
 }
 
 // The first and last columns holding a pixel with alpha of 128 or more.
@@ -936,9 +953,16 @@ TEST_CASE("character.sheet: a turnaround alone fills the sheet and leaves its to
 TEST_CASE("character.sheet: turnaround figures stand inside their cells") {
     Project project("sheet_cells_project", kFiles);
     // The default sheet's turnaround cells: 2048 pixels less its margins and ruler, over four,
-    // by 46% of 1536 less its margins.
-    const slash::Vec2 cell{461.0F, 642.0F};
+    // by 46% of 1536 less its margins. The sheet draws each figure in a frame as tall as the
+    // cell and as wide as the model reaches (at least the cell's width), then fits it in.
+    constexpr float kCellWidth = 461.0F;
+    constexpr float kCellHeight = 642.0F;
     for (const std::string_view path : {"characters/knight.character.json", kFarmerPath}) {
+        const slash::Vec2 cell{
+            std::ceil(
+                std::max(kCellWidth,
+                         portrait::body_aspect(*project.session, std::string(path)) * kCellHeight)),
+            kCellHeight};
         for (const float turn :
              {0.0F, 0.6F, std::numbers::pi_v<float> / 2.0F, std::numbers::pi_v<float>}) {
             auto image = portrait::draw(
@@ -1020,6 +1044,73 @@ TEST_CASE("character.sheet: a name is slugged into the file and set in the title
     CHECK(exists_at(project, "art/sheets/farmer.sheet.png"));
 }
 
+TEST_CASE("character.sheet: the default name is the recipe's file name without its suffix") {
+    std::map<std::string, std::string_view> files = kFiles;
+    files["characters/hero.old.character.json"] = kFarmer;
+    files["characters/hero.character.json"] = kKnight;
+    Project project("sheet_stem_project", files);
+    json::Value old =
+        project.ok("character.sheet", recipe_call("characters/hero.old.character.json",
+                                                  R"("size": [512, 384], "views": ["title"])"));
+    // The name "hero.old" is slugged into the file's name: its dot becomes an underscore, so the
+    // sheet doesn't take the place of hero.character.json's.
+    CHECK(old["sheet"].as_string() == "characters/hero_old.sheet.png");
+    json::Value plain =
+        project.ok("character.sheet", recipe_call("characters/hero.character.json",
+                                                  R"("size": [512, 384], "views": ["title"])"));
+    CHECK(plain["sheet"].as_string() == "characters/hero.sheet.png");
+    CHECK(exists_at(project, "characters/hero_old.sheet.png"));
+    CHECK(exists_at(project, "characters/hero.sheet.png"));
+}
+
+TEST_CASE("character.sheet: callouts list every garment, in the sizes a sheet can take") {
+    Project project("sheet_callouts_project", kFiles);
+    // The notes row alone takes the whole sheet: the outfit's column is its left half and lists
+    // its head and five garments (shirt, pants, boots, armor and the cloth cape), whatever the
+    // size, since text is sized from the stamps' measured heights.
+    for (const int width : {2048, 1536, 1024, 640}) {
+        const int height = width * 3 / 4;
+        INFO("sheet " << width << " wide");
+        project.ok("character.sheet",
+                   recipe_call("characters/knight.character.json",
+                               R"("size": [)" + std::to_string(width) + ", " +
+                                   std::to_string(height) + R"(], "views": ["callouts"])"));
+        const slash::render::Image image = png_at(project, "characters/knight.sheet.png");
+        CHECK(text_lines_in(image, 0, width / 2) == 6);
+        // The props' column: its head and the sword.
+        CHECK(text_lines_in(image, width / 2, width) == 2);
+    }
+}
+
+TEST_CASE("character.sheet: callouts that don't fit end with how many were left out") {
+    Project project("sheet_callouts_more_project", kFiles);
+    // A row of about 60 pixels holds the head and two garments in the smallest size, and the
+    // last slot says "+3 more" for the rest.
+    project.ok("character.sheet",
+               recipe_call("characters/knight.character.json",
+                           R"("size": [256, 256], "views": ["title", "turnaround", "callouts"])"));
+    const slash::render::Image small = png_at(project, "characters/knight.sheet.png");
+    const int lines = text_lines_in(small, 0, 128);
+    // The title and turnaround share the left half's columns above the row: count what the notes
+    // row holds, below the 70% line.
+    CHECK(lines > 0);
+    const int bottom = static_cast<int>(small.height);
+    int notes = 0;
+    {
+        const std::array<std::uint8_t, 3> background{242, 240, 232};
+        bool inside = false;
+        for (int y = bottom * 70 / 100; y < bottom; ++y) {
+            bool marked = false;
+            for (int x = 0; x < 128 && !marked; ++x) {
+                marked = rgb_at(small, x, y) != background;
+            }
+            notes += marked && !inside ? 1 : 0;
+            inside = marked;
+        }
+    }
+    CHECK(notes == 4);
+}
+
 TEST_CASE("character.sheet: drawing again overwrites the sheet, and undo brings the first back") {
     Project project("sheet_overwrite_project", kFiles);
     project.ok("character.sheet", recipe_call(kFarmerPath, kText));
@@ -1043,7 +1134,8 @@ TEST_CASE("character.sheet: a misspelt view fails at its place and names the clo
         "character.sheet", recipe_call(kFarmerPath, R"("views": ["turnaround", "turnaroud"])"));
     CHECK_FALSE(reply.ok);
     CHECK(reply.message.find("/views/1") != std::string::npos);
-    CHECK(reply.message.find("turnaround") != std::string::npos);
+    INFO(reply.message);
+    CHECK(reply.message.find(R"(did you mean "turnaround")") != std::string::npos);
     CHECK_FALSE(exists_at(project, kFarmerSheet));
     // A recipe that isn't one fails at /recipe.
     command::Reply missing =
@@ -1084,7 +1176,8 @@ TEST_CASE("character.sheet: a caped, groomed and armed knight draws every row") 
         INFO("row " << row);
         CHECK(marked_in(groomed, edges[row], edges[row + 1]) > 300);
     }
-    // The groom is drawn in 3D views, as the plain hair is: seen from behind, the two differ.
+    // A groom gives the head its scalp, a shell of its own in the hair's color (strands are not
+    // drawn on sheets): seen from behind, the groomed head differs from the plain hair's.
     const auto from_behind = [&](const char* path) {
         auto image = portrait::draw(
             *project.session, path, {},

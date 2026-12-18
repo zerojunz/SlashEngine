@@ -6,6 +6,7 @@
 
 #include "procedural.hpp"
 #include "stage.hpp"
+#include "staging.hpp"
 #include "values.hpp"
 
 #include "slash/canvas/canvas.hpp"
@@ -378,22 +379,6 @@ Reply stack_error(const std::string& file, std::string_view at, const Error& err
         quoted(file) + (error.message.starts_with('/') ? " at " : ": ") + error.message);
 }
 
-Result<void> stage(Session& session, const std::string& file, std::string bytes, bool& changed) {
-    auto before = session.read_project_file(file);
-    if (!before) {
-        return before.error();
-    }
-    if (before.value() == bytes) {
-        return {};
-    }
-    if (auto staged = session.stage_file(file, bytes); !staged) {
-        return staged.error();
-    }
-    session.add_undo_file(file, std::move(before).value(), std::move(bytes));
-    changed = true;
-    return {};
-}
-
 // Writes a bake's textures beside the stack (stem_<output>.png) and, for a model, points its
 // material at them; adds what it wrote to result.
 Result<void> write_bake(Session& session, const Prepared& p, const Baked& baked,
@@ -410,9 +395,11 @@ Result<void> write_bake(Session& session, const Prepared& p, const Baked& baked,
         file += "_";
         file += name;
         file += ".png";
-        if (auto staged = stage(session, file, std::move(png).value(), changed); !staged) {
+        auto staged = stage_with_undo(session, file, std::move(png).value());
+        if (!staged) {
             return staged.error();
         }
+        changed = changed || staged.value();
         textures[name] = file;
     }
     result["textures"] = textures;
@@ -468,9 +455,11 @@ Result<void> write_bake(Session& session, const Prepared& p, const Baked& baked,
             doc["emission_texture"] = *emission;
             doc["emission"] = json::Array{0, 0, 0, 1};
         }
-        if (auto staged = stage(session, material, json::write(doc), changed); !staged) {
+        auto staged = stage_with_undo(session, material, json::write(doc));
+        if (!staged) {
             return staged.error();
         }
+        changed = changed || staged.value();
         result["material"] = material;
     }
     summarize(baked, p, result);
@@ -549,9 +538,11 @@ Result<void> bake_damage(Session& session, const Prepared& p, const json::Object
                                                           " at " + errors.front().path + ": " +
                                                           errors.front().message);
     }
-    if (auto staged = stage(session, profile, json::write(doc), changed); !staged) {
+    auto staged = stage_with_undo(session, profile, json::write(doc));
+    if (!staged) {
         return staged.error();
     }
+    changed = changed || staged.value();
     result["damage"] = json::Object{{"profile", profile}, {"states", std::move(looks)}};
     return {};
 }

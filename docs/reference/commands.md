@@ -1256,7 +1256,9 @@ Draws a `.character.json` `recipe`'s model sheet into one PNG, `<out>/<slug(name
 and stages it with undo (the same bytes for the same recipe and project; a dry run writes nothing
 and still lists the file). `name` is set in the title row and slugged for the file (each run of
 characters but letters and digits, a non-ASCII byte included, is one `_`); it defaults to the
-recipe's file name without `.character.json`. `out` is a folder, default the recipe's. `size` is
+recipe's file name without its folder and `.character.json`, so `hero.old.character.json` is
+named "hero.old" and writes `hero_old.sheet.png` (the dot is one of the characters slugged to
+`_`, so it never takes the place of `hero.character.json`'s `hero.sheet.png`). `out` is a folder, default the recipe's. `size` is
 `[width, height]`, each 256 to 4096 (default `[2048, 1536]`), and `background` a color, `[r, g, b]`
 or `[r, g, b, a]` from 0 to 1 (default `[0.95, 0.94, 0.91, 1]`). `export` lists what to write; the
 only entry so far is `"sheet"`, the default. Every cell is drawn with a clear background and shows
@@ -1271,7 +1273,7 @@ the sheet's own.
 | `cutout` | 30%, shared | The 2D cut-out facing right, then left. |
 | `expressions` | 30%, shared | Neutral, smile, anger, surprise and blink: each a 3D head close-up above the cut-out's head, moved by the ARKit shapes that expression names. |
 | `palette` | 18%, shared | The recipe's main colors, largest share first, as swatches with their share and hex code; a swatch has a red corner when a `character_rules` palette covering the recipe lacks the color. |
-| `callouts` | 18%, shared | The outfit by layer (the recipe's order, inner to outer) with each garment's material, and the props by point. |
+| `callouts` | 18%, shared | The outfit by layer (the recipe's order, inner to outer) with each garment's material, and the props by point. The text is sized from the height its stamps measure, down to 9 pixels; lines that still don't fit end with a line `+N more` rather than being dropped. |
 
 Returns `sheet` (the file), `width`, `height`, `rows` (the views drawn), `palette` (`hex`, `share`
 and `in_palette`, false when any covering rule's palette lacks the color) and `files` (`path`,

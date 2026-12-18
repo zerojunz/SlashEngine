@@ -45,25 +45,6 @@ json::Value color_value(Vec4 color) {
     return out;
 }
 
-} // namespace
-
-namespace character {
-scene3d::ModelReader project_reader(Session& session) {
-    return [&session](std::string_view path) -> Result<std::string> {
-        auto text = session.read_project_file(path);
-        if (!text) {
-            return text.error();
-        }
-        if (!text.value()) {
-            return make_error(ErrorCode::NotFound, quoted(path) + " doesn't exist");
-        }
-        return std::move(*text.value());
-    };
-}
-} // namespace character
-
-namespace {
-
 real_t triangle_area(const std::array<float, 3>& a, const std::array<float, 3>& b,
                      const std::array<float, 3>& c) {
     const Vec3 u{b[0] - a[0], b[1] - a[1], b[2] - a[2]};
@@ -71,63 +52,6 @@ real_t triangle_area(const std::array<float, 3>& a, const std::array<float, 3>& 
     const Vec3 n{(u.y * v.z) - (u.z * v.y), (u.z * v.x) - (u.x * v.z), (u.x * v.y) - (u.y * v.x)};
     return std::sqrt((n.x * n.x) + (n.y * n.y) + (n.z * n.z)) * 0.5F;
 }
-
-} // namespace
-
-namespace character {
-Result<Look> look_of(std::string path, world::CharacterRecipe recipe,
-                     const scene3d::ModelReader& read) {
-    auto model = scene3d::build_character(recipe, read);
-    if (!model) {
-        return model.error();
-    }
-    Look out;
-    out.path = std::move(path);
-    out.recipe = std::move(recipe);
-    out.front = scene3d::silhouette(model.value(), false);
-    out.side = scene3d::silhouette(model.value(), true);
-    // Each material's color by the area it covers; equal colors add up.
-    std::vector<std::pair<Vec4, real_t>> areas;
-    real_t total = 0.0F;
-    for (const scene3d::ModelMesh& mesh : model.value().meshes) {
-        for (const scene3d::ModelSurface& surface : mesh.surfaces) {
-            if (surface.material < 0) {
-                continue;
-            }
-            const Vec4 color = model.value()
-                                   .materials.at(static_cast<std::size_t>(surface.material))
-                                   .standard.albedo_color;
-            real_t area = 0.0F;
-            for (std::size_t i = 0; i + 2 < surface.indices.size(); i += 3) {
-                area += triangle_area(surface.vertices.at(surface.indices[i]).position,
-                                      surface.vertices.at(surface.indices[i + 1]).position,
-                                      surface.vertices.at(surface.indices[i + 2]).position);
-            }
-            total += area;
-            const auto same = std::ranges::find_if(
-                areas, [&](const auto& counted) { return counted.first == color; });
-            if (same == areas.end()) {
-                areas.emplace_back(color, area);
-            } else {
-                same->second += area;
-            }
-        }
-    }
-    std::ranges::stable_sort(areas,
-                             [](const auto& a, const auto& b) { return a.second > b.second; });
-    // The main colors: those covering a twentieth of it or more, at most six.
-    for (const auto& [color, area] : areas) {
-        const float share = total > 0.0F ? area / total : 0.0F;
-        if (out.colors.size() == 6 || (share < 0.05F && !out.colors.empty())) {
-            break;
-        }
-        out.colors.emplace_back(color, share);
-    }
-    return out;
-}
-} // namespace character
-
-namespace {
 
 // How far a's main colors are from b's: each one's distance to b's nearest, by its share.
 float colors_from(const Look& a, const Look& b) {
@@ -157,101 +81,12 @@ Apart apart(const Look& a, const Look& b) {
             .color = std::max(colors_from(a, b), colors_from(b, a))};
 }
 
-} // namespace
-
-namespace character {
-Result<std::vector<Rules>> load_rules(Session& session) {
-    auto loaded = storyboard::load(
-        [&session](std::string_view path) { return session.read_project_file(path); });
-    if (!loaded) {
-        return loaded.error();
-    }
-    std::vector<Rules> out;
-    const json::Object& entries = loaded.value().entries;
-    for (const auto& [id, entry] : entries) {
-        if (!std::string_view(id).starts_with(kRulesKind)) {
-            continue;
-        }
-        Rules rules;
-        rules.id = id;
-        rules.entry = entry;
-        const auto number = [&](std::string_view field) -> std::optional<double> {
-            const json::Value* value = entry.find(field);
-            if (value == nullptr || !value->is_number()) {
-                return std::nullopt;
-            }
-            return value->as_double();
-        };
-        if (auto value = number("silhouette_difference")) {
-            rules.silhouette = static_cast<float>(*value);
-        }
-        if (auto value = number("color_difference")) {
-            rules.color = static_cast<float>(*value);
-        }
-        rules.min_height = number("min_height");
-        rules.max_height = number("max_height");
-        if (const json::Value* most = entry.find("max_props"); most != nullptr && most->is_int()) {
-            rules.max_props = most->as_int();
-        }
-        if (const json::Value* palette = entry.find("palette");
-            palette != nullptr && palette->is_string()) {
-            rules.palette_id = palette->as_string();
-            if (const auto found = entries.find(rules.palette_id); found != entries.end()) {
-                if (const json::Value* colors = found->second.find("colors");
-                    colors != nullptr && colors->is_object()) {
-                    for (const auto& [name, color] : colors->as_object()) {
-                        if (auto rgb = hex_color(color)) {
-                            rules.palette.push_back(*rgb);
-                        }
-                    }
-                }
-                if (const json::Value* tolerance = found->second.find("tolerance");
-                    tolerance != nullptr && tolerance->is_int()) {
-                    rules.tolerance = static_cast<int>(tolerance->as_int());
-                }
-            }
-        }
-        out.push_back(std::move(rules));
-    }
-    return out;
-}
-} // namespace character
-
-namespace character {
-std::vector<const Rules*> rules_for(const std::vector<Rules>& all, std::string_view path) {
-    std::vector<const Rules*> out;
-    for (const Rules& rules : all) {
-        if (covers(rules.entry, path)) {
-            out.push_back(&rules);
-        }
-    }
-    return out;
-}
-} // namespace character
-
-namespace {
-
 std::array<int, 3> bytes_of(Vec4 color) {
     const auto byte = [](float v) {
         return static_cast<int>(std::lround(std::clamp(v, 0.0F, 1.0F) * 255.0F));
     };
     return {byte(color.x), byte(color.y), byte(color.z)};
 }
-
-} // namespace
-
-namespace character {
-bool in_palette(const Rules& rules, Vec4 color) {
-    const std::array<int, 3> rgb = bytes_of(color);
-    return std::ranges::any_of(rules.palette, [&](const std::array<int, 3>& allowed) {
-        return std::abs(allowed[0] - rgb[0]) <= rules.tolerance &&
-               std::abs(allowed[1] - rgb[1]) <= rules.tolerance &&
-               std::abs(allowed[2] - rgb[2]) <= rules.tolerance;
-    });
-}
-} // namespace character
-
-namespace {
 
 // Every .character.json file in the project, build/ and storyboard/ aside.
 Result<std::vector<std::string>> character_files(Session& session) {
@@ -847,29 +682,6 @@ json::Value recipe_json(const world::CharacterRecipe& recipe) {
     return out;
 }
 
-} // namespace
-
-namespace character {
-std::string slug(std::string_view name) {
-    std::string out;
-    for (const char c : name) {
-        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
-            out += c;
-        } else if (c >= 'A' && c <= 'Z') {
-            out += static_cast<char>(c - 'A' + 'a');
-        } else if (!out.empty() && out.back() != '_') {
-            out += '_';
-        }
-    }
-    while (out.ends_with('_')) {
-        out.pop_back();
-    }
-    return out.empty() ? std::string("character") : out;
-}
-} // namespace character
-
-namespace {
-
 Reply character_generate(Session& session, const json::Value& params) {
     const std::string& name = params.find("name")->as_string();
     std::string out = "characters/" + slug(name) + std::string(world::kCharacterSuffix);
@@ -1315,6 +1127,162 @@ Reply flesh_get(Session& session, const json::Value& params) {
 } // namespace
 
 namespace character {
+scene3d::ModelReader project_reader(Session& session) {
+    return [&session](std::string_view path) -> Result<std::string> {
+        auto text = session.read_project_file(path);
+        if (!text) {
+            return text.error();
+        }
+        if (!text.value()) {
+            return make_error(ErrorCode::NotFound, quoted(path) + " doesn't exist");
+        }
+        return std::move(*text.value());
+    };
+}
+
+Result<Look> look_of(std::string path, world::CharacterRecipe recipe,
+                     const scene3d::ModelReader& read) {
+    auto model = scene3d::build_character(recipe, read);
+    if (!model) {
+        return model.error();
+    }
+    Look out;
+    out.path = std::move(path);
+    out.recipe = std::move(recipe);
+    out.front = scene3d::silhouette(model.value(), false);
+    out.side = scene3d::silhouette(model.value(), true);
+    // Each material's color by the area it covers; equal colors add up.
+    std::vector<std::pair<Vec4, real_t>> areas;
+    real_t total = 0.0F;
+    for (const scene3d::ModelMesh& mesh : model.value().meshes) {
+        for (const scene3d::ModelSurface& surface : mesh.surfaces) {
+            if (surface.material < 0) {
+                continue;
+            }
+            const Vec4 color = model.value()
+                                   .materials.at(static_cast<std::size_t>(surface.material))
+                                   .standard.albedo_color;
+            real_t area = 0.0F;
+            for (std::size_t i = 0; i + 2 < surface.indices.size(); i += 3) {
+                area += triangle_area(surface.vertices.at(surface.indices[i]).position,
+                                      surface.vertices.at(surface.indices[i + 1]).position,
+                                      surface.vertices.at(surface.indices[i + 2]).position);
+            }
+            total += area;
+            const auto same = std::ranges::find_if(
+                areas, [&](const auto& counted) { return counted.first == color; });
+            if (same == areas.end()) {
+                areas.emplace_back(color, area);
+            } else {
+                same->second += area;
+            }
+        }
+    }
+    std::ranges::stable_sort(areas,
+                             [](const auto& a, const auto& b) { return a.second > b.second; });
+    // The main colors: those covering a twentieth of it or more, at most six.
+    for (const auto& [color, area] : areas) {
+        const float share = total > 0.0F ? area / total : 0.0F;
+        if (out.colors.size() == 6 || (share < 0.05F && !out.colors.empty())) {
+            break;
+        }
+        out.colors.emplace_back(color, share);
+    }
+    return out;
+}
+
+Result<std::vector<Rules>> load_rules(Session& session) {
+    auto loaded = storyboard::load(
+        [&session](std::string_view path) { return session.read_project_file(path); });
+    if (!loaded) {
+        return loaded.error();
+    }
+    std::vector<Rules> out;
+    const json::Object& entries = loaded.value().entries;
+    for (const auto& [id, entry] : entries) {
+        if (!std::string_view(id).starts_with(kRulesKind)) {
+            continue;
+        }
+        Rules rules;
+        rules.id = id;
+        rules.entry = entry;
+        const auto number = [&](std::string_view field) -> std::optional<double> {
+            const json::Value* value = entry.find(field);
+            if (value == nullptr || !value->is_number()) {
+                return std::nullopt;
+            }
+            return value->as_double();
+        };
+        if (auto value = number("silhouette_difference")) {
+            rules.silhouette = static_cast<float>(*value);
+        }
+        if (auto value = number("color_difference")) {
+            rules.color = static_cast<float>(*value);
+        }
+        rules.min_height = number("min_height");
+        rules.max_height = number("max_height");
+        if (const json::Value* most = entry.find("max_props"); most != nullptr && most->is_int()) {
+            rules.max_props = most->as_int();
+        }
+        if (const json::Value* palette = entry.find("palette");
+            palette != nullptr && palette->is_string()) {
+            rules.palette_id = palette->as_string();
+            if (const auto found = entries.find(rules.palette_id); found != entries.end()) {
+                if (const json::Value* colors = found->second.find("colors");
+                    colors != nullptr && colors->is_object()) {
+                    for (const auto& [name, color] : colors->as_object()) {
+                        if (auto rgb = hex_color(color)) {
+                            rules.palette.push_back(*rgb);
+                        }
+                    }
+                }
+                if (const json::Value* tolerance = found->second.find("tolerance");
+                    tolerance != nullptr && tolerance->is_int()) {
+                    rules.tolerance = static_cast<int>(tolerance->as_int());
+                }
+            }
+        }
+        out.push_back(std::move(rules));
+    }
+    return out;
+}
+
+std::vector<const Rules*> rules_for(const std::vector<Rules>& all, std::string_view path) {
+    std::vector<const Rules*> out;
+    for (const Rules& rules : all) {
+        if (covers(rules.entry, path)) {
+            out.push_back(&rules);
+        }
+    }
+    return out;
+}
+
+bool in_palette(const Rules& rules, Vec4 color) {
+    const std::array<int, 3> rgb = bytes_of(color);
+    return std::ranges::any_of(rules.palette, [&](const std::array<int, 3>& allowed) {
+        return std::abs(allowed[0] - rgb[0]) <= rules.tolerance &&
+               std::abs(allowed[1] - rgb[1]) <= rules.tolerance &&
+               std::abs(allowed[2] - rgb[2]) <= rules.tolerance;
+    });
+}
+
+std::string slug(std::string_view name) {
+    std::string out;
+    for (const char c : name) {
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+            out += c;
+        } else if (c >= 'A' && c <= 'Z') {
+            out += static_cast<char>(c - 'A' + 'a');
+        } else if (!out.empty() && out.back() != '_') {
+            out += '_';
+        }
+    }
+    while (out.ends_with('_')) {
+        out.pop_back();
+    }
+    return out.empty() ? std::string("character") : out;
+}
+
 Result<std::vector<std::pair<Vec4, float>>> main_colors(const world::CharacterRecipe& recipe,
                                                         const scene3d::ModelReader& read) {
     auto look = look_of("", recipe, read);

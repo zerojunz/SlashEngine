@@ -8,6 +8,7 @@ add_library(slash_command
     src/mcp.cpp
     src/mesh_maps.cpp
     src/paint.cpp
+    src/staging.cpp
     src/model_cleanup.cpp
     src/code.cpp
     src/navigation.cpp

@@ -2,6 +2,7 @@
 #include "params.hpp"
 #include "portrait.hpp"
 #include "sheet.hpp"
+#include "staging.hpp"
 #include "values.hpp"
 
 #include "slash/command/schema.hpp"
@@ -42,9 +43,9 @@ constexpr int kTurnaroundShare = 46;
 constexpr int kHeadsShare = 30;
 constexpr int kNotesShare = 18;
 
-// stage_3d frames a body with 6% of its height above and below it, so the view shows 1.12 times
-// its height and the feet stand 6/112 of the view above its bottom edge.
-constexpr float kBodyView = 1.12F;
+// stage_3d frames a body with 6% of its height above and below it, so the feet stand 6/112 of the
+// view above its bottom edge.
+constexpr float kBodyView = portrait::kBodyView;
 constexpr float kFeetRise = 0.06F / kBodyView;
 
 // The narrowest frame the 2D cut-out is drawn in: with an arm out or a cape it is a little over
@@ -101,11 +102,12 @@ int to_int(float value) {
 }
 
 // The size a view is drawn in to fill a cell: the cell's height and at least `aspect` times it
-// in width, shrunk into the cell when that is wider.
+// in width (rounded up, so the frame is never narrower than `aspect` asks), shrunk into the cell
+// when that is wider.
 Vec2 frame_for(sheet::Rect cell, float aspect) {
     const float height = static_cast<float>(cell.height);
     const float width = std::max(static_cast<float>(cell.width), aspect * height);
-    return {std::floor(width), std::floor(height)};
+    return {std::ceil(width), std::floor(height)};
 }
 
 std::string hex_of(Vec4 color) {
@@ -132,15 +134,41 @@ std::string percent_text(float share) {
     return std::to_string(to_int(share * 100.0F)) + "%";
 }
 
-// The file name of a path without its folder and its suffixes.
-std::string stem_of(std::string_view path) {
+// The file name of a path without its folder.
+std::string_view file_name_of(std::string_view path) {
     if (const std::size_t slash = path.rfind('/'); slash != std::string_view::npos) {
         path.remove_prefix(slash + 1);
     }
-    if (const std::size_t dot = path.find('.'); dot != std::string_view::npos && dot > 0) {
-        path = path.substr(0, dot);
+    return path;
+}
+
+// A recipe's file name without its folder and ".character.json" (hero.old.character.json is
+// "hero.old"), the name its sheet takes by default.
+std::string recipe_stem(std::string_view path) {
+    std::string_view name = file_name_of(path);
+    if (name.ends_with(world::kCharacterSuffix) && name.size() > world::kCharacterSuffix.size()) {
+        name.remove_suffix(world::kCharacterSuffix.size());
     }
-    return std::string(path);
+    return std::string(name);
+}
+
+// A prop model's file name without its folder and everything after its first dot.
+std::string model_stem(std::string_view path) {
+    std::string_view name = file_name_of(path);
+    if (const std::size_t dot = name.find('.'); dot != std::string_view::npos && dot > 0) {
+        name = name.substr(0, dot);
+    }
+    return std::string(name);
+}
+
+// The height of a stamp of text at `size`, which is what the canvas's `text` returns: measured by
+// stamping a line on a canvas of one pixel, since a stamp is about 1.5 times its size tall and
+// its font decides. Rows of text are sized and spaced from this, never from a guess.
+int stamp_height(Sheet& s, float size) {
+    sheet::Canvas probe(1, 1, kClear);
+    auto drawn = probe.text(s.session, "Ag", 0, 0, size, s.ink);
+    // Drawing fails the same way when the row draws its text, which reports it.
+    return drawn ? drawn.value().height : to_int(std::ceil(size * 1.5F));
 }
 
 // ---- views ----
@@ -220,10 +248,9 @@ Result<void> draw_title(Sheet& s, std::string_view name, const world::CharacterR
         details += "  /  " + recipe.faction;
     }
     details += "  /  " + meters_text(recipe.body.height);
-    // Details in a smaller size, standing on the name's bottom edge: a stamp is about 1.25 times
-    // its size tall, plus a margin.
+    // Details in a smaller size, standing on the name's bottom edge.
     const int x = title.value().x + title.value().width + to_int(big * 0.4F);
-    const int stamp = to_int(std::ceil(small * 1.25F)) + 4;
+    const int stamp = stamp_height(s, small);
     auto rest =
         s.canvas.text(s.session, details, x,
                       title.value().y + std::max(title.value().height - stamp, 0), small, s.ink);
@@ -286,7 +313,7 @@ Result<void> draw_turnaround(Sheet& s, sheet::Rect row) {
         // A caption in the margin under the feet, when it fits.
         const float size = std::clamp(static_cast<float>(row.height) / 40.0F, 9.0F, 18.0F);
         const int room = to_int(kFeetRise * static_cast<float>(covered.height));
-        if (static_cast<float>(room) >= size * 1.3F) {
+        if (room >= stamp_height(s, size)) {
             auto caption = s.canvas.text(s.session, turns[i].name, cell.x + 2,
                                          covered.y + covered.height - room, size, s.ink);
             if (!caption) {
@@ -320,7 +347,7 @@ Result<void> draw_expressions(Sheet& s, sheet::Rect row) {
     const int gap = std::max(row.width / 100, 2);
     const int column_width = (row.width - (gap * (count - 1))) / count;
     const float label_size = std::clamp(static_cast<float>(row.height) / 12.0F, 9.0F, 26.0F);
-    const int label_height = to_int(label_size * 1.4F);
+    const int label_height = stamp_height(s, label_size);
     const int side_room = std::max((row.height - label_height) / 2, 1);
     const int side = std::max(std::min(column_width, side_room), 1);
     for (int i = 0; i < count; ++i) {
@@ -372,7 +399,7 @@ Result<void> draw_palette(Sheet& s, const std::vector<PaletteEntry>& palette, sh
     const int count = static_cast<int>(swatches.size());
     const int cell = std::max(1, (row.width - (kGap * (count - 1))) / count);
     const float share_size = std::clamp(static_cast<float>(cell) / 6.0F, 9.0F, 18.0F);
-    const int share_height = to_int(share_size * 1.3F);
+    const int share_height = stamp_height(s, share_size);
     for (int i = 0; i < count; ++i) {
         auto share =
             s.canvas.text(s.session, percent_text(palette[static_cast<std::size_t>(i)].share),
@@ -387,7 +414,8 @@ Result<void> draw_palette(Sheet& s, const std::vector<PaletteEntry>& palette, sh
     return {};
 }
 
-// Lines of text down a column, as many as fit under its head.
+// Lines of text down a column under its head, as many as fit. When they don't all fit, the last
+// slot says how many were left out ("+3 more") rather than dropping them without a word.
 Result<void> draw_lines(Sheet& s, std::string_view head, const std::vector<std::string>& lines,
                         sheet::Rect column, float size) {
     auto drawn = s.canvas.text(s.session, head, column.x, column.y, size * 1.25F, s.ink);
@@ -395,17 +423,38 @@ Result<void> draw_lines(Sheet& s, std::string_view head, const std::vector<std::
         return drawn.error();
     }
     int y = column.y + drawn.value().height;
-    for (const std::string& line : lines) {
-        if (y + to_int(size * 1.3F) > column.y + column.height) {
-            break;
-        }
-        auto put = s.canvas.text(s.session, line, column.x, y, size, s.ink);
+    const int step = std::max(stamp_height(s, size), 1);
+    const std::size_t room =
+        static_cast<std::size_t>(std::max(column.y + column.height - y, 0) / step);
+    const std::size_t shown = lines.size() <= room ? lines.size() : (room > 0 ? room - 1 : 0);
+    for (std::size_t i = 0; i < shown; ++i) {
+        auto put = s.canvas.text(s.session, lines[i], column.x, y, size, s.ink);
         if (!put) {
             return put.error();
         }
         y += put.value().height;
     }
+    if (shown < lines.size() && room > 0) {
+        auto more = s.canvas.text(s.session, "+" + std::to_string(lines.size() - shown) + " more",
+                                  column.x, y, size, s.ink);
+        if (!more) {
+            return more.error();
+        }
+    }
     return {};
+}
+
+// The largest size, from 22 down to 9 pixels, at which a column's head (a quarter larger than
+// its lines) and `lines` lines fit its height, each as tall as a stamp measures.
+float callout_size(Sheet& s, std::size_t lines, int height) {
+    for (int size = 22; size > 9; --size) {
+        const int need = stamp_height(s, static_cast<float>(size) * 1.25F) +
+                         (static_cast<int>(lines) * stamp_height(s, static_cast<float>(size)));
+        if (need <= height) {
+            return static_cast<float>(size);
+        }
+    }
+    return 9.0F;
 }
 
 Result<void> draw_callouts(Sheet& s, const world::CharacterRecipe& recipe, sheet::Rect row) {
@@ -420,14 +469,9 @@ Result<void> draw_callouts(Sheet& s, const world::CharacterRecipe& recipe, sheet
     }
     std::vector<std::string> props;
     for (const world::CharacterProp& prop : recipe.props) {
-        props.push_back(prop.point + ": " + stem_of(prop.model));
+        props.push_back(prop.point + ": " + model_stem(prop.model));
     }
-    // A head a quarter larger than the lines, each line about 1.25 times its size tall and
-    // four pixels of margin.
-    const float lines = static_cast<float>(std::max(outfit.size(), props.size()));
-    const float size = std::clamp((static_cast<float>(row.height) - (4.0F * (lines + 1.0F))) /
-                                      (1.25F * (lines + 1.25F)),
-                                  9.0F, 22.0F);
+    const float size = callout_size(s, std::max(outfit.size(), props.size()), row.height);
     const int half = row.width / 2;
     if (auto done =
             draw_lines(s, "Outfit, inner to outer", outfit, {row.x, row.y, half, row.height}, size);
@@ -440,22 +484,6 @@ Result<void> draw_callouts(Sheet& s, const world::CharacterRecipe& recipe, sheet
 // Whether `name` is one of the views asked for.
 bool wants(const std::vector<std::string>& views, std::string_view name) {
     return std::ranges::find(views, name) != views.end();
-}
-
-// Writes the sheet's bytes into the project and records its undo, if they changed.
-Result<void> stage(Session& session, const std::string& file, std::string bytes) {
-    auto before = session.read_project_file(file);
-    if (!before) {
-        return before.error();
-    }
-    if (before.value() == bytes) {
-        return {};
-    }
-    if (auto staged = session.stage_file(file, bytes); !staged) {
-        return staged.error();
-    }
-    session.add_undo_file(file, std::move(before).value(), std::move(bytes));
-    return {};
 }
 
 Reply character_sheet(Session& session, const json::Value& params) {
@@ -486,7 +514,7 @@ Reply character_sheet(Session& session, const json::Value& params) {
 
     const std::size_t last_slash = path.rfind('/');
     std::string folder = last_slash == std::string::npos ? "" : path.substr(0, last_slash);
-    std::string name = stem_of(path);
+    std::string name = recipe_stem(path);
     if (const json::Value* given = params.find("name"); given != nullptr) {
         name = given->as_string();
     }
@@ -505,6 +533,22 @@ Reply character_sheet(Session& session, const json::Value& params) {
     std::vector<std::string> views = names_in(params.find("views"));
     if (params.find("views") == nullptr) {
         views.assign(kViews.begin(), kViews.end());
+    }
+    // A misspelt view fails at its place and names the closest, as a schema's enum would if it
+    // suggested one.
+    for (std::size_t i = 0; i < views.size(); ++i) {
+        if (std::ranges::find(kViews, views[i]) != kViews.end()) {
+            continue;
+        }
+        std::string list;
+        for (const std::string_view view : kViews) {
+            list += (list.empty() ? "" : ", ") + quoted(view);
+        }
+        std::string message = "expected one of " + list + ", got " + quoted(views[i]);
+        if (const std::string_view hint = closest_match(views[i], kViews); !hint.empty()) {
+            message += "; did you mean " + quoted(hint) + "?";
+        }
+        return param_error(code::kInvalidParams, "/views/" + std::to_string(i), message);
     }
     int width = 2048;
     int height = 1536;
@@ -628,7 +672,7 @@ Reply character_sheet(Session& session, const json::Value& params) {
     }
     const std::int64_t bytes = static_cast<std::int64_t>(png.value().size());
     const std::string hash = sha256_hex(png.value()).substr(0, 12);
-    if (auto staged = stage(session, file, std::move(png).value()); !staged) {
+    if (auto staged = stage_with_undo(session, file, std::move(png).value()); !staged) {
         return Reply::failure(staged.error());
     }
 
@@ -664,9 +708,8 @@ Reply character_sheet(Session& session, const json::Value& params) {
 
 void register_character_sheet_command(Registry& registry) {
     using enum Capability;
+    // Not an enum: the command names the closest row when one is misspelt.
     json::Value view = property("string", "A row of the sheet.");
-    view["enum"] =
-        json::Array{"title", "turnaround", "cutout", "expressions", "palette", "callouts"};
     json::Value views = property(
         "array", "Rows to draw: title, turnaround, cutout, expressions, palette, callouts. "
                  "Default all, in that order; the others share a row left out's space.");

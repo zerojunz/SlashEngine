@@ -16,6 +16,10 @@
 // A stage is a session of its own, made from its host's, so drawing writes nothing to the host.
 namespace slash::command::portrait {
 
+// How many times its height a body view shows: 6% of the height is left above the figure and
+// below it.
+inline constexpr float kBodyView = 1.12F;
+
 // What a 3D view frames: the head, as dialogue portraits do, or the whole body.
 enum class Framing : std::uint8_t { Head, Body };
 

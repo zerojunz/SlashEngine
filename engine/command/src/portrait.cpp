@@ -110,13 +110,13 @@ Result<void> stage_3d(Session& stage, const View3D& view, Vec2 viewport) {
         const world::HeadShape head = world::character_head(measures.value());
         c = head.center;
         const Vec3 r = head.radii;
-        reach = (r.y * 1.55F) / 0.2679F;
+        reach = (r.y * 1.55F) / kHalfLens;
         target = {c.x, c.y - (r.y * 0.12F), c.z};
         eye = {c.x + (round.y * reach), c.y + (r.y * 0.1F), c.z + (round.x * reach)};
     } else {
         const real_t height = measures.value().top;
         c = {0.0F, height * 0.5F, 0.0F};
-        reach = (height * 0.5F * 1.12F) / 0.2679F;
+        reach = (height * 0.5F * kBodyView) / kHalfLens;
         // A frame narrower than the model's reach (a cape or a sword turned to the camera's
         // side) backs the camera off until the reach fits, with a margin.
         if (viewport.x > 0.0F && viewport.y > 0.0F) {
@@ -184,8 +184,9 @@ float body_aspect(Session& session, const std::string& recipe) {
     if (!measures || measures.value().top <= 0.0F) {
         return 0.0F;
     }
-    // The body view shows 1.12 times the height, half of it either side of the middle.
-    return (body_radius(session, recipe) * kReachMargin) / (measures.value().top * 0.56F);
+    // The body view shows kBodyView times the height, half of it either side of the middle.
+    return (body_radius(session, recipe) * kReachMargin) /
+           (measures.value().top * kBodyView * 0.5F);
 }
 
 Result<void> stage_2d(Session& stage, const std::string& recipe, float pixels_per_meter, bool flip,
