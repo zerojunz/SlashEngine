@@ -25,7 +25,7 @@ struct ExportedGlb {
 };
 
 // Reads the project's files, for write_glb and delighting.
-[[nodiscard]] scene3d::ModelReader project_reader(Session& session);
+[[nodiscard]] scene3d::ModelReader project_files(Session& session);
 
 // Whether `path` is a model export can write: any model path, a recipe's "::variant" included.
 // A failure says what to give.

@@ -155,7 +155,7 @@ Reply model_cleanup(Session& session, const json::Value& params) {
         }
         return cleaned;
     }
-    auto glb = scene3d::write_glb(model, out, project_reader(session));
+    auto glb = scene3d::write_glb(model, out, project_files(session));
     if (!glb) {
         return Reply::failure(glb.error());
     }
@@ -238,7 +238,7 @@ Reply model_retarget(Session& session, const json::Value& params) {
                            params.find("bone_map") != nullptr ? "/bone_map" : "/path",
                            report.error().message);
     }
-    const scene3d::ModelReader read = project_reader(session);
+    const scene3d::ModelReader read = project_files(session);
     auto glb = scene3d::write_glb(model, out, read);
     if (!glb) {
         return Reply::failure(glb.error());
@@ -374,7 +374,7 @@ Reply read_cleanup(Session& session, const json::Value& params, const std::strin
     }
     if (const json::Value* delight = params.find("delight"); delight != nullptr) {
         options.delight = static_cast<float>(delight->as_double());
-        options.read = project_reader(session);
+        options.read = project_files(session);
     }
     return Reply::success({});
 }

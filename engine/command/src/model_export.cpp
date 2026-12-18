@@ -23,7 +23,7 @@ Result<std::vector<std::string>> left_out_of(Session& session, std::string_view 
     if (!world::is_character_path(file) || !asset::subresource_of(path).empty()) {
         return left_out;
     }
-    const scene3d::ModelReader read = project_reader(session);
+    const scene3d::ModelReader read = project_files(session);
     auto text = read(file);
     if (!text) {
         return text.error();
@@ -44,7 +44,7 @@ Result<std::vector<std::string>> left_out_of(Session& session, std::string_view 
 
 } // namespace
 
-scene3d::ModelReader project_reader(Session& session) {
+scene3d::ModelReader project_files(Session& session) {
     return [&session](std::string_view file) -> Result<std::string> {
         auto bytes = session.read_project_file(file);
         if (!bytes) {
@@ -99,7 +99,7 @@ Result<ExportedGlb> export_glb(Session& session, std::string_view path, const st
     if (!loaded) {
         return loaded.error();
     }
-    const scene3d::ModelReader read = project_reader(session);
+    const scene3d::ModelReader read = project_files(session);
     auto glb = scene3d::write_glb(*loaded.value(), out, read);
     if (!glb) {
         return glb.error();
