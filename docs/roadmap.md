@@ -1603,6 +1603,14 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
         - [x] The editor's History tab
         - [ ] Shared history through files: applying teammates' entries, conflicts and `resolve`
         - [ ] The history server, `history::Remote` and `history.sync`
+31. [ ] Character sheet and prop generators: a brief becomes a character or a prop saved as files
+        that work in 3D and 2D ([design](character-and-prop-generators.md),
+        [reference](reference/commands.md#charactersheet)):
+        - [x] Character sheet: `character.sheet` and `character.generate`'s `brief`
+        - [ ] Motion and export: idle and walk cycles, sprite sheets, `model.export`, prefabs
+        - [ ] Prop recipes: `prop.generate`, 16 kinds, `parts` and `save_kind`
+        - [ ] Props in 2D: sprites and prefabs drawn from the 3D form, `prop.sheet`
+        - [ ] AI refinement: `ai.look`, `ai.paint`, `ai.images` and `ai.model`
 
 Console ports are not on this roadmap and never will be in this repository.
 PlayStation, Xbox and Switch support comes from licensed porting partners as private backends.

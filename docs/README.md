@@ -12,6 +12,7 @@ Status: current · Updated: 2026-12-16
 | --- | --- |
 | Know where the engine is headed and what is done | [roadmap.md](roadmap.md) |
 | Read the design for project history: recording, revert, snapshots and sharing (draft) | [project-history.md](project-history.md) |
+| Read the design for the character sheet and prop generators (draft) | [character-and-prop-generators.md](character-and-prop-generators.md) |
 | Build the engine and drive your first scene | [getting-started.md](getting-started.md) |
 | Understand how the pieces fit together | [concepts.md](concepts.md) |
 | Look up a command, its params and what it returns | [reference/commands.md](reference/commands.md) |
@@ -22,7 +23,7 @@ Status: current · Updated: 2026-12-16
 | Write or check a `.scene.json` file | [reference/scene-format.md](reference/scene-format.md) |
 | Find the new name of a component an older scene, doc or model answer uses | [reference/renamed-names.md](reference/renamed-names.md) |
 | See how the world tools fit together: recipes, 2D and 3D, one simulation, procedural graphs | [concepts.md](concepts.md#building-worlds) |
-| Make characters, faces, animals or vehicles from recipes | [Characters](reference/scene-format.md#characters), [Faces](reference/scene-format.md#faces), [Creatures](reference/scene-format.md#creatures), [Vehicle recipes](reference/scene-format.md#vehicle-recipes) |
+| Make characters, faces, animals or vehicles from recipes | [Character sheets and generators](character-and-prop-generators.md), [Characters](reference/scene-format.md#characters), [Faces](reference/scene-format.md#faces), [Creatures](reference/scene-format.md#creatures), [Vehicle recipes](reference/scene-format.md#vehicle-recipes) |
 | Paint foliage, grow hair, blow wind or break things | [Foliage](reference/scene-format.md#foliage), [Hair and fur](reference/scene-format.md#hair-and-fur), [Wind](reference/scene-format.md#wind), [Destruction](reference/scene-format.md#destruction) |
 | Build effects, fluids, smoke and water | [Visual effects](reference/scene-format.md#visual-effects), [Fluids](reference/scene-format.md#fluids), [Water](reference/scene-format.md#water) |
 | Fill a model with sand, snow, mud or flesh that tears | [Grains](reference/scene-format.md#grains), [grains commands](reference/commands.md#grains) |
@@ -65,6 +66,7 @@ Every doc in this folder. Each new doc gets a row in the same PR ([DOCS-STANDARD
 | [concepts.md](concepts.md) | How the pieces fit together and the rules every command follows. | current |
 | [design.md](design.md) | The approved design and the reasons behind it; changes only when a design decision changes. | current |
 | [roadmap.md](roadmap.md) | The ordered plan to launch and beyond, with a status per item. | current |
+| [character-and-prop-generators.md](character-and-prop-generators.md) | The design for `character.sheet`, `prop.generate` and the files they save: model sheets, sprites, `.glb` and prefabs. | draft |
 | [DOCS-STANDARD.md](DOCS-STANDARD.md) | Docs standard: templates, length caps and rules for every doc. | current |
 | [reference/animation.md](reference/animation.md) | Keyframe animation and animation trees. | current |
 | [reference/asset-library.md](reference/asset-library.md) | The asset library: generators, commands and storage. | current |
