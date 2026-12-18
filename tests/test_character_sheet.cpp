@@ -1,6 +1,7 @@
 // The portrait module: the stage face.portrait draws on, and what the character sheet adds to it
 // (whole bodies, the back, a clear background).
 #include "../engine/command/src/portrait.hpp"
+#include "../engine/command/src/sheet.hpp"
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -13,6 +14,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -28,6 +30,7 @@
 namespace command = slash::command;
 namespace json = slash::json;
 namespace portrait = slash::command::portrait;
+namespace sheet = slash::command::sheet;
 namespace world = slash::world;
 
 namespace {
@@ -220,4 +223,128 @@ TEST_CASE("character sheet: a 2D view keeps a clear background clear") {
         viewport);
     REQUIRE_MESSAGE(filled.ok(), filled.error().message);
     CHECK(alpha_at(filled.value(), 0, 0) == 255);
+}
+
+namespace {
+
+std::uint8_t channel_at(const slash::render::Image& image, int x, int y, int channel) {
+    return image
+        .pixels[(((static_cast<std::size_t>(y) * image.width) + static_cast<std::size_t>(x)) * 4) +
+                static_cast<std::size_t>(channel)];
+}
+
+slash::render::Image flat_image(std::uint32_t width, std::uint32_t height, std::uint8_t red,
+                                std::uint8_t green, std::uint8_t blue, std::uint8_t alpha) {
+    slash::render::Image image;
+    image.width = width;
+    image.height = height;
+    image.pixels.resize(static_cast<std::size_t>(width) * height * 4);
+    for (std::size_t i = 0; i < image.pixels.size(); i += 4) {
+        image.pixels[i] = red;
+        image.pixels[i + 1] = green;
+        image.pixels[i + 2] = blue;
+        image.pixels[i + 3] = alpha;
+    }
+    return image;
+}
+
+} // namespace
+
+TEST_CASE("character sheet: a blit fits an image into its rect") {
+    Project project("sheet_blit_project", kFiles);
+    sheet::Canvas canvas(100, 100, {1.0F, 1.0F, 1.0F, 1.0F});
+    // A 10x20 image fitted into 100x100 is 50x100 and centered starts at x = 25.
+    const sheet::Rect covered = canvas.blit(flat_image(10, 20, 255, 0, 0, 255), {0, 0, 100, 100});
+    CHECK(covered.x == 25);
+    CHECK(covered.y == 0);
+    CHECK(covered.width == 50);
+    CHECK(covered.height == 100);
+    const slash::render::Image& out = canvas.image();
+    // Inside the covered rect is the image, the rest the background.
+    CHECK(channel_at(out, 25, 0, 0) >= 254);
+    CHECK(channel_at(out, 25, 0, 1) <= 1);
+    CHECK(channel_at(out, 74, 99, 0) >= 254);
+    CHECK(channel_at(out, 74, 99, 1) <= 1);
+    for (int channel = 0; channel < 3; ++channel) {
+        CHECK(channel_at(out, 24, 50, channel) == 255);
+        CHECK(channel_at(out, 75, 50, channel) == 255);
+        CHECK(channel_at(out, 0, 0, channel) == 255);
+        CHECK(channel_at(out, 99, 99, channel) == 255);
+    }
+}
+
+TEST_CASE("character sheet: a blit blends its alpha over what is there") {
+    Project project("sheet_blend_project", kFiles);
+    sheet::Canvas canvas(10, 10, {1.0F, 1.0F, 1.0F, 1.0F});
+    const sheet::Rect covered = canvas.blit(flat_image(4, 4, 255, 0, 0, 128), {0, 0, 10, 10});
+    CHECK(covered.width == 10);
+    CHECK(covered.height == 10);
+    const slash::render::Image& out = canvas.image();
+    for (const auto [x, y] : {std::pair{0, 0}, std::pair{5, 5}, std::pair{9, 9}}) {
+        CHECK(channel_at(out, x, y, 0) == 255);
+        CHECK(std::abs(static_cast<int>(channel_at(out, x, y, 1)) - 128) <= 1);
+        CHECK(std::abs(static_cast<int>(channel_at(out, x, y, 2)) - 128) <= 1);
+        CHECK(channel_at(out, x, y, 3) == 255);
+    }
+}
+
+TEST_CASE("character sheet: text draws in the project's fonts") {
+    Project project("sheet_text_project", kFiles);
+    sheet::Canvas first(240, 80, {0.0F, 0.0F, 0.0F, 1.0F});
+    auto drawn = first.text(*project.session, "Knight", 8, 8, 32.0F, {1.0F, 1.0F, 1.0F, 1.0F});
+    REQUIRE_MESSAGE(drawn.ok(), drawn.error().message);
+    CHECK(drawn.value().x == 8);
+    CHECK(drawn.value().y == 8);
+    CHECK(drawn.value().width > 16);
+    CHECK(drawn.value().height > 16);
+    bool lit = false;
+    for (int y = 8; y < 8 + drawn.value().height; ++y) {
+        for (int x = 8; x < 8 + drawn.value().width; ++x) {
+            if (channel_at(first.image(), x, y, 0) > 128) {
+                lit = true;
+            }
+        }
+    }
+    CHECK(lit);
+    // Drawing the same text again gives the same pixels.
+    sheet::Canvas second(240, 80, {0.0F, 0.0F, 0.0F, 1.0F});
+    auto again = second.text(*project.session, "Knight", 8, 8, 32.0F, {1.0F, 1.0F, 1.0F, 1.0F});
+    REQUIRE_MESSAGE(again.ok(), again.error().message);
+    CHECK(again.value().x == drawn.value().x);
+    CHECK(again.value().y == drawn.value().y);
+    CHECK(again.value().width == drawn.value().width);
+    CHECK(again.value().height == drawn.value().height);
+    CHECK(first.image().pixels == second.image().pixels);
+}
+
+TEST_CASE("character sheet: swatches mark colors the palette lacks") {
+    Project project("sheet_swatch_project", kFiles);
+    const auto has_red = [](const slash::render::Image& image) {
+        for (std::size_t i = 0; i < image.pixels.size(); i += 4) {
+            if (image.pixels[i] >= 200 && image.pixels[i + 1] <= 60 && image.pixels[i + 2] <= 60) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const std::array<sheet::Swatch, 1> lacking{sheet::Swatch{{0.2F, 0.4F, 0.8F, 1.0F}, false}};
+    sheet::Canvas missing(160, 100, {0.0F, 0.0F, 0.0F, 1.0F});
+    sheet::swatches(missing, *project.session, lacking, {8, 8, 144, 84});
+    CHECK(has_red(missing.image()));
+    // The hex code is drawn beneath the square.
+    bool labelled = false;
+    for (int y = 64; y < 100; ++y) {
+        for (int x = 0; x < 160; ++x) {
+            if (channel_at(missing.image(), x, y, 0) > 150 &&
+                channel_at(missing.image(), x, y, 1) > 150) {
+                labelled = true;
+            }
+        }
+    }
+    CHECK(labelled);
+
+    const std::array<sheet::Swatch, 1> included{sheet::Swatch{{0.2F, 0.4F, 0.8F, 1.0F}, true}};
+    sheet::Canvas present(160, 100, {0.0F, 0.0F, 0.0F, 1.0F});
+    sheet::swatches(present, *project.session, included, {8, 8, 144, 84});
+    CHECK(!has_red(present.image()));
 }

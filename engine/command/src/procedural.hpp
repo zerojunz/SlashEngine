@@ -6,6 +6,7 @@
 #include "slash/procedural/texture_graph.hpp"
 #include "slash/render/image.hpp"
 
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <optional>
@@ -45,6 +46,13 @@ bool check_paint_file(Session& session, const std::string& file, json::Array& er
 // Reads what a graph names from the session's project: text files, and images decoded as
 // texture paths are (a graph's images may be other graphs' outputs).
 [[nodiscard]] procedural::GraphReader graph_reader(Session& session);
+
+// An image of text drawn in the project's fonts, white glyph coverage under its color: sized to
+// the text with a two-pixel margin when width or height is 0, else centered on "at" in a width x
+// height image. Settings are "text", "font", "size", "language", "color" and "at". Fonts
+// installed on the machine are left out, so it draws the same everywhere.
+[[nodiscard]] Result<render::Image> draw_text_stamp(Session& session, const json::Value& settings,
+                                                    std::uint32_t width, std::uint32_t height);
 
 // Each channel's [min, mean, max] over an image, 0 to 255.
 [[nodiscard]] json::Value channel_stats(const render::Image& image);
