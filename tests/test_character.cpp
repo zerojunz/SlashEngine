@@ -268,15 +268,20 @@ float distance(slash::Vec3 a, slash::Vec3 b) {
     return static_cast<float>(std::sqrt((d.x * d.x) + (d.y * d.y) + (d.z * d.z)));
 }
 
-// Where a model's node is in its space, posed by an animation of its own (or at rest).
-std::vector<world::Affine3D> posed(const scene3d::Model& model, std::string_view animation) {
+// Where a model's node is in its space, posed by an animation of its own (or at rest) at a time.
+std::vector<world::Affine3D> posed_at(const scene3d::Model& model, std::string_view animation,
+                                      double time) {
     std::vector<scene3d::NodePose> pose = scene3d::rest_pose(model);
     for (const scene3d::ModelAnimation& clip : model.animations) {
         if (clip.name == animation) {
-            scene3d::blend_animation(model, model, clip, 0.0, 1.0F, {}, pose);
+            scene3d::blend_animation(model, model, clip, time, 1.0F, {}, pose);
         }
     }
     return scene3d::node_globals(model, pose);
+}
+
+std::vector<world::Affine3D> posed(const scene3d::Model& model, std::string_view animation) {
+    return posed_at(model, animation, 0.0);
 }
 
 // The middle of the vertices of a material's surface, skinned by globals.
@@ -382,6 +387,101 @@ TEST_CASE("character: the rig has fingers, eyes, a jaw and twist bones, turned")
         REQUIRE_MESSAGE(found != map.end(), name);
         CHECK(found->second == name);
     }
+}
+
+TEST_CASE("character: every model walks and idles in loops of nine keys") {
+    const world::CharacterRecipe recipe = recipe_of(kKnight);
+    auto model = scene3d::build_character(recipe, files_reader(kFiles));
+    REQUIRE(model.ok());
+    const scene3d::Model& knight = model.value();
+    const auto index = [&](std::string_view name) {
+        const int found = scene3d::find_node(knight, name);
+        REQUIRE_MESSAGE(found >= 0, name);
+        return static_cast<std::size_t>(found);
+    };
+    const auto find = [&](std::string_view name) -> const scene3d::ModelAnimation& {
+        for (const scene3d::ModelAnimation& clip : knight.animations) {
+            if (clip.name == name) {
+                return clip;
+            }
+        }
+        FAIL(name);
+        return knight.animations.front();
+    };
+    const scene3d::ModelAnimation& idle = find("idle");
+    const scene3d::ModelAnimation& walk = find("walk");
+    CHECK(idle.loop);
+    CHECK(walk.loop);
+    CHECK(idle.length == doctest::Approx(2.0));
+    CHECK(walk.length == doctest::Approx(1.0));
+    // Eight evenly spaced keys and the end, which equals the start, so the cycle joins.
+    for (const scene3d::ModelAnimation* clip : {&idle, &walk}) {
+        CHECK_FALSE(clip->tracks.empty());
+        for (const scene3d::NodeTrack& track : clip->tracks) {
+            REQUIRE(track.times.size() == 9);
+            REQUIRE(track.values.size() == 9);
+            for (std::size_t k = 0; k < 9; ++k) {
+                CHECK(track.times[k] == doctest::Approx(static_cast<float>(clip->length) *
+                                                        static_cast<float>(k) / 8.0F));
+            }
+            CHECK(track.values.front() == track.values.back());
+        }
+    }
+    // The model faces +z: its toes and eyes are ahead of its heel and head.
+    const std::vector<world::Affine3D> rest = posed(knight, "");
+    CHECK(rest[index("LeftToes")].origin.z > rest[index("LeftFoot")].origin.z);
+    CHECK(rest[index("LeftEye")].origin.z > rest[index("Head")].origin.z);
+    // At 0.25 s the left leg is forward and the right back; half a cycle later they trade, each
+    // mirrored in x. Compared as the thigh's and shin's directions: the legs rest mirrored, so
+    // their raw rotations differ.
+    const auto limb = [&](const std::vector<world::Affine3D>& globals, std::string_view from,
+                          std::string_view to) {
+        return globals[index(to)].origin - globals[index(from)].origin;
+    };
+    const auto first = posed_at(knight, "walk", 0.25);
+    const auto second = posed_at(knight, "walk", 0.75);
+    const slash::Vec3 left_thigh = limb(first, "LeftUpperLeg", "LeftLowerLeg");
+    const slash::Vec3 right_thigh = limb(second, "RightUpperLeg", "RightLowerLeg");
+    CHECK(left_thigh.x == doctest::Approx(-right_thigh.x).epsilon(1e-5));
+    CHECK(left_thigh.y == doctest::Approx(right_thigh.y).epsilon(1e-5));
+    CHECK(left_thigh.z == doctest::Approx(right_thigh.z).epsilon(1e-5));
+    const slash::Vec3 left_shin = limb(first, "LeftLowerLeg", "LeftFoot");
+    const slash::Vec3 right_shin = limb(second, "RightLowerLeg", "RightFoot");
+    CHECK(left_shin.x == doctest::Approx(-right_shin.x).epsilon(1e-5));
+    CHECK(left_shin.z == doctest::Approx(right_shin.z).epsilon(1e-5));
+    // The left foot is ahead of the right at 0.25 s and behind it at 0.75 s.
+    CHECK(first[index("LeftFoot")].origin.z > first[index("RightFoot")].origin.z + 0.2F);
+    CHECK(second[index("LeftFoot")].origin.z < second[index("RightFoot")].origin.z - 0.2F);
+    // The legs swing 25 degrees.
+    const float thigh = distance(limb(rest, "LeftUpperLeg", "LeftLowerLeg"), {});
+    CHECK(std::abs(left_thigh.z) ==
+          doctest::Approx(thigh * std::sin(25.0F * 0.0174532925F)).epsilon(0.01));
+    // A knee bends back only while its leg swings forward: at 0.25 s the left leg is farthest
+    // forward and its shin goes on along the thigh, and passing under the body (0 s) it is bent,
+    // its foot behind the straight right leg's.
+    CHECK(left_shin.z / distance(left_shin, {}) ==
+          doctest::Approx(left_thigh.z / distance(left_thigh, {})).epsilon(1e-4));
+    const auto passing = posed_at(knight, "walk", 0.0);
+    CHECK(passing[index("LeftFoot")].origin.z < passing[index("RightFoot")].origin.z - 0.1F);
+    // The arms swing against the legs, and hang near the body.
+    CHECK(first[index("LeftHand")].origin.z < first[index("RightHand")].origin.z - 0.2F);
+    CHECK(first[index("LeftHand")].origin.x < rest[index("LeftHand")].origin.x);
+    // The hips bob twice a cycle by 2% of the height: highest passing, lowest at each contact.
+    const float height = world::character_measures(recipe).top;
+    const float up = passing[index("Hips")].origin.y;
+    CHECK(up == doctest::Approx(rest[index("Hips")].origin.y));
+    CHECK(first[index("Hips")].origin.y == doctest::Approx(up - (0.02F * height)));
+    CHECK(second[index("Hips")].origin.y == doctest::Approx(up - (0.02F * height)));
+    CHECK(posed_at(knight, "walk", 0.5)[index("Hips")].origin.y == doctest::Approx(up));
+    // Breathing: the chest leans back and forth by 2 degrees, the hands stay at the sides.
+    const auto in = posed_at(knight, "idle", 0.5);
+    const auto out = posed_at(knight, "idle", 1.5);
+    const float chest_travel = std::abs(in[index("Head")].origin.z - out[index("Head")].origin.z);
+    CHECK(chest_travel > 0.01F);
+    CHECK(chest_travel < 0.12F);
+    CHECK(in[index("LeftHand")].origin.x < rest[index("LeftHand")].origin.x);
+    CHECK(in[index("LeftHand")].origin.y ==
+          doctest::Approx(rest[index("LeftHand")].origin.y).epsilon(0.05));
 }
 
 TEST_CASE("character: a groom grows on a scalp of its own, and loads as any model") {

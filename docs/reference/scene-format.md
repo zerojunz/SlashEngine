@@ -5911,7 +5911,14 @@ cloth, and only one prop may be at a point; `scene validate` reports each at its
   at rest, which `BoneSocket3D` follows by name.
 - **Its animations** are hand poses and the jaw, one key each, to play or blend over others:
   `relaxed_left`, `fist_left`, `grip_left` and `point_left` (and `_right`), which curl the
-  fingers and thumb toward the palm, and `jaw_open`.
+  fingers and thumb toward the palm, and `jaw_open`; and two loops, `idle` (2 s) and `walk`
+  (1 s), each with a key every eighth of the loop and its end equal to its start. The model
+  faces +z, and the left side is +x. In `idle` the spine and chest breathe 2° back and forth and
+  the arms, hanging 6° out from the body, sway 2°. In `walk` the left leg is farthest forward a
+  quarter of the way through and the right half a loop behind (the upper legs swing ±25°); each
+  knee bends back 0 to 40° only while its leg swings forward; the upper arms swing ±20° against
+  the legs on their side; and the hips sink 2% of the height at each contact and rise to their
+  rest as the legs pass, twice a loop.
 - **The 2D cut-out** is seen from the side, facing right (`flip_h` faces left): bones `pelvis`,
   `chest`, `head` (its outline the face sculpt's profile, with an ear, eye, brow and upper lip)
   with its `jaw` (the chin below the lips' seam, lower lip and beard) and `eye` (the iris), and
