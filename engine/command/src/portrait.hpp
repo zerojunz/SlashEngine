@@ -38,6 +38,12 @@ struct View3D {
 // below.
 [[nodiscard]] Result<void> stage_3d(Session& stage, const View3D& view, Vec2 viewport);
 
+// The narrowest frame (width over height) in which stage_3d's Body framing shows the model, a
+// cape or a sword turned to the side included, without backing the camera off, so the figure
+// stays as large as its height allows. In a narrower frame it backs off to fit the width. Zero
+// when the recipe can't be read.
+[[nodiscard]] float body_aspect(Session& session, const std::string& recipe);
+
 // Makes the 2D stage: the recipe's side-on cut-out at `pixels_per_meter`, facing left when
 // `flip`, with `focus` (meters forward and up from its feet) at the middle of a viewport of the
 // given size, over a sprite of the background's color (none, and a clear frame, when its alpha

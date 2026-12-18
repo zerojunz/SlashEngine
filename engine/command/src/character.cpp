@@ -1,7 +1,7 @@
 #include "slash/command/character.hpp"
 
 #include "character_brief.hpp"
-#include "character_testing.hpp"
+#include "character_look.hpp"
 #include "face_brief.hpp"
 #include "params.hpp"
 #include "values.hpp"
@@ -32,12 +32,9 @@
 // (slash/world/character.hpp) and the models they build (slash/scene3d/character.hpp). Built with
 // -ffp-contract=off, so a generated recipe is the same everywhere.
 namespace slash::command {
+using namespace character;
 namespace {
 
-// Outlines this far apart, and colors this far apart, tell two characters apart where no
-// character_rules entry asks more.
-constexpr float kDefaultSilhouette = 0.05F;
-constexpr float kDefaultColor = 5.0F;
 constexpr std::string_view kRulesKind = "character_rules/";
 
 json::Value color_value(Vec4 color) {
@@ -48,8 +45,10 @@ json::Value color_value(Vec4 color) {
     return out;
 }
 
-// Project files as a model reads them: a missing one is an error.
-scene3d::ModelReader reader_of(Session& session) {
+} // namespace
+
+namespace character {
+scene3d::ModelReader project_reader(Session& session) {
     return [&session](std::string_view path) -> Result<std::string> {
         auto text = session.read_project_file(path);
         if (!text) {
@@ -61,16 +60,9 @@ scene3d::ModelReader reader_of(Session& session) {
         return std::move(*text.value());
     };
 }
+} // namespace character
 
-// What character.check and character.generate compare: a recipe's outlines, front and side,
-// and its main colors with the share of the model each covers.
-struct Look {
-    std::string path;
-    world::CharacterRecipe recipe;
-    scene3d::Silhouette front;
-    scene3d::Silhouette side;
-    std::vector<std::pair<Vec4, float>> colors;
-};
+namespace {
 
 real_t triangle_area(const std::array<float, 3>& a, const std::array<float, 3>& b,
                      const std::array<float, 3>& c) {
@@ -80,6 +72,9 @@ real_t triangle_area(const std::array<float, 3>& a, const std::array<float, 3>& 
     return std::sqrt((n.x * n.x) + (n.y * n.y) + (n.z * n.z)) * 0.5F;
 }
 
+} // namespace
+
+namespace character {
 Result<Look> look_of(std::string path, world::CharacterRecipe recipe,
                      const scene3d::ModelReader& read) {
     auto model = scene3d::build_character(recipe, read);
@@ -130,6 +125,9 @@ Result<Look> look_of(std::string path, world::CharacterRecipe recipe,
     }
     return out;
 }
+} // namespace character
+
+namespace {
 
 // How far a's main colors are from b's: each one's distance to b's nearest, by its share.
 float colors_from(const Look& a, const Look& b) {
@@ -159,21 +157,9 @@ Apart apart(const Look& a, const Look& b) {
             .color = std::max(colors_from(a, b), colors_from(b, a))};
 }
 
-// A character_rules entry, read from the storyboard.
-struct Rules {
-    std::string id;
-    // A copy: the storyboard it was read from is gone once the rules are loaded.
-    json::Value entry;
-    float silhouette = kDefaultSilhouette;
-    float color = kDefaultColor;
-    std::optional<double> min_height;
-    std::optional<double> max_height;
-    std::optional<std::int64_t> max_props;
-    std::string palette_id;
-    std::vector<std::array<int, 3>> palette;
-    int tolerance = 0;
-};
+} // namespace
 
+namespace character {
 Result<std::vector<Rules>> load_rules(Session& session) {
     auto loaded = storyboard::load(
         [&session](std::string_view path) { return session.read_project_file(path); });
@@ -229,7 +215,9 @@ Result<std::vector<Rules>> load_rules(Session& session) {
     }
     return out;
 }
+} // namespace character
 
+namespace character {
 std::vector<const Rules*> rules_for(const std::vector<Rules>& all, std::string_view path) {
     std::vector<const Rules*> out;
     for (const Rules& rules : all) {
@@ -239,6 +227,9 @@ std::vector<const Rules*> rules_for(const std::vector<Rules>& all, std::string_v
     }
     return out;
 }
+} // namespace character
+
+namespace {
 
 std::array<int, 3> bytes_of(Vec4 color) {
     const auto byte = [](float v) {
@@ -247,6 +238,9 @@ std::array<int, 3> bytes_of(Vec4 color) {
     return {byte(color.x), byte(color.y), byte(color.z)};
 }
 
+} // namespace
+
+namespace character {
 bool in_palette(const Rules& rules, Vec4 color) {
     const std::array<int, 3> rgb = bytes_of(color);
     return std::ranges::any_of(rules.palette, [&](const std::array<int, 3>& allowed) {
@@ -255,6 +249,9 @@ bool in_palette(const Rules& rules, Vec4 color) {
                std::abs(allowed[2] - rgb[2]) <= rules.tolerance;
     });
 }
+} // namespace character
+
+namespace {
 
 // Every .character.json file in the project, build/ and storyboard/ aside.
 Result<std::vector<std::string>> character_files(Session& session) {
@@ -338,7 +335,7 @@ void check_rules(const Look& look, const Rules& rules, std::vector<json::Value>&
 }
 
 Reply character_check(Session& session, const json::Value& params) {
-    const scene3d::ModelReader read = reader_of(session);
+    const scene3d::ModelReader read = project_reader(session);
     auto files = character_files(session);
     if (!files) {
         return Reply::failure(files.error());
@@ -850,6 +847,9 @@ json::Value recipe_json(const world::CharacterRecipe& recipe) {
     return out;
 }
 
+} // namespace
+
+namespace character {
 std::string slug(std::string_view name) {
     std::string out;
     for (const char c : name) {
@@ -866,6 +866,9 @@ std::string slug(std::string_view name) {
     }
     return out.empty() ? std::string("character") : out;
 }
+} // namespace character
+
+namespace {
 
 Reply character_generate(Session& session, const json::Value& params) {
     const std::string& name = params.find("name")->as_string();
@@ -877,7 +880,7 @@ Reply character_generate(Session& session, const json::Value& params) {
         return param_error(code::kInvalidParams, "/out",
                            quoted(out) + " must end in " + std::string(world::kCharacterSuffix));
     }
-    const scene3d::ModelReader read = reader_of(session);
+    const scene3d::ModelReader read = project_reader(session);
     auto files = character_files(session);
     if (!files) {
         return Reply::failure(files.error());
@@ -1072,7 +1075,7 @@ Reply character_place(Session& session, const json::Value& params) {
                            quoted(recipe_path) + " must end in " +
                                std::string(world::kCharacterSuffix));
     }
-    const scene3d::ModelReader read = reader_of(session);
+    const scene3d::ModelReader read = project_reader(session);
     std::vector<json::Value> problems;
     auto recipe = read_recipe(recipe_path, read, problems);
     if (!recipe) {
@@ -1311,6 +1314,7 @@ Reply flesh_get(Session& session, const json::Value& params) {
 
 } // namespace
 
+namespace character {
 Result<std::vector<std::pair<Vec4, float>>> main_colors(const world::CharacterRecipe& recipe,
                                                         const scene3d::ModelReader& read) {
     auto look = look_of("", recipe, read);
@@ -1319,6 +1323,7 @@ Result<std::vector<std::pair<Vec4, float>>> main_colors(const world::CharacterRe
     }
     return std::move(look).value().colors;
 }
+} // namespace character
 
 void register_character_commands(Registry& registry) {
     using enum Capability;
@@ -1416,6 +1421,7 @@ void register_character_commands(Registry& registry) {
                                 {"id"}),
         .handler = flesh_get,
     });
+    register_character_sheet_command(registry);
 }
 
 } // namespace slash::command

@@ -6,8 +6,10 @@
 #include "slash/core/json.hpp"
 #include "slash/core/math.hpp"
 #include "slash/procedural/texture.hpp"
+#include "slash/scene3d/model.hpp"
 #include "slash/world/character.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <string_view>
@@ -68,9 +70,28 @@ Result<world::CharacterMeasures> measures_of(Session& stage, const std::string& 
     return world::character_measures(parsed.value());
 }
 
+// How far from the vertical axis the character's model reaches in any direction (zero when it
+// can't be loaded), so that a body fits a frame whatever way it is turned.
+float body_radius(Session& stage, const std::string& recipe) {
+    auto loaded = stage.assets().load<scene3d::Model>(recipe);
+    if (!loaded) {
+        return 0.0F;
+    }
+    const scene3d::Bounds box = scene3d::bounds(*loaded.value());
+    const float across_x = std::max(std::abs(box.min.x), std::abs(box.max.x));
+    const float across_z = std::max(std::abs(box.min.z), std::abs(box.max.z));
+    return std::sqrt((across_x * across_x) + (across_z * across_z));
+}
+
+// The margin a body's reach is fitted with, which perspective needs: what is nearer the camera
+// looks bigger.
+constexpr float kReachMargin = 1.08F;
+// The tangent of half the 30 degree lens.
+constexpr float kHalfLens = 0.2679F;
+
 } // namespace
 
-Result<void> stage_3d(Session& stage, const View3D& view, Vec2 /*viewport*/) {
+Result<void> stage_3d(Session& stage, const View3D& view, Vec2 viewport) {
     auto measures = measures_of(stage, view.recipe);
     if (!measures) {
         return measures.error();
@@ -96,6 +117,13 @@ Result<void> stage_3d(Session& stage, const View3D& view, Vec2 /*viewport*/) {
         const real_t height = measures.value().top;
         c = {0.0F, height * 0.5F, 0.0F};
         reach = (height * 0.5F * 1.12F) / 0.2679F;
+        // A frame narrower than the model's reach (a cape or a sword turned to the camera's
+        // side) backs the camera off until the reach fits, with a margin.
+        if (viewport.x > 0.0F && viewport.y > 0.0F) {
+            const float aspect = viewport.x / viewport.y;
+            reach = std::max(reach, (body_radius(stage, view.recipe) * kReachMargin) /
+                                        (kHalfLens * aspect));
+        }
         target = c;
         eye = {c.x + (round.y * reach), c.y, c.z + (round.x * reach)};
     }
@@ -149,6 +177,15 @@ Result<void> stage_3d(Session& stage, const View3D& view, Vec2 /*viewport*/) {
     }
     return create(stage, "subject",
                   json::Object{{"Model3D", std::move(mesh)}, {"Transform3D", json::Object{}}});
+}
+
+float body_aspect(Session& session, const std::string& recipe) {
+    auto measures = measures_of(session, recipe);
+    if (!measures || measures.value().top <= 0.0F) {
+        return 0.0F;
+    }
+    // The body view shows 1.12 times the height, half of it either side of the middle.
+    return (body_radius(session, recipe) * kReachMargin) / (measures.value().top * 0.56F);
 }
 
 Result<void> stage_2d(Session& stage, const std::string& recipe, float pixels_per_meter, bool flip,

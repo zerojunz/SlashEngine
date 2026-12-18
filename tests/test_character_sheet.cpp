@@ -1,7 +1,7 @@
 // The portrait module: the stage face.portrait draws on, and what the character sheet adds to it
 // (whole bodies, the back, a clear background).
 #include "../engine/command/src/character_brief.hpp"
-#include "../engine/command/src/character_testing.hpp"
+#include "../engine/command/src/character_look.hpp"
 #include "../engine/command/src/portrait.hpp"
 #include "../engine/command/src/sheet.hpp"
 
@@ -9,7 +9,9 @@
 #include "slash/command/command.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
+#include "slash/core/sha256.hpp"
 #include "slash/platform/file.hpp"
+#include "slash/render/image.hpp"
 #include "slash/scene3d/model.hpp"
 #include "slash/world/character.hpp"
 #include "slash/world/component_registry.hpp"
@@ -517,7 +519,7 @@ TEST_CASE("character sheet: character.generate reads a brief") {
     REQUIRE(!recipe.face.marks.empty());
     CHECK(recipe.face.marks.front().kind == "scar");
     CHECK(recipe.face.skin.wrinkles > 0.0F);
-    auto colors = command::main_colors(recipe, reader_of(project));
+    auto colors = command::character::main_colors(recipe, reader_of(project));
     REQUIRE(colors.ok());
     REQUIRE(!colors.value().empty());
     // The coat is worn at its full length, and candidates whose main color is red are preferred.
@@ -527,7 +529,8 @@ TEST_CASE("character sheet: character.generate reads a brief") {
     const std::string other =
         generate(project, "Old Brann",
                  "a tall, stern old soldier with a scar, in a red coat and boots", 7, nullptr, 4);
-    auto other_colors = command::main_colors(recipe_at(project, other), reader_of(project));
+    auto other_colors =
+        command::character::main_colors(recipe_at(project, other), reader_of(project));
     REQUIRE(other_colors.ok());
     REQUIRE(!other_colors.value().empty());
     CHECK(near(other_colors.value().front().first, kRed));
@@ -763,4 +766,339 @@ TEST_CASE("character sheet: two names with one brief and seed get different face
         return text;
     };
     CHECK(patch_of(a) != patch_of(b));
+}
+
+// ---- character.sheet ----
+
+namespace {
+
+constexpr std::string_view kFarmerSheet = "characters/farmer.sheet.png";
+// Each view costs a stage of its own, so most tests draw a few rows at a small size.
+constexpr std::string_view kFigures = R"("size": [512, 384], "views": ["title", "turnaround"])";
+constexpr std::string_view kCutouts = R"("size": [512, 384], "views": ["cutout", "palette"])";
+constexpr std::string_view kText = R"("size": [512, 384], "views": ["title", "palette"])";
+
+// A field of a reply value, which indexing a const value can't reach.
+const json::Value& at(const json::Value& value, std::string_view key) {
+    const json::Value* found = value.find(key);
+    REQUIRE_MESSAGE(found != nullptr, key);
+    return *found;
+}
+
+std::string bytes_at(Project& project, std::string_view path) {
+    auto bytes = slash::platform::read_file(project.root + "/" + std::string(path));
+    REQUIRE_MESSAGE(bytes.ok(), path);
+    return std::move(bytes).value();
+}
+
+bool exists_at(Project& project, std::string_view path) {
+    return slash::platform::exists(project.root + "/" + std::string(path));
+}
+
+slash::render::Image png_at(Project& project, std::string_view path) {
+    auto image = slash::render::decode_image(bytes_at(project, path));
+    REQUIRE_MESSAGE(image.ok(), path);
+    return std::move(image).value();
+}
+
+std::array<std::uint8_t, 3> rgb_at(const slash::render::Image& image, int x, int y) {
+    return {channel_at(image, x, y, 0), channel_at(image, x, y, 1), channel_at(image, x, y, 2)};
+}
+
+// Whether every pixel of the rows from top to bottom (exclusive) is the sheet's background.
+bool rows_are_clear(const slash::render::Image& image, int top, int bottom) {
+    const std::array<std::uint8_t, 3> background{242, 240, 232};
+    for (int y = top; y < bottom; ++y) {
+        for (int x = 0; x < static_cast<int>(image.width); ++x) {
+            if (rgb_at(image, x, y) != background) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// How many pixels in the rows from top to bottom (exclusive) are not the sheet's background.
+int marked_in(const slash::render::Image& image, int top, int bottom) {
+    const std::array<std::uint8_t, 3> background{242, 240, 232};
+    int count = 0;
+    for (int y = top; y < bottom; ++y) {
+        for (int x = 0; x < static_cast<int>(image.width); ++x) {
+            count += rgb_at(image, x, y) != background ? 1 : 0;
+        }
+    }
+    return count;
+}
+
+// The first and last columns holding a pixel with alpha of 128 or more.
+std::pair<int, int> opaque_columns(const slash::render::Image& image) {
+    int left = -1;
+    int right = -1;
+    for (std::uint32_t x = 0; x < image.width; ++x) {
+        for (std::uint32_t y = 0; y < image.height; ++y) {
+            if (alpha_at(image, x, y) >= 128) {
+                if (left < 0) {
+                    left = static_cast<int>(x);
+                }
+                right = static_cast<int>(x);
+                break;
+            }
+        }
+    }
+    return {left, right};
+}
+
+std::string recipe_call(std::string_view recipe, std::string_view rest) {
+    return R"({"recipe": ")" + std::string(recipe) + R"(")" + (rest.empty() ? "" : ", ") +
+           std::string(rest) + "}";
+}
+
+} // namespace
+
+TEST_CASE("character.sheet: writes the model sheet beside the recipe") {
+    Project project("sheet_default_project", kFiles);
+    json::Value reply = project.ok("character.sheet", recipe_call(kFarmerPath, ""));
+    CHECK(reply["sheet"].as_string() == kFarmerSheet);
+    CHECK(reply["width"].as_int() == 2048);
+    CHECK(reply["height"].as_int() == 1536);
+    CHECK(joined(reply["rows"]) == "title,turnaround,cutout,expressions,palette,callouts");
+    REQUIRE(reply["files"].as_array().size() == 1);
+    const json::Value& file = reply["files"].as_array()[0];
+    const std::string bytes = bytes_at(project, kFarmerSheet);
+    CHECK(at(file, "path").as_string() == kFarmerSheet);
+    CHECK(at(file, "bytes").as_int() == static_cast<std::int64_t>(bytes.size()));
+    CHECK(at(file, "hash").as_string() == slash::sha256_hex(bytes).substr(0, 12));
+    const slash::render::Image sheet_image = png_at(project, kFarmerSheet);
+    CHECK(sheet_image.width == 2048);
+    CHECK(sheet_image.height == 1536);
+    // The palette lists the recipe's main colors by share, none flagged without rules.
+    const json::Array& palette = reply["palette"].as_array();
+    REQUIRE_FALSE(palette.empty());
+    for (const json::Value& entry : palette) {
+        CHECK(at(entry, "hex").as_string().size() == 7);
+        CHECK(at(entry, "hex").as_string()[0] == '#');
+        CHECK(at(entry, "share").as_double() > 0.0);
+        CHECK(at(entry, "in_palette").as_bool());
+    }
+    for (std::size_t i = 1; i < palette.size(); ++i) {
+        CHECK(at(palette[i - 1], "share").as_double() >= at(palette[i], "share").as_double());
+    }
+    // One undo takes the sheet away.
+    project.ok("undo");
+    CHECK_FALSE(exists_at(project, kFarmerSheet));
+}
+
+TEST_CASE("character.sheet: the same recipe makes the same bytes, and a dry run writes nothing") {
+    Project project("sheet_repeat_project", kFiles);
+    const std::string call = recipe_call(kFarmerPath, kCutouts);
+    project.ok("character.sheet", call);
+    const std::string first = bytes_at(project, kFarmerSheet);
+    project.ok("undo");
+    REQUIRE_FALSE(exists_at(project, kFarmerSheet));
+    project.ok("character.sheet", call);
+    CHECK(bytes_at(project, kFarmerSheet) == first);
+    project.ok("undo");
+
+    json::Value dry = project.ok(
+        "character.sheet", recipe_call(kFarmerPath, std::string(kText) + R"(, "dry_run": true)"));
+    CHECK(dry["dry_run"].as_bool());
+    const json::Value& listed = at(at(dry, "result"), "files").as_array()[0];
+    CHECK(at(listed, "path").as_string() == kFarmerSheet);
+    CHECK_FALSE(exists_at(project, kFarmerSheet));
+    // What it lists is what a real run then writes.
+    project.ok("character.sheet", recipe_call(kFarmerPath, kText));
+    CHECK(at(listed, "bytes").as_int() ==
+          static_cast<std::int64_t>(bytes_at(project, kFarmerSheet).size()));
+    CHECK(at(listed, "hash").as_string() ==
+          slash::sha256_hex(bytes_at(project, kFarmerSheet)).substr(0, 12));
+}
+
+TEST_CASE("character.sheet: a turnaround alone fills the sheet and leaves its top clear") {
+    Project project("sheet_turnaround_project", kFiles);
+    project.ok("character.sheet", recipe_call(kFarmerPath, kText));
+    const std::string with_text = bytes_at(project, kFarmerSheet);
+    for (const std::string_view path :
+         {"characters/farmer.character.json", "characters/knight.character.json"}) {
+        json::Value reply = project.ok(
+            "character.sheet",
+            recipe_call(path, R"("size": [512, 384], "views": ["turnaround"], "name": "alone")"));
+        CHECK(joined(reply["rows"]) == "turnaround");
+        const slash::render::Image image = png_at(project, "characters/alone.sheet.png");
+        REQUIRE(image.height == 384);
+        // The top 6% is the background (0.95, 0.94, 0.91), a hat or cape included.
+        CHECK(rows_are_clear(image, 0, 384 * 6 / 100));
+        // The figures and their ruler are below it.
+        CHECK(marked_in(image, 384 * 6 / 100, 384) > 1000);
+        CHECK(bytes_at(project, "characters/alone.sheet.png") != with_text);
+    }
+}
+
+TEST_CASE("character.sheet: turnaround figures stand inside their cells") {
+    Project project("sheet_cells_project", kFiles);
+    // The default sheet's turnaround cells: 2048 pixels less its margins and ruler, over four,
+    // by 46% of 1536 less its margins.
+    const slash::Vec2 cell{461.0F, 642.0F};
+    for (const std::string_view path : {"characters/knight.character.json", kFarmerPath}) {
+        for (const float turn :
+             {0.0F, 0.6F, std::numbers::pi_v<float> / 2.0F, std::numbers::pi_v<float>}) {
+            auto image = portrait::draw(
+                *project.session, std::string(path), {},
+                [&](command::Session& stage) {
+                    return portrait::stage_3d(stage,
+                                              {.recipe = std::string(path),
+                                               .turn = turn,
+                                               .framing = portrait::Framing::Body,
+                                               .background = {0.0F, 0.0F, 0.0F, 0.0F}},
+                                              cell);
+                },
+                cell);
+            REQUIRE_MESSAGE(image.ok(), image.error().message);
+            const auto [top, bottom] = opaque_rows(image.value());
+            const auto [left, right] = opaque_columns(image.value());
+            INFO(path << " turned " << turn);
+            CHECK(top > 0);
+            CHECK(bottom < static_cast<int>(image.value().height) - 1);
+            CHECK(left > 0);
+            CHECK(right < static_cast<int>(image.value().width) - 1);
+        }
+    }
+}
+
+TEST_CASE("character.sheet: a swatch is flagged when a rule's palette lacks its color") {
+    std::map<std::string, std::string_view> files = kFiles;
+    Project probe("sheet_palette_probe_project", kFiles);
+    auto colors = command::character::main_colors(
+        recipe_at(probe, "characters/knight.character.json"), reader_of(probe));
+    REQUIRE(colors.ok());
+    REQUIRE(colors.value().size() >= 2);
+    const auto hex = [](slash::Vec4 color) {
+        constexpr std::string_view digits = "0123456789abcdef";
+        std::string out = "#";
+        for (const float channel : {color.x, color.y, color.z}) {
+            const int byte = static_cast<int>(std::lround(channel * 255.0F));
+            out += digits[static_cast<std::size_t>(byte / 16)];
+            out += digits[static_cast<std::size_t>(byte % 16)];
+        }
+        return out;
+    };
+    const std::string kept = hex(colors.value().front().first);
+    const std::string rules = R"({"format": 1, "entries": {
+        "character_rules/cast": {"name": "Cast", "palette": "palette/cast"}}})";
+    const std::string palette_file = R"({"format": 1, "entries": {
+        "palette/cast": {"name": "Cast", "colors": {"kept": ")" +
+                                     kept + R"("}}}})";
+    files["storyboard/design.json"] = rules;
+    files["storyboard/style.json"] = palette_file;
+    Project project("sheet_palette_project", files);
+    json::Value reply =
+        project.ok("character.sheet", recipe_call("characters/knight.character.json",
+                                                  R"("size": [512, 384], "views": ["palette"])"));
+    const json::Array& palette = reply["palette"].as_array();
+    REQUIRE(palette.size() == colors.value().size());
+    CHECK(at(palette[0], "hex").as_string() == kept);
+    CHECK(at(palette[0], "in_palette").as_bool());
+    for (std::size_t i = 1; i < palette.size(); ++i) {
+        CHECK_FALSE(at(palette[i], "in_palette").as_bool());
+    }
+}
+
+TEST_CASE("character.sheet: a name is slugged into the file and set in the title") {
+    Project project("sheet_name_project", kFiles);
+    json::Value reply = project.ok(
+        "character.sheet",
+        recipe_call(kFarmerPath, R"("size": [512, 384], "name": "Ana Lúcia", "views": ["title"])"));
+    CHECK(reply["sheet"].as_string() == "characters/ana_l_cia.sheet.png");
+    const slash::render::Image image = png_at(project, "characters/ana_l_cia.sheet.png");
+    // The title row is the whole sheet: its text is dark pixels over the background.
+    CHECK(marked_in(image, 0, static_cast<int>(image.height)) > 200);
+    // The other folder and name settings: out names a folder, the recipe's stem is the default.
+    json::Value elsewhere =
+        project.ok("character.sheet",
+                   recipe_call(kFarmerPath,
+                               R"("size": [512, 384], "views": ["title"], "out": "art/sheets/")"));
+    CHECK(elsewhere["sheet"].as_string() == "art/sheets/farmer.sheet.png");
+    CHECK(exists_at(project, "art/sheets/farmer.sheet.png"));
+}
+
+TEST_CASE("character.sheet: drawing again overwrites the sheet, and undo brings the first back") {
+    Project project("sheet_overwrite_project", kFiles);
+    project.ok("character.sheet", recipe_call(kFarmerPath, kText));
+    const std::string first = bytes_at(project, kFarmerSheet);
+    json::Value again = project.ok(
+        "character.sheet",
+        recipe_call(kFarmerPath, R"("size": [640, 480], "views": ["title", "palette"])"));
+    CHECK(again["width"].as_int() == 640);
+    const std::string second = bytes_at(project, kFarmerSheet);
+    CHECK(second != first);
+    CHECK(png_at(project, kFarmerSheet).width == 640);
+    project.ok("undo");
+    CHECK(bytes_at(project, kFarmerSheet) == first);
+    project.ok("undo");
+    CHECK_FALSE(exists_at(project, kFarmerSheet));
+}
+
+TEST_CASE("character.sheet: a misspelt view fails at its place and names the closest") {
+    Project project("sheet_views_project", kFiles);
+    command::Reply reply = project.call(
+        "character.sheet", recipe_call(kFarmerPath, R"("views": ["turnaround", "turnaroud"])"));
+    CHECK_FALSE(reply.ok);
+    CHECK(reply.message.find("/views/1") != std::string::npos);
+    CHECK(reply.message.find("turnaround") != std::string::npos);
+    CHECK_FALSE(exists_at(project, kFarmerSheet));
+    // A recipe that isn't one fails at /recipe.
+    command::Reply missing =
+        project.call("character.sheet", recipe_call("characters/nobody.character.json", ""));
+    CHECK_FALSE(missing.ok);
+    CHECK(missing.message.find("/recipe") != std::string::npos);
+}
+
+TEST_CASE("character.sheet: a caped, groomed and armed knight draws every row") {
+    std::string groomed_recipe =
+        R"({"format": 1, "name": "Groomed", "role": "player",
+    "body": {"height": 1.9, "build": 0.8, "shoulders": 1.2, "skin": [0.62, 0.44, 0.31]},
+    "hair": {"style": "short", "color": [0.06, 0.05, 0.05], "groom": "hair.groom.json"},
+    "face": {"beard": "short"},
+    "clothing": [{"kind": "shirt", "color": [0.4, 0.1, 0.1]},
+                 {"kind": "pants", "color": [0.2, 0.2, 0.25]},
+                 {"kind": "boots", "color": [0.3, 0.3, 0.32], "material": "metal"},
+                 {"kind": "armor", "color": [0.7, 0.7, 0.72], "material": "metal"},
+                 {"kind": "cape", "color": [0.5, 0.05, 0.05], "cloth": true}],
+    "props": [{"model": "sword.model.json", "point": "right_hand", "rotation": [1.5708, 0, 0]}]})";
+    // The same knight with the groom's place taken by the short hair its style asks for.
+    std::string plain_recipe = groomed_recipe;
+    const std::string_view groom = R"(, "groom": "hair.groom.json")";
+    plain_recipe.erase(plain_recipe.find(groom), groom.size());
+    std::map<std::string, std::string_view> files = kFiles;
+    files["characters/groomed.character.json"] = groomed_recipe;
+    files["characters/plain.character.json"] = plain_recipe;
+    files["hair.groom.json"] = R"({"format": 1, "guides": 6, "length": 0.15})";
+    Project project("sheet_groomed_project", files);
+    json::Value reply =
+        project.ok("character.sheet",
+                   recipe_call("characters/groomed.character.json", R"("size": [1024, 768])"));
+    CHECK(joined(reply["rows"]) == "title,turnaround,cutout,expressions,palette,callouts");
+    const slash::render::Image groomed = png_at(project, "characters/groomed.sheet.png");
+    // The rows: title 6%, turnaround 46%, cut-out and expressions 30%, palette and callouts 18%.
+    const std::array<int, 5> edges{0, 46, 399, 629, 768};
+    for (std::size_t row = 0; row + 1 < edges.size(); ++row) {
+        INFO("row " << row);
+        CHECK(marked_in(groomed, edges[row], edges[row + 1]) > 300);
+    }
+    // The groom is drawn in 3D views, as the plain hair is: seen from behind, the two differ.
+    const auto from_behind = [&](const char* path) {
+        auto image = portrait::draw(
+            *project.session, path, {},
+            [&](command::Session& stage) {
+                return portrait::stage_3d(stage,
+                                          {.recipe = path,
+                                           .turn = std::numbers::pi_v<float>,
+                                           .framing = portrait::Framing::Body},
+                                          kTall);
+            },
+            kTall);
+        REQUIRE_MESSAGE(image.ok(), image.error().message);
+        return std::move(image).value();
+    };
+    CHECK(from_behind("characters/groomed.character.json").pixels !=
+          from_behind("characters/plain.character.json").pixels);
 }
