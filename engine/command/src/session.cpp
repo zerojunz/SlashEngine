@@ -1376,6 +1376,10 @@ Result<std::optional<std::string>> Session::read_disk(std::string_view path) con
     if (!file) {
         return file.error();
     }
+    // A file given to the session is read as if it were written, as the asset loader reads it.
+    if (auto given = options_.files.find(path); given != options_.files.end()) {
+        return std::optional<std::string>(given->second);
+    }
     if (!platform::exists(file.value())) {
         return std::optional<std::string>();
     }

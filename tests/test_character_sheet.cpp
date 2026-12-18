@@ -1298,11 +1298,10 @@ std::string sheet_batch(std::string_view name, std::string_view brief, std::stri
            std::string(name) + R"(", "seed": 1, "candidates": 2, "brief": ")" + std::string(brief) +
            R"("}},
         {"command": "character.sheet", "params": {"recipe": ")" +
-           std::string(recipe) + R"(", "size": [512, 384], "views": ["turnaround", "palette"]}}]})";
+           std::string(recipe) + R"(", "size": [512, 384]}}]})";
 }
 
-constexpr std::string_view kBatchSheet =
-    R"("size": [512, 384], "views": ["turnaround", "palette"])";
+constexpr std::string_view kBatchSheet = R"("size": [512, 384])";
 
 } // namespace
 
