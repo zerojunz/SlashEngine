@@ -1537,7 +1537,8 @@ public:
                         .moved = false,
                         .storage = false,
                         .previous_storage = false,
-                        .version = 0};
+                        .version = 0,
+                        .index_capacity = indices.size_bytes()};
         wgpuQueueWriteBuffer(queue_, mesh.vertices, 0, vertices.data(), vertices.size_bytes());
         wgpuQueueWriteBuffer(queue_, mesh.indices, 0, indices.data(), indices.size_bytes());
         const auto id = static_cast<MeshId>(next_mesh_++);
@@ -1573,6 +1574,44 @@ public:
         // draw the old vertices.
         wgpuQueueWriteBuffer(queue_, found.vertices, 0, vertices.data(), vertices.size_bytes());
         found.bounds = mesh_bounds(vertices);
+        return {};
+    }
+
+    Result<void> update_mesh_indices(MeshId mesh, std::span<const std::uint32_t> indices) override {
+        if (in_frame_) {
+            return frame_in_progress("update_mesh_indices");
+        }
+        const auto it = meshes_.find(mesh);
+        if (it == meshes_.end()) {
+            return unknown_mesh(mesh);
+        }
+        Mesh& found = it->second;
+        if (auto checked = check_mesh_indices(indices, found.vertex_count); !checked) {
+            return checked;
+        }
+        if (indices.size_bytes() > found.index_capacity) {
+            // Room to grow into, so a cut that keeps growing doesn't make a buffer each time.
+            // A multiple of 4, as storage bindings of the whole buffer need.
+            // At most kMaxMeshIndices, so the whole-buffer storage binding stays in limits.
+            const std::uint64_t capacity = std::min<std::uint64_t>(
+                (indices.size_bytes() + (indices.size_bytes() / 2) + 3U) & ~std::uint64_t{3},
+                std::max<std::uint64_t>(indices.size_bytes(), std::uint64_t{kMaxMeshIndices} * 4U));
+            WGPUBuffer grown = create_buffer(WGPUBufferUsage_Index | WGPUBufferUsage_CopyDst |
+                                                 WGPUBufferUsage_Storage,
+                                             capacity);
+            if (grown == nullptr) {
+                return make_error(ErrorCode::PlatformFailure,
+                                  "making room for a mesh's indices failed");
+            }
+            destroy_buffer(found.indices);
+            found.indices = grown;
+            found.index_capacity = capacity;
+        }
+        // Queue writes land after the command buffers sent before them, so frames already sent
+        // draw the old indices.
+        wgpuQueueWriteBuffer(queue_, found.indices, 0, indices.data(), indices.size_bytes());
+        found.ranges = {{.first = 0, .count = static_cast<std::uint32_t>(indices.size())}};
+        ++found.version;
         return {};
     }
 
@@ -1816,6 +1855,8 @@ public:
     }
 
     bool gpu_skinning() const override { return true; }
+
+    bool gpu_culling() const override { return true; }
 
     Result<SkinId> create_skin(const SkinDesc& desc) override {
         auto words = skin_words(desc);
@@ -2950,8 +2991,10 @@ private:
         // fill_particle_mesh makes them.
         bool storage = false;
         bool previous_storage = false;
-        // Counts the times its vertices moved, which keys SDFGI's cells.
+        // Counts the times its vertices moved or its indices changed, which keys SDFGI's cells.
         std::uint64_t version = 0;
+        // The bytes the index buffer holds, which update_mesh_indices fills while they fit.
+        std::uint64_t index_capacity = 0;
     };
 
     // What a mesh draw binds, found when it is made: its mesh may be destroyed before end_frame.

@@ -1622,7 +1622,13 @@ public:
             }
             std::vector<Vertex3D> placed(found.vertex_count);
             particle_mesh_vertices_3d(live.value(), source, draw, placed);
-            return update_mesh(mesh, placed);
+            if (auto updated = update_mesh(mesh, placed); !updated) {
+                return updated;
+            }
+            if (draw.has_box()) {
+                set_mesh_bounds(mesh, draw.box_low, draw.box_high);
+            }
+            return {};
         }
         const bool sorted = draw.order == ParticleOrder3D::ViewDepth;
         for (const ComputeKind kind : {ComputeKind::Mesh3D, ComputeKind::Sort3D}) {
@@ -1761,6 +1767,7 @@ public:
         }
         const auto id = static_cast<MeshId>(next_mesh_++);
         mesh.version = ++mesh_versions_;
+        mesh.index_capacity = index_bytes;
         meshes_[id] = mesh;
         return id;
     }
@@ -1823,6 +1830,73 @@ public:
         return {};
     }
 
+    Result<void> update_mesh_indices(MeshId mesh, std::span<const std::uint32_t> indices) override {
+        if (in_frame_) {
+            return frame_in_progress("update_mesh_indices");
+        }
+        const auto it = meshes_.find(mesh);
+        if (it == meshes_.end()) {
+            return unknown_mesh(mesh);
+        }
+        Mesh& found = it->second;
+        if (auto checked = check_mesh_indices(indices, found.vertex_count); !checked) {
+            return checked;
+        }
+        const auto bytes = static_cast<std::uint32_t>(indices.size_bytes());
+        SDL_GPUBuffer* grown = nullptr;
+        std::uint32_t capacity = found.index_capacity;
+        if (bytes > capacity) {
+            // Room to grow into, so a cut that keeps growing doesn't make a buffer each time.
+            // A multiple of 4, as storage bindings of the whole buffer need.
+            // At most kMaxMeshIndices, so a storage binding of the whole buffer stays in limits.
+            capacity =
+                std::min((bytes + (bytes / 2) + 3U) & ~3U, std::max(bytes, kMaxMeshIndices * 4U));
+            SDL_GPUBufferCreateInfo info{};
+            info.usage = SDL_GPU_BUFFERUSAGE_INDEX | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ;
+            info.size = capacity;
+            grown = SDL_CreateGPUBuffer(device_, &info);
+            if (grown == nullptr) {
+                return sdl_error("making room for a mesh's indices failed");
+            }
+        }
+        const TransferBuffer transfer(device_, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, bytes);
+        void* mapped = transfer.get() == nullptr
+                           ? nullptr
+                           : SDL_MapGPUTransferBuffer(device_, transfer.get(), false);
+        SDL_GPUCommandBuffer* commands =
+            mapped == nullptr ? nullptr : SDL_AcquireGPUCommandBuffer(device_);
+        if (commands == nullptr) {
+            if (grown != nullptr) {
+                SDL_ReleaseGPUBuffer(device_, grown);
+            }
+            return sdl_error("uploading a mesh's indices failed");
+        }
+        std::memcpy(mapped, indices.data(), bytes);
+        SDL_UnmapGPUTransferBuffer(device_, transfer.get());
+        SDL_GPUBuffer* target = grown != nullptr ? grown : found.indices;
+        SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
+        const SDL_GPUTransferBufferLocation source{.transfer_buffer = transfer.get(), .offset = 0};
+        const SDL_GPUBufferRegion destination{.buffer = target, .offset = 0, .size = bytes};
+        // Cycling gives the buffer new memory if a frame sent before still reads it.
+        SDL_UploadToGPUBuffer(copy, &source, &destination, true);
+        SDL_EndGPUCopyPass(copy);
+        if (!SDL_SubmitGPUCommandBuffer(commands)) {
+            if (grown != nullptr) {
+                SDL_ReleaseGPUBuffer(device_, grown);
+            }
+            return sdl_error("uploading a mesh's indices failed");
+        }
+        if (grown != nullptr) {
+            // Frames sent before may still read the old one; SDL frees it once they are done.
+            SDL_ReleaseGPUBuffer(device_, found.indices);
+            found.indices = grown;
+            found.index_capacity = capacity;
+        }
+        found.ranges = {{.first = 0, .count = static_cast<std::uint32_t>(indices.size())}};
+        found.version = ++mesh_versions_;
+        return {};
+    }
+
     void set_mesh_bounds(MeshId mesh, std::array<float, 3> low,
                          std::array<float, 3> high) override {
         if (const auto it = meshes_.find(mesh); it != meshes_.end()) {
@@ -1852,6 +1926,8 @@ public:
     // On Direct3D 12 the meshes are skinned on the CPU, as fill_particle_mesh places particles'
     // there: SDL's device is lost writing vertex buffers in compute on WARP.
     bool gpu_skinning() const override { return backend_ != Backend::D3D12; }
+
+    bool gpu_culling() const override { return true; }
 
     Result<SkinId> create_skin(const SkinDesc& desc) override {
         if (!gpu_skinning()) {
@@ -3396,8 +3472,10 @@ private:
         // fill_particle_mesh makes them.
         bool storage = false;
         bool previous_storage = false;
-        // Changes whenever its vertices do, so rays build its structure again.
+        // Changes whenever its vertices or indices do, so rays build its structure again.
         std::uint64_t version = 0;
+        // The bytes the index buffer holds, which update_mesh_indices fills while they fit.
+        std::uint32_t index_capacity = 0;
     };
 
     // A skin (create_skin): its rest vertices', weights' and blend shapes' buffers, and the

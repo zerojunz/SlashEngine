@@ -92,6 +92,10 @@ struct PipelineChoice {
 };
 [[nodiscard]] PipelineChoice pipeline_of(const world::World& world, entt::entity camera);
 
+// True when a pipeline file's passes name `name` as off. A pass the file doesn't name is on.
+[[nodiscard]] bool pipeline_pass_off(const std::map<std::string, bool>& passes,
+                                     std::string_view name);
+
 // Turns off the passes a pipeline file says are off in a frame's scene, after the environment
 // and the project's settings filled it in.
 void apply_pipeline_passes(const std::map<std::string, bool>& passes, render::Scene3D& scene);

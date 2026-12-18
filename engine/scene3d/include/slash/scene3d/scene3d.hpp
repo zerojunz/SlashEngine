@@ -477,7 +477,8 @@ private:
                    bool orthogonal, float width, float threshold_pixels, bool cut = true,
                    const CameraView* culled = nullptr);
     // A virtualized surface's hierarchy, kept by its kept_mesh key, and one draw's cut of it:
-    // the clusters chosen and a mesh of their triangles, made again when they change.
+    // the clusters chosen and a mesh of their triangles, made once with the surface's vertices and
+    // given new indices (RenderDevice::update_mesh_indices) when the clusters change.
     // With streaming, the hierarchy is held by a streamer over its page file instead.
     struct Clustered {
         std::shared_ptr<const ClusterHierarchy> hierarchy;

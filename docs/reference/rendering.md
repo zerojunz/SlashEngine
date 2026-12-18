@@ -766,28 +766,33 @@ texture (`transient`, by its `GraphShape`) an allocation from a `TransientPool` 
 uses don't overlap share, and puts compute passes next to each other that touch nothing another
 writes in one device pass; `import` names what lives outside the frame (the world, the target,
 histories). The compatibility renderer's post passes, the clustered renderer's (depth of field,
-luminance, glow and the tonemap), SSAO, SSR and subsurface scattering run that way (`run_graph` in
-each device), the pool keeping its textures from frame to frame, and `render::Stats` and
-`perf.stats`' `frame_graph` report what the last frame's graph did. `tests/test_frame_graph.cpp`
-checks the graph, and each feature's test the pool it shares.
+luminance, glow and the tonemap), the compositor's effect points, mesh blending, SSAO, SSR and
+subsurface scattering run that way (`run_graph` in each device), each feature in a graph of its own,
+so only its own transient textures share, the pool keeping its textures from frame to frame, and
+`render::Stats` and `perf.stats`' `frame_graph` report what the last frame's graph did.
+`tests/test_frame_graph.cpp` checks the graph, and each feature's test the pool it shares.
 
-Pipeline files set a frame's passes and effects: a `.pipeline.json` file (`$cli
-schema pipeline`; `slash/scene3d/pipeline.hpp`, `src/pipeline.cpp`) that the current `Camera3D`'s
-`compositor`, else the first `Environment3D`'s, names turns the frame's passes off over the
-environment's and the project's (`passes`, `apply_pipeline_passes`, after `CanvasRenderer`'s
-`apply_settings`) and lists effects. An effect is a material with `"shader_type": "compositor"`,
-whose `fragment()` reads `SCREEN_TEXTURE` through `screen_texture()`, `depth_texture()` and
-`normal_roughness_texture()` and writes `COLOR` (`ShaderType::Compositor`, `compile_compositor` in
-`tools/shader_compiler`), drawn over the world at one of the callback points
+Pipeline files set a frame's passes and effects: a `.pipeline.json` file (`$cli schema pipeline`;
+`slash/scene3d/pipeline.hpp`, `src/pipeline.cpp`) that the current `Camera3D`'s `compositor`, else
+the first `Environment3D`'s, names turns the frame's passes off over the environment's and the
+project's (`passes`: `Renderer::prepare` reads them before it gathers decals and fog volumes and
+before it keeps TAA's previous transforms, so none is gathered or kept for a pass that is off,
+`pipeline_pass_off` being the one test; `apply_pipeline_passes`, after `CanvasRenderer`'s
+`apply_settings`, is the final say; reflection probes' faces take their scene from before it, so
+they too leave out the decals a pipeline turns off) and lists effects. An effect is a material with
+`"shader_type": "compositor"`, whose `fragment()` reads `SCREEN_TEXTURE` through `screen_texture()`,
+`depth_texture()` and `normal_roughness_texture()` and writes `COLOR` (`ShaderType::Compositor`,
+`compile_compositor` in `tools/shader_compiler`), drawn over the world at one of the callback points
 (`render::EffectCallback`, `Scene3D::effects`, `slash/render/compositor.hpp`), in the file's order
-within a point; `code` names a C++ callback the game registers with
-`scene3d::add_compositor_code`, run before each frame's effect to change it.
-`Renderer::add_effects` loads the file and the materials through the `ShaderMaterialSource`; each
-device draws the effects as screen passes in the clustered renderer (`src/compositor.cpp` holds
-the uniforms and the CPU twin, `run_compositor`, which `ShaderVm` runs on the software device),
-and none in the compatibility renderer or on OpenGL, which have no compositor.
-`tests/test_compositor.cpp` holds every device to the software device;
-`examples/compositor-effects` outlines and grades a yard.
+within a point. `post_opaque`, `post_sky` and `pre_transparent` run at one spot, after the opaque
+meshes and subsurface scattering; since the sky draws before the meshes here, `post_sky` is not
+after the sky as in Godot. `code` names a C++ callback the game registers with
+`scene3d::add_compositor_code`, run before each frame's effect to change it. `Renderer::add_effects`
+loads the file and the materials through the `ShaderMaterialSource`; each device draws the effects
+as screen passes in the clustered renderer (`src/compositor.cpp` holds the uniforms and the CPU
+twin, `run_compositor`, which `ShaderVm` runs on the software device), and none in the compatibility
+renderer or on OpenGL, which have no compositor. `tests/test_compositor.cpp` holds every device to
+the software device; `examples/compositor-effects` outlines and grades a yard.
 
 Skies and fog are the compatibility renderer's too. `Scene3D::sky` (`render::Sky3D`: a color,
 procedural, physical or panorama sky, from a `"sky"` background and the sky material on the
@@ -901,7 +906,10 @@ meshoptimizer 1.0's simplifier, built with `-ffp-contract=off` so LODs are the s
 corners merged, each LOD about half the last, skinned surfaces simplified in their rest pose, and
 lightmapped meshes' LODs made again from their unwrap. `RenderDevice::create_mesh` takes a mesh's
 LOD index lists and `draw_mesh` the LOD to draw, which every device draws from one index buffer
-(`mesh_index_buffer`, `IndexRange`). `scene3d::Renderer::pick_lods` picks each draw's LOD
+(`mesh_index_buffer`, `IndexRange`). `RenderDevice::update_mesh_indices` replaces a mesh's
+indices and keeps its vertices and bounds (and drops its LODs), as a virtualized surface's cut
+changes; devices fill the index buffer in place while the new indices fit and make a larger one
+when they don't. `scene3d::Renderer::pick_lods` picks each draw's LOD
 (`pick_lod`), by `Model3D.lod_bias` and project.json's `rendering.lod.threshold_pixels`; shadow maps
 draw the camera's LODs and reflection probes pick their own. `examples/mesh-lods` draws boulders
 near and far.
@@ -916,12 +924,18 @@ in a thread of its own (counts.w 1), writing the run's indexed indirect argument
 instances as draws in view, which the camera's passes draw with `shaders/mesh_instanced.hlsl` and
 `mesh_motion_instanced.hlsl` (`mesh.hlsl` with `INSTANCED`: `InstanceBase` says where its run's list
 starts) on the GPU device and WebGPU (`cull_meshes`, `prepare_cull` and `encode_cull`).
-`box_in_view` and `detail::cull_meshes` are its CPU twin, which the software device skips draws by;
-OpenGL draws everything, and shadow passes draw every caster. A draw with a game shader is never
-culled (an inside-out box), since `vertex()` moves its corners, and draws alone with its own stages.
-Opaque draws go in this order (`mesh_draw_order`: by depth in `kMeshDepthLayers` slices of the far
-plane, then mesh, then LOD, then nearest first), so a mesh's copies sit next to each other.
-`tests/test_mesh_cull.cpp` holds every device to the software device.
+`box_in_view` and `detail::cull_meshes` are its CPU twin, which the software device and OpenGL skip
+draws by (`Stats::meshes_culled` counts them, leaving out shadows-only draws; the GPU
+devices cull in compute and report 0). Shadow
+passes are never culled on the GPU or drawn as instances: the CPU leaves out the casters outside
+each pass (`shadow_pass_draws` in `src/shadow.cpp`). A draw with a game shader is never culled (an
+inside-out box), since `vertex()` moves its corners, and draws alone with its own stages. Opaque
+draws go in this order (`mesh_draw_order`: by depth in `kMeshDepthLayers` slices of the far plane,
+then mesh, then LOD, then nearest first), so a mesh's copies sit next to each other.
+`RenderDevice::gpu_culling()` says a device culls on the GPU (the GPU device on every backend and
+the WebGPU device); `tests/test_mesh_cull.cpp` holds every device to the software device and, on
+those, gives a mesh a box out of view (`fill_particle_mesh`, and `skin_mesh` where `gpu_skinning()`)
+to show the GPU chose.
 
 Occlusion culling is a raycast culler (`slash/scene3d/occlusion.hpp`,
 `src/occlusion.cpp`). `Occluder3D`'s quad, box, sphere,
@@ -943,7 +957,8 @@ only the regular simplifier and dropping triangles folded over their twins; `sel
 cuts it for a `ClusterView` by its groups' projected errors, so a cut covers the surface once
 with no cracks. `Model3D.virtualized` has `scene3d::Renderer` cut each such surface for the
 camera in `pick_lods` (`cut_clusters`; probes draw the last cut) and draw the cut as a mesh of
-its own, made again when the clusters change; `frame.capture` counts them as `clusters`. The
+its own, made once, with `update_mesh_indices` replacing its indices when the clusters change;
+`frame.capture` counts them as `clusters`. The
 camera's draw then leaves out the clusters out of view, facing away (`Cluster::cone`, from
 `meshopt_computeClusterBounds`) or occluded (`cluster_culled`, `cull_clusters`), drawing the rest
 as a second mesh and the whole cut into shadow maps (`Draw::shadow_mesh`), except where rays,

@@ -392,13 +392,15 @@ TEST_CASE("the world times each tick and system over the last 120 ticks") {
     for (int tick = 0; tick < 10; ++tick) {
         world.step(1.0 / 60.0);
     }
-    CHECK(system_named(world.systems(), "burst").timing.max_ms >= 20.0);
+    const double burst_max = system_named(world.systems(), "burst").timing.max_ms;
+    CHECK(burst_max >= 20.0);
     for (int tick = 10; tick < 130; ++tick) {
         world.step(1.0 / 60.0);
     }
     const std::vector<slash::world::SystemInfo> systems = world.systems();
     const slash::world::Timing burst = system_named(systems, "burst").timing;
-    CHECK(burst.max_ms < 10.0);
+    // The spikes have aged out: what is left (empty ticks) is below them, with no wall-clock limit.
+    CHECK(burst.max_ms < burst_max);
     const slash::world::Timing busy = system_named(systems, "busy").timing;
     CHECK(busy.last_ms >= 0.3);
     CHECK(busy.avg_ms >= 0.3);

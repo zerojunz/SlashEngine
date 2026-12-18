@@ -582,6 +582,23 @@ public:
         return {};
     }
 
+    Result<void> update_mesh_indices(MeshId mesh, std::span<const std::uint32_t> indices) override {
+        if (in_frame_) {
+            return detail::frame_in_progress("update_mesh_indices");
+        }
+        const auto it = meshes_.find(mesh);
+        if (it == meshes_.end()) {
+            return detail::unknown_mesh(mesh);
+        }
+        SoftwareMesh& found = it->second;
+        if (auto checked = detail::check_mesh_indices(indices, found.vertices.size()); !checked) {
+            return checked;
+        }
+        found.indices.assign(indices.begin(), indices.end());
+        found.ranges = {{.first = 0, .count = static_cast<std::uint32_t>(indices.size())}};
+        return {};
+    }
+
     void set_mesh_bounds(MeshId mesh, std::array<float, 3> low,
                          std::array<float, 3> high) override {
         if (const auto it = meshes_.find(mesh); it != meshes_.end()) {
@@ -2213,6 +2230,9 @@ private:
             if (draw.material.shader != ShaderId::None ||
                 detail::box_in_view(multiply(seen_from, draw.transform), bounds.low, bounds.high)) {
                 order.push_back(i);
+            } else if (draw.shadows != ShadowCasting::ShadowsOnly) {
+                // Shadows-only draws are never in the camera's passes, so they aren't culled.
+                ++stats_.meshes_culled;
             }
         }
         std::vector<ClipVertex> corners;

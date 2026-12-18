@@ -5063,21 +5063,27 @@ std::optional<Frame3D> Renderer::prepare(
     add_projectors(world, light_entities, time, frame.scene.lights);
     frame.scene.shadows = shadows;
     frame.scene.voxel_gi_high_quality = voxel_gi_high_quality;
-    frame.scene.use_taa = use_taa;
+    // The pipeline's passes come first, so what a pass that is off would use is never gathered.
+    // Its effects' materials read the frame's time, so that is set before.
+    capture_time_ = time;
+    add_effects(world, camera, method, frame);
+    const bool taa_on = use_taa && !pipeline_pass_off(frame.pipeline_passes, "taa");
+    frame.scene.use_taa = taa_on;
     frame.scene.frame_generation = frame_generation_;
     frame.scene.frame_generator = frame_generator_;
     frame.scene.ray_tracing = ray_tracing;
     frame.scene.fsr2 = fsr2;
     lights_ = frame.scene.lights.size();
-    capture_time_ = time;
     find_lightmaps(world, env.exposure, global);
     frame.scene.decals.filter = decal_filter;
     if (method == render::RenderMethod::ForwardPlus) {
-        add_decals(world, tree, global, lens.layer_filter, env.exposure, frame.scene.decals);
+        if (!pipeline_pass_off(frame.pipeline_passes, "decals")) {
+            add_decals(world, tree, global, lens.layer_filter, env.exposure, frame.scene.decals);
+        }
         add_splats(world, tree, global, lens.layer_filter, frame.scene.splats);
     }
-    add_effects(world, camera, method, frame);
-    if (method == render::RenderMethod::ForwardPlus && frame.scene.volumetric_fog.enabled) {
+    if (method == render::RenderMethod::ForwardPlus && frame.scene.volumetric_fog.enabled &&
+        !pipeline_pass_off(frame.pipeline_passes, "volumetric_fog")) {
         add_fog_volumes(world, tree, global, lens.layer_filter, frame.scene.volumetric_fog.volumes);
     }
 
@@ -5262,7 +5268,7 @@ std::optional<Frame3D> Renderer::prepare(
     // TAA, FSR 2, frame generation and motion blur move each mesh's pixels by how far it moved
     // since the last frame: each entity's draws, in order, keep where they were drawn.
     std::map<std::pair<entt::entity, std::size_t>, std::array<float, 16>> drawn;
-    const bool moving = use_taa || fsr2 || frame_generation_ || frame.scene.post.motion_blur > 0.0F;
+    const bool moving = taa_on || fsr2 || frame_generation_ || frame.scene.post.motion_blur > 0.0F;
     if (moving && method == render::RenderMethod::ForwardPlus) {
         std::map<entt::entity, std::size_t> counts;
         for (Draw& draw : draws_) {
@@ -5919,12 +5925,27 @@ void Renderer::cut_clusters(Draw& draw, const Vec3& camera_position, float pixel
                                             : select_clusters(*clustered.hierarchy, view);
     if (cut.id == render::MeshId::None || chosen != cut.clusters) {
         const std::vector<std::uint32_t> indices = cluster_indices(clustered.active(), chosen);
-        auto made = device_->create_mesh(clustered.vertices, indices);
-        if (made) {
-            if (cut.id != render::MeshId::None) {
-                device_->destroy_mesh(cut.id);
+        if (indices.empty()) {
+            // A device mesh has triangles, so nothing is drawn until a cut has some; the mesh
+            // stays for it.
+            cut.clusters = std::move(chosen);
+            cut.triangles = 0;
+            draw.hidden = true;
+            return;
+        }
+        // The vertices go up once, with the mesh; a later cut replaces only its indices.
+        Result<void> made;
+        if (cut.id == render::MeshId::None) {
+            auto created = device_->create_mesh(clustered.vertices, indices);
+            if (created) {
+                cut.id = created.value();
+            } else {
+                made = created.error();
             }
-            cut.id = made.value();
+        } else {
+            made = device_->update_mesh_indices(cut.id, indices);
+        }
+        if (made) {
             cut.clusters = std::move(chosen);
             cut.triangles = indices.size() / 3;
         } else {
@@ -5932,6 +5953,10 @@ void Renderer::cut_clusters(Draw& draw, const Vec3& camera_position, float pixel
         }
     }
     if (cut.id == render::MeshId::None) {
+        return;
+    }
+    if (cut.triangles == 0) {
+        draw.hidden = true; // the cut is still empty
         return;
     }
     draw.mesh = cut.id;
@@ -6055,16 +6080,22 @@ void Renderer::cull_clusters(Draw& draw, Cut& cut, const ClusterView& cluster_vi
     }
     if (cut.seen_id == render::MeshId::None || seen != cut.seen) {
         const std::vector<std::uint32_t> indices = cluster_indices(hierarchy, seen);
-        auto made = device_->create_mesh(clustered_.at(cut.clustered).vertices, indices);
+        Result<void> made;
+        if (cut.seen_id == render::MeshId::None) {
+            auto created = device_->create_mesh(clustered_.at(cut.clustered).vertices, indices);
+            if (created) {
+                cut.seen_id = created.value();
+            } else {
+                made = created.error();
+            }
+        } else {
+            made = device_->update_mesh_indices(cut.seen_id, indices);
+        }
         if (!made) {
             problems_.push_back({draw.entity, std::string(kMeshField), made.error().message});
             keep_all();
             return;
         }
-        if (cut.seen_id != render::MeshId::None) {
-            device_->destroy_mesh(cut.seen_id);
-        }
-        cut.seen_id = made.value();
         cut.seen = std::move(seen);
         cut.seen_triangles = indices.size() / 3;
     }

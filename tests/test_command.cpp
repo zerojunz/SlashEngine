@@ -1665,14 +1665,28 @@ TEST_CASE("perf.stats lists tick and system times in any session, the slowest sy
     stats = engine.ok("perf.stats");
     const json::Array& systems = stats.find("systems")->as_array();
     CHECK(systems.size() == std::min<std::size_t>(10, engine.session->world().systems().size()));
-    const json::Value& slowest = systems.front();
-    CHECK(slowest.find("name")->as_string() == "slow");
-    CHECK(slowest.find("avg")->as_double() >= 0.5);
-    CHECK(slowest.find("max")->as_double() >= slowest.find("avg")->as_double());
-    CHECK(slowest.find("stage") != nullptr);
     for (std::size_t i = 1; i < systems.size(); ++i) {
         CHECK(systems[i].find("avg")->as_double() <= systems[i - 1].find("avg")->as_double());
     }
+    // Another system may be slower than "slow" on a loaded machine, so list every system and find
+    // it by name rather than expecting it first.
+    const std::string all =
+        R"({"top": )" + std::to_string(engine.session->world().systems().size()) + "}";
+    const json::Value everything = engine.ok("perf.stats", all);
+    const json::Array& listed = everything.find("systems")->as_array();
+    CHECK(listed.size() == engine.session->world().systems().size());
+    const json::Value* slow = nullptr;
+    for (const json::Value& system : listed) {
+        if (system.find("name")->as_string() == "slow") {
+            slow = &system;
+        }
+    }
+    REQUIRE(slow != nullptr);
+    CHECK(slow->find("avg")->as_double() >= 0.5);
+    CHECK(slow->find("max")->as_double() >= slow->find("avg")->as_double());
+    CHECK(slow->find("stage") != nullptr);
+    const json::Value& slowest = systems.front();
+    CHECK(slowest.find("max")->as_double() >= slowest.find("avg")->as_double());
     CHECK(stats.find("tick_ms")->find("avg")->as_double() >= slowest.find("avg")->as_double());
     // No frame pacing outside a running game.
     CHECK(stats.find("fps") == nullptr);

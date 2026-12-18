@@ -9,6 +9,7 @@
 #include "slash/render/device.hpp"
 #include "slash/render/image.hpp"
 #include "slash/render/mesh.hpp"
+#include "slash/render/particles3d.hpp"
 
 #include <doctest/doctest.h>
 
@@ -319,9 +320,71 @@ TEST_CASE("every device draws the meshes culling leaves as the software device d
     }
 }
 
+TEST_CASE("the software and OpenGL devices count the mesh draws they leave out of view") {
+    const std::vector<Vertex3D> vertices = square();
+    // One in view, one across the left edge, and four out of view.
+    const std::vector<Float3> places{{0.0F, 0.0F, 0.0F},  {-2.4F, 0.3F, 0.0F}, {3.4F, 0.0F, 0.0F},
+                                     {0.0F, -3.4F, 0.0F}, {0.0F, 0.0F, 6.0F},  {9.0F, 9.0F, 0.0F}};
+    bool counted = false;
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        const render::Backend backend = device->backend();
+        if (backend != render::Backend::Software && backend != render::Backend::OpenGl &&
+            backend != render::Backend::OpenGlEs) {
+            continue;
+        }
+        counted = true;
+        auto mesh = device->create_mesh(vertices, kSquareIndices);
+        REQUIRE(mesh.ok());
+        const std::uint64_t before = device->stats().meshes_culled;
+        (void)draw(*device, mesh.value(), places);
+        CHECK(device->stats().meshes_culled - before == 4);
+        device->destroy_mesh(mesh.value());
+    }
+    CHECK(counted);
+}
+
+TEST_CASE("the software and OpenGL devices don't count out-of-view draws that only cast shadows") {
+    const std::vector<Vertex3D> vertices = square();
+    bool counted = false;
+    for (auto& device : slash::test::drawing_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        const render::Backend backend = device->backend();
+        if (backend != render::Backend::Software && backend != render::Backend::OpenGl &&
+            backend != render::Backend::OpenGlEs) {
+            continue;
+        }
+        counted = true;
+        auto mesh = device->create_mesh(vertices, kSquareIndices);
+        REQUIRE(mesh.ok());
+        auto target = device->create_texture({.width = 48, .height = 48, .render_target = true});
+        REQUIRE(target.ok());
+        render::Scene3D scene;
+        scene.camera = render::look_at({0.0F, 0.0F, 4.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 100.0F);
+        REQUIRE(
+            device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene})
+                .ok());
+        const std::uint64_t before = device->stats().meshes_culled;
+        // One out of view that casts only shadows, one out of view that draws.
+        CHECK(device
+                  ->draw_mesh(mesh.value(), translation(9.0F, 9.0F, 0.0F), {}, 1,
+                              render::ShadowCasting::ShadowsOnly)
+                  .ok());
+        CHECK(device->draw_mesh(mesh.value(), translation(-9.0F, 9.0F, 0.0F), {}).ok());
+        REQUIRE(device->end_frame().ok());
+        CHECK(device->stats().meshes_culled - before == 1);
+        device->destroy_texture(target.value());
+        device->destroy_mesh(mesh.value());
+    }
+    CHECK(counted);
+}
+
 TEST_CASE("devices that cull on the GPU leave out a mesh whose box is out of view") {
-    // A skinned mesh's box is the one skin_mesh is given, so a box out of view culls a mesh whose
-    // vertices are in it: what shows that the GPU, not the CPU, chose.
+    // A mesh's box is not its vertices' when a skin or a particle system gives it one, so a box out
+    // of view culls a mesh whose vertices are in view: what shows that the GPU, not the CPU, chose.
+    // Devices that skin on the GPU are given the box by skin_mesh; every device that culls on the
+    // GPU, Direct3D 12 (which skins on the CPU) included, by fill_particle_mesh.
     const std::vector<Vertex3D> vertices = square();
     std::vector<render::SkinWeights> weights(vertices.size());
     for (render::SkinWeights& w : weights) {
@@ -330,13 +393,48 @@ TEST_CASE("devices that cull on the GPU leave out a mesh whose box is out of vie
     }
     const std::vector<render::SkinJoint> joints{render::SkinJoint{}};
     const std::vector<Float3> center{{0.0F, 0.0F, 0.0F}};
+    // One particle at the origin that doesn't move.
+    render::ParticleProcess3D process;
+    process.gravity = {0.0F, 0.0F, 0.0F};
+    render::ParticleStep3D step;
+    step.delta = 1.0F / 60.0F;
+    step.system_phase = step.delta;
+    step.lifetime = 1.0F;
+    step.explosiveness = 1.0F;
+    step.time = step.delta;
+    step.seed = 7;
+    step.clear = true;
     bool culled_any = false;
     for (auto& device : slash::test::hardware_devices()) {
         CAPTURE(render::backend_name(device->backend()));
-        if (!device->gpu_skinning()) {
+        if (!device->gpu_culling()) {
             continue;
         }
         culled_any = true;
+        {
+            auto system = device->create_particles_3d(1);
+            REQUIRE(system.ok());
+            REQUIRE(device->process_particles_3d(system.value(), process, {&step, 1}).ok());
+            auto mesh = device->create_mesh(std::vector<Vertex3D>(vertices.size()), kSquareIndices);
+            REQUIRE(mesh.ok());
+            render::ParticleMeshDraw3D in_view;
+            in_view.box_low = {-0.5F, -0.5F, -0.1F};
+            in_view.box_high = {0.5F, 0.5F, 0.1F};
+            REQUIRE(
+                device->fill_particle_mesh(system.value(), mesh.value(), vertices, in_view).ok());
+            CHECK(lit(draw(*device, mesh.value(), center)) > 50);
+            render::ParticleMeshDraw3D out_of_view;
+            out_of_view.box_low = {20.0F, -0.5F, -0.1F};
+            out_of_view.box_high = {21.0F, 0.5F, 0.1F};
+            REQUIRE(device->fill_particle_mesh(system.value(), mesh.value(), vertices, out_of_view)
+                        .ok());
+            CHECK(lit(draw(*device, mesh.value(), center)) == 0);
+            device->destroy_mesh(mesh.value());
+            device->destroy_particles_3d(system.value());
+        }
+        if (!device->gpu_skinning()) {
+            continue;
+        }
         auto skin = device->create_skin({.vertices = vertices, .weights = weights});
         REQUIRE(skin.ok());
         auto mesh = device->create_mesh(vertices, kSquareIndices);

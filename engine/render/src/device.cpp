@@ -880,6 +880,21 @@ public:
         return detail::check_mesh_update(vertices, it->second.vertices);
     }
 
+    Result<void> update_mesh_indices(MeshId mesh, std::span<const std::uint32_t> indices) override {
+        if (in_frame_) {
+            return detail::frame_in_progress("update_mesh_indices");
+        }
+        const auto it = meshes_.find(mesh);
+        if (it == meshes_.end()) {
+            return detail::unknown_mesh(mesh);
+        }
+        if (auto checked = detail::check_mesh_indices(indices, it->second.vertices); !checked) {
+            return checked;
+        }
+        it->second.triangles = {indices.size() / 3};
+        return {};
+    }
+
     void destroy_mesh(MeshId mesh) override { meshes_.erase(mesh); }
 
     Result<bool> begin_frame(const Frame& frame) override {

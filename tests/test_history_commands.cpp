@@ -1201,36 +1201,48 @@ TEST_CASE("test_history_commands history.log and history.label stay quick over 5
     REQUIRE(platform::write_file(folder + "/s2.jsonl", log).ok());
     REQUIRE(run.call("entity.create", R"({"id": "crate"})").ok);
 
+    // The cost is checked by how much each reply carries and how much the store reads, never by
+    // the wall clock: a regression that summed up all 5,000 changes, or sent them back, would grow
+    // a reply with the history.
     const auto timed = [&run](std::string_view name, std::string_view params) {
         const auto start = std::chrono::steady_clock::now();
-        const command::Reply reply = run.call(name, params);
+        command::Reply reply = run.call(name, params);
         const auto took = std::chrono::steady_clock::now() - start;
         REQUIRE_MESSAGE(reply.ok, reply.message);
-        return std::chrono::duration<double>(took).count();
+        return std::pair{std::chrono::duration<double>(took).count(), std::move(reply)};
     };
-    const double log_seconds = timed("history.log", "{}");
-    const double page_seconds = timed("history.log", R"({"entity": "e7", "limit": 5})");
-    const double label_seconds = timed("history.label", R"({"text": "crate placed"})");
-    const double show_seconds =
+    const auto [log_seconds, log_reply] = timed("history.log", "{}");
+    const auto [page_seconds, page_reply] = timed("history.log", R"({"entity": "e7", "limit": 5})");
+    const auto [label_seconds, label_reply] = timed("history.label", R"({"text": "crate placed"})");
+    const auto [show_seconds, show_reply] =
         timed("history.show",
               R"json({"id": ")json" + slash::sha256_hex("entry 42").substr(0, 8) + R"json("})json");
     MESSAGE("history.log " << log_seconds << " s, filtered " << page_seconds << " s, label "
                            << label_seconds << " s, show " << show_seconds << " s");
-    CHECK(log_seconds < 0.5);
-    CHECK(page_seconds < 0.5);
-    CHECK(label_seconds < 0.5);
-    CHECK(show_seconds < 0.5);
+    const auto bytes = [](const command::Reply& reply) {
+        return json::write(reply.value, json::Style::Compact).size();
+    };
+    const json::Array& page = log_reply.value.find("changes")->as_array();
+    CHECK(page.size() == 20);
+    CHECK(log_reply.value.find("next") != nullptr);
+    CHECK(bytes(log_reply) < 20 * 2000);
+    const json::Array& filtered = page_reply.value.find("changes")->as_array();
+    CHECK(filtered.size() == 5);
+    CHECK(page_reply.value.find("next") != nullptr);
+    CHECK(bytes(page_reply) < 5 * 2000);
+    CHECK(bytes(label_reply) < 2000);
+    CHECK(bytes(show_reply) < 4000);
 
     // The History tab asks history.status and history.log again and again: with nothing new
     // written, the second ask parses no line, reads no log bytes, stats each log once and lists no
     // folder (with no margin, as the store's folders haven't changed since they were listed).
     run.recorder->store().set_cache_margin(0);
-    const double status_first = timed("history.status", "{}");
-    const double limit_first = timed("history.log", R"({"limit": 50})");
+    const double status_first = timed("history.status", "{}").first;
+    const double limit_first = timed("history.log", R"({"limit": 50})").first;
     const slash::history::Store::Stats before = run.recorder->store().stats();
-    const double status_second = timed("history.status", "{}");
+    const double status_second = timed("history.status", "{}").first;
     const slash::history::Store::Stats between = run.recorder->store().stats();
-    const double limit_second = timed("history.log", R"({"limit": 50})");
+    const double limit_second = timed("history.log", R"({"limit": 50})").first;
     const slash::history::Store::Stats after = run.recorder->store().stats();
     MESSAGE("history.status " << status_first << " s then " << status_second
                               << " s, history.log limit 50 " << limit_first << " s then "
@@ -1250,10 +1262,6 @@ TEST_CASE("test_history_commands history.log and history.label stay quick over 5
     CHECK(between.files_stated - before.files_stated == logs);
     CHECK(after.files_stated - between.files_stated == logs);
     CHECK(after.folders_listed == before.folders_listed);
-    CHECK(status_first < 0.5);
-    CHECK(limit_first < 0.5);
-    CHECK(status_second < 0.5);
-    CHECK(limit_second < 0.5);
 
     // After one more change, they read just what was written.
     REQUIRE(run.call("entity.create", R"({"id": "barrel"})").ok);

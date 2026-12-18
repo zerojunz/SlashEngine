@@ -507,9 +507,14 @@ struct MetalFxSupport {
 };
 
 struct Stats {
-    std::uint64_t frames = 0;        // frames drawn, not counting skipped ones
-    std::uint64_t draws = 0;         // draw calls sent to the GPU, after batching
-    std::uint64_t triangles = 0;     // triangles drawn
+    std::uint64_t frames = 0;    // frames drawn, not counting skipped ones
+    std::uint64_t draws = 0;     // draw calls sent to the GPU, after batching
+    std::uint64_t triangles = 0; // triangles drawn
+    // Mesh draws the camera's passes left out because their box is out of view, cumulative as
+    // draws is. Draws that only cast shadows (ShadowsOnly) are never in those passes, so they
+    // aren't counted. Counted by the software and OpenGL devices, which cull on the CPU; the GPU
+    // devices cull in compute and don't read the result back, so they report 0.
+    std::uint64_t meshes_culled = 0;
     std::uint32_t textures = 0;      // textures alive
     std::uint64_t texture_bytes = 0; // what they take on the GPU (texture_bytes)
     // The last frame's graph of passes, as Unity's render graph keeps one: the passes it ran and
@@ -690,6 +695,13 @@ public:
     // moves its pixels by how far each vertex moved since the last such frame that drew it.
     [[nodiscard]] virtual Result<void> update_mesh(MeshId mesh,
                                                    std::span<const Vertex3D> vertices) = 0;
+    // Replaces a mesh's triangles with indices, keeping its vertices, as a virtualized surface's
+    // cut changes each time the camera moves; not during a frame. The indices are more than none,
+    // a multiple of 3 and each below the mesh's vertex count (a mesh never draws its vertices in
+    // order here, as create_mesh's none do). They may be more than the mesh had. The mesh's bounds
+    // stay as they were, and its LODs go: draw_mesh draws lod 0 only afterwards.
+    [[nodiscard]] virtual Result<void>
+    update_mesh_indices(MeshId mesh, std::span<const std::uint32_t> indices) = 0;
     // A mesh in use by the frame being built goes once the frame is sent.
     virtual void destroy_mesh(MeshId mesh) = 0;
 
@@ -697,6 +709,13 @@ public:
     // device on Vulkan and Metal and the WebGPU device. Elsewhere scene3d skins on the CPU and
     // calls update_mesh.
     [[nodiscard]] virtual bool gpu_skinning() const { return false; }
+    // Whether it culls the camera's mesh draws against the view on the GPU, in compute, and draws
+    // what is left by indirect draws (mesh_cull.hlsl): the GPU device on every backend, Direct3D
+    // 12 included, and the WebGPU device. The software and OpenGL devices cull on the CPU, and the
+    // null device draws nothing. The compute pipeline is made at the first frame that culls, so a
+    // true here doesn't promise it built: if it fails the device logs a warning and draws every
+    // mesh.
+    [[nodiscard]] virtual bool gpu_culling() const { return false; }
     // Keeps what a skin moves on the device: its rest vertices, weights and blend shapes.
     [[nodiscard]] virtual Result<SkinId> create_skin(const SkinDesc& /*desc*/) {
         return Error{ErrorCode::NotFound, "this device skins on the CPU"};

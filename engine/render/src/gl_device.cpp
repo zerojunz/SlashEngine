@@ -6,6 +6,7 @@
 #include "cpu_particles.hpp"
 #include "gpu_device.hpp"
 #include "material_shaders.hpp"
+#include "mesh_cull.hpp"
 #include "mesh_plain_shaders.hpp"
 #include "mesh_shaders.hpp"
 #include "mesh_shading.hpp"
@@ -886,6 +887,7 @@ public:
         gl_.bind_buffer(gl::kElementArrayBuffer, mesh.indices);
         gl_.buffer_data(gl::kElementArrayBuffer, static_cast<GLsizeiptr>(indices.size_bytes()),
                         indices.data(), gl::kStaticDraw);
+        mesh.index_capacity = indices.size_bytes();
         gl_.bind_vertex_array(0);
         if (auto checked = check_errors("creating a mesh"); !checked) {
             delete_mesh(mesh);
@@ -914,6 +916,39 @@ public:
         gl_.bind_buffer(gl::kArrayBuffer, 0);
         it->second.bounds = mesh_bounds(vertices);
         return check_errors("updating a mesh");
+    }
+
+    Result<void> update_mesh_indices(MeshId mesh, std::span<const std::uint32_t> indices) override {
+        if (in_frame_) {
+            return frame_in_progress("update_mesh_indices");
+        }
+        const auto it = meshes_.find(mesh);
+        if (it == meshes_.end()) {
+            return unknown_mesh(mesh);
+        }
+        GlMesh& found = it->second;
+        if (auto checked = check_mesh_indices(indices, found.vertex_count); !checked) {
+            return checked;
+        }
+        make_current();
+        // The vertex array keeps the index buffer bound to it, so it is bound to reach the buffer.
+        gl_.bind_vertex_array(found.vertex_array);
+        gl_.bind_buffer(gl::kElementArrayBuffer, found.indices);
+        const auto bytes = static_cast<GLsizeiptr>(indices.size_bytes());
+        std::size_t capacity = found.index_capacity;
+        if (indices.size_bytes() <= capacity) {
+            gl_.buffer_sub_data(gl::kElementArrayBuffer, 0, bytes, indices.data());
+        } else {
+            gl_.buffer_data(gl::kElementArrayBuffer, bytes, indices.data(), gl::kStaticDraw);
+            capacity = indices.size_bytes();
+        }
+        gl_.bind_vertex_array(0);
+        if (auto checked = check_errors("updating a mesh's indices"); !checked) {
+            return checked;
+        }
+        found.index_capacity = capacity;
+        found.ranges = {{.first = 0, .count = static_cast<std::uint32_t>(indices.size())}};
+        return {};
     }
 
     void set_mesh_bounds(MeshId mesh, std::array<float, 3> low,
@@ -1478,6 +1513,8 @@ private:
         Bounds bounds;
         // Its own triangles' indices, then each LOD's.
         std::vector<IndexRange> ranges{}; // NOLINT(readability-redundant-member-init)
+        // The bytes the index buffer holds, which update_mesh_indices fills in place while it fits.
+        std::size_t index_capacity = 0;
     };
 
     // A shadow atlas: a depth texture the shadow passes draw into and the mesh pass samples.
@@ -2213,9 +2250,23 @@ private:
         const std::size_t camera_at = place_uniforms(&camera, sizeof(camera));
         const auto lights = std::make_unique<MeshSceneUniforms>(mesh_scene_uniforms(scene));
         const std::size_t scene_at = place_uniforms(lights.get(), sizeof(MeshSceneUniforms));
-        const std::vector<std::size_t> order =
-            mesh_draw_order(std::span<const MeshDraw>(mesh_draws_), scene,
-                            [&](std::size_t at) { return mesh_batches_[at].bounds; });
+        // The camera's passes leave out the draws the software device culls, by the same test.
+        // Draws with a game shader stay, and shadow passes draw every caster.
+        const Mat4 seen_from = multiply(scene.projection, scene.camera);
+        std::vector<std::size_t> order;
+        for (const std::size_t i :
+             mesh_draw_order(std::span<const MeshDraw>(mesh_draws_), scene,
+                             [&](std::size_t at) { return mesh_batches_[at].bounds; })) {
+            const Bounds& bounds = mesh_batches_[i].bounds;
+            if (mesh_draws_[i].material.shader != ShaderId::None ||
+                box_in_view(multiply(seen_from, mesh_draws_[i].transform), bounds.low,
+                            bounds.high)) {
+                order.push_back(i);
+            } else if (mesh_draws_[i].shadows != ShadowCasting::ShadowsOnly) {
+                // Shadows-only draws are never in the camera's passes, so they aren't culled.
+                ++stats_.meshes_culled;
+            }
+        }
         const std::size_t shadows_at =
             place_uniforms(plan.uniforms.get(), sizeof(MeshShadowUniforms));
         std::vector<std::size_t> pass_uniforms;

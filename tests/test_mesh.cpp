@@ -639,6 +639,93 @@ TEST_CASE("every device draws a mesh's LODs from their own indices") {
     }
 }
 
+TEST_CASE("every device replaces a mesh's indices and draws them as a new mesh would") {
+    std::vector<std::unique_ptr<RenderDevice>> devices = slash::test::drawing_devices();
+    devices.push_back(render::create_null_device());
+    const std::vector<Vertex3D> square = quad({0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, 1.0F);
+    const std::vector<Vertex3D> corners{square[0], square[1], square[2], square[5]};
+    const std::vector<std::uint32_t> upper_right{0, 1, 2};
+    const std::vector<std::uint32_t> both{0, 1, 2, 0, 2, 3};
+    const std::vector<std::uint32_t> lower_left{0, 2, 3};
+    const std::array<std::span<const std::uint32_t>, 1> lods{upper_right};
+    for (auto& device : devices) {
+        CAPTURE(render::backend_name(device->backend()));
+        auto target = device->create_texture(target_desc(16));
+        REQUIRE(target.ok());
+        render::Scene3D scene;
+        scene.camera = render::look_at({0.0F, 0.0F, 1.2F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 10.0F);
+        const Material3D white{.albedo = {1.0F, 1.0F, 1.0F, 1.0F}, .unshaded = true};
+        const Mat4 identity = placed(0.0F, 0.0F, 0.0F, 0.0F);
+        // The triangles drawn, and the pixels they leave.
+        const auto drawn = [&](MeshId mesh) {
+            const render::Stats before = device->stats();
+            REQUIRE(device
+                        ->begin_frame({.target = target.value(),
+                                       .clear = {0.0F, 0.0F, 0.0F, 1.0F},
+                                       .scene = scene})
+                        .ok());
+            REQUIRE(device->draw_mesh(mesh, identity, white).ok());
+            REQUIRE(device->end_frame().ok());
+            std::pair<std::uint64_t, Image> out{device->stats().triangles - before.triangles, {}};
+            if (device->backend() != render::Backend::Null) {
+                auto image = device->read_texture(target.value());
+                REQUIRE(image.ok());
+                out.second = std::move(image).value();
+            }
+            return out;
+        };
+
+        // A mesh with a LOD starts as one triangle.
+        auto mesh = device->create_mesh(corners, upper_right, lods);
+        REQUIRE_MESSAGE(mesh.ok(), error_of(mesh));
+        CHECK(error_of(device->update_mesh_indices(mesh.value(), {})) ==
+              "a mesh's new indices are a multiple of 3, more than none, not 0");
+        CHECK(error_of(device->update_mesh_indices(
+                  mesh.value(), std::span<const std::uint32_t>(both).first(4))) ==
+              "a mesh's new indices are a multiple of 3, more than none, not 4");
+        CHECK(error_of(
+                  device->update_mesh_indices(mesh.value(), std::vector<std::uint32_t>{0, 1, 4})) ==
+              "index 2 is 4, past the mesh's 4 vertices");
+        CHECK(error_of(device->update_mesh_indices(static_cast<MeshId>(99), both)) == "no mesh 99");
+        CHECK(drawn(mesh.value()).first == 1);
+
+        // More indices than it had, then fewer, each as a mesh made with them draws.
+        for (const std::vector<std::uint32_t>* indices : {&both, &lower_left, &both}) {
+            CAPTURE(indices->size());
+            REQUIRE_MESSAGE(device->update_mesh_indices(mesh.value(), *indices).ok(),
+                            error_of(device->update_mesh_indices(mesh.value(), *indices)));
+            auto fresh = device->create_mesh(corners, *indices);
+            REQUIRE(fresh.ok());
+            const auto replaced = drawn(mesh.value());
+            const auto made = drawn(fresh.value());
+            CHECK(replaced.first == indices->size() / 3);
+            CHECK(replaced.first == made.first);
+            CHECK(replaced.second.pixels == made.second.pixels);
+            device->destroy_mesh(fresh.value());
+        }
+        // Grown past its room to an odd number of triangles (a buffer a storage binding reads
+        // whole is a multiple of 4 bytes), and drawn as a new mesh draws.
+        std::vector<std::uint32_t> many;
+        for (int t = 0; t < 1001; ++t) {
+            many.insert(many.end(), {0, 1, 2});
+        }
+        REQUIRE(device->update_mesh_indices(mesh.value(), many).ok());
+        CHECK(drawn(mesh.value()).first == 1001);
+        REQUIRE(device->update_mesh_indices(mesh.value(), both).ok());
+        // Its LODs went with the old indices.
+        REQUIRE(device->begin_frame({.target = target.value(), .clear = {}, .scene = scene}).ok());
+        CHECK(error_of(device->draw_mesh(mesh.value(), identity, white, 1,
+                                         render::ShadowCasting::On, std::nullopt, 1)) ==
+              "a mesh with 0 LODs has no LOD 1");
+        CHECK(error_of(device->update_mesh_indices(mesh.value(), both))
+                  .starts_with("update_mesh_indices"));
+        REQUIRE(device->end_frame().ok());
+        device->destroy_mesh(mesh.value());
+        device->destroy_texture(target.value());
+    }
+}
+
 namespace {
 
 // A linear color's byte in sRGB, by the exact curve.

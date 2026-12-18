@@ -28,8 +28,10 @@
 #include <cstdint>
 #include <cstdlib>
 #include <map>
+#include <memory>
 #include <numbers>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -562,4 +564,226 @@ TEST_CASE("a Environment3D's or a Camera3D's compositor draws its pipeline file'
     REQUIRE(captured.ok());
     CHECK(pixel(captured.value().image, captured.value().image.width / 2,
                 captured.value().image.height / 2) == plain);
+}
+
+namespace {
+
+// The software device, counting the mesh draws and those that say where the mesh was before.
+class PreviousDevice final : public render::RenderDevice {
+public:
+    using Id = render::TextureId;
+
+    std::size_t draws = 0; // meshes drawn
+    std::size_t moved = 0; // of them, with a previous transform
+
+    [[nodiscard]] render::Backend backend() const override { return inner_->backend(); }
+    [[nodiscard]] bool supports(render::TextureFormat format) const override {
+        return inner_->supports(format);
+    }
+    slash::Result<Id> create_texture(const render::TextureDesc& desc,
+                                     std::span<const std::uint8_t> texels) override {
+        return inner_->create_texture(desc, texels);
+    }
+    slash::Result<void> update_texture(Id texture, std::span<const std::uint8_t> texels) override {
+        return inner_->update_texture(texture, texels);
+    }
+    void destroy_texture(Id texture) override { inner_->destroy_texture(texture); }
+    slash::Result<render::ShaderId> create_shader(const render::CompiledShader& shader) override {
+        return inner_->create_shader(shader);
+    }
+    void destroy_shader(render::ShaderId shader) override { inner_->destroy_shader(shader); }
+    slash::Result<render::ParticlesId> create_particles(std::uint32_t amount,
+                                                        std::uint32_t trail) override {
+        return inner_->create_particles(amount, trail);
+    }
+    void destroy_particles(render::ParticlesId particles) override {
+        inner_->destroy_particles(particles);
+    }
+    slash::Result<void>
+    process_particle_chain(std::span<const render::ParticleRun> chain) override {
+        return inner_->process_particle_chain(chain);
+    }
+    slash::Result<void> draw_particles(render::ParticlesId particles, Id texture,
+                                       const render::ParticleDraw& look,
+                                       const render::Material& material) override {
+        return inner_->draw_particles(particles, texture, look, material);
+    }
+    slash::Result<std::vector<render::Particle>>
+    read_particles(render::ParticlesId particles) override {
+        return inner_->read_particles(particles);
+    }
+    slash::Result<render::MeshId>
+    create_mesh(std::span<const render::Vertex3D> vertices, std::span<const std::uint32_t> indices,
+                std::span<const std::span<const std::uint32_t>> lods) override {
+        return inner_->create_mesh(vertices, indices, lods);
+    }
+    slash::Result<void> update_mesh(render::MeshId mesh,
+                                    std::span<const render::Vertex3D> vertices) override {
+        return inner_->update_mesh(mesh, vertices);
+    }
+    slash::Result<void> update_mesh_indices(render::MeshId mesh,
+                                            std::span<const std::uint32_t> indices) override {
+        return inner_->update_mesh_indices(mesh, indices);
+    }
+    void destroy_mesh(render::MeshId mesh) override { inner_->destroy_mesh(mesh); }
+    slash::Result<bool> begin_frame(const render::Frame& frame) override {
+        return inner_->begin_frame(frame);
+    }
+    slash::Result<void> draw(Id texture, std::span<const render::Vertex2D> vertices,
+                             const render::Material& material) override {
+        return inner_->draw(texture, vertices, material);
+    }
+    slash::Result<void> draw_mesh(render::MeshId mesh, const render::Mat4& transform,
+                                  const render::Material3D& material, std::uint32_t layers,
+                                  render::ShadowCasting shadows,
+                                  const std::optional<render::Mat4>& previous,
+                                  std::uint32_t lod) override {
+        ++draws;
+        moved += previous.has_value() ? 1U : 0U;
+        return inner_->draw_mesh(mesh, transform, material, layers, shadows, previous, lod);
+    }
+    slash::Result<void> end_frame() override { return inner_->end_frame(); }
+    slash::Result<render::Image> read_texture(Id texture) override {
+        return inner_->read_texture(texture);
+    }
+    render::VsyncMode set_vsync(render::VsyncMode mode) override { return inner_->set_vsync(mode); }
+    [[nodiscard]] render::VsyncMode vsync() const override { return inner_->vsync(); }
+    [[nodiscard]] render::Stats stats() const override { return inner_->stats(); }
+
+private:
+    std::unique_ptr<render::RenderDevice> inner_ = render::create_software_device();
+};
+
+} // namespace
+
+TEST_CASE("a pipeline file's passes are off before the renderer gathers what they use") {
+    Scene scene;
+    scene.files["off.pipeline.json"] =
+        R"({"passes": {"decals": false, "volumetric_fog": false, "taa": false}})";
+    scene.files["on.pipeline.json"] = R"({"passes": {"decals": true}})";
+    const entt::entity camera =
+        scene.create("camera", R"({"Transform3D": {"position": [0, 0, 3]}, "Camera3D": {}})");
+    scene.create("sun", R"({"Transform3D": {"rotation": [-0.6, 0.3, 0]}, "SunLight3D": {}})");
+    const entt::entity box =
+        scene.create("box", R"({"Transform3D": {}, "Model3D": {}, "BoxGeometry": {}})");
+    scene.create("env", R"({"Environment3D": {"volumetric_fog_enabled": true}})");
+    scene.create("decal", R"({"Transform3D": {"position": [0, 0, 0]}, "Decal": {}})");
+    scene.create("fog", R"({"Transform3D": {}, "FogVolume": {}})");
+    auto& lens = scene.world.ecs().get<world::Camera3D>(camera);
+
+    const auto device = render::create_null_device();
+    scene3d::Renderer renderer(*device, nullptr);
+    const auto gathered = [&] {
+        auto frame = renderer.prepare(scene.world, 64.0F, 64.0F, 1.0, {});
+        REQUIRE(frame.has_value());
+        return std::pair{frame->scene.decals.decals.size(),
+                         frame->scene.volumetric_fog.volumes.size()};
+    };
+    // Without a pipeline, and with one that leaves them on, the frame holds both.
+    CHECK(gathered() == std::pair<std::size_t, std::size_t>{1, 1});
+    lens.compositor = "on.pipeline.json";
+    CHECK(gathered() == std::pair<std::size_t, std::size_t>{1, 1});
+    // With them off, the renderer never gathered them (not cleared afterward).
+    lens.compositor = "off.pipeline.json";
+    CHECK(gathered() == std::pair<std::size_t, std::size_t>{0, 0});
+
+    // TAA off by the pipeline keeps no previous transforms, though a mesh moves.
+    const auto draw_twice = [&](PreviousDevice& recorder) {
+        canvas::Settings settings = canvas::settings(scene.world);
+        settings.use_taa = true;
+        canvas::set_settings(scene.world, settings);
+        canvas::CanvasRenderer canvas_renderer(recorder, scene.assets);
+        for (const float x : {0.0F, 0.5F}) {
+            scene.world.ecs().get<world::Transform3D>(box).position = {x, 0.0F, 0.0F};
+            auto target =
+                recorder.create_texture({.width = 32, .height = 32, .render_target = true}, {});
+            REQUIRE(target.ok());
+            canvas::CanvasOptions options;
+            options.target = target.value();
+            options.width = 32.0F;
+            options.height = 32.0F;
+            options.pixel_width = 32;
+            options.pixel_height = 32;
+            options.interpolation = 1.0;
+            REQUIRE(canvas_renderer.draw(scene.world, options).ok());
+            recorder.destroy_texture(target.value());
+        }
+    };
+    PreviousDevice off;
+    draw_twice(off);
+    CHECK(off.draws > 0);
+    CHECK(off.moved == 0);
+    lens.compositor = "";
+    PreviousDevice on;
+    draw_twice(on);
+    CHECK(on.moved > 0);
+    // Motion blur needs them too, so a pipeline that turns TAA off still keeps them for it.
+    scene.world.ecs().emplace<world::CameraLens>(camera).motion_blur = 0.5F;
+    lens.compositor = "off.pipeline.json";
+    PreviousDevice blurred;
+    draw_twice(blurred);
+    CHECK(blurred.moved > 0);
+}
+
+TEST_CASE("a pipeline file that turns decals, fog volumes and TAA off draws as a world without "
+          "them, its effects still reading the frame's time") {
+    const std::string passes_off = R"("passes": {"decals": false, "volumetric_fog": false,
+                                                 "taa": false})";
+    const std::string effect = R"("effects": [{"name": "t", "material": "fx/time.material.json"}])";
+    struct Look {
+        bool extras;          // a decal, a fog volume and fog, and TAA in the settings
+        const char* pipeline; // the camera's compositor
+        double time;
+        std::size_t frames = 3; // captures, the box moving between them
+    };
+    // The last of three captures of a box moving right, in a fresh world.
+    const auto look = [&](const Look& how) {
+        Scene scene;
+        scene.files["shaders/time.hlsl"] =
+            "void fragment() {\n    COLOR.rgb += float3(TIME * 0.2, 0.0, 0.0);\n}\n";
+        scene.files["fx/time.material.json"] = R"({"format": 1, "shader": "shaders/time.hlsl",
+                                                   "shader_type": "compositor"})";
+        scene.files["off.pipeline.json"] = "{" + passes_off + ", " + effect + "}";
+        scene.files["effects.pipeline.json"] = "{" + effect + "}";
+        scene.files["decal.texture.json"] = R"({"format": 1, "type": "gradient_1d", "width": 4})";
+        scene.create("camera", R"({"Transform3D": {"position": [0, 0, 3]}, "Camera3D": {}})");
+        scene.create("sun", R"({"Transform3D": {"rotation": [-0.6, 0.3, 0]}, "SunLight3D": {}})");
+        const entt::entity box =
+            scene.create("box", R"({"Transform3D": {}, "Model3D": {}, "BoxGeometry": {}})");
+        scene.create("env", std::string(R"({"Environment3D": {"background_mode": "color",
+                           "background_color": [0.3, 0.3, 0.3, 1], "volumetric_fog_enabled": )") +
+                                (how.extras ? "true" : "false") + "}}");
+        if (how.extras) {
+            scene.create("decal", R"({"Transform3D": {"rotation": [1.5708, 0, 0]},
+                "Decal": {"size": [4, 4, 4], "texture_albedo": "decal.texture.json",
+                          "tint": [1, 0, 0, 1], "emission_energy": 4,
+                          "texture_emission": "decal.texture.json"}})");
+            scene.create("fog", R"({"Transform3D": {}, "FogVolume": {"size": [6, 6, 6]},
+                                   "FogVolumeLook": {"density": 4}})");
+        }
+        scene.world.ecs().get<world::Camera3D>(scene.world.find("camera")).compositor =
+            how.pipeline;
+        canvas::Settings settings = canvas::settings(scene.world);
+        settings.use_taa = how.extras;
+        canvas::set_settings(scene.world, settings);
+        std::vector<std::uint8_t> last;
+        for (std::size_t frame = 0; frame < how.frames; ++frame) {
+            const float x = 0.2F * static_cast<float>(frame);
+            scene.world.ecs().get<world::Transform3D>(box).position = {x, 0.0F, 0.0F};
+            auto captured =
+                canvas::capture(scene.world, scene.assets, {.scale = 0.125F, .time = how.time});
+            REQUIRE_MESSAGE(captured.ok(), (captured.ok() ? "" : captured.error().message));
+            last = std::move(captured).value().image.pixels;
+        }
+        return last;
+    };
+    const auto plain = look({.extras = false, .pipeline = "effects.pipeline.json", .time = 2.0});
+    // With the extras on and only the effect in the pipeline, they change the pixels.
+    CHECK(look({.extras = true, .pipeline = "effects.pipeline.json", .time = 2.0}) != plain);
+    // The pipeline turning them off draws what a world without them does.
+    CHECK(look({.extras = true, .pipeline = "off.pipeline.json", .time = 2.0}) == plain);
+    // The effect reads the time the frame was asked for, in a world's first capture too.
+    CHECK(look({.extras = false, .pipeline = "effects.pipeline.json", .time = 0.0}) != plain);
+    CHECK(look({.extras = false, .pipeline = "effects.pipeline.json", .time = 2.0, .frames = 1}) !=
+          look({.extras = false, .pipeline = "effects.pipeline.json", .time = 0.0, .frames = 1}));
 }

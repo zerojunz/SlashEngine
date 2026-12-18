@@ -1273,6 +1273,28 @@ Result<void> check_mesh_update(std::span<const Vertex3D> vertices, std::size_t c
     return check_vertices(vertices);
 }
 
+Result<void> check_mesh_indices(std::span<const std::uint32_t> indices, std::size_t vertex_count) {
+    if (indices.empty() || indices.size() % 3 != 0) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a mesh's new indices are a multiple of 3, more than none, not " +
+                              std::to_string(indices.size()));
+    }
+    if (indices.size() > kMaxMeshIndices) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a mesh has at most " + std::to_string(kMaxMeshIndices) +
+                              " indices, not " + std::to_string(indices.size()));
+    }
+    for (std::size_t i = 0; i < indices.size(); ++i) {
+        if (indices[i] >= vertex_count) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "index " + std::to_string(i) + " is " + std::to_string(indices[i]) +
+                                  ", past the mesh's " + std::to_string(vertex_count) +
+                                  " vertices");
+        }
+    }
+    return {};
+}
+
 Result<void> check_scene(const Scene3D& scene) {
     if (!finite(scene.camera) || !finite(scene.projection) ||
         !finite({scene.ambient[0], scene.ambient[1], scene.ambient[2], scene.ambient_energy})) {
