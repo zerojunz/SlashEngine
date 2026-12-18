@@ -82,6 +82,9 @@ std::vector<Expression> expressions() {
 }
 
 constexpr Vec4 kClear{0.0F, 0.0F, 0.0F, 0.0F};
+// The transparent pixels a text stamp holds above and below its glyphs (2 each), which the
+// canvas's `text` documents.
+constexpr int kStampMargins = 4;
 constexpr Vec4 kDarkInk{0.14F, 0.15F, 0.17F, 1.0F};
 constexpr Vec4 kLightInk{0.9F, 0.9F, 0.92F, 1.0F};
 
@@ -310,10 +313,11 @@ Result<void> draw_turnaround(Sheet& s, sheet::Rect row) {
         if (!first) {
             first = covered;
         }
-        // A caption in the margin under the feet, when it fits.
+        // A caption in the margin under the feet, when its glyphs fit: the stamp's own margin
+        // (kStampMargins, transparent) may hang past the figure's rect into the row's margin.
         const float size = std::clamp(static_cast<float>(row.height) / 40.0F, 9.0F, 18.0F);
         const int room = to_int(kFeetRise * static_cast<float>(covered.height));
-        if (room >= stamp_height(s, size)) {
+        if (room >= stamp_height(s, size) - kStampMargins) {
             auto caption = s.canvas.text(s.session, turns[i].name, cell.x + 2,
                                          covered.y + covered.height - room, size, s.ink);
             if (!caption) {

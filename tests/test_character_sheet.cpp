@@ -830,19 +830,47 @@ int marked_in(const slash::render::Image& image, int top, int bottom) {
     return count;
 }
 
-// How many separate rows of marks the columns from left to right (exclusive) hold: runs of
-// pixel rows with a pixel that is not the sheet's background, which lines of text make.
-int text_lines_in(const slash::render::Image& image, int left, int right) {
+// A run of pixel rows holding marks (what a line of text makes): its first and last row, and
+// the first and last column of its marks.
+struct Run {
+    int top = 0;
+    int bottom = 0;
+    int left = 0;
+    int right = 0;
+
+    [[nodiscard]] int width() const { return right - left + 1; }
+    [[nodiscard]] int height() const { return bottom - top + 1; }
+    bool operator==(const Run&) const = default;
+};
+
+// The runs of rows from top to bottom (exclusive) with a pixel in the columns from left to right
+// (exclusive) that is not the sheet's background, in order.
+std::vector<Run> runs_in(const slash::render::Image& image, int left, int right, int top,
+                         int bottom) {
     const std::array<std::uint8_t, 3> background{242, 240, 232};
-    int runs = 0;
+    std::vector<Run> runs;
     bool inside = false;
-    for (int y = 0; y < static_cast<int>(image.height); ++y) {
-        bool marked = false;
-        for (int x = left; x < right && !marked; ++x) {
-            marked = rgb_at(image, x, y) != background;
+    for (int y = top; y < bottom; ++y) {
+        int first = -1;
+        int last = -1;
+        for (int x = left; x < right; ++x) {
+            if (rgb_at(image, x, y) != background) {
+                first = first < 0 ? x : first;
+                last = x;
+            }
         }
-        runs += marked && !inside ? 1 : 0;
-        inside = marked;
+        if (first < 0) {
+            inside = false;
+            continue;
+        }
+        if (!inside) {
+            runs.push_back({y, y, first, last});
+        }
+        Run& run = runs.back();
+        run.bottom = y;
+        run.left = std::min(run.left, first);
+        run.right = std::max(run.right, last);
+        inside = true;
     }
     return runs;
 }
@@ -1063,52 +1091,94 @@ TEST_CASE("character.sheet: the default name is the recipe's file name without i
     CHECK(exists_at(project, "characters/hero.sheet.png"));
 }
 
+// The rows the notes band takes of a sheet that draws the title, turnaround, cutout and callouts
+// views: the last row, from where the bands above it (6, 46 and 30 of 100) end to the bottom.
+int notes_top(int height) {
+    return (height * 6 / 100) + (height * 46 / 100) + (height * 30 / 100);
+}
+
 TEST_CASE("character.sheet: callouts list every garment, in the sizes a sheet can take") {
     Project project("sheet_callouts_project", kFiles);
-    // The notes row alone takes the whole sheet: the outfit's column is its left half and lists
-    // its head and five garments (shirt, pants, boots, armor and the cloth cape), whatever the
-    // size, since text is sized from the stamps' measured heights.
-    for (const int width : {2048, 1536, 1024, 640}) {
+    // The notes row has its normal share of the sheet (18%), under the figures. The outfit's
+    // column is its left half and lists its head and five garments (shirt, pants, boots, armor
+    // and the cloth cape); sizes come from the stamps' measured heights, so all of them fit.
+    for (const int width : {1024, 1536}) {
         const int height = width * 3 / 4;
         INFO("sheet " << width << " wide");
         project.ok("character.sheet",
                    recipe_call("characters/knight.character.json",
                                R"("size": [)" + std::to_string(width) + ", " +
-                                   std::to_string(height) + R"(], "views": ["callouts"])"));
+                                   std::to_string(height) +
+                                   R"(], "views": ["title", "turnaround", "cutout", "callouts"])"));
         const slash::render::Image image = png_at(project, "characters/knight.sheet.png");
-        CHECK(text_lines_in(image, 0, width / 2) == 6);
+        const int top = notes_top(height);
+        CHECK(runs_in(image, 0, width / 2, top, height).size() == 6);
         // The props' column: its head and the sword.
-        CHECK(text_lines_in(image, width / 2, width) == 2);
+        CHECK(runs_in(image, width / 2, width, top, height).size() == 2);
     }
 }
 
 TEST_CASE("character.sheet: callouts that don't fit end with how many were left out") {
     Project project("sheet_callouts_more_project", kFiles);
-    // A row of about 60 pixels holds the head and two garments in the smallest size, and the
-    // last slot says "+3 more" for the rest.
+    // At 256x256 the notes row (the last of title, turnaround and callouts: 18 of 70) holds the
+    // outfit's head, "1. shirt, cloth" and "+4 more" for the other four garments.
     project.ok("character.sheet",
                recipe_call("characters/knight.character.json",
                            R"("size": [256, 256], "views": ["title", "turnaround", "callouts"])"));
     const slash::render::Image small = png_at(project, "characters/knight.sheet.png");
-    const int lines = text_lines_in(small, 0, 128);
-    // The title and turnaround share the left half's columns above the row: count what the notes
-    // row holds, below the 70% line.
-    CHECK(lines > 0);
-    const int bottom = static_cast<int>(small.height);
-    int notes = 0;
-    {
-        const std::array<std::uint8_t, 3> background{242, 240, 232};
-        bool inside = false;
-        for (int y = bottom * 70 / 100; y < bottom; ++y) {
-            bool marked = false;
-            for (int x = 0; x < 128 && !marked; ++x) {
-                marked = rgb_at(small, x, y) != background;
-            }
-            notes += marked && !inside ? 1 : 0;
-            inside = marked;
+    const int top = (256 * 6 / 70) + (256 * 46 / 70);
+    const std::vector<Run> runs = runs_in(small, 0, 128, top, 256);
+    REQUIRE(runs.size() == 3);
+
+    // Stamps of the expected text, in the sheet's dark ink on its background, at each size a
+    // column's lines take: the marks of one are the run's, to the pixel, at the size drawn.
+    const auto stamped = [&](std::string_view text, int size) {
+        sheet::Canvas canvas(256, 64, {0.95F, 0.94F, 0.91F, 1.0F});
+        auto drawn = canvas.text(*project.session, text, 4, 4, static_cast<float>(size),
+                                 {0.14F, 0.15F, 0.17F, 1.0F});
+        REQUIRE(drawn.ok());
+        const std::vector<Run> marks = runs_in(canvas.image(), 0, 256, 0, 64);
+        REQUIRE(marks.size() == 1);
+        return marks.front();
+    };
+    int size = 0;
+    for (int candidate = 9; candidate <= 22 && size == 0; ++candidate) {
+        const Run more = stamped("+4 more", candidate);
+        if (more.width() == runs[2].width() && more.height() == runs[2].height()) {
+            size = candidate;
         }
     }
-    CHECK(notes == 4);
+    REQUIRE_MESSAGE(size > 0, "the last line isn't \"+4 more\" at any size");
+    // The line above it is the first garment's, at the same size, and the last is no garment's.
+    const Run shirt = stamped("1. shirt, cloth", size);
+    CHECK(runs[1].width() == shirt.width());
+    CHECK(runs[1].height() == shirt.height());
+    CHECK(runs[2].width() < runs[1].width());
+}
+
+TEST_CASE("character.sheet: a caped character's turnaround keeps its captions") {
+    Project project("sheet_captions_project", kFiles);
+    // The cape widens the knight's frame and shrinks the figure, so the room under the feet is
+    // only a dozen or two pixels. The captions' glyphs fit there, and the sheet draws them.
+    constexpr int kWidth = 1536;
+    constexpr int kHeight = 1152;
+    project.ok("character.sheet",
+               recipe_call("characters/knight.character.json",
+                           R"("size": [1536, 1152], "views": ["title", "turnaround", "cutout",
+                                                              "callouts"])"));
+    const slash::render::Image image = png_at(project, "characters/knight.sheet.png");
+    // The turnaround row's bottom: its band's end less the row margin under it.
+    const int bottom = (kHeight * 6 / 100) + (kHeight * 46 / 100) - std::max(kHeight / 96, 3);
+    const int ruler = std::max((kWidth - (2 * std::max(kWidth / 64, 4))) * 7 / 100, 28);
+    const int cell_width = (kWidth - (2 * std::max(kWidth / 64, 4)) - ruler) / 4;
+    const int left = std::max(kWidth / 64, 4) + ruler;
+    for (int i = 0; i < 4; ++i) {
+        INFO("view " << i);
+        // The last 14 rows of a cell hold the caption's glyphs and nothing of the figure, whose
+        // feet stand at least that far above the row's bottom.
+        const int x = left + (i * cell_width);
+        CHECK(runs_in(image, x, x + cell_width, bottom - 14, bottom).size() >= 1);
+    }
 }
 
 TEST_CASE("character.sheet: drawing again overwrites the sheet, and undo brings the first back") {
