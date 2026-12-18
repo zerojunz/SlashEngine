@@ -10,6 +10,7 @@ add_library(slash_command
     src/paint.cpp
     src/staging.cpp
     src/model_cleanup.cpp
+    src/model_export.cpp
     src/code.cpp
     src/navigation.cpp
     src/npc.cpp

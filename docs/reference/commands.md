@@ -2100,20 +2100,21 @@ its rig and its idle, walk, hand-pose and jaw clips.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `path` | string | | The model: a `.gltf`, `.glb`, `.obj`, `.fbx`, `.blend` or `.model.json` file, a `.character.json`, `.creature.json` or `.vehicle.json` recipe, or a recipe's variant after `::` |
-| `out` | string | `path`'s file as a `.glb`, with a variant's name before the extension | The `.glb` file to write |
+| `path` | string | | The model: a `.gltf`, `.glb`, `.obj`, `.fbx`, `.blend`, USD or Alembic file, a `.model.json` file, a `.character.json`, `.creature.json` or `.vehicle.json` recipe, or a recipe's variant after `::` |
+| `out` | string | `path`'s file as a `.glb`, with a variant's name before the extension | The `.glb` file to write, not the model's own |
 
 Needs: `read`, `edit`, `filesystem`. Undo takes the file back; writing the same bytes again changes
 nothing (`unchanged`), and a dry run writes nothing and lists the file it would. A `path` that isn't
-a model, or doesn't load, is refused at `/path`, and an `out` that isn't a `.glb` file or leaves the
-project at `/out`.
+a model, or doesn't load, is refused at `/path`, and an `out` that isn't a `.glb` file, leaves the
+project or is the model's own file at `/out` (a `.glb` given with no `out` is its own file: give
+another `out`, so an artist's file isn't rewritten).
 
 ```json
-{"path": "characters/brann.character.json"}
+{"path": "characters/ada.character.json"}
 ```
 
 ```json
-{"animations":["relaxed_left","fist_left","grip_left","point_left","relaxed_right","fist_right","grip_right","point_right","jaw_open","idle-loop","walk-loop"],"bytes":15439488,"files":[{"bytes":15439488,"hash":"a81f1210aed6","path":"characters/brann.glb"}],"left_out":[],"nodes":71,"out":"characters/brann.glb","skins":1,"triangles":34616}
+{"animations":["relaxed_left","fist_left","grip_left","point_left","relaxed_right","fist_right","grip_right","point_right","jaw_open","idle-loop","walk-loop"],"bytes":8119136,"files":[{"bytes":8119136,"hash":"af2645a50d20","path":"characters/ada.glb"}],"left_out":[],"nodes":71,"out":"characters/ada.glb","skins":1,"triangles":34472}
 ```
 
 The reply describes the file, read back from what was written: `triangles`, `nodes` and `skins` are
@@ -2123,8 +2124,9 @@ written with `-loop` on its name (`idle-loop`, `walk-loop`), as Godot's importer
 tools loop it, and SlashEngine's own reader loops a clip named that way too. `left_out` names what
 the model's entity would draw that a model file can't hold: `["hair"]` for a character recipe that
 names a groom, whose strands a `Hair3D` grows when the character is placed (the file keeps
-the scalp). A character's expression shapes are blend shapes in the file, which makes it large
-(about 15 MB for a character with a head and teeth).
+the scalp; a recipe's `::skeleton` and `::muscles` forms draw no hair). A character's expression
+shapes are blend shapes in the file, which makes it large (about 8 MB for a character with a head
+and teeth): a shape a surface doesn't move is written as an accessor with no data, as glTF allows.
 
 ### spline_mesh.get
 

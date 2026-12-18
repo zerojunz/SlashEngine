@@ -1484,6 +1484,13 @@ std::map<std::string, std::string_view> export_files(const std::string& groomed)
     return files;
 }
 
+// The triangles the model at `path` builds, as the session loads it.
+std::size_t recipe_triangles(Project& project, std::string_view path) {
+    auto model = project.session->assets().load<slash::scene3d::Model>(std::string(path));
+    REQUIRE_MESSAGE(model.ok(), model.error().message);
+    return slash::scene3d::summarize(*model.value()).triangles;
+}
+
 slash::scene3d::Model glb_at(Project& project, std::string_view path) {
     const std::string bytes = bytes_at(project, path);
     auto model = slash::scene3d::load_model(bytes, path, reader_of(project));
@@ -1521,10 +1528,14 @@ TEST_CASE("model.export: a character recipe leaves as a .glb with its skin and a
         REQUIRE(clip(once) != nullptr);
         CHECK_FALSE(clip(once)->loop);
     }
+    // The file holds every triangle the recipe builds: the cape, the sword, all of it.
+    const std::size_t built = recipe_triangles(project, "characters/knight.character.json");
+    CHECK(built > 0);
+    CHECK(at(reply, "triangles").as_int() == static_cast<std::int64_t>(built));
     // The reply says what the file holds.
     const slash::scene3d::ModelSummary summary = slash::scene3d::summarize(model);
+    CHECK(summary.triangles == built);
     CHECK(at(reply, "triangles").as_int() == static_cast<std::int64_t>(summary.triangles));
-    CHECK(at(reply, "triangles").as_int() > 0);
     CHECK(at(reply, "nodes").as_int() == static_cast<std::int64_t>(model.nodes.size()));
     CHECK(at(reply, "skins").as_int() == 1);
     std::vector<std::string> names;
@@ -1556,7 +1567,16 @@ TEST_CASE("model.export: a groomed character reports its hair as left out") {
     const json::Value& left_out = at(reply, "left_out");
     REQUIRE(left_out.as_array().size() == 1);
     CHECK(left_out.as_array()[0].as_string() == "hair");
-    CHECK(exists_at(project, "characters/groomed.glb"));
+    REQUIRE(exists_at(project, "characters/groomed.glb"));
+    // Its file holds every triangle the recipe builds, the scalp with them.
+    const std::size_t built = recipe_triangles(project, "characters/groomed.character.json");
+    CHECK(built > 0);
+    CHECK(at(reply, "triangles").as_int() == static_cast<std::int64_t>(built));
+    CHECK(slash::scene3d::summarize(glb_at(project, "characters/groomed.glb")).triangles == built);
+    // A form of the recipe draws no hair, so none is left out.
+    json::Value skeleton =
+        project.ok("model.export", R"({"path": "characters/groomed.character.json::skeleton"})");
+    CHECK(at(skeleton, "left_out").as_array().empty());
 }
 
 TEST_CASE("model.export: out must be a .glb and names where it is") {
@@ -1583,6 +1603,28 @@ TEST_CASE("model.export: out must be a .glb and names where it is") {
         "model.export", R"({"path": "props/crate.model.json", "out": "export/box.glb"})");
     CHECK(at(given, "out").as_string() == "export/box.glb");
     CHECK(exists_at(project, "export/box.glb"));
+}
+
+TEST_CASE("model.export: a model file isn't rewritten as its own export") {
+    const std::string groomed = groomed_knight();
+    Project project("export_source_project", export_files(groomed));
+    project.ok("model.export", R"({"path": "props/crate.model.json"})");
+    REQUIRE(exists_at(project, "props/crate.glb"));
+    const std::string before = bytes_at(project, "props/crate.glb");
+    // No out: a .glb's default is itself.
+    command::Reply same = project.call("model.export", R"({"path": "props/crate.glb"})");
+    CHECK_FALSE(same.ok);
+    CHECK(same.message.find("/out") != std::string::npos);
+    CHECK(same.message.find("another out") != std::string::npos);
+    // The same file named as out is refused as well.
+    command::Reply named =
+        project.call("model.export", R"({"path": "props/crate.glb", "out": "props/crate.glb"})");
+    CHECK_FALSE(named.ok);
+    CHECK(named.message.find("/out") != std::string::npos);
+    CHECK(bytes_at(project, "props/crate.glb") == before);
+    // Another out writes a copy.
+    project.ok("model.export", R"({"path": "props/crate.glb", "out": "props/copy.glb"})");
+    CHECK(exists_at(project, "props/copy.glb"));
 }
 
 TEST_CASE("model.export: a recipe's variant is written beside the recipe under its name") {
