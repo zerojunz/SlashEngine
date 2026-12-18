@@ -24,6 +24,7 @@ add_library(slash_command
     src/character.cpp
     src/character_brief.cpp
     src/character_sheet.cpp
+    src/character_sprites.cpp
     src/face.cpp
     src/animation_layers.cpp
     src/creature.cpp
@@ -80,8 +81,8 @@ if(TARGET slash_tinyexr)
 endif()
 # Placing is the same everywhere, as the navigation geometry it reads, and so are
 # lighting.check's measures, generated characters, faces and creatures, and character sheets'
-# portraits and layout.
+# portraits, layout and sprite frames.
 set_source_files_properties(src/place.cpp src/lighting.cpp src/character.cpp src/character_brief.cpp src/character_sheet.cpp src/face.cpp src/creature.cpp
-    src/animation_layers.cpp src/skeleton2d.cpp src/portrait.cpp
+    src/animation_layers.cpp src/skeleton2d.cpp src/portrait.cpp src/character_sprites.cpp
     src/sheet.cpp PROPERTIES
     COMPILE_OPTIONS "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>")

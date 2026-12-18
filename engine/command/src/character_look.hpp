@@ -1,8 +1,10 @@
 #pragma once
 
 // What character.generate, character.check and character.sheet read of a recipe: its outlines
-// and main colors, and the storyboard's character_rules that cover it. Internal to the command
-// module (tests include it too).
+// and main colors, and the storyboard's character_rules that cover it, and the sheet's sprite
+// sheets (character_sprites.cpp). Internal to the command module (tests include it too).
+
+#include "portrait.hpp"
 
 #include "slash/command/command.hpp"
 #include "slash/command/session.hpp"
@@ -79,6 +81,33 @@ struct Rules {
 // compares): those covering a twentieth of it or more, at most six.
 [[nodiscard]] Result<std::vector<std::pair<Vec4, float>>>
 main_colors(const world::CharacterRecipe& recipe, const scene3d::ModelReader& read);
+
+// A character whose sprite sheet character.sheet draws.
+struct SpriteJob {
+    std::string recipe_path;
+    world::CharacterRecipe recipe;
+    // The recipe and the files it names, as the session reads them (staged text included).
+    portrait::Files files;
+    // The atlas's project path, which the .frames.json names.
+    std::string texture;
+};
+
+// A drawn sprite sheet: the atlas's PNG bytes, the .frames.json text and the reply's summary
+// (animations, frames, cell, columns, rows).
+struct SpriteSheet {
+    std::string png;
+    std::string frames;
+    json::Value summary;
+};
+
+// The schema of character.sheet's `sprites` param.
+[[nodiscard]] json::Value sprites_property();
+
+// Draws the sprite sheet `sprites` (the param, defaults filled in) asks for. On an error about
+// the param, `at` is the JSON Pointer of the bad value inside it ("/animations/1"); it is left
+// empty for an error about the recipe or a file it names.
+[[nodiscard]] Result<SpriteSheet> draw_sprites(Session& session, const SpriteJob& job,
+                                               const json::Value& sprites, std::string& at);
 
 } // namespace slash::command::character
 

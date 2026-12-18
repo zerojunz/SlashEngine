@@ -1254,7 +1254,7 @@ order), and `ignored`, the words nothing read.
 ### character.sheet
 
 Draws a `.character.json` `recipe`'s model sheet into one PNG, `<out>/<slug(name)>.sheet.png`,
-and stages it with undo (the same bytes for the same recipe and project; a dry run writes nothing
+and, when asked, its sprite sheet, and stages them with undo (the same bytes for the same recipe and project; a dry run writes nothing
 and still lists the file). It draws the recipe, and the files it names, as the session reads them, so
 in a `batch` every row (the 3D views and the 2D cut-out alike) draws what an earlier
 `character.generate` staged. `name` is set in the title row and slugged for the file (each run of
@@ -1263,9 +1263,11 @@ recipe's file name without its folder and `.character.json`, so `hero.old.charac
 named "hero.old" and writes `hero_old.sheet.png` (the dot is one of the characters slugged to
 `_`, so it never takes the place of `hero.character.json`'s `hero.sheet.png`). `out` is a folder, default the recipe's. `size` is
 `[width, height]`, each 256 to 4096 (default `[2048, 1536]`), and `background` a color, `[r, g, b]`
-or `[r, g, b, a]` from 0 to 1 (default `[0.95, 0.94, 0.91, 1]`). `export` lists what to write; the
-only entry so far is `"sheet"`, the default. Every cell is drawn with a clear background and shows
-the sheet's own.
+or `[r, g, b, a]` from 0 to 1 (default `[0.95, 0.94, 0.91, 1]`). `export` lists what to write:
+`"sheet"` (the default) and `"sprites"`, the sprite sheet below. The sheet is drawn only when
+`export` lists it, so `"export": ["sprites"]` writes the sprites alone, while a `sprites` param with
+the default `export` writes both. Every cell is drawn with a clear background and shows the
+sheet's own.
 
 `views` picks the rows (default all, in this order); a row left out gives its space to the rest:
 
@@ -1278,10 +1280,44 @@ the sheet's own.
 | `palette` | 18%, shared | The recipe's main colors, largest share first, as swatches with their share and hex code; a swatch has a red corner when a `character_rules` palette covering the recipe lacks the color. |
 | `callouts` | 18%, shared | The outfit by layer (the recipe's order, inner to outer) with each garment's material, and the props by point (a character with no props has no props column, and the outfit takes the row). The text is sized from the height its stamps measure, down to 9 pixels; lines that still don't fit end with a line `+N more` rather than being dropped. |
 
+`sprites` draws the character's animations frame by frame into a sprite sheet beside the
+model sheet: `<out>/<slug(name)>.png`, an atlas of equal cells, and `<out>/<slug(name)>.frames.json`
+naming them (one animation per name, the atlas's `hframes` and `vframes`, `fps` and `loop` true),
+which a `Sprite2D` or `AnimatedSprite2D` plays as it is. Its fields, all optional:
+
+| Field | Default | What it sets |
+| --- | --- | --- |
+| `animations` | `["idle", "walk"]` | The animations to draw, in order: the loops every character plays, a model's own clips (its hand poses and `jaw_open` too) or an `animation_library`'s. |
+| `from` | `"cutout"` | `"cutout"` draws the 2D cut-out facing right, `"model"` the 3D model through an orthographic camera, so a meter is the same number of pixels in every frame. |
+| `animation_library` | none | A `.anim.json` file whose animations to draw. With the cut-out, its tracks name the cut-out's bones (`upper_leg_front`, `chest`) as targets; with the model, it plays on the model as an `Animator`'s library. |
+| `view` | `"side"` | Model only: `"side"` (level), `"three_quarter"` (pitched 30 degrees down) or `"top"` (straight down). |
+| `directions` | 1 | Model only: 1 (facing right), 4 or 8. With 4, each animation is drawn four ways, named with `_s` (toward the viewer), `_e` (right), `_n` and `_w`; with 8, then `_se`, `_ne`, `_nw` and `_sw` too (`walk_s`, `walk_ne`). |
+| `frames` | 8 | Frames an animation, 2 to 32, sampled at `i * length / frames`, so a loop's last frame leads back into its first. |
+| `fps` | 8 | Frames a second the `.frames.json` plays. |
+| `cell` | 128 | A frame's width and height in pixels, 32 to 512. |
+| `pixels_per_meter` | the height fills 90% of a cell | The scale, the same for every animation. |
+| `pixel_art` | none (smooth frames) | `{"colors": 2 to 64 (default 32), "outline": true}`: every frame of the sheet is held to one palette taken from all of them, with no half-transparent pixels, and each figure's edge is drawn in the palette's darkest color. |
+
+The atlas lays the frames out left to right and down, `frames` to a row (fewer where a row would
+pass 8192 pixels), an animation's facings in the order above and the animations in the order of
+`animations`; a sheet that would be over 8192 pixels tall fails at `sprites/cell` before anything
+is drawn. Within one animation every frame
+has one scale and one horizontal place, the middle of all its frames' extent, so the figure
+doesn't slide in its cell. From the side or three quarters each frame stands its lowest opaque
+pixel on one ground line, 5% of the cell above its bottom, so the feet stay planted as the body
+bobs; from the top, every frame keeps one place, centered on them all. Cells are clear (alpha 0)
+around the figure.
+
+The reply adds `sprites` (`animations`, the names in the `.frames.json`; `frames`, `cell`,
+`columns` and `rows`), and `files` lists the sheet first, then the atlas and the `.frames.json`.
+An animation the source lacks fails at its place in `sprites/animations` with the closest name;
+`view` or `directions` with the cut-out fails at its place, as they are the model's.
+
 Returns `sheet` (the file), `width`, `height`, `rows` (the views drawn), `palette` (`hex`, `share`
 and `in_palette`, false when any covering rule's palette lacks the color) and `files` (`path`,
-`bytes` and `hash`, the first 12 hex digits of the PNG's SHA-256). A misspelt view fails at its
-place in `views` with the closest name. Needs: `read`, `edit`, `filesystem`.
+`bytes` and `hash`, the first 12 hex digits of the file's SHA-256); without the sheet, only
+`sprites` and `files`. A misspelt view fails at its place in `views` with the closest name.
+Needs: `read`, `edit`, `filesystem`.
 
 ```json
 {"recipe": "characters/mira_vale.character.json"}
@@ -1289,6 +1325,10 @@ place in `views` with the closest name. Needs: `read`, `edit`, `filesystem`.
 
 ```json
 {"recipe": "characters/mira_vale.character.json", "name": "Mira", "out": "art/sheets", "views": ["title", "turnaround", "palette"], "size": [1024, 768]}
+```
+
+```json
+{"recipe": "characters/mira_vale.character.json", "export": ["sprites"], "sprites": {"from": "model", "view": "three_quarter", "directions": 8, "animations": ["walk"], "frames": 6, "cell": 96, "pixel_art": {"colors": 24}}}
 ```
 
 ### character.check

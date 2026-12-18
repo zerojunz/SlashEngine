@@ -5,6 +5,8 @@
 #include "../engine/command/src/portrait.hpp"
 #include "../engine/command/src/sheet.hpp"
 
+#include "slash/canvas/sprite_frames.hpp"
+#include "slash/canvas/sprite_sheet.hpp"
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
 #include "slash/command/session.hpp"
@@ -1671,4 +1673,320 @@ TEST_CASE("model.export: undo takes the file away, and a repeat leaves it alone"
           static_cast<std::int64_t>(bytes_at(project, "props/crate.glb").size()));
     CHECK(at(listed, "hash").as_string() ==
           slash::sha256_hex(bytes_at(project, "props/crate.glb")).substr(0, 12));
+}
+
+// ---- character.sheet's sprites ----
+
+namespace {
+
+constexpr std::string_view kFarmerAtlas = "characters/farmer.png";
+constexpr std::string_view kFarmerFrames = "characters/farmer.frames.json";
+
+// A figure whose face and hair tell its way apart: red skin in front, a blue ponytail behind.
+constexpr std::string_view kSignpost = R"({"format": 1, "name": "Signpost",
+    "body": {"height": 1.7, "skin": [0.85, 0.12, 0.1]},
+    "hair": {"style": "ponytail", "color": [0.08, 0.12, 0.85], "length": 0.7},
+    "clothing": [{"kind": "shirt", "color": [0.2, 0.6, 0.2]},
+                 {"kind": "pants", "color": [0.3, 0.3, 0.3]}]})";
+// A kick of the near leg, by the cut-out's bone name.
+constexpr std::string_view kKick = R"({"format": 1, "animations": {"kick": {"length": 1,
+    "tracks": [{"target": "upper_leg_front", "path": "Transform2D/rotation",
+                "keys": [{"time": 0, "value": 0}, {"time": 1, "value": -1.2}]}]}}})";
+
+std::map<std::string, std::string_view> sprite_files() {
+    std::map<std::string, std::string_view> files = kFiles;
+    files["characters/signpost.character.json"] = kSignpost;
+    files["kick.anim.json"] = kKick;
+    return files;
+}
+
+std::string sprites_call(std::string_view recipe, std::string_view sprites) {
+    return recipe_call(recipe, R"("export": ["sprites"], "sprites": )" + std::string(sprites));
+}
+
+// Each animation's frames, cut from the atlas a .frames.json names.
+std::map<std::string, std::vector<slash::render::Image>> sprite_cells(Project& project,
+                                                                      std::string_view path) {
+    auto parsed = slash::canvas::parse_sprite_frames(file_json(project, path));
+    REQUIRE_MESSAGE(parsed.ok(), parsed.error().message);
+    std::map<std::string, slash::render::Image> atlases;
+    std::map<std::string, std::vector<slash::render::Image>> out;
+    for (const auto& [name, animation] : parsed.value().animations) {
+        for (const slash::canvas::SpriteFrame& frame : animation.frames) {
+            if (!atlases.contains(frame.texture)) {
+                atlases[frame.texture] = png_at(project, frame.texture);
+            }
+            auto cells = slash::canvas::slice_sheet(atlases[frame.texture], frame.hframes,
+                                                    frame.vframes, false);
+            REQUIRE(cells.ok());
+            REQUIRE(static_cast<std::size_t>(frame.frame) < cells.value().size());
+            out[name].push_back(cells.value()[static_cast<std::size_t>(frame.frame)]);
+        }
+    }
+    return out;
+}
+
+// The mean column of a head's pixels whose color leans to red (skin) or blue (hair), in the
+// top `rows` opaque rows of the figure.
+std::pair<double, double> face_and_hair(const slash::render::Image& image, int rows) {
+    const int top = opaque_rows(image).first;
+    REQUIRE(top >= 0);
+    double red = 0.0;
+    double blue = 0.0;
+    int reds = 0;
+    int blues = 0;
+    for (int y = top; y < top + rows && y < static_cast<int>(image.height); ++y) {
+        for (int x = 0; x < static_cast<int>(image.width); ++x) {
+            if (alpha_at(image, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y)) <
+                128) {
+                continue;
+            }
+            const int r = channel_at(image, x, y, 0);
+            const int b = channel_at(image, x, y, 2);
+            if (r > b + 30) {
+                red += x;
+                ++reds;
+            } else if (b > r + 30) {
+                blue += x;
+                ++blues;
+            }
+        }
+    }
+    REQUIRE(reds > 0);
+    REQUIRE(blues > 0);
+    return {red / reds, blue / blues};
+}
+
+} // namespace
+
+TEST_CASE("character.sheet: sprites default to idle and walk, eight frames each") {
+    Project project("sprites_default_project", kFiles);
+    json::Value reply =
+        project.ok("character.sheet", recipe_call(kFarmerPath, R"("export": ["sprites"])"));
+    // Only the sprites are asked for, so there is no sheet.
+    CHECK_FALSE(exists_at(project, kFarmerSheet));
+    const json::Array& files = at(reply, "files").as_array();
+    REQUIRE(files.size() == 2);
+    CHECK(at(files[0], "path").as_string() == kFarmerAtlas);
+    CHECK(at(files[1], "path").as_string() == kFarmerFrames);
+    for (const json::Value& file : files) {
+        const std::string bytes = bytes_at(project, at(file, "path").as_string());
+        CHECK(at(file, "bytes").as_int() == static_cast<std::int64_t>(bytes.size()));
+        CHECK(at(file, "hash").as_string() == slash::sha256_hex(bytes).substr(0, 12));
+    }
+    const json::Value& summary = at(reply, "sprites");
+    CHECK(joined(at(summary, "animations")) == "idle,walk");
+    CHECK(at(summary, "frames").as_int() == 8);
+    CHECK(at(summary, "cell").as_int() == 128);
+
+    auto parsed = slash::canvas::parse_sprite_frames(file_json(project, kFarmerFrames));
+    REQUIRE(parsed.ok());
+    REQUIRE(parsed.value().animations.size() == 2);
+    for (const std::string_view name : {"idle", "walk"}) {
+        INFO(name);
+        const auto found = parsed.value().animations.find(name);
+        REQUIRE(found != parsed.value().animations.end());
+        CHECK(found->second.frames.size() == 8);
+        CHECK(found->second.fps == doctest::Approx(8.0));
+        CHECK(found->second.loop);
+        CHECK(found->second.frames[0].texture == kFarmerAtlas);
+    }
+    const slash::render::Image atlas = png_at(project, kFarmerAtlas);
+    CHECK(atlas.width == static_cast<std::uint32_t>(at(summary, "columns").as_int()) * 128);
+    CHECK(atlas.height == static_cast<std::uint32_t>(at(summary, "rows").as_int()) * 128);
+    // Every cell is clear at its corners.
+    for (std::uint32_t y = 0; y < atlas.height; y += 128) {
+        for (std::uint32_t x = 0; x < atlas.width; x += 128) {
+            CHECK(alpha_at(atlas, x, y) == 0);
+            CHECK(alpha_at(atlas, x + 127, y) == 0);
+            CHECK(alpha_at(atlas, x, y + 127) == 0);
+            CHECK(alpha_at(atlas, x + 127, y + 127) == 0);
+        }
+    }
+    // The walk follows from frame to frame, with no jump and no empty frame, and moves.
+    const auto cells = sprite_cells(project, kFarmerFrames);
+    const std::vector<slash::render::Image>& walk = cells.at("walk");
+    const slash::canvas::SheetCheck check = slash::canvas::check_frames(walk, true);
+    for (const slash::canvas::FrameIssue& issue : check.issues) {
+        INFO(issue.message);
+        CHECK(issue.kind != "jump");
+        CHECK(issue.kind != "empty");
+    }
+    CHECK(walk[0].pixels != walk[2].pixels);
+    // One undo takes both files away.
+    project.ok("undo");
+    CHECK_FALSE(exists_at(project, kFarmerAtlas));
+    CHECK_FALSE(exists_at(project, kFarmerFrames));
+}
+
+TEST_CASE("character.sheet: every frame of a sprite walk stands on one ground line") {
+    Project project("sprites_ground_project", kFiles);
+    for (const std::string_view from : {"cutout", "model"}) {
+        INFO(from);
+        project.ok("character.sheet",
+                   sprites_call(kFarmerPath, R"({"animations": ["walk"], "from": ")" +
+                                                 std::string(from) +
+                                                 R"(", "frames": 4, "cell": 64})"));
+        const std::vector<slash::render::Image> walk = sprite_cells(project, kFarmerFrames)["walk"];
+        REQUIRE(walk.size() == 4);
+        const int ground = opaque_rows(walk[0]).second;
+        for (const slash::render::Image& frame : walk) {
+            CHECK(opaque_rows(frame).second == ground);
+        }
+        // The height fills 90% of the cell by default, about 58 pixels, standing at the passing
+        // pose (no hip dip, one leg straight).
+        const auto [top, bottom] = opaque_rows(walk[0]);
+        CHECK(bottom - top + 1 == doctest::Approx(0.9 * 64).epsilon(0.08));
+        // The legs move between frames.
+        CHECK(walk[0].pixels != walk[1].pixels);
+    }
+}
+
+TEST_CASE("character.sheet: model sprites in four directions face their way") {
+    Project project("sprites_directions_project", sprite_files());
+    json::Value reply =
+        project.ok("character.sheet",
+                   sprites_call("characters/signpost.character.json",
+                                R"({"animations": ["idle"], "from": "model", "directions": 4,
+                         "frames": 2, "cell": 128})"));
+    CHECK(joined(at(at(reply, "sprites"), "animations")) == "idle_s,idle_e,idle_n,idle_w");
+    const auto cells = sprite_cells(project, "characters/signpost.frames.json");
+    CHECK(cells.size() == 4);
+    for (const std::string_view name : {"idle_s", "idle_e", "idle_n", "idle_w"}) {
+        INFO(name);
+        REQUIRE(cells.contains(std::string(name)));
+        CHECK(cells.at(std::string(name)).size() == 2);
+    }
+    // The face (red) is ahead of the ponytail (blue): right of it facing east, left facing west.
+    const auto [east_face, east_hair] = face_and_hair(cells.at("idle_e")[0], 20);
+    CHECK(east_face > east_hair + 2.0);
+    const auto [west_face, west_hair] = face_and_hair(cells.at("idle_w")[0], 20);
+    CHECK(west_face < west_hair - 2.0);
+}
+
+TEST_CASE("character.sheet: pixel-art sprites keep to their palette and outline") {
+    Project project("sprites_pixel_project", kFiles);
+    project.ok("character.sheet",
+               sprites_call(kFarmerPath, R"({"animations": ["walk"], "frames": 2, "cell": 64,
+                                            "pixel_art": {"colors": 16}})"));
+    const slash::render::Image atlas = png_at(project, kFarmerAtlas);
+    std::map<std::uint32_t, int> colors;
+    bool solid_or_clear = true;
+    for (std::size_t i = 0; i + 3 < atlas.pixels.size(); i += 4) {
+        const std::uint8_t alpha = atlas.pixels[i + 3];
+        solid_or_clear = solid_or_clear && (alpha == 0 || alpha == 255);
+        if (alpha != 0) {
+            const std::uint32_t key = (static_cast<std::uint32_t>(atlas.pixels[i]) << 16U) |
+                                      (static_cast<std::uint32_t>(atlas.pixels[i + 1]) << 8U) |
+                                      atlas.pixels[i + 2];
+            ++colors[key];
+        }
+    }
+    CHECK(solid_or_clear);
+    CHECK(colors.size() > 2);
+    CHECK(colors.size() <= 16);
+    // Each frame's edge is drawn in one color.
+    auto cells = sprite_cells(project, kFarmerFrames);
+    for (const slash::render::Image& frame : cells["walk"]) {
+        CHECK(slash::canvas::outline_of(frame).has_value());
+    }
+}
+
+TEST_CASE("character.sheet: an unknown sprite animation fails at its place with the closest") {
+    Project project("sprites_names_project", sprite_files());
+    command::Reply misspelt = project.call(
+        "character.sheet", sprites_call(kFarmerPath, R"({"animations": ["idle", "wlak"]})"));
+    CHECK_FALSE(misspelt.ok);
+    INFO(misspelt.message);
+    CHECK(misspelt.message.find("/sprites/animations/1") != std::string::npos);
+    CHECK(misspelt.message.find(R"(did you mean "walk")") != std::string::npos);
+    // A model's clips are its own: the hands' poses and the jaw too.
+    command::Reply model =
+        project.call("character.sheet",
+                     sprites_call(kFarmerPath, R"({"animations": ["jaw_opne"], "from": "model"})"));
+    CHECK_FALSE(model.ok);
+    INFO(model.message);
+    CHECK(model.message.find("/sprites/animations/0") != std::string::npos);
+    CHECK(model.message.find(R"(did you mean "jaw_open")") != std::string::npos);
+    // A library's animations are its own.
+    command::Reply library = project.call(
+        "character.sheet",
+        sprites_call(kFarmerPath,
+                     R"({"animations": ["kik"], "animation_library": "kick.anim.json"})"));
+    CHECK_FALSE(library.ok);
+    INFO(library.message);
+    CHECK(library.message.find("/sprites/animations/0") != std::string::npos);
+    CHECK(library.message.find(R"(did you mean "kick")") != std::string::npos);
+    // A view and directions are the model's.
+    for (const std::string_view field : {"view", "directions"}) {
+        const std::string value = field == "view" ? R"("top")" : "4";
+        command::Reply cutout =
+            project.call("character.sheet", sprites_call(kFarmerPath, R"({")" + std::string(field) +
+                                                                          R"(": )" + value + "}"));
+        CHECK_FALSE(cutout.ok);
+        INFO(cutout.message);
+        CHECK(cutout.message.find("/sprites/" + std::string(field)) != std::string::npos);
+        CHECK(cutout.message.find("model") != std::string::npos);
+    }
+    // A sheet too tall to pack fails before anything is drawn: two animations eight ways, 32
+    // frames of 512 pixels, 16 to a row, are 32 rows.
+    command::Reply tall = project.call(
+        "character.sheet",
+        sprites_call(kFarmerPath,
+                     R"({"from": "model", "directions": 8, "frames": 32, "cell": 512})"));
+    CHECK_FALSE(tall.ok);
+    INFO(tall.message);
+    CHECK(tall.message.find("/sprites/cell") != std::string::npos);
+    CHECK(tall.message.find("16384") != std::string::npos);
+    CHECK_FALSE(exists_at(project, kFarmerAtlas));
+    CHECK_FALSE(exists_at(project, kFarmerFrames));
+}
+
+TEST_CASE("character.sheet: the same sprites make the same bytes") {
+    Project project("sprites_repeat_project", kFiles);
+    for (const std::string_view sprites :
+         {R"({"animations": ["walk"], "frames": 4, "cell": 64, "pixel_art": {}})",
+          R"({"animations": ["idle"], "from": "model", "view": "three_quarter", "frames": 2,
+              "cell": 64})"}) {
+        INFO(sprites);
+        const std::string call = sprites_call(kFarmerPath, sprites);
+        project.ok("character.sheet", call);
+        const std::string atlas = bytes_at(project, kFarmerAtlas);
+        const std::string frames = bytes_at(project, kFarmerFrames);
+        project.ok("undo");
+        REQUIRE_FALSE(exists_at(project, kFarmerAtlas));
+        project.ok("character.sheet", call);
+        CHECK(bytes_at(project, kFarmerAtlas) == atlas);
+        CHECK(bytes_at(project, kFarmerFrames) == frames);
+        project.ok("undo");
+    }
+}
+
+TEST_CASE("character.sheet: a cut-out plays an animation library's tracks on its bones") {
+    Project project("sprites_library_project", sprite_files());
+    json::Value reply = project.ok(
+        "character.sheet",
+        sprites_call(kFarmerPath, R"({"animations": ["kick"], "animation_library": "kick.anim.json",
+                                     "frames": 2, "cell": 64})"));
+    CHECK(joined(at(at(reply, "sprites"), "animations")) == "kick");
+    const std::vector<slash::render::Image> kick = sprite_cells(project, kFarmerFrames)["kick"];
+    REQUIRE(kick.size() == 2);
+    // Half a second in, the near leg is raised: the frames differ.
+    CHECK(kick[0].pixels != kick[1].pixels);
+}
+
+TEST_CASE("character.sheet: sprites given alone come with the sheet") {
+    Project project("sprites_with_sheet_project", kFiles);
+    json::Value reply = project.ok(
+        "character.sheet", recipe_call(kFarmerPath, R"("size": [256, 256], "views": ["title"],
+                                    "sprites": {"animations": ["idle"], "frames": 2, "cell": 32})"));
+    const json::Array& files = at(reply, "files").as_array();
+    REQUIRE(files.size() == 3);
+    CHECK(at(files[0], "path").as_string() == kFarmerSheet);
+    CHECK(at(files[1], "path").as_string() == kFarmerAtlas);
+    CHECK(at(files[2], "path").as_string() == kFarmerFrames);
+    CHECK(at(reply, "sheet").as_string() == kFarmerSheet);
+    CHECK(exists_at(project, kFarmerSheet));
+    CHECK(exists_at(project, kFarmerAtlas));
+    CHECK(exists_at(project, kFarmerFrames));
 }

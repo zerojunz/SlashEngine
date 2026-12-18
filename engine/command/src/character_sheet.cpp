@@ -53,6 +53,8 @@ constexpr float kFeetRise = 0.06F / kBodyView;
 constexpr float kCutoutAspect = 0.6F;
 
 constexpr std::string_view kSheetSuffix = ".sheet.png";
+constexpr std::string_view kSpritesSuffix = ".png";
+constexpr std::string_view kFramesSuffix = ".frames.json";
 constexpr std::array<std::string_view, 6> kViews{"title",       "turnaround", "cutout",
                                                  "expressions", "palette",    "callouts"};
 
@@ -507,81 +509,12 @@ bool wants(const std::vector<std::string>& views, std::string_view name) {
     return std::ranges::find(views, name) != views.end();
 }
 
-Reply character_sheet(Session& session, const json::Value& params) {
-    const std::string& path = params.find("recipe")->as_string();
-    if (!world::is_character_path(path)) {
-        return param_error(code::kInvalidParams, "/recipe",
-                           quoted(path) + " isn't a .character.json file");
-    }
-    // Every file read is kept, so the figures are drawn from the text the command saw: a recipe
-    // (or a face, groom or prop model it names) that an earlier command of a batch staged is
-    // not on disk yet.
-    portrait::Files files;
-    const scene3d::ModelReader project = project_reader(session);
-    const scene3d::ModelReader read = [&](std::string_view file) -> Result<std::string> {
-        auto text = project(file);
-        if (text) {
-            files[std::string(file)] = text.value();
-        }
-        return text;
-    };
-    auto text = read(path);
-    if (!text) {
-        return param_error(code::kNotFound, "/recipe", text.error().message);
-    }
-    if (const auto problems = scene3d::check_character_model(text.value(), read);
-        !problems.empty()) {
-        return param_error(code::kInvalidParams, "/recipe",
-                           quoted(path) + problems.front().path + ": " + problems.front().message);
-    }
-    auto doc = json::parse(text.value());
-    if (!doc) {
-        return param_error(doc.error(), "/recipe");
-    }
-    auto parsed = world::parse_character(doc.value(), read);
-    if (!parsed) {
-        return param_error(parsed.error(), "/recipe");
-    }
-    const world::CharacterRecipe& recipe = parsed.value();
-
-    const std::size_t last_slash = path.rfind('/');
-    std::string folder = last_slash == std::string::npos ? "" : path.substr(0, last_slash);
-    std::string name = recipe_stem(path);
-    if (const json::Value* given = params.find("name"); given != nullptr) {
-        name = given->as_string();
-    }
-    if (const json::Value* given = params.find("out"); given != nullptr) {
-        folder = given->as_string();
-    }
-    while (folder.ends_with('/')) {
-        folder.pop_back();
-    }
-    const std::string file = (folder.empty() || folder == "." ? "" : folder + "/") + slug(name) +
-                             std::string(kSheetSuffix);
-    if (auto full = session.resolve_path(file); !full) {
-        return param_error(full.error(), "/out");
-    }
-
-    std::vector<std::string> views = names_in(params.find("views"));
-    if (params.find("views") == nullptr) {
-        views.assign(kViews.begin(), kViews.end());
-    }
-    // A misspelt view fails at its place and names the closest, as a schema's enum would if it
-    // suggested one.
-    for (std::size_t i = 0; i < views.size(); ++i) {
-        if (std::ranges::find(kViews, views[i]) != kViews.end()) {
-            continue;
-        }
-        std::string list;
-        for (const std::string_view view : kViews) {
-            list += (list.empty() ? "" : ", ") + quoted(view);
-        }
-        std::string message = "expected one of " + list + ", got " + quoted(views[i]);
-        if (const std::string_view hint = closest_match(views[i], kViews); !hint.empty()) {
-            message += "; did you mean " + quoted(hint) + "?";
-        }
-        return param_error(code::kInvalidParams, "/views/" + std::to_string(i), message);
-    }
+// Draws the model sheet `params` asks for with the views given and stages it at `file`: the
+// reply's sheet, width, height, rows and palette, and the file in `files`.
+Reply draw_sheet(Session& session, const json::Value& params, const std::vector<std::string>& views,
+                 const std::string& path, const world::CharacterRecipe& recipe,
+                 const portrait::Files& files, const scene3d::ModelReader& read,
+                 const std::string& name, const std::string& file) {
     int width = 2048;
     int height = 1536;
     if (const json::Value* given = params.find("size"); given != nullptr) {
@@ -741,6 +674,147 @@ Reply character_sheet(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
+Reply character_sheet(Session& session, const json::Value& params) {
+    const std::string& path = params.find("recipe")->as_string();
+    if (!world::is_character_path(path)) {
+        return param_error(code::kInvalidParams, "/recipe",
+                           quoted(path) + " isn't a .character.json file");
+    }
+    // Every file read is kept, so the figures are drawn from the text the command saw: a recipe
+    // (or a face, groom or prop model it names) that an earlier command of a batch staged is
+    // not on disk yet.
+    portrait::Files files;
+    const scene3d::ModelReader project = project_reader(session);
+    const scene3d::ModelReader read = [&](std::string_view file) -> Result<std::string> {
+        auto text = project(file);
+        if (text) {
+            files[std::string(file)] = text.value();
+        }
+        return text;
+    };
+    auto text = read(path);
+    if (!text) {
+        return param_error(code::kNotFound, "/recipe", text.error().message);
+    }
+    if (const auto problems = scene3d::check_character_model(text.value(), read);
+        !problems.empty()) {
+        return param_error(code::kInvalidParams, "/recipe",
+                           quoted(path) + problems.front().path + ": " + problems.front().message);
+    }
+    auto doc = json::parse(text.value());
+    if (!doc) {
+        return param_error(doc.error(), "/recipe");
+    }
+    auto parsed = world::parse_character(doc.value(), read);
+    if (!parsed) {
+        return param_error(parsed.error(), "/recipe");
+    }
+    const world::CharacterRecipe& recipe = parsed.value();
+
+    const std::size_t last_slash = path.rfind('/');
+    std::string folder = last_slash == std::string::npos ? "" : path.substr(0, last_slash);
+    std::string name = recipe_stem(path);
+    if (const json::Value* given = params.find("name"); given != nullptr) {
+        name = given->as_string();
+    }
+    if (const json::Value* given = params.find("out"); given != nullptr) {
+        folder = given->as_string();
+    }
+    while (folder.ends_with('/')) {
+        folder.pop_back();
+    }
+    // The sheet and the sprites' files share a name: <out>/<slug>.sheet.png, .png and .frames.json.
+    const std::string stem = (folder.empty() || folder == "." ? "" : folder + "/") + slug(name);
+    const std::string file = stem + std::string(kSheetSuffix);
+    if (auto full = session.resolve_path(file); !full) {
+        return param_error(full.error(), "/out");
+    }
+
+    std::vector<std::string> views = names_in(params.find("views"));
+    if (params.find("views") == nullptr) {
+        views.assign(kViews.begin(), kViews.end());
+    }
+    // A misspelt view fails at its place and names the closest, as a schema's enum would if it
+    // suggested one.
+    for (std::size_t i = 0; i < views.size(); ++i) {
+        if (std::ranges::find(kViews, views[i]) != kViews.end()) {
+            continue;
+        }
+        std::string list;
+        for (const std::string_view view : kViews) {
+            list += (list.empty() ? "" : ", ") + quoted(view);
+        }
+        std::string message = "expected one of " + list + ", got " + quoted(views[i]);
+        if (const std::string_view hint = closest_match(views[i], kViews); !hint.empty()) {
+            message += "; did you mean " + quoted(hint) + "?";
+        }
+        return param_error(code::kInvalidParams, "/views/" + std::to_string(i), message);
+    }
+    // What to write: the sheet unless export leaves it out, and the sprites when export lists
+    // them or the sprites param is given.
+    std::vector<std::string> outputs = names_in(params.find("export"));
+    if (params.find("export") == nullptr) {
+        outputs = {"sheet"};
+    }
+    const json::Value* sprites = params.find("sprites");
+    const bool make_sheet = wants(outputs, "sheet");
+    const bool make_sprites = sprites != nullptr || wants(outputs, "sprites");
+
+    json::Value result = json::Object{};
+    json::Array written;
+    if (make_sheet) {
+        Reply drawn = draw_sheet(session, params, views, path, recipe, files, read, name, file);
+        if (!drawn.ok) {
+            return drawn;
+        }
+        for (const json::Value& entry : drawn.value["files"].as_array()) {
+            written.push_back(entry);
+        }
+        result = std::move(drawn.value);
+    }
+    if (make_sprites) {
+        const SpriteJob job{.recipe_path = path,
+                            .recipe = recipe,
+                            .files = files,
+                            .texture = stem + std::string(kSpritesSuffix)};
+        const json::Value defaults = json::Object{};
+        std::string at;
+        auto drawn = draw_sprites(session, job, sprites != nullptr ? *sprites : defaults, at);
+        if (!drawn) {
+            if (!at.empty()) {
+                return param_error(drawn.error(), "/sprites" + at);
+            }
+            // A file a stage couldn't read is the recipe's, or one it names.
+            if (drawn.error().code == ErrorCode::NotFound) {
+                return param_error(drawn.error(), "/recipe");
+            }
+            return Reply::failure(drawn.error());
+        }
+        SpriteSheet& sheet = drawn.value();
+        const auto stage = [&](const std::string& target, std::string bytes) -> Result<void> {
+            json::Value entry;
+            entry["path"] = target;
+            entry["bytes"] = static_cast<std::int64_t>(bytes.size());
+            entry["hash"] = sha256_hex(bytes).substr(0, 12);
+            if (auto staged = stage_with_undo(session, target, std::move(bytes)); !staged) {
+                return staged.error();
+            }
+            written.push_back(std::move(entry));
+            return {};
+        };
+        if (auto staged = stage(job.texture, std::move(sheet.png)); !staged) {
+            return Reply::failure(staged.error());
+        }
+        if (auto staged = stage(stem + std::string(kFramesSuffix), std::move(sheet.frames));
+            !staged) {
+            return Reply::failure(staged.error());
+        }
+        result["sprites"] = std::move(sheet.summary);
+    }
+    result["files"] = std::move(written);
+    return Reply::success(std::move(result));
+}
+
 } // namespace
 
 void register_character_sheet_command(Registry& registry) {
@@ -761,8 +835,10 @@ void register_character_sheet_command(Registry& registry) {
     background["items"] = json::Object{{"type", "number"}, {"minimum", 0}, {"maximum", 1}};
     background["minItems"] = 3;
     background["maxItems"] = 4;
-    json::Value outputs = property("array", "What to write: sheet (the PNG). Default [sheet].");
-    outputs["items"] = json::Object{{"type", "string"}, {"enum", json::Array{"sheet"}}};
+    json::Value outputs =
+        property("array", "What to write: sheet (the .sheet.png), sprites (the sprite sheet's .png "
+                          "and .frames.json). Default [sheet]; sprites given alone add sprites.");
+    outputs["items"] = json::Object{{"type", "string"}, {"enum", json::Array{"sheet", "sprites"}}};
     outputs["minItems"] = 1;
     registry.add({
         .name = "character.sheet",
@@ -781,7 +857,8 @@ void register_character_sheet_command(Registry& registry) {
              {"views", std::move(views)},
              {"size", std::move(size)},
              {"background", std::move(background)},
-             {"export", std::move(outputs)}},
+             {"export", std::move(outputs)},
+             {"sprites", sprites_property()}},
             {"recipe"}),
         .handler = character_sheet,
     });
