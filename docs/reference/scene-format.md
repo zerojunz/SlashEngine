@@ -5871,6 +5871,7 @@ from 0.5 to 1.5.
 | `format` | required | `1` |
 | `extends` | | A `.character.json` file this one changes, as a JSON Merge Patch: objects merge, other values (`clothing` and `props` included) replace; at most 8 deep |
 | `name`, `role`, `faction` | `""`, `"npc"`, `""` | Who it is, `"player"` or `"npc"`, and a storyboard faction's ID |
+| `seed` | none | A whole number from 0: the seed `character.generate` made it with, for the record. Building ignores it, and `character.sheet` shows it in its title row |
 | `body` | | `height` (`1.75` meters to the top of the head, 0.4 to 3), `build` (`0.5`, 0 slight to 1 heavy), `head`, `neck`, `shoulders`, `hips`, `arms`, `legs` (`1`), `skin`, `muscle` (`0.5`, 0 to 1: how big its muscles are) and `fat` (`0.3`, 0 to 1: how thick the fat over them is, which softens how much they show) |
 | `face` | | A [face](#faces): a `.face.json` file's fields inline, with `from` naming a `.face.json` file they are a merge patch over |
 | `vfx` | `{}` | Effects it plays: a `.vfx.json` recipe by world event about it ([effects from the tools](#effects-from-the-tools)) |

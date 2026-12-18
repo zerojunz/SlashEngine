@@ -1368,3 +1368,88 @@ TEST_CASE("character.sheet: a stage's read failure names the file it couldn't re
     CHECK(reply.message.find("/recipe") != std::string::npos);
     CHECK(reply.message.find(missing) != std::string::npos);
 }
+
+// ---- the seed a recipe records ----
+
+namespace {
+
+// kFarmer with a recorded seed, and a copy of kFiles that holds both farmers.
+std::string seeded_farmer() {
+    std::string text(kFarmer);
+    const std::string name = R"("name": "Farmer",)";
+    text.replace(text.find(name), name.size(), name + R"( "seed": 7,)");
+    return text;
+}
+
+} // namespace
+
+TEST_CASE("character: character.generate records the seed it was called with") {
+    Project project("seed_generate_project", kFiles);
+    json::Value params = json::Object{};
+    params["name"] = "Mira Vale";
+    params["seed"] = 7;
+    params["candidates"] = kCandidates;
+    REQUIRE(project.session->call("character.generate", params).ok);
+    const json::Value file = file_json(project, "characters/mira_vale.character.json");
+    REQUIRE(file.find("seed") != nullptr);
+    CHECK(file.find("seed")->as_int() == 7);
+    CHECK(world::validate_character(file).empty());
+    const world::CharacterRecipe recipe = recipe_at(project, "characters/mira_vale.character.json");
+    REQUIRE(recipe.seed.has_value());
+    CHECK(*recipe.seed == 7);
+    // Without a seed in the call, the default seed 0 is what is recorded.
+    json::Value plain = json::Object{};
+    plain["name"] = "Brann";
+    plain["candidates"] = kCandidates;
+    REQUIRE(project.session->call("character.generate", plain).ok);
+    const json::Value other = file_json(project, "characters/brann.character.json");
+    REQUIRE(other.find("seed") != nullptr);
+    CHECK(other.find("seed")->as_int() == 0);
+}
+
+TEST_CASE("character: a recipe without a seed parses, and the seed is not part of the build") {
+    CHECK_FALSE(world::parse_character(parse(kFarmer), nullptr).value().seed.has_value());
+    std::map<std::string, std::string_view> files = kFiles;
+    const std::string seeded = seeded_farmer();
+    files["characters/seeded.character.json"] = seeded;
+    Project project("seed_build_project", files);
+    // The recipes are the same but for the seed, so the same figures are drawn.
+    const std::string call = R"("size": [512, 384], "views": ["turnaround"], "name": "Farmer")";
+    project.ok("character.sheet", recipe_call(kFarmerPath, call));
+    project.ok("character.sheet",
+               recipe_call("characters/seeded.character.json", call + R"(, "out": "seeded/")"));
+    CHECK(bytes_at(project, "characters/farmer.sheet.png") ==
+          bytes_at(project, "seeded/farmer.sheet.png"));
+}
+
+TEST_CASE("character: a negative seed fails validation at /seed") {
+    json::Value doc = parse(kFarmer);
+    doc["seed"] = -1;
+    const auto errors = world::validate_character(doc);
+    REQUIRE_FALSE(errors.empty());
+    CHECK(errors.front().path == "/seed");
+    doc["seed"] = 1.5;
+    CHECK_FALSE(world::validate_character(doc).empty());
+    doc["seed"] = 0;
+    CHECK(world::validate_character(doc).empty());
+}
+
+TEST_CASE("character.sheet: the title row shows the seed a recipe records") {
+    std::map<std::string, std::string_view> files = kFiles;
+    const std::string seeded = seeded_farmer();
+    files["characters/seeded.character.json"] = seeded;
+    Project project("seed_title_project", files);
+    // Wide enough that the details after the name fit in the row.
+    const std::string call = R"("size": [2048, 256], "views": ["title"], "name": "Farmer")";
+    project.ok("character.sheet", recipe_call(kFarmerPath, call));
+    project.ok("character.sheet",
+               recipe_call("characters/seeded.character.json", call + R"(, "out": "seeded/")"));
+    const slash::render::Image plain = png_at(project, "characters/farmer.sheet.png");
+    const slash::render::Image with_seed = png_at(project, "seeded/farmer.sheet.png");
+    REQUIRE(plain.width == with_seed.width);
+    REQUIRE(plain.height == with_seed.height);
+    // "  /  seed 7" is more text after the height, so the title row marks more pixels.
+    CHECK(plain.pixels != with_seed.pixels);
+    const int height = static_cast<int>(plain.height);
+    CHECK(marked_in(with_seed, 0, height) > marked_in(plain, 0, height));
+}

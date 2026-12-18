@@ -48,6 +48,7 @@ constexpr std::string_view kSchema = R"({
     "name": {"type": "string", "description": "Who it is, for checks and reports."},
     "role": {"enum": ["player", "npc"], "description": "Default npc."},
     "faction": {"type": "string", "description": "A storyboard faction's ID (faction/...)."},
+    "seed": {"type": "integer", "minimum": 0, "description": "The seed character.generate made it with. Building ignores it."},
     "body": {
       "type": "object", "additionalProperties": false,
       "description": "The build. Proportions are 1 for an average adult's.",
@@ -609,6 +610,9 @@ Result<CharacterRecipe> parse_character(const json::Value& source, const FileRea
     read(doc, "name", recipe.name);
     read(doc, "role", recipe.role);
     read(doc, "faction", recipe.faction);
+    if (const json::Value* seed = doc.find("seed"); seed != nullptr) {
+        recipe.seed = seed->as_int();
+    }
     if (const json::Value* body = doc.find("body"); body != nullptr) {
         CharacterBody& b = recipe.body;
         read(*body, "height", b.height);

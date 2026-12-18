@@ -17,6 +17,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -75,6 +76,8 @@ struct CharacterRecipe {
     std::string name;
     std::string role = "npc"; // "player" or "npc"
     std::string faction;      // a storyboard faction's ID, for rules that group by it
+    // The seed character.generate made it with, for the record; building ignores it.
+    std::optional<std::int64_t> seed;
     CharacterBody body;
     CharacterFace face;
     CharacterHair hair;

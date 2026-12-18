@@ -254,6 +254,9 @@ Result<void> draw_title(Sheet& s, std::string_view name, const world::CharacterR
         details += "  /  " + recipe.faction;
     }
     details += "  /  " + meters_text(recipe.body.height);
+    if (recipe.seed) {
+        details += "  /  seed " + std::to_string(*recipe.seed);
+    }
     // Details in a smaller size, standing on the name's bottom edge.
     const int x = title.value().x + title.value().width + to_int(big * 0.4F);
     const int stamp = stamp_height(s, small);

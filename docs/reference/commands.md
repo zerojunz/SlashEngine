@@ -1216,7 +1216,8 @@ from `seed` and keeps the one whose outline and colors are least like the projec
 characters, writing it to `out` (default `characters/<name>.character.json`) with undo. Returns
 `out`, its `height`, its `clothing` and its `nearest` other character with how far apart their
 `silhouette` and `color` are; a `warning` says none was as far apart as the rules ask. The same
-name, seed and project make the same file. Needs: `read`, `edit`, `filesystem`.
+name, seed and project make the same file, which records the call's `seed` (0 when it gave none)
+as its `seed`, for the record: building ignores it. Needs: `read`, `edit`, `filesystem`.
 
 A `brief` (at most 512 characters) says the character in words, as
 [`face.generate`](#facegenerate)'s does the face. Height words (`tall`, `short`, `towering`,
@@ -1270,7 +1271,7 @@ the sheet's own.
 
 | View | Row | Draws |
 | --- | --- | --- |
-| `title` | 6% | The name, role, faction (when set) and height in meters. |
+| `title` | 6% | The name, role, faction (when set), height in meters and, when the recipe records one, its seed. |
 | `turnaround` | 46% | The full body from the front, three quarters, the side and the back, in 3D, beside a ruler marked every 0.5 m (labels on whole meters). All four share one scale, set by how far the model reaches (props and capes included), so a long sword makes the figures smaller. |
 | `cutout` | 30%, shared | The 2D cut-out facing right, then left. |
 | `expressions` | 30%, shared | Neutral, smile, anger, surprise and blink: each a 3D head close-up above the cut-out's head, moved by the ARKit shapes that expression names. |

@@ -19,8 +19,8 @@ heights between 1.5 and 1.9 meters.
    boots and a coat. A word it can't use would be in `ignored`. The same name, brief and seed make
    the same file.
 2. `character.sheet` draws `characters/old_brann.sheet.png`, 2048 by 1536 pixels, with six rows:
-   `title` (name, role and height), `turnaround` (front, three-quarter, side and back in 3D beside a
-   ruler marked every half meter), `cutout` (the 2D cut-out facing right and left), `expressions`
+   `title` (name, role, height and the seed the recipe records), `turnaround` (front,
+   three-quarter, side and back in 3D beside a ruler marked every half meter), `cutout` (the 2D cut-out facing right and left), `expressions`
    (neutral, smile, anger, surprise and blink, each a 3D head over the cut-out's head), `palette`
    (the main colors as swatches with their share and hex code) and `callouts` (the outfit by layer,
    and the props by point for a character that carries any). The reply gives the file's size and hash, and the palette with

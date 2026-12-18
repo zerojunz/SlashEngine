@@ -592,6 +592,11 @@ world::CharacterRecipe candidate(Random& random, const json::Value& params, cons
     if (const json::Value* faction = params.find("faction"); faction != nullptr) {
         recipe.faction = faction->as_string();
     }
+    if (const json::Value* seed = params.find("seed"); seed != nullptr) {
+        recipe.seed = seed->as_int();
+    } else {
+        recipe.seed = 0;
+    }
     const auto r2 = [](float v) { return static_cast<float>(rounded(v, 100.0)); };
     world::CharacterBody& body = recipe.body;
     body.height =
@@ -637,6 +642,9 @@ json::Value recipe_json(const world::CharacterRecipe& recipe) {
     out["role"] = recipe.role;
     if (!recipe.faction.empty()) {
         out["faction"] = recipe.faction;
+    }
+    if (recipe.seed) {
+        out["seed"] = *recipe.seed;
     }
     const world::CharacterBody& body = recipe.body;
     json::Value& b = out["body"];
