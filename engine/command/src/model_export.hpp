@@ -37,6 +37,18 @@ struct ExportedGlb {
 [[nodiscard]] Result<void> check_export_out(Session& session, std::string_view path,
                                             const std::string& out);
 
+// A .glb file made and not yet staged: what it holds, and its bytes.
+struct BuiltGlb {
+    ExportedGlb info;
+    std::string bytes;
+};
+
+// What export_glb does but stage the file: checks `path` and `out`, loads the model through the
+// session's assets and writes the .glb's bytes. character.sheet builds on a stage of its own,
+// which reads the files its host has staged but not written, then stages the bytes on the host.
+[[nodiscard]] Result<BuiltGlb> build_glb(Session& session, std::string_view path,
+                                         const std::string& out);
+
 // Loads the model at `path` (through the session's assets) and writes it to the .glb file `out`
 // with its skins and animations, staged with its undo (nothing is staged if the file already
 // holds the bytes). Checks `path` and `out` first, with check_export_path and check_export_out;

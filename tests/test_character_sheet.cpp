@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <initializer_list>
 #include <map>
 #include <memory>
 #include <numbers>
@@ -903,11 +904,18 @@ std::string recipe_call(std::string_view recipe, std::string_view rest) {
            std::string(rest) + "}";
 }
 
+// A call that writes the sheet alone. The default export also draws sprites and writes a .glb,
+// a scene and two prefabs (several seconds more), which tests of the sheet don't look at.
+std::string sheet_call(std::string_view recipe, std::string_view rest) {
+    return recipe_call(recipe,
+                       std::string(rest) + (rest.empty() ? "" : ", ") + R"("export": ["sheet"])");
+}
+
 } // namespace
 
 TEST_CASE("character.sheet: writes the model sheet beside the recipe") {
     Project project("sheet_default_project", kFiles);
-    json::Value reply = project.ok("character.sheet", recipe_call(kFarmerPath, ""));
+    json::Value reply = project.ok("character.sheet", sheet_call(kFarmerPath, ""));
     CHECK(reply["sheet"].as_string() == kFarmerSheet);
     CHECK(reply["width"].as_int() == 2048);
     CHECK(reply["height"].as_int() == 1536);
@@ -940,7 +948,7 @@ TEST_CASE("character.sheet: writes the model sheet beside the recipe") {
 
 TEST_CASE("character.sheet: the same recipe makes the same bytes, and a dry run writes nothing") {
     Project project("sheet_repeat_project", kFiles);
-    const std::string call = recipe_call(kFarmerPath, kCutouts);
+    const std::string call = sheet_call(kFarmerPath, kCutouts);
     project.ok("character.sheet", call);
     const std::string first = bytes_at(project, kFarmerSheet);
     project.ok("undo");
@@ -950,13 +958,13 @@ TEST_CASE("character.sheet: the same recipe makes the same bytes, and a dry run 
     project.ok("undo");
 
     json::Value dry = project.ok(
-        "character.sheet", recipe_call(kFarmerPath, std::string(kText) + R"(, "dry_run": true)"));
+        "character.sheet", sheet_call(kFarmerPath, std::string(kText) + R"(, "dry_run": true)"));
     CHECK(dry["dry_run"].as_bool());
     const json::Value& listed = at(at(dry, "result"), "files").as_array()[0];
     CHECK(at(listed, "path").as_string() == kFarmerSheet);
     CHECK_FALSE(exists_at(project, kFarmerSheet));
     // What it lists is what a real run then writes.
-    project.ok("character.sheet", recipe_call(kFarmerPath, kText));
+    project.ok("character.sheet", sheet_call(kFarmerPath, kText));
     CHECK(at(listed, "bytes").as_int() ==
           static_cast<std::int64_t>(bytes_at(project, kFarmerSheet).size()));
     CHECK(at(listed, "hash").as_string() ==
@@ -965,13 +973,13 @@ TEST_CASE("character.sheet: the same recipe makes the same bytes, and a dry run 
 
 TEST_CASE("character.sheet: a turnaround alone fills the sheet and leaves its top clear") {
     Project project("sheet_turnaround_project", kFiles);
-    project.ok("character.sheet", recipe_call(kFarmerPath, kText));
+    project.ok("character.sheet", sheet_call(kFarmerPath, kText));
     const std::string with_text = bytes_at(project, kFarmerSheet);
     for (const std::string_view path :
          {"characters/farmer.character.json", "characters/knight.character.json"}) {
         json::Value reply = project.ok(
             "character.sheet",
-            recipe_call(path, R"("size": [512, 384], "views": ["turnaround"], "name": "alone")"));
+            sheet_call(path, R"("size": [512, 384], "views": ["turnaround"], "name": "alone")"));
         CHECK(joined(reply["rows"]) == "turnaround");
         const slash::render::Image image = png_at(project, "characters/alone.sheet.png");
         REQUIRE(image.height == 384);
@@ -1048,8 +1056,8 @@ TEST_CASE("character.sheet: a swatch is flagged when a rule's palette lacks its 
     files["storyboard/style.json"] = palette_file;
     Project project("sheet_palette_project", files);
     json::Value reply =
-        project.ok("character.sheet", recipe_call("characters/knight.character.json",
-                                                  R"("size": [512, 384], "views": ["palette"])"));
+        project.ok("character.sheet", sheet_call("characters/knight.character.json",
+                                                 R"("size": [512, 384], "views": ["palette"])"));
     const json::Array& palette = reply["palette"].as_array();
     REQUIRE(palette.size() == colors.value().size());
     CHECK(at(palette[0], "hex").as_string() == kept);
@@ -1063,16 +1071,15 @@ TEST_CASE("character.sheet: a name is slugged into the file and set in the title
     Project project("sheet_name_project", kFiles);
     json::Value reply = project.ok(
         "character.sheet",
-        recipe_call(kFarmerPath, R"("size": [512, 384], "name": "Ana Lúcia", "views": ["title"])"));
+        sheet_call(kFarmerPath, R"("size": [512, 384], "name": "Ana Lúcia", "views": ["title"])"));
     CHECK(reply["sheet"].as_string() == "characters/ana_l_cia.sheet.png");
     const slash::render::Image image = png_at(project, "characters/ana_l_cia.sheet.png");
     // The title row is the whole sheet: its text is dark pixels over the background.
     CHECK(marked_in(image, 0, static_cast<int>(image.height)) > 200);
     // The other folder and name settings: out names a folder, the recipe's stem is the default.
-    json::Value elsewhere =
-        project.ok("character.sheet",
-                   recipe_call(kFarmerPath,
-                               R"("size": [512, 384], "views": ["title"], "out": "art/sheets/")"));
+    json::Value elsewhere = project.ok(
+        "character.sheet",
+        sheet_call(kFarmerPath, R"("size": [512, 384], "views": ["title"], "out": "art/sheets/")"));
     CHECK(elsewhere["sheet"].as_string() == "art/sheets/farmer.sheet.png");
     CHECK(exists_at(project, "art/sheets/farmer.sheet.png"));
 }
@@ -1083,14 +1090,14 @@ TEST_CASE("character.sheet: the default name is the recipe's file name without i
     files["characters/hero.character.json"] = kKnight;
     Project project("sheet_stem_project", files);
     json::Value old =
-        project.ok("character.sheet", recipe_call("characters/hero.old.character.json",
-                                                  R"("size": [512, 384], "views": ["title"])"));
+        project.ok("character.sheet", sheet_call("characters/hero.old.character.json",
+                                                 R"("size": [512, 384], "views": ["title"])"));
     // The name "hero.old" is slugged into the file's name: its dot becomes an underscore, so the
     // sheet doesn't take the place of hero.character.json's.
     CHECK(old["sheet"].as_string() == "characters/hero_old.sheet.png");
     json::Value plain =
-        project.ok("character.sheet", recipe_call("characters/hero.character.json",
-                                                  R"("size": [512, 384], "views": ["title"])"));
+        project.ok("character.sheet", sheet_call("characters/hero.character.json",
+                                                 R"("size": [512, 384], "views": ["title"])"));
     CHECK(plain["sheet"].as_string() == "characters/hero.sheet.png");
     CHECK(exists_at(project, "characters/hero_old.sheet.png"));
     CHECK(exists_at(project, "characters/hero.sheet.png"));
@@ -1111,10 +1118,10 @@ TEST_CASE("character.sheet: callouts list every garment, in the sizes a sheet ca
         const int height = width * 3 / 4;
         INFO("sheet " << width << " wide");
         project.ok("character.sheet",
-                   recipe_call("characters/knight.character.json",
-                               R"("size": [)" + std::to_string(width) + ", " +
-                                   std::to_string(height) +
-                                   R"(], "views": ["title", "turnaround", "cutout", "callouts"])"));
+                   sheet_call("characters/knight.character.json",
+                              R"("size": [)" + std::to_string(width) + ", " +
+                                  std::to_string(height) +
+                                  R"(], "views": ["title", "turnaround", "cutout", "callouts"])"));
         const slash::render::Image image = png_at(project, "characters/knight.sheet.png");
         const int top = notes_top(height);
         CHECK(runs_in(image, 0, width / 2, top, height).size() == 6);
@@ -1128,8 +1135,8 @@ TEST_CASE("character.sheet: callouts that don't fit end with how many were left 
     // At 256x256 the notes row (the last of title, turnaround and callouts: 18 of 70) holds the
     // outfit's head, "1. shirt, cloth" and "+4 more" for the other four garments.
     project.ok("character.sheet",
-               recipe_call("characters/knight.character.json",
-                           R"("size": [256, 256], "views": ["title", "turnaround", "callouts"])"));
+               sheet_call("characters/knight.character.json",
+                          R"("size": [256, 256], "views": ["title", "turnaround", "callouts"])"));
     const slash::render::Image small = png_at(project, "characters/knight.sheet.png");
     const int top = (256 * 6 / 70) + (256 * 46 / 70);
     const std::vector<Run> runs = runs_in(small, 0, 128, top, 256);
@@ -1168,8 +1175,8 @@ TEST_CASE("character.sheet: a caped character's turnaround keeps its captions") 
     constexpr int kWidth = 1536;
     constexpr int kHeight = 1152;
     project.ok("character.sheet",
-               recipe_call("characters/knight.character.json",
-                           R"("size": [1536, 1152], "views": ["title", "turnaround", "cutout",
+               sheet_call("characters/knight.character.json",
+                          R"("size": [1536, 1152], "views": ["title", "turnaround", "cutout",
                                                               "callouts"])"));
     const slash::render::Image image = png_at(project, "characters/knight.sheet.png");
     // The turnaround row: its band is 46% of the height, less the margins above (the sheet's
@@ -1207,11 +1214,11 @@ TEST_CASE("character.sheet: a caped character's turnaround keeps its captions") 
 
 TEST_CASE("character.sheet: drawing again overwrites the sheet, and undo brings the first back") {
     Project project("sheet_overwrite_project", kFiles);
-    project.ok("character.sheet", recipe_call(kFarmerPath, kText));
+    project.ok("character.sheet", sheet_call(kFarmerPath, kText));
     const std::string first = bytes_at(project, kFarmerSheet);
-    json::Value again = project.ok(
-        "character.sheet",
-        recipe_call(kFarmerPath, R"("size": [640, 480], "views": ["title", "palette"])"));
+    json::Value again =
+        project.ok("character.sheet",
+                   sheet_call(kFarmerPath, R"("size": [640, 480], "views": ["title", "palette"])"));
     CHECK(again["width"].as_int() == 640);
     const std::string second = bytes_at(project, kFarmerSheet);
     CHECK(second != first);
@@ -1225,7 +1232,7 @@ TEST_CASE("character.sheet: drawing again overwrites the sheet, and undo brings 
 TEST_CASE("character.sheet: a misspelt view fails at its place and names the closest") {
     Project project("sheet_views_project", kFiles);
     command::Reply reply = project.call(
-        "character.sheet", recipe_call(kFarmerPath, R"("views": ["turnaround", "turnaroud"])"));
+        "character.sheet", sheet_call(kFarmerPath, R"("views": ["turnaround", "turnaroud"])"));
     CHECK_FALSE(reply.ok);
     CHECK(reply.message.find("/views/1") != std::string::npos);
     INFO(reply.message);
@@ -1233,7 +1240,7 @@ TEST_CASE("character.sheet: a misspelt view fails at its place and names the clo
     CHECK_FALSE(exists_at(project, kFarmerSheet));
     // A recipe that isn't one fails at /recipe.
     command::Reply missing =
-        project.call("character.sheet", recipe_call("characters/nobody.character.json", ""));
+        project.call("character.sheet", sheet_call("characters/nobody.character.json", ""));
     CHECK_FALSE(missing.ok);
     CHECK(missing.message.find("/recipe") != std::string::npos);
 }
@@ -1261,7 +1268,7 @@ TEST_CASE("character.sheet: a caped, groomed and armed knight draws every row") 
     Project project("sheet_groomed_project", files);
     json::Value reply =
         project.ok("character.sheet",
-                   recipe_call("characters/groomed.character.json", R"("size": [1024, 768])"));
+                   sheet_call("characters/groomed.character.json", R"("size": [1024, 768])"));
     CHECK(joined(reply["rows"]) == "title,turnaround,cutout,expressions,palette,callouts");
     const slash::render::Image groomed = png_at(project, "characters/groomed.sheet.png");
     // The rows: title 6%, turnaround 46%, cut-out and expressions 30%, palette and callouts 18%.
@@ -1301,7 +1308,7 @@ std::string sheet_batch(std::string_view name, std::string_view brief, std::stri
            std::string(name) + R"(", "seed": 1, "candidates": 2, "brief": ")" + std::string(brief) +
            R"("}},
         {"command": "character.sheet", "params": {"recipe": ")" +
-           std::string(recipe) + R"(", "size": [512, 384]}}]})";
+           std::string(recipe) + R"(", "size": [512, 384], "export": ["sheet"]}}]})";
 }
 
 constexpr std::string_view kBatchSheet = R"("size": [512, 384])";
@@ -1316,7 +1323,7 @@ TEST_CASE("character.sheet: a recipe generated earlier in the same batch is the 
     REQUIRE(exists_at(project, recipe));
     const std::string in_batch = bytes_at(project, sheet_file);
     // The same sheet drawn once the recipe is on disk is the same bytes.
-    project.ok("character.sheet", recipe_call(recipe, kBatchSheet));
+    project.ok("character.sheet", sheet_call(recipe, kBatchSheet));
     CHECK(bytes_at(project, sheet_file) == in_batch);
 }
 
@@ -1330,7 +1337,7 @@ TEST_CASE("character.sheet: a character regenerated in the same batch is drawn a
     green["candidates"] = 2;
     green["brief"] = "a man in a green coat";
     REQUIRE(project.session->call("character.generate", green).ok);
-    project.ok("character.sheet", recipe_call(recipe, kBatchSheet));
+    project.ok("character.sheet", sheet_call(recipe, kBatchSheet));
     const std::string old_sheet = bytes_at(project, sheet_file);
 
     project.ok("batch", sheet_batch("Guy", "a man in a red coat", recipe));
@@ -1338,7 +1345,7 @@ TEST_CASE("character.sheet: a character regenerated in the same batch is drawn a
     // Not the old figure beside the new palette...
     CHECK(in_batch != old_sheet);
     // ...but the sheet the committed recipe draws.
-    project.ok("character.sheet", recipe_call(recipe, kBatchSheet));
+    project.ok("character.sheet", sheet_call(recipe, kBatchSheet));
     CHECK(bytes_at(project, sheet_file) == in_batch);
 }
 
@@ -1346,10 +1353,10 @@ TEST_CASE("character.sheet: drawing loads nothing into the session's assets") {
     Project project("sheet_assets_project", kFiles);
     const auto listed = [&] { return slash::json::write(project.ok("asset.list")); };
     CHECK(listed().find(".character.json") == std::string::npos);
-    project.ok("character.sheet", recipe_call("characters/knight.character.json", kText));
+    project.ok("character.sheet", sheet_call("characters/knight.character.json", kText));
     CHECK(listed().find(".character.json") == std::string::npos);
-    project.ok("character.sheet", recipe_call("characters/knight.character.json",
-                                              std::string(kText) + R"(, "dry_run": true)"));
+    project.ok("character.sheet", sheet_call("characters/knight.character.json",
+                                             std::string(kText) + R"(, "dry_run": true)"));
     CHECK(listed().find(".character.json") == std::string::npos);
 }
 
@@ -1366,7 +1373,7 @@ TEST_CASE("character.sheet: a stage's read failure names the file it couldn't re
     CHECK(image.error().code == slash::ErrorCode::NotFound);
     CHECK(image.error().message.find(missing) != std::string::npos);
     // The command refuses a recipe that isn't there at /recipe, naming it.
-    command::Reply reply = project.call("character.sheet", recipe_call(missing, kText));
+    command::Reply reply = project.call("character.sheet", sheet_call(missing, kText));
     CHECK_FALSE(reply.ok);
     CHECK(reply.message.find("/recipe") != std::string::npos);
     CHECK(reply.message.find(missing) != std::string::npos);
@@ -1418,9 +1425,9 @@ TEST_CASE("character: a recipe without a seed parses, and the seed is not part o
     Project project("seed_build_project", files);
     // The recipes are the same but for the seed, so the same figures are drawn.
     const std::string call = R"("size": [512, 384], "views": ["turnaround"], "name": "Farmer")";
-    project.ok("character.sheet", recipe_call(kFarmerPath, call));
+    project.ok("character.sheet", sheet_call(kFarmerPath, call));
     project.ok("character.sheet",
-               recipe_call("characters/seeded.character.json", call + R"(, "out": "seeded/")"));
+               sheet_call("characters/seeded.character.json", call + R"(, "out": "seeded/")"));
     CHECK(bytes_at(project, "characters/farmer.sheet.png") ==
           bytes_at(project, "seeded/farmer.sheet.png"));
 }
@@ -1444,9 +1451,9 @@ TEST_CASE("character.sheet: the title row shows the seed a recipe records") {
     Project project("seed_title_project", files);
     // Wide enough that the details after the name fit in the row.
     const std::string call = R"("size": [2048, 256], "views": ["title"], "name": "Farmer")";
-    project.ok("character.sheet", recipe_call(kFarmerPath, call));
+    project.ok("character.sheet", sheet_call(kFarmerPath, call));
     project.ok("character.sheet",
-               recipe_call("characters/seeded.character.json", call + R"(, "out": "seeded/")"));
+               sheet_call("characters/seeded.character.json", call + R"(, "out": "seeded/")"));
     const slash::render::Image plain = png_at(project, "characters/farmer.sheet.png");
     const slash::render::Image with_seed = png_at(project, "seeded/farmer.sheet.png");
     REQUIRE(plain.width == with_seed.width);
@@ -1977,7 +1984,8 @@ TEST_CASE("character.sheet: sprites cut at their cells' edges are reported") {
 
 TEST_CASE("character.sheet: a bad sprites param fails before the sheet is drawn") {
     Project project("sprites_first_project", sprite_files());
-    // The default export draws the sheet too; the misspelt animation stops both.
+    // The default export draws the sheet and writes a .glb and prefabs too; the misspelt
+    // animation stops all of them.
     command::Reply misspelt = project.call(
         "character.sheet", recipe_call(kFarmerPath, R"("sprites": {"animations": ["wlak"]})"));
     CHECK_FALSE(misspelt.ok);
@@ -1987,6 +1995,8 @@ TEST_CASE("character.sheet: a bad sprites param fails before the sheet is drawn"
     CHECK_FALSE(exists_at(project, kFarmerSheet));
     CHECK_FALSE(exists_at(project, kFarmerAtlas));
     CHECK_FALSE(exists_at(project, kFarmerFrames));
+    CHECK_FALSE(exists_at(project, "characters/farmer.glb"));
+    CHECK_FALSE(exists_at(project, "characters/farmer.scene.json"));
 }
 
 TEST_CASE("character.sheet: a library animation from a missing model fails at the library") {
@@ -2114,10 +2124,10 @@ TEST_CASE("character.sheet: a cut-out plays an animation library's tracks on its
     CHECK(kick[0].pixels != kick[1].pixels);
 }
 
-TEST_CASE("character.sheet: sprites given alone come with the sheet") {
+TEST_CASE("character.sheet: a sprites param adds the sprites to an export that leaves them out") {
     Project project("sprites_with_sheet_project", kFiles);
     json::Value reply = project.ok(
-        "character.sheet", recipe_call(kFarmerPath, R"("size": [256, 256], "views": ["title"],
+        "character.sheet", sheet_call(kFarmerPath, R"("size": [256, 256], "views": ["title"],
                                     "sprites": {"animations": ["idle"], "frames": 2, "cell": 32})"));
     const json::Array& files = at(reply, "files").as_array();
     REQUIRE(files.size() == 3);
@@ -2128,4 +2138,273 @@ TEST_CASE("character.sheet: sprites given alone come with the sheet") {
     CHECK(exists_at(project, kFarmerSheet));
     CHECK(exists_at(project, kFarmerAtlas));
     CHECK(exists_at(project, kFarmerFrames));
+}
+
+// ---- character.sheet's export: the .glb, the scene and the prefabs ----
+
+namespace {
+
+constexpr std::string_view kFarmerGlb = "characters/farmer.glb";
+constexpr std::string_view kFarmerScene = "characters/farmer.scene.json";
+constexpr std::string_view kFarmerCutoutPrefab = "characters/farmer_2d.prefab.json";
+constexpr std::string_view kFarmerSpritePrefab = "characters/farmer_sprites.prefab.json";
+
+// The paths a reply's files list, in order, joined.
+std::string paths_of(const json::Value& reply) {
+    std::string out;
+    for (const json::Value& file : at(reply, "files").as_array()) {
+        out += (out.empty() ? "" : ",") + at(file, "path").as_string();
+    }
+    return out;
+}
+
+std::string joined_paths(std::initializer_list<std::string_view> paths) {
+    std::string out;
+    for (const std::string_view path : paths) {
+        out += (out.empty() ? "" : ",") + std::string(path);
+    }
+    return out;
+}
+
+// A component a prefab file holds, as written.
+json::Value component_in(Project& project, std::string_view prefab, std::string_view name) {
+    const json::Value read = file_json(project, prefab);
+    return at(at(read, "components"), name);
+}
+
+const world::Sprite2D& sprite_of(Project& project, std::string_view id) {
+    const entt::entity entity = project.session->world().find(id);
+    REQUIRE((entity != entt::null));
+    const auto* sprite = project.session->world().ecs().try_get<world::Sprite2D>(entity);
+    REQUIRE(sprite != nullptr);
+    return *sprite;
+}
+
+// The ticks (at 60 a second) that show one frame of a sprite animation at `fps`, rounded up.
+int ticks_for_a_frame(double fps) {
+    return static_cast<int>(std::ceil(60.0 / fps));
+}
+
+} // namespace
+
+TEST_CASE(
+    "character.sheet: the default export writes the sheet, sprites, .glb, scene and prefabs") {
+    Project project("export_all_project", kFiles);
+    // A small sheet keeps the call quick; with export left out, all four are written.
+    const std::string seven =
+        joined_paths({kFarmerSheet, kFarmerAtlas, kFarmerFrames, kFarmerGlb, kFarmerScene,
+                      kFarmerCutoutPrefab, kFarmerSpritePrefab});
+
+    // A dry run draws and builds everything, lists the seven files and writes none.
+    json::Value dry = project.ok(
+        "character.sheet", recipe_call(kFarmerPath, std::string(kText) + R"(, "dry_run": true)"));
+    const json::Value& listed = at(dry, "result");
+    CHECK(paths_of(listed) == seven);
+    for (const json::Value& file : at(listed, "files").as_array()) {
+        CHECK_FALSE(exists_at(project, at(file, "path").as_string()));
+    }
+
+    json::Value reply = project.ok("character.sheet", recipe_call(kFarmerPath, kText));
+    REQUIRE(paths_of(reply) == seven);
+    const json::Array& files = at(reply, "files").as_array();
+    for (std::size_t i = 0; i < files.size(); ++i) {
+        const std::string& path = at(files[i], "path").as_string();
+        INFO(path);
+        const std::string bytes = bytes_at(project, path);
+        CHECK(at(files[i], "bytes").as_int() == static_cast<std::int64_t>(bytes.size()));
+        CHECK(at(files[i], "hash").as_string() == slash::sha256_hex(bytes).substr(0, 12));
+        // What the dry run listed is what was written.
+        CHECK(at(at(listed, "files").as_array()[i], "hash").as_string() ==
+              at(files[i], "hash").as_string());
+    }
+    // The .glb holds the model with its loops; the farmer has no groom, so nothing is left out.
+    const json::Value& glb = at(reply, "glb");
+    CHECK(at(glb, "triangles").as_int() > 0);
+    CHECK(contains(at(glb, "animations"), "idle-loop"));
+    CHECK(contains(at(glb, "animations"), "walk-loop"));
+    CHECK(glb.find("left_out") == nullptr);
+
+    // One undo takes all seven away, and redo brings them back.
+    project.ok("undo");
+    for (const json::Value& file : files) {
+        CHECK_FALSE(exists_at(project, at(file, "path").as_string()));
+    }
+    project.ok("redo");
+    for (const json::Value& file : files) {
+        CHECK(exists_at(project, at(file, "path").as_string()));
+    }
+
+    // The scene's root is the character, named by the slug, at the origin.
+    const json::Value scene = file_json(project, kFarmerScene);
+    CHECK(at(scene, "root").as_string() == "farmer");
+    CHECK(at(at(scene, "entities"), "farmer").find("components") != nullptr);
+    // Another scene places it with extends: its modifier children come with it.
+    REQUIRE(slash::platform::write_file(project.root + "/town.scene.json",
+                                        R"({"format": 1, "entities": {
+              "hero": {"extends": "characters/farmer.scene.json"}}})")
+                .ok());
+    project.ok("scene.open", R"({"path": "town.scene.json"})");
+    world::World& town = project.session->world();
+    const entt::entity hero = town.find("hero");
+    REQUIRE((hero != entt::null));
+    REQUIRE(town.ecs().all_of<world::Model3D>(hero));
+    CHECK(town.ecs().get<world::Model3D>(hero).mesh == kFarmerPath);
+    CHECK((town.find("hero/farmer_twists") != entt::null));
+
+    // The 2D prefab is the cut-out at the sprites' scale: by default, 90% of a 128 pixel cell
+    // for the height with the hat.
+    const json::Value cutout = component_in(project, kFarmerCutoutPrefab, "Character2D");
+    CHECK(at(cutout, "recipe").as_string() == kFarmerPath);
+    const float ppm =
+        command::character::default_pixels_per_meter(recipe_at(project, kFarmerPath), 128);
+    CHECK(at(cutout, "pixels_per_meter").as_double() == doctest::Approx(ppm));
+    // The sprite prefab plays the first animation of the .frames.json.
+    const json::Value flipbook = component_in(project, kFarmerSpritePrefab, "Flipbook2D");
+    CHECK(at(flipbook, "sprite_frames").as_string() == kFarmerFrames);
+    CHECK(at(flipbook, "animation").as_string() == "idle");
+
+    // Both open in a scene: the cut-out grows its bones, and the sprite plays.
+    project.ok("entity.create",
+               R"({"id": "walker", "extends": "characters/farmer_2d.prefab.json"})");
+    project.ok("entity.create",
+               R"({"id": "sprite", "extends": "characters/farmer_sprites.prefab.json"})");
+    project.ok("step", R"({"ticks": )" + std::to_string(ticks_for_a_frame(8.0)) + "}");
+    CHECK((town.find("walker_head") != entt::null));
+    const entt::entity sprite = town.find("sprite");
+    REQUIRE((sprite != entt::null));
+    CHECK(town.ecs().get<world::Flipbook2D>(sprite).frame == 1);
+    const world::Sprite2D& drawn = sprite_of(project, "sprite");
+    CHECK(drawn.texture == kFarmerAtlas);
+    CHECK(drawn.filter == "inherit");
+    // The sprite's offset stands the frames' ground line on the entity's origin, where the
+    // cut-out's feet are: the lowest opaque row of a 128 pixel cell is 121, whose bottom edge is
+    // 122 - 64 = 58 pixels below the middle of a centered sprite.
+    const slash::render::Image first = sprite_cells(project, kFarmerFrames)["idle"].front();
+    const int ground = opaque_rows(first).second;
+    CHECK(ground == ground_row(128));
+    CHECK(drawn.offset.x == 0.0F);
+    CHECK(drawn.offset.y == doctest::Approx(-58.0));
+    CHECK(static_cast<double>(ground + 1) - 64.0 + drawn.offset.y == doctest::Approx(0.0));
+}
+
+TEST_CASE("character.sheet: export glb writes only the .glb, and says the hair is left out") {
+    const std::string groomed = groomed_knight();
+    Project project("export_glb_only_project", export_files(groomed));
+    constexpr std::string_view recipe = "characters/groomed.character.json";
+    json::Value reply = project.ok("character.sheet", recipe_call(recipe, R"("export": ["glb"])"));
+    CHECK(paths_of(reply) == "characters/groomed.glb");
+    CHECK(reply.find("sheet") == nullptr);
+    CHECK(reply.find("sprites") == nullptr);
+    for (const std::string_view other :
+         {"characters/groomed.sheet.png", "characters/groomed.png",
+          "characters/groomed.frames.json", "characters/groomed.scene.json",
+          "characters/groomed_2d.prefab.json", "characters/groomed_sprites.prefab.json"}) {
+        CHECK_FALSE(exists_at(project, other));
+    }
+    // The file is model.export's: every triangle the recipe builds, the loops, and the groom's
+    // strands left out.
+    const json::Value& glb = at(reply, "glb");
+    CHECK(at(glb, "triangles").as_int() ==
+          static_cast<std::int64_t>(recipe_triangles(project, recipe)));
+    CHECK(contains(at(glb, "animations"), "walk-loop"));
+    REQUIRE(glb.find("left_out") != nullptr);
+    CHECK(joined(at(glb, "left_out")) == "hair");
+    CHECK(slash::scene3d::summarize(glb_at(project, "characters/groomed.glb")).triangles ==
+          static_cast<std::size_t>(at(glb, "triangles").as_int()));
+}
+
+TEST_CASE("character.sheet: prefabs without sprites leave the sprite prefab out") {
+    Project project("export_prefabs_project", kFiles);
+    json::Value reply = project.ok(
+        "character.sheet",
+        recipe_call(kFarmerPath, std::string(kText) + R"(, "export": ["sheet", "prefabs"])"));
+    CHECK(paths_of(reply) == joined_paths({kFarmerSheet, kFarmerScene, kFarmerCutoutPrefab}));
+    CHECK_FALSE(exists_at(project, kFarmerSpritePrefab));
+    CHECK_FALSE(exists_at(project, kFarmerAtlas));
+    CHECK_FALSE(exists_at(project, kFarmerGlb));
+    // The cut-out keeps the scale its sprites would have, though none were drawn.
+    const float ppm =
+        command::character::default_pixels_per_meter(recipe_at(project, kFarmerPath), 128);
+    CHECK(at(component_in(project, kFarmerCutoutPrefab, "Character2D"), "pixels_per_meter")
+              .as_double() == doctest::Approx(ppm));
+}
+
+TEST_CASE("character.sheet: the sprite prefab follows the sprites' scale, view and pixel art") {
+    Project project("export_sprite_prefab_project", kFiles);
+    json::Value reply = project.ok(
+        "character.sheet",
+        recipe_call(kFarmerPath, R"("export": ["prefabs"], "sprites": {"animations": ["walk"],
+                    "frames": 2, "cell": 64, "pixels_per_meter": 40, "pixel_art": {}})"));
+    // The sprites param adds the sprites, so their prefab is written too.
+    CHECK(paths_of(reply) == joined_paths({kFarmerAtlas, kFarmerFrames, kFarmerScene,
+                                           kFarmerCutoutPrefab, kFarmerSpritePrefab}));
+    CHECK(at(component_in(project, kFarmerCutoutPrefab, "Character2D"), "pixels_per_meter")
+              .as_double() == doctest::Approx(40.0));
+    const json::Value flipbook = component_in(project, kFarmerSpritePrefab, "Flipbook2D");
+    CHECK(at(flipbook, "animation").as_string() == "walk");
+    const json::Value sprite = component_in(project, kFarmerSpritePrefab, "Sprite2D");
+    CHECK(at(sprite, "filter").as_string() == "nearest");
+    // A 64 pixel cell's ground line is 3 pixels above its bottom edge, 29 below its middle.
+    CHECK(at(sprite, "offset").as_array()[0].as_double() == doctest::Approx(0.0));
+    CHECK(at(sprite, "offset").as_array()[1].as_double() == doctest::Approx(-29.0));
+    CHECK(static_cast<double>(ground_row(64) + 1) - 32.0 +
+              at(sprite, "offset").as_array()[1].as_double() ==
+          doctest::Approx(0.0));
+
+    // From the top nothing is grounded, so the frames' middle is the origin; with four
+    // directions the first animation faces the viewer.
+    project.ok("character.sheet",
+               recipe_call(kFarmerPath, R"("export": ["prefabs"], "sprites": {"from": "model",
+                           "view": "top", "directions": 4, "animations": ["idle"], "frames": 2,
+                           "cell": 32})"));
+    CHECK(at(component_in(project, kFarmerSpritePrefab, "Flipbook2D"), "animation").as_string() ==
+          "idle_s");
+    const json::Value top = file_json(project, kFarmerSpritePrefab);
+    const json::Value* top_sprite = at(top, "components").find("Sprite2D");
+    // An offset of (0, 0) and a smooth filter are the defaults, which a prefab leaves out.
+    CHECK((top_sprite == nullptr || top_sprite->find("offset") == nullptr));
+    CHECK((top_sprite == nullptr || top_sprite->find("filter") == nullptr));
+}
+
+TEST_CASE("character.sheet: the default sprite scale fits a hat") {
+    Project project("export_hat_scale_project", kFiles);
+    for (const int cell : {64, 128}) {
+        INFO(cell);
+        json::Value reply = project.ok(
+            "character.sheet",
+            sprites_call(kFarmerPath, R"({"animations": ["idle"], "frames": 2, "cell": )" +
+                                          std::to_string(cell) + "}"));
+        // The farmer's hat stands above her head, and still nothing is cut.
+        CHECK(at(reply, "sprites").find("clipped") == nullptr);
+        // The figure, hat and all, fills 90% of the cell from the ground line up.
+        const slash::render::Image rest = sprite_cells(project, kFarmerFrames)["idle"].front();
+        const auto [top, bottom] = opaque_rows(rest);
+        CHECK(bottom == ground_row(cell));
+        const int expected = bottom + 1 - static_cast<int>(std::lround(0.9 * cell));
+        CHECK(std::abs(top - expected) <= 1);
+    }
+}
+
+TEST_CASE("character.sheet: a .glb exported in a batch is of the recipe the batch regenerated") {
+    Project project("export_batch_project", kFiles);
+    constexpr std::string_view recipe = "characters/guy.character.json";
+    constexpr std::string_view glb = "characters/guy.glb";
+    json::Value green = json::Object{};
+    green["name"] = "Guy";
+    green["seed"] = 1;
+    green["candidates"] = 2;
+    green["brief"] = "a man in a green coat";
+    REQUIRE(project.session->call("character.generate", green).ok);
+    // The batch regenerates the recipe, then exports it before the new text is on disk.
+    project.ok("batch", R"({"commands": [
+        {"command": "character.generate", "params": {"name": "Guy", "seed": 1, "candidates": 2,
+                                                     "brief": "a man in a red coat"}},
+        {"command": "character.sheet", "params": {"recipe": ")" +
+                            std::string(recipe) + R"(", "export": ["glb"]}}]})");
+    const std::string in_batch = bytes_at(project, glb);
+    // The committed recipe exports the same bytes, so the batch's was the new recipe's.
+    json::Value again = project.ok("character.sheet", recipe_call(recipe, R"("export": ["glb"])"));
+    CHECK(bytes_at(project, glb) == in_batch);
+    CHECK(at(at(again, "files").as_array()[0], "hash").as_string() ==
+          slash::sha256_hex(in_batch).substr(0, 12));
 }

@@ -88,7 +88,7 @@ Result<void> check_export_out(Session& session, std::string_view path, const std
     return {};
 }
 
-Result<ExportedGlb> export_glb(Session& session, std::string_view path, const std::string& out) {
+Result<BuiltGlb> build_glb(Session& session, std::string_view path, const std::string& out) {
     if (auto checked = check_export_path(path); !checked) {
         return checked.error();
     }
@@ -127,7 +127,16 @@ Result<ExportedGlb> export_glb(Session& session, std::string_view path, const st
         return left_out.error();
     }
     exported.left_out = std::move(left_out).value();
-    auto changed = stage_with_undo(session, out, std::move(glb).value());
+    return BuiltGlb{.info = std::move(exported), .bytes = std::move(glb).value()};
+}
+
+Result<ExportedGlb> export_glb(Session& session, std::string_view path, const std::string& out) {
+    auto built = build_glb(session, path, out);
+    if (!built) {
+        return built.error();
+    }
+    ExportedGlb exported = std::move(built.value().info);
+    auto changed = stage_with_undo(session, out, std::move(built.value().bytes));
     if (!changed) {
         return changed.error();
     }

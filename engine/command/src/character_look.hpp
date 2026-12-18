@@ -1,9 +1,11 @@
 #pragma once
 
 // What character.generate, character.check and character.sheet read of a recipe: its outlines
-// and main colors, and the storyboard's character_rules that cover it, and the sheet's sprite
-// sheets (character_sprites.cpp). Internal to the command module (tests include it too).
+// and main colors, and the storyboard's character_rules that cover it, the sheet's sprite sheets
+// (character_sprites.cpp) and the .glb, scene and prefabs it exports (character_prefabs.cpp).
+// Internal to the command module (tests include it too).
 
+#include "model_export.hpp"
 #include "portrait.hpp"
 
 #include "slash/command/command.hpp"
@@ -123,6 +125,15 @@ struct SpriteRequest {
     bool outline = true;
 };
 
+// The pixels a meter that make a character's figure fill 90% of a sprite cell of `cell` pixels:
+// its height with what it wears on its head (the rest cut-out's highest point), and never less
+// than the top of its head.
+[[nodiscard]] float default_pixels_per_meter(const world::CharacterRecipe& recipe, int cell);
+
+// The Sprite2D offset that stands a request's frames on the entity's origin, as the cut-out's feet
+// are: the ground line a grounded frame stands on, or the cell's middle from the top.
+[[nodiscard]] Vec2 sprite_offset(const SpriteRequest& request);
+
 // The schema of character.sheet's `sprites` param.
 [[nodiscard]] json::Value sprites_property();
 
@@ -138,6 +149,37 @@ struct SpriteRequest {
 // a file it names.
 [[nodiscard]] Result<SpriteSheet> draw_sprites(Session& session, const SpriteJob& job,
                                                const SpriteRequest& request, std::string& at);
+
+// ---- what character.sheet exports beside its sheets (character_prefabs.cpp) ----
+
+// The recipe's .glb file at `out`, as model.export writes it, built on a stage of its own that
+// reads `files` (the recipe and the files it names, staged text included) in place of the disk.
+// Nothing is staged. On an error about the recipe, `at` is "/recipe"; otherwise it is empty.
+[[nodiscard]] Result<BuiltGlb> character_glb(Session& host, const portrait::Files& files,
+                                             const std::string& recipe_path, const std::string& out,
+                                             std::string& at);
+
+// The text of a scene file whose root, `id`, is the recipe placed in 3D at the origin as
+// character.place places it, with its modifier children, so that other scenes instance it with
+// "extends". Placed on a stage of its own that reads `files` in place of the disk.
+[[nodiscard]] Result<std::string> character_scene(Session& host, const portrait::Files& files,
+                                                  const std::string& recipe_path,
+                                                  const std::string& id);
+
+// The text of a prefab file of the recipe's 2D cut-out: a Transform2D and a Character2D at
+// `pixels_per_meter`. `file` is where it is written, which an error names.
+[[nodiscard]] Result<std::string> cutout_prefab(const Session& session,
+                                                const std::string& recipe_path,
+                                                float pixels_per_meter, const std::string& file);
+
+// The text of a prefab file that plays a sprite sheet: a Transform2D, a Flipbook2D playing
+// `animation` of the .frames.json file `frames`, and a Sprite2D whose offset stands the frames on
+// the entity's origin (sprite_offset), filtered "nearest" for pixel art. `file` is where it is
+// written, which an error names.
+[[nodiscard]] Result<std::string> sprite_prefab(const Session& session, const std::string& frames,
+                                                const std::string& animation,
+                                                const SpriteRequest& request,
+                                                const std::string& file);
 
 } // namespace slash::command::character
 

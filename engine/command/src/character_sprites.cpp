@@ -295,6 +295,34 @@ Cut cut_cells(const std::vector<render::Image>& drawn, int cell, int margin, boo
     return out;
 }
 
+// How many pixels a grounded frame's lowest opaque row stands above its cell's bottom row: half
+// of what the 90% fill leaves.
+int ground_margin(int cell) {
+    return static_cast<int>(std::lround((1.0F - kFill) * 0.5F * static_cast<float>(cell)));
+}
+
+// The height a character's sprites are scaled by, in meters: its rest cut-out's highest point,
+// where a hat, hood, helmet or hair stands over the head, and never less than the head's top.
+float figure_height(const world::CharacterRecipe& recipe) {
+    const std::vector<world::CutoutBone> bones = world::character_cutout(recipe);
+    // Each bone's place at rest: bones are unturned, and a parent comes before its children.
+    std::vector<Vec2> places(bones.size());
+    real_t top = world::character_measures(recipe).top;
+    for (std::size_t i = 0; i < bones.size(); ++i) {
+        const world::CutoutBone& bone = bones[i];
+        places[i] = bone.position;
+        if (bone.parent >= 0 && static_cast<std::size_t>(bone.parent) < i) {
+            places[i] = places[static_cast<std::size_t>(bone.parent)] + bone.position;
+        }
+        for (const world::CutoutShape& shape : bone.shapes) {
+            for (const Vec2& point : shape.points) {
+                top = std::max(top, places[i].y + point.y);
+            }
+        }
+    }
+    return std::max(static_cast<float>(top), 0.1F);
+}
+
 // The palette's darkest color, which pixel art outlines in so the count stays within it.
 canvas::Rgba darkest(const std::vector<canvas::Rgba>& palette) {
     canvas::Rgba best = palette.front();
@@ -370,6 +398,20 @@ json::Value number_value(double value) {
 }
 
 } // namespace
+
+float default_pixels_per_meter(const world::CharacterRecipe& recipe, int cell) {
+    return (kFill * static_cast<float>(cell)) / figure_height(recipe);
+}
+
+Vec2 sprite_offset(const SpriteRequest& request) {
+    if (request.view == SpriteView::Top) {
+        return {0.0F, 0.0F};
+    }
+    // A centered sprite's cell starts half its size above the origin, and its ground line, the
+    // bottom edge of the lowest opaque row, is ground_margin pixels above its bottom edge.
+    const float half = static_cast<float>(request.cell) * 0.5F;
+    return {0.0F, -(half - static_cast<float>(ground_margin(request.cell)))};
+}
 
 json::Value sprites_property() {
     json::Value animations = property(
@@ -470,8 +512,7 @@ Result<SpriteRequest> read_sprites(Session& session, const SpriteJob& job,
         }
     }
     if (!(request.pixels_per_meter > 0.0F)) {
-        const float height = std::max(world::character_measures(job.recipe).top, 0.1F);
-        request.pixels_per_meter = (kFill * static_cast<float>(request.cell)) / height;
+        request.pixels_per_meter = default_pixels_per_meter(job.recipe, request.cell);
     }
     // A sheet too tall to pack fails here, before anything is drawn.
     const int columns = columns_of(request);
@@ -500,8 +541,7 @@ Result<SpriteSheet> draw_sprites(Session& session, const SpriteJob& job,
     // Each frame is drawn twice the cell across with the figure's middle at its middle, then cut.
     const int drawn = 2 * request.cell;
     const Vec2 viewport{static_cast<float>(drawn), static_cast<float>(drawn)};
-    const int margin =
-        static_cast<int>(std::lround((1.0F - kFill) * 0.5F * static_cast<float>(request.cell)));
+    const int margin = ground_margin(request.cell);
     const std::vector<Group> groups = groups_of(request);
     const int columns = columns_of(request);
 

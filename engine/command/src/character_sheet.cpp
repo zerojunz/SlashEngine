@@ -55,6 +55,14 @@ constexpr float kCutoutAspect = 0.6F;
 constexpr std::string_view kSheetSuffix = ".sheet.png";
 constexpr std::string_view kSpritesSuffix = ".png";
 constexpr std::string_view kFramesSuffix = ".frames.json";
+constexpr std::string_view kGlbSuffix = ".glb";
+constexpr std::string_view kSceneSuffix = ".scene.json";
+constexpr std::string_view kCutoutPrefabSuffix = "_2d.prefab.json";
+constexpr std::string_view kSpritePrefabSuffix = "_sprites.prefab.json";
+// What export writes, in the order the files are listed.
+constexpr std::array<std::string_view, 4> kOutputs{"sheet", "sprites", "glb", "prefabs"};
+// The longest entity ID a world takes.
+constexpr std::size_t kMaxId = 64;
 constexpr std::array<std::string_view, 6> kViews{"title",       "turnaround", "cutout",
                                                  "expressions", "palette",    "callouts"};
 
@@ -728,7 +736,8 @@ Reply character_sheet(Session& session, const json::Value& params) {
     while (folder.ends_with('/')) {
         folder.pop_back();
     }
-    // The sheet and the sprites' files share a name: <out>/<slug>.sheet.png, .png and .frames.json.
+    // Every file shares a name: <out>/<slug>.sheet.png, .png, .frames.json, .glb, .scene.json,
+    // _2d.prefab.json and _sprites.prefab.json.
     const std::string stem = (folder.empty() || folder == "." ? "" : folder + "/") + slug(name);
     const std::string file = stem + std::string(kSheetSuffix);
     if (auto full = session.resolve_path(file); !full) {
@@ -755,15 +764,23 @@ Reply character_sheet(Session& session, const json::Value& params) {
         }
         return param_error(code::kInvalidParams, "/views/" + std::to_string(i), message);
     }
-    // What to write: the sheet unless export leaves it out, and the sprites when export lists
-    // them or the sprites param is given.
+    // What to write: what export lists (everything by default), and the sprites when the sprites
+    // param is given.
     std::vector<std::string> outputs = names_in(params.find("export"));
     if (params.find("export") == nullptr) {
-        outputs = {"sheet"};
+        outputs.assign(kOutputs.begin(), kOutputs.end());
     }
     const json::Value* sprites = params.find("sprites");
     const bool make_sheet = wants(outputs, "sheet");
     const bool make_sprites = sprites != nullptr || wants(outputs, "sprites");
+    const bool make_glb = wants(outputs, "glb");
+    const bool make_prefabs = wants(outputs, "prefabs");
+    const std::string glb_file = stem + std::string(kGlbSuffix);
+    if (make_glb) {
+        if (auto out = check_export_out(session, path, glb_file); !out) {
+            return param_error(out.error(), "/out");
+        }
+    }
     // A sprites error points inside the param; one with no pointer is the recipe's, or a file's
     // it names, when a stage couldn't read it.
     const auto sprites_error = [](const Error& error, const std::string& at) {
@@ -794,6 +811,15 @@ Reply character_sheet(Session& session, const json::Value& params) {
 
     json::Value result = json::Object{};
     json::Array written;
+    // Stages a file with its undo and lists it.
+    const auto stage_file = [&](const std::string& target, std::string bytes) -> Result<void> {
+        json::Value entry = file_entry(target, bytes);
+        if (auto staged = stage_with_undo(session, target, std::move(bytes)); !staged) {
+            return staged.error();
+        }
+        written.push_back(std::move(entry));
+        return {};
+    };
     if (make_sheet) {
         Reply drawn = draw_sheet(session, params, views, path, recipe, files, read, name, file);
         if (!drawn.ok) {
@@ -804,6 +830,7 @@ Reply character_sheet(Session& session, const json::Value& params) {
         }
         result = std::move(drawn.value);
     }
+    std::string first_animation;
     if (make_sprites) {
         // The sheet may have read more of the files the recipe names.
         job.files = files;
@@ -813,22 +840,76 @@ Reply character_sheet(Session& session, const json::Value& params) {
             return sprites_error(drawn.error(), at);
         }
         SpriteSheet& sheet = drawn.value();
-        const auto stage = [&](const std::string& target, std::string bytes) -> Result<void> {
-            json::Value entry = file_entry(target, bytes);
-            if (auto staged = stage_with_undo(session, target, std::move(bytes)); !staged) {
-                return staged.error();
-            }
-            written.push_back(std::move(entry));
-            return {};
-        };
-        if (auto staged = stage(job.texture, std::move(sheet.png)); !staged) {
+        if (auto staged = stage_file(job.texture, std::move(sheet.png)); !staged) {
             return Reply::failure(staged.error());
         }
-        if (auto staged = stage(stem + std::string(kFramesSuffix), std::move(sheet.frames));
+        if (auto staged = stage_file(stem + std::string(kFramesSuffix), std::move(sheet.frames));
             !staged) {
             return Reply::failure(staged.error());
         }
+        // The sprite prefab plays the first animation the .frames.json lists.
+        first_animation = sheet.summary["animations"].as_array().front().as_string();
         result["sprites"] = std::move(sheet.summary);
+    }
+    if (make_glb) {
+        std::string at;
+        auto built = character_glb(session, files, path, glb_file, at);
+        if (!built) {
+            return at.empty() ? Reply::failure(built.error()) : param_error(built.error(), at);
+        }
+        const ExportedGlb& info = built.value().info;
+        json::Value glb;
+        glb["triangles"] = info.triangles;
+        glb["animations"] = json::Array(info.animations.begin(), info.animations.end());
+        if (!info.left_out.empty()) {
+            glb["left_out"] = json::Array(info.left_out.begin(), info.left_out.end());
+        }
+        if (auto staged = stage_file(glb_file, std::move(built.value().bytes)); !staged) {
+            return Reply::failure(staged.error());
+        }
+        result["glb"] = std::move(glb);
+    }
+    if (make_prefabs) {
+        // The 3D character is placed under its slug, which a scene instancing it extends.
+        std::string id = slug(name);
+        if (id.size() > kMaxId) {
+            id.resize(kMaxId);
+            while (id.ends_with('_')) {
+                id.pop_back();
+            }
+        }
+        auto scene = character_scene(session, files, path, id);
+        if (!scene) {
+            return Reply::failure(scene.error());
+        }
+        if (auto staged = stage_file(stem + std::string(kSceneSuffix), std::move(scene).value());
+            !staged) {
+            return Reply::failure(staged.error());
+        }
+        // The cut-out is drawn at the sprites' scale, so both prefabs show the character at one
+        // size, written sprites or not.
+        const float pixels_per_meter = make_sprites
+                                           ? request.pixels_per_meter
+                                           : default_pixels_per_meter(recipe, request.cell);
+        const std::string cutout_file = stem + std::string(kCutoutPrefabSuffix);
+        auto cutout = cutout_prefab(session, path, pixels_per_meter, cutout_file);
+        if (!cutout) {
+            return Reply::failure(cutout.error());
+        }
+        if (auto staged = stage_file(cutout_file, std::move(cutout).value()); !staged) {
+            return Reply::failure(staged.error());
+        }
+        if (make_sprites) {
+            const std::string sprite_file = stem + std::string(kSpritePrefabSuffix);
+            auto sprite = sprite_prefab(session, stem + std::string(kFramesSuffix), first_animation,
+                                        request, sprite_file);
+            if (!sprite) {
+                return Reply::failure(sprite.error());
+            }
+            if (auto staged = stage_file(sprite_file, std::move(sprite).value()); !staged) {
+                return Reply::failure(staged.error());
+            }
+        }
     }
     result["files"] = std::move(written);
     return Reply::success(std::move(result));
@@ -854,19 +935,24 @@ void register_character_sheet_command(Registry& registry) {
     background["items"] = json::Object{{"type", "number"}, {"minimum", 0}, {"maximum", 1}};
     background["minItems"] = 3;
     background["maxItems"] = 4;
-    json::Value outputs =
-        property("array", "What to write: sheet (the .sheet.png), sprites (the sprite sheet's .png "
-                          "and .frames.json). Default [sheet]; sprites given alone add sprites.");
-    outputs["items"] = json::Object{{"type", "string"}, {"enum", json::Array{"sheet", "sprites"}}};
+    json::Value outputs = property(
+        "array", "What to write: sheet (.sheet.png), sprites (.png, .frames.json), glb (the 3D "
+                 "model, about 10 MB), prefabs (.scene.json of the 3D character, _2d.prefab.json "
+                 "of its cut-out and, with sprites, _sprites.prefab.json). Default all; list "
+                 "fewer to write less. A sprites param adds sprites.");
+    outputs["items"] = json::Object{{"type", "string"},
+                                    {"enum", json::Array{"sheet", "sprites", "glb", "prefabs"}}};
     outputs["minItems"] = 1;
     registry.add({
         .name = "character.sheet",
         .description = "Draws a .character.json recipe's model sheet into one PNG: title, 3D "
                        "turnaround beside a height ruler, 2D cut-out facing both ways, five "
                        "expressions in 3D and 2D, palette swatches (marked when a character_rules "
-                       "palette lacks the color) and callouts for outfit layers and props; with "
-                       "sprites, a sprite atlas and its .frames.json too. Same recipe, same "
-                       "bytes. Returns the files, the sheet's rows and palette.",
+                       "palette lacks the color) and callouts for outfit layers and props; then a "
+                       "sprite atlas and its .frames.json, the model as a .glb, a scene to "
+                       "instance in 3D and prefabs of the cut-out and the sprites, standing on "
+                       "their origin at one size. Same recipe, same bytes. Returns the files, "
+                       "the sheet's rows and palette.",
         .capabilities = {Read, Edit, Filesystem},
         .effect = Effect::Edit,
         .params = params_schema(
