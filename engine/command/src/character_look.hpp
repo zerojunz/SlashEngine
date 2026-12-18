@@ -93,21 +93,51 @@ struct SpriteJob {
 };
 
 // A drawn sprite sheet: the atlas's PNG bytes, the .frames.json text and the reply's summary
-// (animations, frames, cell, columns, rows).
+// (animations, frames, cell, columns, rows, and clipped when a frame was cut at its cell's edge).
 struct SpriteSheet {
     std::string png;
     std::string frames;
     json::Value summary;
 };
 
+// Which way a model's sprites are seen: level, pitched 30 degrees down, or from straight above.
+enum class SpriteView : std::uint8_t { Side, ThreeQuarter, Top };
+
+// A `sprites` param read and checked by read_sprites, its defaults filled in.
+struct SpriteRequest {
+    std::vector<std::string> animations;
+    // Drawn from the 3D model, else from the 2D cut-out.
+    bool model = false;
+    // The .anim.json file whose animations are drawn ("" for the character's own) and its text.
+    std::string library;
+    std::string library_text;
+    SpriteView view = SpriteView::Side;
+    int directions = 1;
+    int frames = 8;
+    double fps = 8.0;
+    int cell = 128;
+    // The one given, or the height filling 90% of the cell.
+    float pixels_per_meter = 0.0F;
+    bool pixel_art = false;
+    int colors = 32;
+    bool outline = true;
+};
+
 // The schema of character.sheet's `sprites` param.
 [[nodiscard]] json::Value sprites_property();
 
-// Draws the sprite sheet `sprites` (the param, defaults filled in) asks for. On an error about
-// the param, `at` is the JSON Pointer of the bad value inside it ("/animations/1"); it is left
-// empty for an error about the recipe or a file it names.
+// Reads the `sprites` param and checks what it can without drawing: the names (against the
+// cut-out's loops or the library's; a model's clips are checked as its stage loads it), the
+// library and the atlas's size. On an error, `at` is the JSON Pointer of the bad value inside
+// the param ("/animations/1").
+[[nodiscard]] Result<SpriteRequest> read_sprites(Session& session, const SpriteJob& job,
+                                                 const json::Value& sprites, std::string& at);
+
+// Draws the sprite sheet a request asks for, on one stage. On an error about the param, `at` is
+// the JSON Pointer of the bad value inside it; it is left empty for an error about the recipe or
+// a file it names.
 [[nodiscard]] Result<SpriteSheet> draw_sprites(Session& session, const SpriteJob& job,
-                                               const json::Value& sprites, std::string& at);
+                                               const SpriteRequest& request, std::string& at);
 
 } // namespace slash::command::character
 

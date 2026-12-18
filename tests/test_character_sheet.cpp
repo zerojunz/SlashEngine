@@ -31,6 +31,7 @@
 #include <map>
 #include <memory>
 #include <numbers>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -1692,12 +1693,42 @@ constexpr std::string_view kSignpost = R"({"format": 1, "name": "Signpost",
 constexpr std::string_view kKick = R"({"format": 1, "animations": {"kick": {"length": 1,
     "tracks": [{"target": "upper_leg_front", "path": "Transform2D/rotation",
                 "keys": [{"time": 0, "value": 0}, {"time": 1, "value": -1.2}]}]}}})";
+// The farmer's model walk, played from a library.
+constexpr std::string_view kStroll = R"({"format": 1, "animations": {"stroll": {
+    "from": {"model": "characters/farmer.character.json", "animation": "walk"}}}})";
+// An animation from a model that isn't there.
+constexpr std::string_view kStray = R"({"format": 1, "animations": {"stray": {
+    "from": {"model": "missing.glb", "animation": "walk"}}}})";
 
 std::map<std::string, std::string_view> sprite_files() {
     std::map<std::string, std::string_view> files = kFiles;
     files["characters/signpost.character.json"] = kSignpost;
     files["kick.anim.json"] = kKick;
+    files["stroll.anim.json"] = kStroll;
+    files["stray.anim.json"] = kStray;
     return files;
+}
+
+// How many pixels of a head lean to red (the signpost's skin) in the top `rows` opaque rows.
+int skin_in_head(const slash::render::Image& image, int rows) {
+    const int top = opaque_rows(image).first;
+    REQUIRE(top >= 0);
+    int count = 0;
+    for (int y = top; y < top + rows && y < static_cast<int>(image.height); ++y) {
+        for (int x = 0; x < static_cast<int>(image.width); ++x) {
+            if (alpha_at(image, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y)) >=
+                    128 &&
+                channel_at(image, x, y, 0) > channel_at(image, x, y, 2) + 30) {
+                ++count;
+            }
+        }
+    }
+    return count;
+}
+
+// The row a grounded sprite's lowest opaque pixel stands on: 5% of the cell above its bottom.
+int ground_row(int cell) {
+    return cell - 1 - static_cast<int>(std::lround(0.05 * cell));
 }
 
 std::string sprites_call(std::string_view recipe, std::string_view sprites) {
@@ -1829,7 +1860,9 @@ TEST_CASE("character.sheet: every frame of a sprite walk stands on one ground li
                                                  R"(", "frames": 4, "cell": 64})"));
         const std::vector<slash::render::Image> walk = sprite_cells(project, kFarmerFrames)["walk"];
         REQUIRE(walk.size() == 4);
-        const int ground = opaque_rows(walk[0]).second;
+        // The ground line is 5% of the cell above its bottom row.
+        const int ground = ground_row(64);
+        CHECK(ground == 60);
         for (const slash::render::Image& frame : walk) {
             CHECK(opaque_rows(frame).second == ground);
         }
@@ -1862,6 +1895,112 @@ TEST_CASE("character.sheet: model sprites in four directions face their way") {
     CHECK(east_face > east_hair + 2.0);
     const auto [west_face, west_hair] = face_and_hair(cells.at("idle_w")[0], 20);
     CHECK(west_face < west_hair - 2.0);
+    // Facing the viewer the head shows the face; from behind, mostly the hair.
+    const int south = skin_in_head(cells.at("idle_s")[0], 20);
+    const int north = skin_in_head(cells.at("idle_n")[0], 20);
+    INFO("skin facing south " << south << ", north " << north);
+    CHECK(south > north);
+}
+
+TEST_CASE("character.sheet: model sprites in eight directions are named in order") {
+    Project project("sprites_eight_project", kFiles);
+    json::Value reply = project.ok(
+        "character.sheet",
+        sprites_call(kFarmerPath, R"({"animations": ["idle"], "from": "model", "directions": 8,
+                                     "frames": 2, "cell": 64})"));
+    CHECK(joined(at(at(reply, "sprites"), "animations")) ==
+          "idle_s,idle_e,idle_n,idle_w,idle_se,idle_ne,idle_nw,idle_sw");
+    const auto cells = sprite_cells(project, kFarmerFrames);
+    REQUIRE(cells.size() == 8);
+    // Each way shows the figure differently.
+    std::set<std::vector<std::uint8_t>> looks;
+    for (const auto& [name, frames] : cells) {
+        INFO(name);
+        REQUIRE(frames.size() == 2);
+        looks.insert(frames[0].pixels);
+    }
+    CHECK(looks.size() == 8);
+}
+
+TEST_CASE("character.sheet: model sprites from the top are centered, not grounded") {
+    Project project("sprites_top_project", kFiles);
+    project.ok("character.sheet",
+               sprites_call(kFarmerPath, R"({"animations": ["idle"], "from": "model",
+                                            "view": "top", "frames": 2, "cell": 64})"));
+    const std::vector<slash::render::Image> idle = sprite_cells(project, kFarmerFrames)["idle"];
+    REQUIRE(idle.size() == 2);
+    for (const slash::render::Image& frame : idle) {
+        const auto [top, bottom] = opaque_rows(frame);
+        const auto [left, right] = opaque_columns(frame);
+        REQUIRE(top >= 0);
+        INFO("rows " << top << " to " << bottom << ", columns " << left << " to " << right);
+        // From above, the figure sits in the middle of its cell...
+        CHECK(std::abs((top + bottom + 1) - 64) <= 3);
+        CHECK(std::abs((left + right + 1) - 64) <= 3);
+        // ...not stood on the ground line.
+        CHECK(bottom != ground_row(64));
+        CHECK(bottom < ground_row(64) - 4);
+    }
+}
+
+TEST_CASE("character.sheet: a model plays an animation library's animation from its own") {
+    Project project("sprites_model_library_project", sprite_files());
+    json::Value reply = project.ok(
+        "character.sheet", sprites_call(kFarmerPath, R"({"animations": ["stroll"], "from": "model",
+                                     "animation_library": "stroll.anim.json", "frames": 2,
+                                     "cell": 64})"));
+    CHECK(joined(at(at(reply, "sprites"), "animations")) == "stroll");
+    const std::vector<slash::render::Image> stroll = sprite_cells(project, kFarmerFrames)["stroll"];
+    REQUIRE(stroll.size() == 2);
+    // Half a walk apart, the legs have swapped: the frames differ, and both stand on the ground.
+    CHECK(stroll[0].pixels != stroll[1].pixels);
+    for (const slash::render::Image& frame : stroll) {
+        CHECK(opaque_rows(frame).second == ground_row(64));
+    }
+}
+
+TEST_CASE("character.sheet: sprites cut at their cells' edges are reported") {
+    Project project("sprites_clipped_project", kFiles);
+    // At 80 pixels a meter the 1.6 m farmer is 128 pixels tall, twice the cell.
+    json::Value reply = project.ok(
+        "character.sheet",
+        sprites_call(kFarmerPath, R"({"animations": ["idle", "walk"], "frames": 2, "cell": 64,
+                                     "pixels_per_meter": 80})"));
+    CHECK(joined(at(at(reply, "sprites"), "clipped")) == "idle,walk");
+    // At 30 pixels a meter she and her hat fit, with room to spare, and nothing is reported.
+    json::Value fits =
+        project.ok("character.sheet",
+                   sprites_call(kFarmerPath, R"({"animations": ["walk"], "frames": 2, "cell": 64,
+                                     "pixels_per_meter": 30})"));
+    CHECK(at(fits, "sprites").find("clipped") == nullptr);
+}
+
+TEST_CASE("character.sheet: a bad sprites param fails before the sheet is drawn") {
+    Project project("sprites_first_project", sprite_files());
+    // The default export draws the sheet too; the misspelt animation stops both.
+    command::Reply misspelt = project.call(
+        "character.sheet", recipe_call(kFarmerPath, R"("sprites": {"animations": ["wlak"]})"));
+    CHECK_FALSE(misspelt.ok);
+    INFO(misspelt.message);
+    CHECK(misspelt.message.find("/sprites/animations/0") != std::string::npos);
+    CHECK(misspelt.message.find(R"(did you mean "walk")") != std::string::npos);
+    CHECK_FALSE(exists_at(project, kFarmerSheet));
+    CHECK_FALSE(exists_at(project, kFarmerAtlas));
+    CHECK_FALSE(exists_at(project, kFarmerFrames));
+}
+
+TEST_CASE("character.sheet: a library animation from a missing model fails at the library") {
+    Project project("sprites_stray_project", sprite_files());
+    command::Reply stray =
+        project.call("character.sheet", sprites_call(kFarmerPath, R"({"animations": ["stray"],
+                                     "animation_library": "stray.anim.json", "frames": 2,
+                                     "cell": 64})"));
+    CHECK_FALSE(stray.ok);
+    INFO(stray.message);
+    CHECK(stray.message.find("/sprites/animation_library") != std::string::npos);
+    CHECK(stray.message.find("/recipe") == std::string::npos);
+    CHECK_FALSE(exists_at(project, kFarmerAtlas));
+    CHECK_FALSE(exists_at(project, kFarmerFrames));
 }
 
 TEST_CASE("character.sheet: pixel-art sprites keep to their palette and outline") {

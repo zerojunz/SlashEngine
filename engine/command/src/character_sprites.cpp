@@ -47,10 +47,10 @@ constexpr float kFill = 0.9F;
 // Pixels at or over half alpha are the figure's, as sprite_sheet.hpp counts them.
 constexpr std::uint8_t kHalfAlpha = 128;
 
-enum class View : std::uint8_t { Side, ThreeQuarter, Top };
-
-// A way a model sprite faces: the suffix its animations take and the camera's turn about the
-// character (View3D::turn: 0 sees the front, -pi/2 the right side, so the figure faces right).
+// A way a model sprite faces: the suffix its animations take and the turn about the character a
+// camera orbiting it would take (View3D::turn: 0 sees the front, -pi/2 the right side, so the
+// figure faces right). The stage keeps its camera and lights at turn 0 and turns the figure the
+// other way instead, by -turn.
 struct Facing {
     std::string_view suffix;
     float turn;
@@ -64,22 +64,6 @@ constexpr std::array<Facing, 8> kFacings{{{"_s", 0.0F},
                                           {"_nw", 3.0F * kPi / 4.0F},
                                           {"_sw", kPi / 4.0F}}};
 
-// What the sprites param asks for, defaults filled in.
-struct Request {
-    std::vector<std::string> animations;
-    bool model = false;
-    std::string library;
-    View view = View::Side;
-    int directions = 1;
-    int frames = 8;
-    double fps = 8.0;
-    int cell = 128;
-    float pixels_per_meter = 0.0F;
-    bool pixel_art = false;
-    int colors = 32;
-    bool outline = true;
-};
-
 // A string param's value, "" when it isn't given.
 std::string text_at(const json::Value& params, std::string_view key) {
     const json::Value* given = params.find(key);
@@ -91,8 +75,8 @@ Result<void> invalid(std::string& at, std::string pointer, std::string message) 
     return make_error(ErrorCode::InvalidArgument, std::move(message));
 }
 
-Result<Request> read_request(const json::Value& sprites, std::string& at) {
-    Request out;
+Result<SpriteRequest> read_request(const json::Value& sprites, std::string& at) {
+    SpriteRequest out;
     out.animations = names_in(sprites.find("animations"));
     if (sprites.find("animations") == nullptr) {
         out.animations = {"idle", "walk"};
@@ -117,9 +101,9 @@ Result<Request> read_request(const json::Value& sprites, std::string& at) {
         }
     }
     if (const std::string view = text_at(sprites, "view"); view == "top") {
-        out.view = View::Top;
+        out.view = SpriteView::Top;
     } else if (view == "three_quarter") {
-        out.view = View::ThreeQuarter;
+        out.view = SpriteView::ThreeQuarter;
     }
     if (const json::Value* given = sprites.find("directions"); given != nullptr) {
         out.directions = static_cast<int>(given->as_int());
@@ -173,13 +157,13 @@ Result<void> check_names(const std::vector<std::string>& names,
 
 // How far a view's camera looks down, in radians: level from the side, 30 degrees for three
 // quarters, straight down from the top.
-float pitch_of(View view) {
+float pitch_of(SpriteView view) {
     switch (view) {
-    case View::Top:
+    case SpriteView::Top:
         return kPi / 2.0F;
-    case View::ThreeQuarter:
+    case SpriteView::ThreeQuarter:
         return kPi / 6.0F;
-    case View::Side:
+    case SpriteView::Side:
         break;
     }
     return 0.0F;
@@ -249,13 +233,29 @@ int centered(int low, int high, int cell) {
     return twice >= 0 ? twice / 2 : -((-twice + 1) / 2);
 }
 
+// One animation's frames cut into cells, and whether any lost opaque pixels doing so.
+struct Cut {
+    std::vector<render::Image> cells;
+    bool clipped = false;
+};
+
+// Whether a frame's opaque pixels reach past the cell whose top left is at x, y, or to the edge
+// of the larger frame it was drawn in (past which it was cut as it was drawn).
+bool cut_off(const Extent& e, int x, int y, int cell, int side) {
+    if (e.empty()) {
+        return false;
+    }
+    return e.left < x || e.top < y || e.right >= x + cell || e.bottom >= y + cell || e.left <= 0 ||
+           e.top <= 0 || e.right >= side - 1 || e.bottom >= side - 1;
+}
+
 // Cuts one animation's frames, drawn `drawn` pixels square, into cells at one scale and
 // horizontal place (the middle of all its frames' extent). From the side or three quarters each
 // frame's lowest opaque row stands on the ground line, `margin` pixels above the cell's bottom
 // row, so the feet stay planted and the body bobs toward them; from the top all frames keep one
-// place, the middle of their extent.
-std::vector<render::Image> cut_cells(const std::vector<render::Image>& drawn, int cell, int margin,
-                                     bool grounded) {
+// place, the middle of their extent. A frame wider than the cell, or taller than the cell less
+// the margin, is cut at the cell's edge, which `clipped` reports.
+Cut cut_cells(const std::vector<render::Image>& drawn, int cell, int margin, bool grounded) {
     std::vector<Extent> extents;
     extents.reserve(drawn.size());
     Extent all{.left = 0, .top = 0, .right = -1, .bottom = -1};
@@ -274,13 +274,13 @@ std::vector<render::Image> cut_cells(const std::vector<render::Image>& drawn, in
         all.top = std::min(all.top, e.top);
         all.bottom = std::max(all.bottom, e.bottom);
     }
-    std::vector<render::Image> out;
-    out.reserve(drawn.size());
+    Cut out;
+    out.cells.reserve(drawn.size());
     for (std::size_t i = 0; i < drawn.size(); ++i) {
         const render::Image& frame = drawn[i];
         const auto side = static_cast<int>(frame.width);
         if (all.empty()) {
-            out.push_back(crop(frame, (side - cell) / 2, (side - cell) / 2, cell));
+            out.cells.push_back(crop(frame, (side - cell) / 2, (side - cell) / 2, cell));
             continue;
         }
         const int x = centered(all.left, all.right, cell);
@@ -289,7 +289,8 @@ std::vector<render::Image> cut_cells(const std::vector<render::Image>& drawn, in
             const int lowest = extents[i].empty() ? all.bottom : extents[i].bottom;
             y = lowest - (cell - 1 - margin);
         }
-        out.push_back(crop(frame, x, y, cell));
+        out.clipped = out.clipped || cut_off(extents[i], x, y, cell, side);
+        out.cells.push_back(crop(frame, x, y, cell));
     }
     return out;
 }
@@ -332,12 +333,34 @@ Result<double> library_length(Session& stage, const std::string& library, const 
     return clip.length;
 }
 
-// What one stage draws: an animation seen one way, its frames' names in the atlas.
+// A run of frames: an animation seen one way, under its name in the atlas.
 struct Group {
     std::string name;
     std::string clip;
     float turn = 0.0F;
 };
+
+// The runs a request draws, in the atlas's order: each animation, and within it each facing.
+std::vector<Group> groups_of(const SpriteRequest& request) {
+    std::vector<Group> groups;
+    for (const std::string& clip : request.animations) {
+        if (!request.model || request.directions == 1) {
+            groups.push_back({.name = clip, .clip = clip, .turn = kFacings[1].turn});
+            continue;
+        }
+        for (int d = 0; d < request.directions; ++d) {
+            const Facing& facing = kFacings.at(static_cast<std::size_t>(d));
+            groups.push_back(
+                {.name = clip + std::string(facing.suffix), .clip = clip, .turn = facing.turn});
+        }
+    }
+    return groups;
+}
+
+// Frames are laid out `frames` to a row, fewer where a row would pass the atlas's largest side.
+int columns_of(const SpriteRequest& request) {
+    return std::min(request.frames, kMaxAtlasSide / request.cell);
+}
 
 json::Value number_value(double value) {
     if (value == std::floor(value) && std::abs(value) < 1.0e9) {
@@ -401,15 +424,14 @@ json::Value sprites_property() {
     return sprites;
 }
 
-Result<SpriteSheet> draw_sprites(Session& session, const SpriteJob& job, const json::Value& sprites,
-                                 std::string& at) {
+Result<SpriteRequest> read_sprites(Session& session, const SpriteJob& job,
+                                   const json::Value& sprites, std::string& at) {
     at.clear();
     auto read = read_request(sprites, at);
     if (!read) {
         return read.error();
     }
-    const Request& request = read.value();
-    portrait::Files files = job.files;
+    SpriteRequest request = std::move(read).value();
     // The library's animations are checked here, so a misspelt one fails before any drawing.
     if (!request.library.empty()) {
         if (!request.library.ends_with(animation::kAnimationSuffix)) {
@@ -440,42 +462,20 @@ Result<SpriteSheet> draw_sprites(Session& session, const SpriteJob& job, const j
         if (auto checked = check_names(request.animations, known, request.library, at); !checked) {
             return checked.error();
         }
-        files[request.library] = std::move(text).value();
+        request.library_text = std::move(text).value();
     } else if (!request.model) {
         const std::vector<std::string_view> known(kCutoutClips.begin(), kCutoutClips.end());
         if (auto checked = check_names(request.animations, known, "the cut-out", at); !checked) {
             return checked.error();
         }
     }
-
-    const world::CharacterMeasures measures = world::character_measures(job.recipe);
-    const float height = std::max(measures.top, 0.1F);
-    const float ppm = request.pixels_per_meter > 0.0F
-                          ? request.pixels_per_meter
-                          : (kFill * static_cast<float>(request.cell)) / height;
-    // Each frame is drawn twice the cell across with the figure's middle at its middle, then cut.
-    const int drawn = 2 * request.cell;
-    const Vec2 viewport{static_cast<float>(drawn), static_cast<float>(drawn)};
-    const int margin =
-        static_cast<int>(std::lround((1.0F - kFill) * 0.5F * static_cast<float>(request.cell)));
-    const float pitch = pitch_of(request.view);
-
-    std::vector<Group> groups;
-    for (const std::string& clip : request.animations) {
-        if (!request.model || request.directions == 1) {
-            groups.push_back({.name = clip, .clip = clip, .turn = kFacings[1].turn});
-            continue;
-        }
-        for (int d = 0; d < request.directions; ++d) {
-            const Facing& facing = kFacings.at(static_cast<std::size_t>(d));
-            groups.push_back(
-                {.name = clip + std::string(facing.suffix), .clip = clip, .turn = facing.turn});
-        }
+    if (!(request.pixels_per_meter > 0.0F)) {
+        const float height = std::max(world::character_measures(job.recipe).top, 0.1F);
+        request.pixels_per_meter = (kFill * static_cast<float>(request.cell)) / height;
     }
-    // Frames are laid out `frames` to a row (fewer where a row would pass the atlas's largest
-    // side), so a sheet too tall to pack fails here, before anything is drawn.
-    const int columns = std::min(request.frames, kMaxAtlasSide / request.cell);
-    const auto cells_count = static_cast<std::int64_t>(groups.size()) * request.frames;
+    // A sheet too tall to pack fails here, before anything is drawn.
+    const int columns = columns_of(request);
+    const auto cells_count = static_cast<std::int64_t>(groups_of(request).size()) * request.frames;
     const std::int64_t rows = (cells_count + columns - 1) / columns;
     if (rows * request.cell > kMaxAtlasSide) {
         auto failed =
@@ -485,6 +485,25 @@ Result<SpriteSheet> draw_sprites(Session& session, const SpriteJob& job, const j
                         "; draw fewer animations, directions or frames, or smaller cells");
         return failed.error();
     }
+    return request;
+}
+
+Result<SpriteSheet> draw_sprites(Session& session, const SpriteJob& job,
+                                 const SpriteRequest& request, std::string& at) {
+    at.clear();
+    portrait::Files files = job.files;
+    if (!request.library.empty()) {
+        files[request.library] = request.library_text;
+    }
+    const float height = std::max(world::character_measures(job.recipe).top, 0.1F);
+    const float ppm = request.pixels_per_meter;
+    // Each frame is drawn twice the cell across with the figure's middle at its middle, then cut.
+    const int drawn = 2 * request.cell;
+    const Vec2 viewport{static_cast<float>(drawn), static_cast<float>(drawn)};
+    const int margin =
+        static_cast<int>(std::lround((1.0F - kFill) * 0.5F * static_cast<float>(request.cell)));
+    const std::vector<Group> groups = groups_of(request);
+    const int columns = columns_of(request);
 
     // The cut-out's bones at rest, in pixels, which its cycles' poses move from.
     std::map<std::string, Vec2, std::less<>> rest;
@@ -492,107 +511,157 @@ Result<SpriteSheet> draw_sprites(Session& session, const SpriteJob& job, const j
         rest[bone.name] = {bone.position.x * ppm, -bone.position.y * ppm};
     }
     const bool cycles = !request.model && request.library.empty();
-
+    // Each animation's length in seconds, as the stage plays it.
+    std::map<std::string, double, std::less<>> lengths;
+    // The cut-out's bones as the stage placed them, which each animation starts from.
+    std::vector<std::pair<entt::entity, world::Transform2D>> placed;
+    std::size_t current = 0;
     std::vector<render::Image> cells;
-    for (std::size_t g = 0; g < groups.size(); ++g) {
-        const Group& group = groups[g];
-        double length = cycles ? world::cycle_length(group.clip) : 0.0;
-        const auto setup = [&](Session& stage) -> Result<void> {
-            if (request.model) {
-                if (auto made = portrait::stage_sprite_3d(stage,
-                                                          {.recipe = job.recipe_path,
-                                                           .turn = group.turn,
-                                                           .pitch = pitch,
-                                                           .pixels_per_meter = ppm,
-                                                           .background = kClear},
-                                                          viewport);
-                    !made) {
-                    return made;
-                }
-            } else if (auto made = portrait::stage_2d(stage, job.recipe_path, ppm, false, {},
-                                                      kClear, viewport, {0.0F, height * 0.5F});
-                       !made) {
+    json::Array clipped;
+
+    // One stage for the whole sheet: the model, or the cut-out, is made once.
+    const auto setup = [&](Session& stage) -> Result<void> {
+        if (request.model) {
+            // The camera and lights stay where they are for turn 0; each facing turns the figure.
+            if (auto made = portrait::stage_sprite_3d(stage,
+                                                      {.recipe = job.recipe_path,
+                                                       .turn = 0.0F,
+                                                       .pitch = pitch_of(request.view),
+                                                       .pixels_per_meter = ppm,
+                                                       .background = kClear},
+                                                      viewport);
+                !made) {
                 return made;
             }
-            if (cycles) {
-                return {};
+        } else if (auto made = portrait::stage_2d(stage, job.recipe_path, ppm, false, {}, kClear,
+                                                  viewport, {0.0F, height * 0.5F});
+                   !made) {
+            return made;
+        }
+        world::World& world = stage.world();
+        if (!request.model) {
+            for (const auto& [bone, place] : rest) {
+                const entt::entity entity = world.find("subject_" + bone);
+                if (entity != entt::null && world.ecs().all_of<world::Transform2D>(entity)) {
+                    placed.emplace_back(entity, world.ecs().get<world::Transform2D>(entity));
+                }
             }
-            if (request.library.empty()) {
-                // The model's own clips: the stage loads the model to draw it, and the first
-                // stage checks every name against it before anything is drawn.
-                auto model = stage.assets().load<scene3d::Model>(job.recipe_path);
-                if (!model) {
-                    return model.error();
-                }
-                std::vector<std::string_view> known;
-                for (const scene3d::ModelAnimation& clip : model.value()->animations) {
-                    known.emplace_back(clip.name);
-                    if (clip.name == group.clip) {
-                        length = clip.length;
-                    }
-                }
-                if (g == 0) {
-                    if (auto checked = check_names(request.animations, known, "the model", at);
-                        !checked) {
-                        return checked;
-                    }
-                }
-            } else {
-                auto measured = library_length(stage, request.library, group.clip);
-                if (!measured) {
-                    return measured.error();
-                }
-                length = measured.value();
-            }
-            json::Value player;
-            player["library"] = request.library.empty() ? job.recipe_path : request.library;
-            player["animation"] = group.clip;
-            player["playing"] = false;
-            if (!request.model) {
-                // A library's tracks name the cut-out's bones, each the <id>_<bone> entity the
-                // cut-out keeps.
-                json::Value targets = json::Object{};
-                for (const auto& [bone, place] : rest) {
-                    targets[bone] = "subject_" + bone;
-                }
-                player["targets"] = std::move(targets);
-            }
-            json::Value set;
-            set["id"] = "subject";
-            set["components"]["Animator"] = std::move(player);
-            return called(stage.call("component.set", set), "giving the subject its animation");
-        };
-        const auto pose = [&](Session& stage, int i) -> Result<void> {
-            const double time = (static_cast<double>(i) * length) / request.frames;
-            if (!cycles) {
-                world::World& world = stage.world();
-                return animation::seek(world, stage.assets(), world.find("subject"), time);
-            }
-            // The cut-out's own loops: each bone moved from its rest, as cutout_cycle says, and
-            // drawn without stepping, so nothing else moves on.
-            world::World& world = stage.world();
-            for (const world::CutoutPose& part :
-                 world::cutout_cycle(job.recipe, group.clip, static_cast<float>(time))) {
-                const entt::entity entity = world.find("subject_" + part.bone);
-                const auto at_rest = rest.find(part.bone);
-                if (entity == entt::null || at_rest == rest.end() ||
-                    !world.ecs().all_of<world::Transform2D>(entity)) {
-                    continue;
-                }
-                auto& transform = world.ecs().get<world::Transform2D>(entity);
-                transform.position =
-                    at_rest->second + Vec2{part.offset.x * ppm, -part.offset.y * ppm};
-                transform.rotation = -part.rotation;
+        }
+        if (cycles) {
+            for (const std::string& clip : request.animations) {
+                lengths[clip] = world::cycle_length(clip);
             }
             return {};
-        };
-        auto frames = portrait::draw_frames(session, files, setup, pose, request.frames, viewport);
-        if (!frames) {
-            return frames.error();
         }
-        std::vector<render::Image> cut =
-            cut_cells(frames.value(), request.cell, margin, request.view != View::Top);
-        std::ranges::move(cut, std::back_inserter(cells));
+        if (request.library.empty()) {
+            // The model's own clips: the stage loads the model to draw it, and every name is
+            // checked against it before anything is drawn.
+            auto model = stage.assets().load<scene3d::Model>(job.recipe_path);
+            if (!model) {
+                return model.error();
+            }
+            std::vector<std::string_view> known;
+            for (const scene3d::ModelAnimation& clip : model.value()->animations) {
+                known.emplace_back(clip.name);
+                lengths[clip.name] = clip.length;
+            }
+            if (auto checked = check_names(request.animations, known, "the model", at); !checked) {
+                return checked;
+            }
+        } else {
+            for (const std::string& clip : request.animations) {
+                auto measured = library_length(stage, request.library, clip);
+                if (!measured) {
+                    // What the library's animation can't be played from (a model it comes from
+                    // that doesn't load) is the library's to fix.
+                    at = "/animation_library";
+                    return measured.error();
+                }
+                lengths[clip] = measured.value();
+            }
+        }
+        json::Value player;
+        player["library"] = request.library.empty() ? job.recipe_path : request.library;
+        player["animation"] = request.animations.front();
+        player["playing"] = false;
+        if (!request.model) {
+            // A library's tracks name the cut-out's bones, each the <id>_<bone> entity the
+            // cut-out keeps.
+            json::Value targets = json::Object{};
+            for (const auto& [bone, place] : rest) {
+                targets[bone] = "subject_" + bone;
+            }
+            player["targets"] = std::move(targets);
+        }
+        json::Value set;
+        set["id"] = "subject";
+        set["components"]["Animator"] = std::move(player);
+        return called(stage.call("component.set", set), "giving the subject its animation");
+    };
+    // Each animation and facing: the model turned to face its way, the cut-out's bones back at
+    // rest, so no animation starts where the one before left them.
+    const auto start = [&](Session& stage, int g) -> Result<void> {
+        current = static_cast<std::size_t>(g);
+        world::World& world = stage.world();
+        if (request.model) {
+            const entt::entity subject = world.find("subject");
+            if (subject == entt::null || !world.ecs().all_of<world::Transform3D>(subject)) {
+                return make_error(ErrorCode::Unknown, "the sprites' stage has no subject to turn");
+            }
+            world.ecs().get<world::Transform3D>(subject).rotation = {0.0F, -groups[current].turn,
+                                                                     0.0F};
+            return {};
+        }
+        for (const auto& [entity, transform] : placed) {
+            world.ecs().get<world::Transform2D>(entity) = transform;
+        }
+        return {};
+    };
+    const auto pose = [&](Session& stage, int i) -> Result<void> {
+        const Group& group = groups[current];
+        const auto length = lengths.find(group.clip);
+        const double time =
+            (static_cast<double>(i) * (length != lengths.end() ? length->second : 0.0)) /
+            request.frames;
+        world::World& world = stage.world();
+        if (!cycles) {
+            // Switches the Animator to the group's animation, then sets its time.
+            return animation::seek(world, stage.assets(), world.find("subject"), time, group.clip);
+        }
+        // The cut-out's own loops: each bone moved from its rest, as cutout_cycle says, and
+        // drawn without stepping, so nothing else moves on.
+        for (const world::CutoutPose& part :
+             world::cutout_cycle(job.recipe, group.clip, static_cast<float>(time))) {
+            const entt::entity entity = world.find("subject_" + part.bone);
+            const auto at_rest = rest.find(part.bone);
+            if (entity == entt::null || at_rest == rest.end() ||
+                !world.ecs().all_of<world::Transform2D>(entity)) {
+                continue;
+            }
+            auto& transform = world.ecs().get<world::Transform2D>(entity);
+            transform.position = at_rest->second + Vec2{part.offset.x * ppm, -part.offset.y * ppm};
+            transform.rotation = -part.rotation;
+        }
+        return {};
+    };
+    const auto take = [&](int g, const std::vector<render::Image>& frames) -> Result<void> {
+        Cut cut = cut_cells(frames, request.cell, margin, request.view != SpriteView::Top);
+        if (cut.clipped) {
+            clipped.emplace_back(groups[static_cast<std::size_t>(g)].name);
+        }
+        std::ranges::move(cut.cells, std::back_inserter(cells));
+        return {};
+    };
+    if (auto run = portrait::draw_frames(session, files,
+                                         {.stage = setup,
+                                          .start_group = start,
+                                          .pose = pose,
+                                          .take = take,
+                                          .groups = static_cast<int>(groups.size()),
+                                          .count = request.frames},
+                                         viewport);
+        !run) {
+        return run.error();
     }
 
     auto packed = canvas::pack_frames(cells, columns);
@@ -653,6 +722,9 @@ Result<SpriteSheet> draw_sprites(Session& session, const SpriteJob& job, const j
     out.summary["cell"] = request.cell;
     out.summary["columns"] = atlas.columns;
     out.summary["rows"] = atlas.rows;
+    if (!clipped.empty()) {
+        out.summary["clipped"] = std::move(clipped);
+    }
     return out;
 }
 

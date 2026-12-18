@@ -96,11 +96,27 @@ struct SpriteView3D {
                                          const std::function<Result<void>(Session&)>& stage,
                                          Vec2 viewport);
 
+// What draw_frames draws on one stage: `groups` runs of `count` frames, such as a sprite sheet's
+// animations seen each way.
+struct FrameRun {
+    // Fills the stage, once.
+    std::function<Result<void>(Session&)> stage;
+    // Readies the stage for a group's frames, given its number from 0: which way the subject
+    // faces and what it plays.
+    std::function<Result<void>(Session&, int)> start_group;
+    // Poses a frame of the group started last, given its number from 0.
+    std::function<Result<void>(Session&, int)> pose;
+    // Takes a group's frames, given its number, once they are drawn.
+    std::function<Result<void>(int, const std::vector<render::Image>&)> take;
+    int groups = 1;
+    int count = 0;
+};
+
 // Many frames of one stage: makes it as draw does (with `files` read in place of what is on disk)
-// and has `stage` fill it once, then for each of `count` frames has `pose` pose it (given the
-// frame's number from 0) and draws it. The stage, and the models it loads, are made once.
-[[nodiscard]] Result<std::vector<render::Image>>
-draw_frames(Session& host, const Files& files, const std::function<Result<void>(Session&)>& stage,
-            const std::function<Result<void>(Session&, int)>& pose, int count, Vec2 viewport);
+// and has `run.stage` fill it once, then for each group has `start_group` ready it, `pose` pose
+// each of its frames before drawing it, and `take` its frames. The stage, and the models it
+// loads, are made once however many groups and frames there are.
+[[nodiscard]] Result<void> draw_frames(Session& host, const Files& files, const FrameRun& run,
+                                       Vec2 viewport);
 
 } // namespace slash::command::portrait

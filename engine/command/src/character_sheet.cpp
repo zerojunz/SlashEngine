@@ -509,6 +509,16 @@ bool wants(const std::vector<std::string>& views, std::string_view name) {
     return std::ranges::find(views, name) != views.end();
 }
 
+// A written file as the reply's `files` lists it: its path, its size in bytes and the start of
+// its SHA-256.
+json::Value file_entry(const std::string& path, const std::string& bytes) {
+    json::Value entry;
+    entry["path"] = path;
+    entry["bytes"] = static_cast<std::int64_t>(bytes.size());
+    entry["hash"] = sha256_hex(bytes).substr(0, 12);
+    return entry;
+}
+
 // Draws the model sheet `params` asks for with the views given and stages it at `file`: the
 // reply's sheet, width, height, rows and palette, and the file in `files`.
 Reply draw_sheet(Session& session, const json::Value& params, const std::vector<std::string>& views,
@@ -640,8 +650,7 @@ Reply draw_sheet(Session& session, const json::Value& params, const std::vector<
     if (!png) {
         return Reply::failure(png.error());
     }
-    const auto bytes = static_cast<std::int64_t>(png.value().size());
-    const std::string hash = sha256_hex(png.value()).substr(0, 12);
+    json::Value written = file_entry(file, png.value());
     if (auto staged = stage_with_undo(session, file, std::move(png).value()); !staged) {
         return Reply::failure(staged.error());
     }
@@ -666,10 +675,6 @@ Reply draw_sheet(Session& session, const json::Value& params, const std::vector<
         colors.push_back(std::move(item));
     }
     result["palette"] = std::move(colors);
-    json::Value written;
-    written["path"] = file;
-    written["bytes"] = bytes;
-    written["hash"] = hash;
     result["files"] = json::Array{std::move(written)};
     return Reply::success(std::move(result));
 }
@@ -759,6 +764,33 @@ Reply character_sheet(Session& session, const json::Value& params) {
     const json::Value* sprites = params.find("sprites");
     const bool make_sheet = wants(outputs, "sheet");
     const bool make_sprites = sprites != nullptr || wants(outputs, "sprites");
+    // A sprites error points inside the param; one with no pointer is the recipe's, or a file's
+    // it names, when a stage couldn't read it.
+    const auto sprites_error = [](const Error& error, const std::string& at) {
+        if (!at.empty()) {
+            return param_error(error, "/sprites" + at);
+        }
+        if (error.code == ErrorCode::NotFound) {
+            return param_error(error, "/recipe");
+        }
+        return Reply::failure(error);
+    };
+    // The sprites are read and checked before the sheet is drawn, so a bad sprites param fails
+    // without drawing anything.
+    SpriteJob job{.recipe_path = path,
+                  .recipe = recipe,
+                  .files = files,
+                  .texture = stem + std::string(kSpritesSuffix)};
+    SpriteRequest request;
+    if (make_sprites) {
+        const json::Value defaults = json::Object{};
+        std::string at;
+        auto read_back = read_sprites(session, job, sprites != nullptr ? *sprites : defaults, at);
+        if (!read_back) {
+            return sprites_error(read_back.error(), at);
+        }
+        request = std::move(read_back).value();
+    }
 
     json::Value result = json::Object{};
     json::Array written;
@@ -773,29 +805,16 @@ Reply character_sheet(Session& session, const json::Value& params) {
         result = std::move(drawn.value);
     }
     if (make_sprites) {
-        const SpriteJob job{.recipe_path = path,
-                            .recipe = recipe,
-                            .files = files,
-                            .texture = stem + std::string(kSpritesSuffix)};
-        const json::Value defaults = json::Object{};
+        // The sheet may have read more of the files the recipe names.
+        job.files = files;
         std::string at;
-        auto drawn = draw_sprites(session, job, sprites != nullptr ? *sprites : defaults, at);
+        auto drawn = draw_sprites(session, job, request, at);
         if (!drawn) {
-            if (!at.empty()) {
-                return param_error(drawn.error(), "/sprites" + at);
-            }
-            // A file a stage couldn't read is the recipe's, or one it names.
-            if (drawn.error().code == ErrorCode::NotFound) {
-                return param_error(drawn.error(), "/recipe");
-            }
-            return Reply::failure(drawn.error());
+            return sprites_error(drawn.error(), at);
         }
         SpriteSheet& sheet = drawn.value();
         const auto stage = [&](const std::string& target, std::string bytes) -> Result<void> {
-            json::Value entry;
-            entry["path"] = target;
-            entry["bytes"] = static_cast<std::int64_t>(bytes.size());
-            entry["hash"] = sha256_hex(bytes).substr(0, 12);
+            json::Value entry = file_entry(target, bytes);
             if (auto staged = stage_with_undo(session, target, std::move(bytes)); !staged) {
                 return staged.error();
             }
@@ -845,8 +864,9 @@ void register_character_sheet_command(Registry& registry) {
         .description = "Draws a .character.json recipe's model sheet into one PNG: title, 3D "
                        "turnaround beside a height ruler, 2D cut-out facing both ways, five "
                        "expressions in 3D and 2D, palette swatches (marked when a character_rules "
-                       "palette lacks the color) and callouts for outfit layers and props. Same "
-                       "recipe, same bytes. Returns the file, its rows and palette.",
+                       "palette lacks the color) and callouts for outfit layers and props; with "
+                       "sprites, a sprite atlas and its .frames.json too. Same recipe, same "
+                       "bytes. Returns the files, the sheet's rows and palette.",
         .capabilities = {Read, Edit, Filesystem},
         .effect = Effect::Edit,
         .params = params_schema(

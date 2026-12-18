@@ -353,32 +353,38 @@ Result<render::Image> draw(Session& host, const Files& files,
     return std::move(captured.value().image);
 }
 
-Result<std::vector<render::Image>>
-draw_frames(Session& host, const Files& files, const std::function<Result<void>(Session&)>& stage,
-            const std::function<Result<void>(Session&, int)>& pose, int count, Vec2 viewport) {
+Result<void> draw_frames(Session& host, const Files& files, const FrameRun& run, Vec2 viewport) {
     SessionOptions options = stage_options_with_network(host);
     for (const auto& [path, text] : files) {
         options.files[path] = text;
     }
     Session session(host.components(), host.commands(), options);
-    if (auto built = stage(session); !built) {
-        return built.error();
+    if (auto built = run.stage(session); !built) {
+        return built;
     }
     canvas::CaptureOptions capture;
     capture.viewport = viewport;
-    std::vector<render::Image> frames;
-    frames.reserve(static_cast<std::size_t>(std::max(count, 0)));
-    for (int i = 0; i < count; ++i) {
-        if (auto posed = pose(session, i); !posed) {
-            return posed.error();
+    for (int g = 0; g < run.groups; ++g) {
+        if (auto started = run.start_group(session, g); !started) {
+            return started;
         }
-        auto captured = canvas::capture(session.world(), session.assets(), capture);
-        if (!captured) {
-            return captured.error();
+        std::vector<render::Image> frames;
+        frames.reserve(static_cast<std::size_t>(std::max(run.count, 0)));
+        for (int i = 0; i < run.count; ++i) {
+            if (auto posed = run.pose(session, i); !posed) {
+                return posed;
+            }
+            auto captured = canvas::capture(session.world(), session.assets(), capture);
+            if (!captured) {
+                return captured.error();
+            }
+            frames.push_back(std::move(captured.value().image));
         }
-        frames.push_back(std::move(captured.value().image));
+        if (auto taken = run.take(g, frames); !taken) {
+            return taken;
+        }
     }
-    return frames;
+    return {};
 }
 
 } // namespace slash::command::portrait

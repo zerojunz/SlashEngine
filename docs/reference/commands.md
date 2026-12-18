@@ -1306,12 +1306,19 @@ has one scale and one horizontal place, the middle of all its frames' extent, so
 doesn't slide in its cell. From the side or three quarters each frame stands its lowest opaque
 pixel on one ground line, 5% of the cell above its bottom, so the feet stay planted as the body
 bobs; from the top, every frame keeps one place, centered on them all. Cells are clear (alpha 0)
-around the figure.
+around the figure. A figure wider than its cell, or taller than the cell less that 5%, is cut at
+the cell's edge. The whole sheet is drawn on one stage: the model (or cut-out) is built once, each
+facing turns the figure under a camera and lights that stay put, so every facing is lit alike
+from the viewer's side.
 
 The reply adds `sprites` (`animations`, the names in the `.frames.json`; `frames`, `cell`,
-`columns` and `rows`), and `files` lists the sheet first, then the atlas and the `.frames.json`.
-An animation the source lacks fails at its place in `sprites/animations` with the closest name;
-`view` or `directions` with the cut-out fails at its place, as they are the model's.
+`columns` and `rows`, and `clipped`, the animations with a frame cut at its cell's edge, left out
+when none is), and `files` lists the sheet first, then the atlas and the `.frames.json`. The
+`sprites` param is checked before anything is drawn, the sheet included: an animation the source
+lacks fails at its place in `sprites/animations` with the closest name (a model's clips are
+checked once its stage has built it); `view` or `directions` with the cut-out fails at its place,
+as they are the model's; and a library that can't be read, or whose animation comes `from` a
+model that doesn't load, fails at `sprites/animation_library`.
 
 Returns `sheet` (the file), `width`, `height`, `rows` (the views drawn), `palette` (`hex`, `share`
 and `in_palette`, false when any covering rule's palette lacks the color) and `files` (`path`,
