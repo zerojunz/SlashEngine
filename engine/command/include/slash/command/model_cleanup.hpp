@@ -8,9 +8,16 @@
 
 namespace slash::command {
 
-// Adds model.cleanup, over slash/scene3d/cleanup.hpp, and model.retarget, over
-// slash/scene3d/humanoid.hpp.
+// Adds model.cleanup, over slash/scene3d/cleanup.hpp, model.retarget, over
+// slash/scene3d/humanoid.hpp, and model.export.
 void register_model_cleanup_commands(Registry& registry);
+
+// What model.export does: loads the model at path (any model path, a recipe's "::variant"
+// included) and writes it to the .glb file out with its skins and animations, staged with its
+// undo. A failure is a reply at /path or /out. The reply holds out, bytes, triangles, nodes,
+// skins, the animations' names as the file holds them, left_out (what the model's entity
+// would draw that a model file can't: "hair" for a character recipe with a groom) and files.
+[[nodiscard]] Reply export_glb(Session& session, std::string_view path, const std::string& out);
 
 // What a cleanup is asked to do, read from model.cleanup's params.
 struct CleanupRequest {

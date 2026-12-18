@@ -70,7 +70,7 @@ as `entity.get`, reject it as an unknown param.
 | Hair | [`hair.get`](#hairget) |
 | Damage | [`damage.apply`](#damageapply), [`damage.state`](#damagestate), [`damage.check`](#damagecheck) |
 | Animations | [`animation.eval`](#animationeval), [`animation.seek`](#animationseek), [`motion_matching.get`](#motion_matchingget) |
-| Models | [`model.inspect`](#modelinspect), [`model.cleanup`](#modelcleanup), [`model.bake_maps`](#modelbake_maps), [`model.retarget`](#modelretarget), [`spline_mesh.get`](#spline_meshget), [`skeleton.get`](#skeletonget), [`skeleton.bind`](#skeletonbind), [`solid.get`](#csgget) |
+| Models | [`model.inspect`](#modelinspect), [`model.cleanup`](#modelcleanup), [`model.bake_maps`](#modelbake_maps), [`model.retarget`](#modelretarget), [`model.export`](#modelexport), [`spline_mesh.get`](#spline_meshget), [`skeleton.get`](#skeletonget), [`skeleton.bind`](#skeletonbind), [`solid.get`](#csgget) |
 | Paths | [`path.get`](#pathget) |
 | Grid maps | [`blockmap.set`](#gridmapset), [`blockmap.get`](#gridmapget) |
 | Terrains | [`terrain.generate`](#terraingenerate), [`terrain.import`](#terrainimport), [`terrain.brush`](#terrainbrush), [`terrain.get`](#terrainget) |
@@ -2090,6 +2090,41 @@ with the closest name; and a bone mapped twice at `/bone_map`.
 and foot), `unmapped` the skeleton's bones no profile bone names, and `moved_aside` the nodes
 renamed to make way, by their new names; each only when there are any. `motion_scale` is the
 hips' height, by which animations' positions scale when they play on another model.
+
+### model.export
+
+Writes a model as one `.glb` file with its nodes, meshes, materials, images, skins and animations,
+so another tool can open it: any model file, a character, creature or vehicle recipe, or a recipe's
+variant (`props/crate.model.json::broken`). A generated character leaves the engine this way, with
+its rig and its idle, walk, hand-pose and jaw clips.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `path` | string | | The model: a `.gltf`, `.glb`, `.obj`, `.fbx`, `.blend` or `.model.json` file, a `.character.json`, `.creature.json` or `.vehicle.json` recipe, or a recipe's variant after `::` |
+| `out` | string | `path`'s file as a `.glb`, with a variant's name before the extension | The `.glb` file to write |
+
+Needs: `read`, `edit`, `filesystem`. Undo takes the file back; writing the same bytes again changes
+nothing (`unchanged`), and a dry run writes nothing and lists the file it would. A `path` that isn't
+a model, or doesn't load, is refused at `/path`, and an `out` that isn't a `.glb` file or leaves the
+project at `/out`.
+
+```json
+{"path": "characters/brann.character.json"}
+```
+
+```json
+{"animations":["relaxed_left","fist_left","grip_left","point_left","relaxed_right","fist_right","grip_right","point_right","jaw_open","idle-loop","walk-loop"],"bytes":15439488,"files":[{"bytes":15439488,"hash":"a81f1210aed6","path":"characters/brann.glb"}],"left_out":[],"nodes":71,"out":"characters/brann.glb","skins":1,"triangles":34616}
+```
+
+The reply describes the file, read back from what was written: `triangles`, `nodes` and `skins` are
+counts, `bytes` its size and `files` what was written (`path`, `bytes` and the first 12 hex digits
+of its SHA-256 `hash`). `animations` names the animations as the file holds them: a looping one is
+written with `-loop` on its name (`idle-loop`, `walk-loop`), as Godot's importer expects, so other
+tools loop it, and SlashEngine's own reader loops a clip named that way too. `left_out` names what
+the model's entity would draw that a model file can't hold: `["hair"]` for a character recipe that
+names a groom, whose strands a `Hair3D` grows when the character is placed (the file keeps
+the scalp). A character's expression shapes are blend shapes in the file, which makes it large
+(about 15 MB for a character with a head and teeth).
 
 ### spline_mesh.get
 

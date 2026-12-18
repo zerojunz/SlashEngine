@@ -1453,3 +1453,180 @@ TEST_CASE("character.sheet: the title row shows the seed a recipe records") {
     const int height = static_cast<int>(plain.height);
     CHECK(marked_in(with_seed, 0, height) > marked_in(plain, 0, height));
 }
+
+// ---- model.export ----
+
+namespace {
+
+// A crate with a "broken" variant: the lid is gone.
+constexpr std::string_view kCrate = R"({"format": 1,
+    "materials": {"pine": {"albedo_color": [0.78, 0.6, 0.36, 1]}},
+    "parts": [{"name": "box", "shape": "box", "size": [0.5, 0.5, 0.5], "position": [0, 0.25, 0],
+               "material": "pine"},
+              {"name": "lid", "shape": "box", "size": [0.54, 0.03, 0.54],
+               "position": [0, 0.515, 0], "material": "pine"}],
+    "variants": {"broken": {"parts": {"lid": null}}}})";
+
+// The knight with a groom in the place of its short hair.
+std::string groomed_knight() {
+    std::string text(kKnight);
+    const std::string_view style = R"("hair": {"style": "short",)";
+    text.replace(text.find(style), style.size(),
+                 R"("hair": {"style": "short", "groom": "hair.groom.json",)");
+    return text;
+}
+
+std::map<std::string, std::string_view> export_files(const std::string& groomed) {
+    std::map<std::string, std::string_view> files = kFiles;
+    files["props/crate.model.json"] = kCrate;
+    files["characters/groomed.character.json"] = groomed;
+    files["hair.groom.json"] = R"({"format": 1, "guides": 6, "length": 0.15})";
+    return files;
+}
+
+slash::scene3d::Model glb_at(Project& project, std::string_view path) {
+    const std::string bytes = bytes_at(project, path);
+    auto model = slash::scene3d::load_model(bytes, path, reader_of(project));
+    REQUIRE_MESSAGE(model.ok(), model.error().message);
+    return std::move(model).value();
+}
+
+} // namespace
+
+TEST_CASE("model.export: a character recipe leaves as a .glb with its skin and animations") {
+    const std::string groomed = groomed_knight();
+    Project project("export_character_project", export_files(groomed));
+    json::Value reply =
+        project.ok("model.export", R"({"path": "characters/knight.character.json"})");
+    CHECK(at(reply, "out").as_string() == "characters/knight.glb");
+    REQUIRE(exists_at(project, "characters/knight.glb"));
+    const slash::scene3d::Model model = glb_at(project, "characters/knight.glb");
+    CHECK(model.skins.size() == 1);
+    // A looping clip is written with "-loop" on its name, as Godot's importer expects.
+    const auto clip = [&](std::string_view name) -> const slash::scene3d::ModelAnimation* {
+        for (const auto& animation : model.animations) {
+            if (animation.name == name) {
+                return &animation;
+            }
+        }
+        return nullptr;
+    };
+    for (const std::string_view looping : {"idle-loop", "walk-loop"}) {
+        INFO(looping);
+        REQUIRE(clip(looping) != nullptr);
+        CHECK(clip(looping)->loop);
+    }
+    for (const std::string_view once : {"fist_right", "jaw_open"}) {
+        INFO(once);
+        REQUIRE(clip(once) != nullptr);
+        CHECK_FALSE(clip(once)->loop);
+    }
+    // The reply says what the file holds.
+    const slash::scene3d::ModelSummary summary = slash::scene3d::summarize(model);
+    CHECK(at(reply, "triangles").as_int() == static_cast<std::int64_t>(summary.triangles));
+    CHECK(at(reply, "triangles").as_int() > 0);
+    CHECK(at(reply, "nodes").as_int() == static_cast<std::int64_t>(model.nodes.size()));
+    CHECK(at(reply, "skins").as_int() == 1);
+    std::vector<std::string> names;
+    for (const auto& animation : model.animations) {
+        names.push_back(animation.name);
+    }
+    std::vector<std::string> listed;
+    for (const json::Value& name : at(reply, "animations").as_array()) {
+        listed.push_back(name.as_string());
+    }
+    CHECK(listed == names);
+    CHECK(at(reply, "bytes").as_int() ==
+          static_cast<std::int64_t>(bytes_at(project, "characters/knight.glb").size()));
+    CHECK(at(reply, "left_out").as_array().empty());
+    // files holds what was written, as every generator's reply does.
+    const json::Value& files = at(reply, "files");
+    REQUIRE(files.as_array().size() == 1);
+    CHECK(at(files.as_array()[0], "path").as_string() == "characters/knight.glb");
+    CHECK(at(files.as_array()[0], "bytes").as_int() == at(reply, "bytes").as_int());
+    CHECK(at(files.as_array()[0], "hash").as_string() ==
+          slash::sha256_hex(bytes_at(project, "characters/knight.glb")).substr(0, 12));
+}
+
+TEST_CASE("model.export: a groomed character reports its hair as left out") {
+    const std::string groomed = groomed_knight();
+    Project project("export_groom_project", export_files(groomed));
+    json::Value reply =
+        project.ok("model.export", R"({"path": "characters/groomed.character.json"})");
+    const json::Value& left_out = at(reply, "left_out");
+    REQUIRE(left_out.as_array().size() == 1);
+    CHECK(left_out.as_array()[0].as_string() == "hair");
+    CHECK(exists_at(project, "characters/groomed.glb"));
+}
+
+TEST_CASE("model.export: out must be a .glb and names where it is") {
+    const std::string groomed = groomed_knight();
+    Project project("export_out_project", export_files(groomed));
+    command::Reply gltf =
+        project.call("model.export", R"({"path": "props/crate.model.json", "out": "x.gltf"})");
+    CHECK_FALSE(gltf.ok);
+    CHECK(gltf.message.find("/out") != std::string::npos);
+    CHECK_FALSE(exists_at(project, "x.gltf"));
+    command::Reply outside =
+        project.call("model.export", R"({"path": "props/crate.model.json", "out": "../x.glb"})");
+    CHECK_FALSE(outside.ok);
+    CHECK(outside.message.find("/out") != std::string::npos);
+    command::Reply not_a_model = project.call("model.export", R"({"path": "hair.groom.json"})");
+    CHECK_FALSE(not_a_model.ok);
+    CHECK(not_a_model.message.find("/path") != std::string::npos);
+    command::Reply missing =
+        project.call("model.export", R"({"path": "props/nothing.model.json"})");
+    CHECK_FALSE(missing.ok);
+    CHECK(missing.message.find("/path") != std::string::npos);
+    // A given out is used as it is.
+    json::Value given = project.ok(
+        "model.export", R"({"path": "props/crate.model.json", "out": "export/box.glb"})");
+    CHECK(at(given, "out").as_string() == "export/box.glb");
+    CHECK(exists_at(project, "export/box.glb"));
+}
+
+TEST_CASE("model.export: a recipe's variant is written beside the recipe under its name") {
+    const std::string groomed = groomed_knight();
+    Project project("export_variant_project", export_files(groomed));
+    json::Value whole = project.ok("model.export", R"({"path": "props/crate.model.json"})");
+    CHECK(at(whole, "out").as_string() == "props/crate.glb");
+    json::Value broken =
+        project.ok("model.export", R"({"path": "props/crate.model.json::broken"})");
+    CHECK(at(broken, "out").as_string() == "props/crate.broken.glb");
+    REQUIRE(exists_at(project, "props/crate.broken.glb"));
+    // The variant has no lid, so it has fewer triangles than the whole crate.
+    CHECK(at(broken, "triangles").as_int() < at(whole, "triangles").as_int());
+    CHECK(at(broken, "triangles").as_int() ==
+          static_cast<std::int64_t>(
+              slash::scene3d::summarize(glb_at(project, "props/crate.broken.glb")).triangles));
+}
+
+TEST_CASE("model.export: undo takes the file away, and a repeat leaves it alone") {
+    const std::string groomed = groomed_knight();
+    Project project("export_undo_project", export_files(groomed));
+    const std::string call = R"({"path": "props/crate.model.json"})";
+    project.ok("model.export", call);
+    REQUIRE(exists_at(project, "props/crate.glb"));
+    project.ok("undo");
+    CHECK_FALSE(exists_at(project, "props/crate.glb"));
+    project.ok("model.export", call);
+    const std::string first = bytes_at(project, "props/crate.glb");
+    json::Value again = project.ok("model.export", call);
+    CHECK(bytes_at(project, "props/crate.glb") == first);
+    CHECK(again.find("unchanged") != nullptr);
+    // A dry run writes nothing.
+    project.ok("undo");
+    CHECK_FALSE(exists_at(project, "props/crate.glb"));
+    json::Value dry =
+        project.ok("model.export", R"({"path": "props/crate.model.json", "dry_run": true})");
+    CHECK(dry["dry_run"].as_bool());
+    const json::Value& listed = at(at(dry, "result"), "files").as_array()[0];
+    CHECK(at(listed, "path").as_string() == "props/crate.glb");
+    CHECK_FALSE(exists_at(project, "props/crate.glb"));
+    // What it lists is what a real run then writes.
+    project.ok("model.export", call);
+    CHECK(at(listed, "bytes").as_int() ==
+          static_cast<std::int64_t>(bytes_at(project, "props/crate.glb").size()));
+    CHECK(at(listed, "hash").as_string() ==
+          slash::sha256_hex(bytes_at(project, "props/crate.glb")).substr(0, 12));
+}

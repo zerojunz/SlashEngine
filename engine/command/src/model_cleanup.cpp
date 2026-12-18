@@ -1,13 +1,17 @@
 #include "slash/command/model_cleanup.hpp"
 
+#include "slash/asset/assets.hpp"
 #include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
+#include "slash/core/json.hpp"
+#include "slash/core/sha256.hpp"
 #include "slash/core/text.hpp"
 #include "slash/scene3d/cleanup.hpp"
 #include "slash/scene3d/humanoid.hpp"
 #include "slash/scene3d/model.hpp"
 #include "slash/scene3d/skeleton.hpp"
 #include "slash/storyboard/storyboard.hpp"
+#include "slash/world/character.hpp"
 
 #include <cmath>
 #include <optional>
@@ -35,6 +39,19 @@ std::string glb_path(std::string_view path) {
     const std::size_t name = slash == std::string_view::npos ? 0 : slash + 1;
     const std::size_t dot = path.find('.', name);
     return std::string(path.substr(0, dot)) + ".glb";
+}
+
+// Where model.export writes a model by default: the model file's path with its extensions replaced
+// by the form it names, if any, and ".glb" ("props/crate.model.json::broken" is
+// "props/crate.broken.glb").
+std::string export_path(std::string_view path) {
+    std::string out = glb_path(asset::file_of(path));
+    const std::string_view form = asset::subresource_of(path);
+    if (!form.empty()) {
+        out.resize(out.size() - std::string_view(".glb").size());
+        out += "." + std::string(form) + ".glb";
+    }
+    return out;
 }
 
 // Reads the project's files, for write_glb and delighting.
@@ -67,6 +84,91 @@ Reply write_glb_result(Session& session, const std::string& out, std::string glb
     }
     session.add_undo_file(out, std::move(before).value(), std::move(glb));
     return Reply::success(std::move(result));
+}
+
+// What a model file can't hold of what the model's entity would draw: "hair" for a character recipe
+// that names a groom, which a Hair3D grows strands for.
+json::Array left_out_of(Session& session, std::string_view path) {
+    json::Array left_out;
+    const std::string_view file = asset::file_of(path);
+    if (!world::is_character_path(file)) {
+        return left_out;
+    }
+    const scene3d::ModelReader read = project_files(session);
+    auto text = read(file);
+    auto doc = text ? json::parse(text.value()) : Result<json::Value>(text.error());
+    if (!doc) {
+        return left_out;
+    }
+    auto recipe = world::parse_character(doc.value(), read);
+    if (recipe && !recipe.value().hair.groom.empty()) {
+        left_out.emplace_back("hair");
+    }
+    return left_out;
+}
+
+} // namespace
+
+Reply export_glb(Session& session, std::string_view path, const std::string& out) {
+    if (!scene3d::is_model_path(path)) {
+        return param_error(
+            code::kInvalidParams, "/path",
+            quoted(path) +
+                " isn't a model: give a .gltf, .glb, .obj, .fbx, .blend, USD, Alembic or "
+                ".model.json file, a character, creature or vehicle recipe, or a recipe's "
+                "variant (\"crate.model.json::broken\")");
+    }
+    if (!out.ends_with(".glb")) {
+        return param_error(code::kInvalidParams, "/out",
+                           quoted(out) + " isn't a .glb file, which an export writes");
+    }
+    if (auto full = session.resolve_path(out); !full) {
+        return param_error(code::kInvalidParams, "/out", full.error().message);
+    }
+    auto loaded = session.assets().load<scene3d::Model>(std::string(path));
+    if (!loaded) {
+        return param_error(code::kInvalidParams, "/path", loaded.error().message);
+    }
+    const scene3d::ModelReader read = project_files(session);
+    auto glb = scene3d::write_glb(*loaded.value(), out, read);
+    if (!glb) {
+        return Reply::failure(glb.error());
+    }
+    // The reply describes the file, read back: the loop clips carry their "-loop" names, and
+    // animations with nothing to move are not in it.
+    auto written = scene3d::load_model(glb.value(), out, read);
+    if (!written) {
+        return Reply::failure(written.error());
+    }
+    const scene3d::Model& model = written.value();
+
+    json::Value result;
+    result["out"] = out;
+    result["bytes"] = static_cast<std::int64_t>(glb.value().size());
+    result["triangles"] = static_cast<std::int64_t>(scene3d::summarize(model).triangles);
+    result["nodes"] = static_cast<std::int64_t>(model.nodes.size());
+    result["skins"] = static_cast<std::int64_t>(model.skins.size());
+    json::Array animations;
+    for (const scene3d::ModelAnimation& animation : model.animations) {
+        animations.emplace_back(animation.name);
+    }
+    result["animations"] = std::move(animations);
+    result["left_out"] = left_out_of(session, path);
+    json::Value file;
+    file["path"] = out;
+    file["bytes"] = static_cast<std::int64_t>(glb.value().size());
+    file["hash"] = sha256_hex(glb.value()).substr(0, 12);
+    result["files"] = json::Array{std::move(file)};
+    return write_glb_result(session, out, std::move(glb).value(), std::move(result));
+}
+
+namespace {
+
+Reply model_export(Session& session, const json::Value& params) {
+    const std::string& path = params.find("path")->as_string();
+    const json::Value* out_param = params.find("out");
+    return export_glb(session, path,
+                      out_param != nullptr ? out_param->as_string() : export_path(path));
 }
 
 Reply model_cleanup(Session& session, const json::Value& params) {
@@ -445,6 +547,27 @@ void register_model_cleanup_commands(Registry& registry) {
                                  {"fix_silhouette", std::move(fix_silhouette)}},
                                 {"path"}),
         .handler = model_retarget,
+    });
+
+    json::Value model = property(
+        "string",
+        "The model: a .gltf, .glb, .obj, .fbx, .blend or .model.json file, a character, "
+        "creature or vehicle recipe, or a recipe's variant (\"crate.model.json::broken\"), "
+        "project path.");
+    model["minLength"] = 1;
+    json::Value glb = property(
+        "string", "The .glb file to write. Default: path's file as a .glb, with a variant's name "
+                  "before the extension (\"crate.broken.glb\").");
+    glb["minLength"] = 1;
+    registry.add({
+        .name = "model.export",
+        .description = "Writes any model, a character, creature or vehicle recipe, or a recipe's "
+                       "variant, as one .glb file with its skins and animations, for other tools. "
+                       "Returns its counts, its animations' names and what a .glb can't hold.",
+        .capabilities = {Capability::Read, Capability::Edit, Capability::Filesystem},
+        .effect = Effect::Edit,
+        .params = params_schema({{"path", std::move(model)}, {"out", std::move(glb)}}, {"path"}),
+        .handler = model_export,
     });
 }
 
