@@ -176,8 +176,8 @@ std::vector<Bone> skeleton(const CharacterMeasures& m, const world::CharacterFac
     bone("Head").head = {0.0F, base, 0.0F};
     bone("Jaw").head = {0.0F, base + (hh * 0.42F), hr * 0.1F};
     const world::FaceEyes eyes = world::face_eyes(face, world::character_head(m));
-    // Arms hang 12 degrees out from straight down.
-    const Vec2 out = cos_sin(0.2094395F);
+    // Arms hang 12 degrees out from straight down (the rest the cycles are measured from).
+    const Vec2 out = cos_sin(world::kRestArmOut);
     for (const std::string_view side_name : kSides) {
         const real_t side = side_sign(side_name);
         const std::string name(side_name);
@@ -1091,19 +1091,17 @@ void add_clips(Model& model, const std::vector<Bone>& bones) {
 }
 
 // The loops every character plays: idle (2 s) and walk (1 s), a key every eighth of the loop and
-// the end equal to the start. The character faces +z, so a leg swings forward about -x (a knee
-// bends back about +x), and the left side is +x. Angles go through cos_sin, so keys are the same
-// everywhere. The arms hang 6 degrees out from the body (the rest is 12), swaying in idle and
-// swinging against the legs in the walk.
-constexpr int kCycleKeys = 8;
-constexpr float kIdleOutDegrees = 6.0F;
-constexpr float kRestOutDegrees = 12.0F; // as skeleton() lays the arms out
+// the end equal to the start, as the angles world::cycle_angles gives (which the cut-out's cycles
+// read too). The character faces +z, so a leg swings forward about -x (a knee bends back about
+// the same axis, the other way), and the left side is +x. The arms hang half as far out as at
+// rest, swaying in idle and swinging against the legs in the walk.
+constexpr int kCycleKeys = world::kCycleKeys;
 
 // What one bone does at each key (0 to 7; key 8 is key 0), as a turn in the model's space.
 template <typename Turn>
 NodeTrack cycle_track(const Model& model, const std::vector<Bone>& bones, std::string_view name,
                       double length, const Turn& turn) {
-    const std::size_t index = bone_index(bones, std::string(name));
+    const std::size_t index = bone_index(bones, name);
     NodeTrack track;
     track.node = index;
     track.property = NodeProperty::Rotation;
@@ -1117,71 +1115,66 @@ NodeTrack cycle_track(const Model& model, const std::vector<Bone>& bones, std::s
     return track;
 }
 
-// The sine and cosine of a turn of phase (1 is a whole turn).
-Vec2f wave(float phase) {
-    const Vec2f cs = cos_sin(phase * 6.2831853F);
-    return {cs.y, cs.x};
-}
-
 constexpr Vec3 kForward{-1.0F, 0.0F, 0.0F}; // the axis a swing forward turns about
 
-Quat swing(float degrees) {
-    return turn_about(kForward, degrees * kRadians);
+Quat swing(float radians) {
+    return turn_about(kForward, radians);
 }
 
-// An arm held out degrees from the body, then swung forward by swing_degrees.
-Quat arm_turn(float side, float out_degrees, float swing_degrees) {
-    return multiply(
-        swing(swing_degrees),
-        turn_about({0.0F, 0.0F, 1.0F}, side * (out_degrees - kRestOutDegrees) * kRadians));
+// An arm held out_radians from straight down, then swung forward by swing_radians. The rest holds
+// it world::kRestArmOut out.
+Quat arm_turn(float side, float out_radians, float swing_radians) {
+    return multiply(swing(swing_radians),
+                    turn_about({0.0F, 0.0F, 1.0F}, side * (out_radians - world::kRestArmOut)));
+}
+
+// A clip's angles at a share of its loop.
+world::CycleAngles angles_of(std::string_view clip, float phase) {
+    return world::cycle_angles(clip, phase).value();
+}
+
+world::CycleSide side_angles(std::string_view clip, bool left, float phase) {
+    const world::CycleAngles angles = angles_of(clip, phase);
+    return left ? angles.left : angles.right;
 }
 
 void add_cycles(Model& model, const std::vector<Bone>& bones, float height) {
-    {
-        ModelAnimation idle;
-        idle.name = "idle";
-        idle.length = 2.0;
-        idle.loop = true;
-        // The chest and spine breathe 2 degrees back and forth; the arms sway 2 degrees about
-        // hanging 6 degrees out, as the chest rises.
-        const auto breathe = [](float phase) { return swing(-2.0F * wave(phase).x); };
-        idle.tracks.push_back(cycle_track(model, bones, "Spine", idle.length, breathe));
-        idle.tracks.push_back(cycle_track(model, bones, "Chest", idle.length, breathe));
-        for (const std::string_view side : kSides) {
-            const auto sign = static_cast<float>(side_sign(side));
-            idle.tracks.push_back(cycle_track(
-                model, bones, std::string(side) + "UpperArm", idle.length, [sign](float phase) {
-                    return arm_turn(sign, kIdleOutDegrees + (2.0F * wave(phase).x), 0.0F);
-                }));
-        }
-        model.animations.push_back(std::move(idle));
-    }
+    ModelAnimation idle;
+    idle.name = "idle";
+    idle.length = world::cycle_length(idle.name);
+    idle.loop = true;
     ModelAnimation walk;
     walk.name = "walk";
-    walk.length = 1.0;
+    walk.length = world::cycle_length(walk.name);
     walk.loop = true;
-    // The left leg is farthest forward a quarter of the way through; the right is half a loop
-    // behind, and each arm swings against the leg on its side. A knee bends back 0 to 40 degrees
-    // while its leg swings forward, so the foot clears the ground.
+    const auto breathe = [](float phase) { return swing(angles_of("idle", phase).spine); };
+    idle.tracks.push_back(cycle_track(model, bones, "Spine", idle.length, breathe));
+    idle.tracks.push_back(cycle_track(model, bones, "Chest", idle.length, breathe));
     for (const std::string_view side : kSides) {
-        // +1 for the left side, whose leg swings forward a half loop before the right's does.
         const auto sign = static_cast<float>(side_sign(side));
+        const bool left = sign > 0.0F;
         const std::string prefix(side);
+        const auto arm = [&](std::string_view clip) {
+            return [clip, sign, left](float phase) {
+                const world::CycleSide angles = side_angles(clip, left, phase);
+                return arm_turn(sign, angles.arm_out, angles.upper_arm);
+            };
+        };
+        idle.tracks.push_back(
+            cycle_track(model, bones, prefix + "UpperArm", idle.length, arm("idle")));
         walk.tracks.push_back(
-            cycle_track(model, bones, prefix + "UpperLeg", walk.length,
-                        [sign](float phase) { return swing(sign * 25.0F * wave(phase).x); }));
-        walk.tracks.push_back(
-            cycle_track(model, bones, prefix + "LowerLeg", walk.length, [sign](float phase) {
-                const float forward = sign * wave(phase).y;
-                return turn_about({1.0F, 0.0F, 0.0F}, 40.0F * std::max(0.0F, forward) * kRadians);
+            cycle_track(model, bones, prefix + "UpperLeg", walk.length, [left](float phase) {
+                return swing(side_angles("walk", left, phase).upper_leg);
             }));
         walk.tracks.push_back(
-            cycle_track(model, bones, prefix + "UpperArm", walk.length, [sign](float phase) {
-                return arm_turn(sign, kIdleOutDegrees, -sign * 20.0F * wave(phase).x);
+            cycle_track(model, bones, prefix + "LowerLeg", walk.length, [left](float phase) {
+                return swing(side_angles("walk", left, phase).lower_leg);
             }));
+        walk.tracks.push_back(
+            cycle_track(model, bones, prefix + "UpperArm", walk.length, arm("walk")));
     }
-    // The hips sink 2% of the height at each contact (a quarter and three quarters through) and
-    // rise to their rest as the legs pass.
+    model.animations.push_back(std::move(idle));
+    // The hips sink at each contact and rise to their rest as the legs pass.
     const std::size_t hips = bone_index(bones, "Hips");
     NodeTrack bob;
     bob.node = hips;
@@ -1189,11 +1182,11 @@ void add_cycles(Model& model, const std::vector<Bone>& bones, float height) {
     for (int k = 0; k < kCycleKeys; ++k) {
         const float phase = static_cast<float>(k) / static_cast<float>(kCycleKeys);
         bob.times.push_back(static_cast<float>(walk.length * static_cast<double>(k) / kCycleKeys));
-        const float dip = 0.5F * (wave(phase * 2.0F).y - 1.0F);
         const Vec3 at = model.nodes[hips].position;
-        bob.values.push_back({static_cast<float>(at.x),
-                              static_cast<float>(at.y) + (0.02F * height * dip),
-                              static_cast<float>(at.z)});
+        bob.values.push_back(
+            {static_cast<float>(at.x),
+             static_cast<float>(at.y) + (height * angles_of("walk", phase).hip_dip),
+             static_cast<float>(at.z)});
     }
     bob.times.push_back(static_cast<float>(walk.length));
     bob.values.push_back(bob.values.front());

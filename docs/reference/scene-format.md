@@ -5932,6 +5932,13 @@ cloth, and only one prop may be at a point; `scene validate` reports each at its
   iris moves toward the entity looked at, the jaw turns down (0.4 radians open) and the fingers
   curl back toward the palm (`"open"`, `"relaxed"`, `"grip"`, `"fist"`, or `"point"` with the
   index straight), turned the way it faces; unset, they go back to rest. Props draw only in 3D.
+  `world::cutout_cycle(recipe, "idle" or "walk", seconds)` gives the same two loops for the
+  cut-out, as the rotations (radians, counterclockwise, a hanging limb swinging forward is
+  positive) and the pelvis's rise (meters) of its bones, seen from the model's right side (the
+  `_front` limbs are the model's right ones), from the angles in `world::cycle_angles` that the
+  3D clips are keyed by too. A track in an `Animator`'s library with a `target` mapped to a part
+  (`"targets": {"leg": "<id>_upper_leg_front"}`) turns it with `Transform2D/rotation` as it does
+  any entity.
 
 - **Its anatomy** is a skeleton and muscles under the skin, after Chaos Flesh, sized by the
   recipe's measures and its body's `muscle` and `fat`, the same in both dimensions. The bones are

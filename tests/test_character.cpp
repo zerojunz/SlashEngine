@@ -524,6 +524,196 @@ TEST_CASE("character: outlines tell builds apart, and colors are measured in Okl
     CHECK(world::color_difference({0.5F, 0.5F, 0.5F, 1}, {0.51F, 0.5F, 0.5F, 1}) < 2.0F);
 }
 
+TEST_CASE("character: the cycles' angles are pinned to their numbers") {
+    const world::CharacterRecipe recipe = recipe_of(kKnight);
+    auto model = scene3d::build_character(recipe, files_reader(kFiles));
+    REQUIRE(model.ok());
+    const scene3d::Model& knight = model.value();
+    const auto index = [&](std::string_view name) {
+        const int found = scene3d::find_node(knight, name);
+        REQUIRE_MESSAGE(found >= 0, name);
+        return static_cast<std::size_t>(found);
+    };
+    const auto limb = [&](const std::vector<world::Affine3D>& globals, std::string_view from,
+                          std::string_view to) {
+        return globals[index(to)].origin - globals[index(from)].origin;
+    };
+    const auto degrees_between = [](slash::Vec3 a, slash::Vec3 b) {
+        const float dot = (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
+        const float c = dot / (distance(a, {}) * distance(b, {}));
+        return std::acos(std::clamp(c, -1.0F, 1.0F)) * 57.2957795F;
+    };
+    const slash::Vec3 down{0.0F, -1.0F, 0.0F};
+    const std::vector<world::Affine3D> rest = posed(knight, "");
+    // The arms rest 12 degrees out from straight down; in idle they hang 6 degrees out where
+    // their sway is zero (0 s), and in the walk they do too.
+    CHECK(degrees_between(limb(rest, "LeftUpperArm", "LeftLowerArm"), down) ==
+          doctest::Approx(12.0F).epsilon(0.002));
+    CHECK(degrees_between(limb(posed_at(knight, "idle", 0.0), "LeftUpperArm", "LeftLowerArm"),
+                          down) == doctest::Approx(6.0F).epsilon(0.002));
+    CHECK(degrees_between(limb(posed_at(knight, "walk", 0.0), "RightUpperArm", "RightLowerArm"),
+                          down) == doctest::Approx(6.0F).epsilon(0.002));
+    // The shin is bent 40 degrees from the thigh at the knee's most bent key (0 s, the left leg
+    // passing under the body), and straight when its leg is farthest forward.
+    const auto bent = posed_at(knight, "walk", 0.0);
+    CHECK(degrees_between(limb(bent, "LeftUpperLeg", "LeftLowerLeg"),
+                          limb(bent, "LeftLowerLeg", "LeftFoot")) ==
+          doctest::Approx(40.0F).epsilon(0.002));
+    const auto forward = posed_at(knight, "walk", 0.25);
+    CHECK(degrees_between(limb(forward, "LeftUpperLeg", "LeftLowerLeg"),
+                          limb(forward, "LeftLowerLeg", "LeftFoot")) < 0.1F);
+    // The arms swing 20 degrees to either side of hanging 6 degrees out, against their legs.
+    const float cos_out = std::cos(6.0F * 0.0174532925F);
+    const slash::Vec3 left_arm = limb(forward, "LeftUpperArm", "LeftLowerArm");
+    const slash::Vec3 right_arm = limb(forward, "RightUpperArm", "RightLowerArm");
+    CHECK(left_arm.z / distance(left_arm, {}) ==
+          doctest::Approx(-cos_out * std::sin(20.0F * 0.0174532925F)).epsilon(0.002));
+    CHECK(right_arm.z / distance(right_arm, {}) ==
+          doctest::Approx(cos_out * std::sin(20.0F * 0.0174532925F)).epsilon(0.002));
+    // The spine and the chest each turn 2 degrees each way in idle: the spine's direction to
+    // the chest differs by 4 degrees between the two peaks (0.5 s and 1.5 s), and the chest's
+    // to the upper chest, which both turn, by 8.
+    const auto in = posed_at(knight, "idle", 0.5);
+    const auto out = posed_at(knight, "idle", 1.5);
+    CHECK(degrees_between(limb(in, "Spine", "Chest"), limb(out, "Spine", "Chest")) ==
+          doctest::Approx(4.0F).epsilon(0.002));
+    CHECK(degrees_between(limb(in, "Chest", "UpperChest"), limb(out, "Chest", "UpperChest")) ==
+          doctest::Approx(8.0F).epsilon(0.002));
+}
+
+namespace {
+
+const world::CutoutPose* pose_named(const std::vector<world::CutoutPose>& poses,
+                                    std::string_view bone) {
+    for (const world::CutoutPose& pose : poses) {
+        if (pose.bone == bone) {
+            return &pose;
+        }
+    }
+    FAIL(bone);
+    return nullptr;
+}
+
+} // namespace
+
+TEST_CASE("character: the cut-out walks and idles as the model does") {
+    const world::CharacterRecipe recipe = recipe_of(kKnight);
+    const float height = world::character_measures(recipe).top;
+    const auto rotation = [&](std::string_view clip, float time, std::string_view bone) {
+        return pose_named(world::cutout_cycle(recipe, clip, time), bone)->rotation;
+    };
+    CHECK(world::cutout_cycle(recipe, "run", 0.0F).empty());
+    CHECK(world::cutout_cycle(recipe, "", 0.0F).empty());
+    // Every pose names a bone of the cut-out, and the cycles pose the same ones.
+    const std::vector<world::CutoutBone> bones = world::character_cutout(recipe);
+    for (const std::string_view clip : {"idle", "walk"}) {
+        const std::vector<world::CutoutPose> poses = world::cutout_cycle(recipe, clip, 0.3F);
+        CHECK(poses.size() == 10);
+        for (const world::CutoutPose& pose : poses) {
+            CHECK(std::ranges::any_of(bones, [&](const auto& b) { return b.name == pose.bone; }));
+        }
+    }
+    // The walk's upper legs trade places between its two contacts (0.25 s and 0.75 s), 25
+    // degrees forward and back; the near leg is the model's right one, so the far leg leads.
+    const float quarter = 25.0F * 0.0174532925F;
+    CHECK(rotation("walk", 0.25F, "upper_leg_back") == doctest::Approx(quarter).epsilon(1e-5));
+    CHECK(rotation("walk", 0.25F, "upper_leg_front") == doctest::Approx(-quarter).epsilon(1e-5));
+    CHECK(rotation("walk", 0.75F, "upper_leg_back") ==
+          doctest::Approx(rotation("walk", 0.25F, "upper_leg_front")).epsilon(1e-5));
+    CHECK(rotation("walk", 0.75F, "upper_leg_front") ==
+          doctest::Approx(rotation("walk", 0.25F, "upper_leg_back")).epsilon(1e-5));
+    // Knees bend back (negative, 40 degrees) while their leg swings forward; arms swing against
+    // the legs on their side; the lower arms hang.
+    CHECK(rotation("walk", 0.0F, "lower_leg_back") ==
+          doctest::Approx(-40.0F * 0.0174532925F).epsilon(1e-5));
+    CHECK(rotation("walk", 0.0F, "lower_leg_front") == 0.0F);
+    CHECK(rotation("walk", 0.25F, "upper_arm_back") ==
+          doctest::Approx(-20.0F * 0.0174532925F).epsilon(1e-5));
+    CHECK(rotation("walk", 0.25F, "upper_arm_front") ==
+          doctest::Approx(20.0F * 0.0174532925F).epsilon(1e-5));
+    CHECK(rotation("walk", 0.25F, "lower_arm_back") == 0.0F);
+    // The pelvis sinks 2% of the height at each contact and is up at the passes, in meters.
+    const world::CutoutPose contact =
+        *pose_named(world::cutout_cycle(recipe, "walk", 0.25F), "pelvis");
+    CHECK(contact.offset.x == 0.0F);
+    CHECK(contact.offset.y == doctest::Approx(-0.02F * height).epsilon(1e-5));
+    const world::CutoutPose passing =
+        *pose_named(world::cutout_cycle(recipe, "walk", 0.5F), "pelvis");
+    CHECK(passing.offset.y == doctest::Approx(0.0F).epsilon(1e-5));
+    // Time wraps by the clip's length: the walk's is 1 s, idle's 2 s.
+    CHECK(rotation("walk", 1.25F, "upper_leg_back") ==
+          doctest::Approx(rotation("walk", 0.25F, "upper_leg_back")).epsilon(1e-5));
+    CHECK(rotation("walk", -0.75F, "upper_leg_back") ==
+          doctest::Approx(rotation("walk", 0.25F, "upper_leg_back")).epsilon(1e-5));
+    CHECK(rotation("idle", 2.0F, "chest") == doctest::Approx(rotation("idle", 0.0F, "chest")));
+    // Between keys the angle is the line between them: the walk's keys 0 and 1 (0 and 0.125 s)
+    // hold 0 and 25 sin 45 degrees.
+    CHECK(rotation("walk", 0.0625F, "upper_leg_back") ==
+          doctest::Approx(0.5F * quarter * 0.70710678F).epsilon(1e-4));
+    // Idle: the chest leans forward (negative) 4 degrees at one peak and back at the other, and
+    // the legs stand.
+    CHECK(rotation("idle", 0.5F, "chest") == doctest::Approx(-4.0F * 0.0174532925F).epsilon(1e-5));
+    CHECK(rotation("idle", 1.5F, "chest") == doctest::Approx(4.0F * 0.0174532925F).epsilon(1e-5));
+    CHECK(rotation("idle", 0.5F, "upper_leg_back") == 0.0F);
+    CHECK(pose_named(world::cutout_cycle(recipe, "idle", 0.5F), "pelvis")->offset.y == 0.0F);
+}
+
+TEST_CASE("character: the cut-out's legs swing as the model's do, at the keys") {
+    const world::CharacterRecipe recipe = recipe_of(kKnight);
+    auto model = scene3d::build_character(recipe, files_reader(kFiles));
+    REQUIRE(model.ok());
+    const scene3d::Model& knight = model.value();
+    const auto index = [&](std::string_view name) {
+        const int found = scene3d::find_node(knight, name);
+        REQUIRE_MESSAGE(found >= 0, name);
+        return static_cast<std::size_t>(found);
+    };
+    // The model's left thigh at a key, seen from its right side as the cut-out is: its forward
+    // tilt (z over its length) is the sine of the cut-out's far upper leg's rotation.
+    for (const double time : {0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.875}) {
+        const auto globals = posed_at(knight, "walk", time);
+        const slash::Vec3 thigh =
+            globals[index("LeftLowerLeg")].origin - globals[index("LeftUpperLeg")].origin;
+        const float tilt = std::asin(thigh.z / distance(thigh, {}));
+        const std::vector<world::CutoutPose> poses =
+            world::cutout_cycle(recipe, "walk", static_cast<float>(time));
+        CHECK(tilt == doctest::Approx(pose_named(poses, "upper_leg_back")->rotation).epsilon(1e-4));
+        const slash::Vec3 hips = globals[index("Hips")].origin;
+        const float dip = hips.y - posed_at(knight, "walk", 0.5)[index("Hips")].origin.y;
+        CHECK(dip == doctest::Approx(pose_named(poses, "pelvis")->offset.y).epsilon(1e-4));
+    }
+}
+
+TEST_CASE("character: an Animator's track on a target turns a cut-out's part") {
+    std::map<std::string, std::string_view> files = kFiles;
+    files["leg.anim.json"] = R"({"format": 1, "animations": {"kick": {"length": 1, "tracks": [
+        {"target": "leg", "path": "Transform2D/rotation",
+         "keys": [{"time": 0, "value": 0}, {"time": 1, "value": 1}]}]}}})";
+    Project project("character_animator_project", files);
+    project.ok(
+        "character.place",
+        R"({"recipe": "characters/farmer.character.json", "id": "farmer", "at": [200, 300]})");
+    project.ok("step", R"({"ticks": 1})");
+    world::World& world = project.session->world();
+    const auto rotation_of = [&](std::string_view id) {
+        const entt::entity part = world.find(id);
+        REQUIRE((part != entt::null));
+        return world.ecs().get<world::Transform2D>(part).rotation;
+    };
+    CHECK(rotation_of("farmer_upper_leg_front") == 0.0F);
+    project.ok("component.set", R"({"id": "farmer", "components": {"Animator": {
+        "library": "leg.anim.json", "animation": "kick",
+        "targets": {"leg": "farmer_upper_leg_front"}}}})");
+    project.ok("step", R"({"ticks": 30})");
+    const float turned = rotation_of("farmer_upper_leg_front");
+    CHECK(turned > 0.4F);
+    CHECK(turned < 0.6F);
+    // The character system doesn't put it back, and the other leg stays where it was.
+    project.ok("step", R"({"ticks": 6})");
+    CHECK(rotation_of("farmer_upper_leg_front") > turned);
+    CHECK(rotation_of("farmer_upper_leg_back") == 0.0F);
+}
+
 TEST_CASE("character: a 2D cut-out keeps bones in a tree, the far limbs behind") {
     const std::vector<world::CutoutBone> bones = world::character_cutout(recipe_of(kFarmer));
     REQUIRE_FALSE(bones.empty());

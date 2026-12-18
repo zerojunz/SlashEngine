@@ -169,7 +169,8 @@ humanoid profile (fingers, eyes and jaw) plus twist bones, each turned as the pr
 (`Body::along`, `trunk_at`, `jaw_weights`; `rig::mix_weights`), with hand poses and `jaw_open`
 as its own animations (`add_clips`) and two loops (`add_cycles`): `idle` (2 s; the spine and
 chest breathe and the arms sway) and `walk` (1 s; the legs, knees and arms swing and the hips
-bob), keyed every eighth of the loop by turns in the model's space with angles through `cos_sin`,
+bob), keyed every eighth of the loop by turns in the model's space with angles through `cos_sin`
+(the angles are `world::cycle_angles`, which `world::cutout_cycle` poses the 2D cut-out by too),
 of primitive meshes placed by `character_measures`, each
 garment's coverage (`garment_coverage`) pushed out by its layer, the groom's `scalp`, a cloth
 garment's free part as the material a `Cloth3D` names and props loaded at attachment nodes;
