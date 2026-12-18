@@ -1,5 +1,7 @@
 #include "slash/command/character.hpp"
 
+#include "character_brief.hpp"
+#include "face_brief.hpp"
 #include "params.hpp"
 #include "values.hpp"
 
@@ -441,6 +443,14 @@ Reply character_check(Session& session, const json::Value& params) {
 
 // ---- character.generate ----
 
+json::Array text_list(const std::vector<std::string>& items) {
+    json::Array out;
+    for (const std::string& item : items) {
+        out.emplace_back(item);
+    }
+    return out;
+}
+
 // Random numbers from a seed, the same everywhere: splitmix64.
 struct Random {
     std::uint64_t state;
@@ -648,8 +658,113 @@ std::vector<world::Garment> outfit(Random& random, const Colors& colors) {
     return std::move(w.out);
 }
 
+// Which garments share a place on the body: the places world::validate_character gives a
+// garment each of.
+std::string_view slot_of(std::string_view kind) {
+    if (kind == "shirt" || kind == "dress") {
+        return "top";
+    }
+    if (kind == "jacket" || kind == "coat" || kind == "robe") {
+        return "outer";
+    }
+    if (kind == "pants" || kind == "shorts" || kind == "skirt") {
+        return "legs";
+    }
+    if (kind == "boots" || kind == "shoes") {
+        return "feet";
+    }
+    if (kind == "hat" || kind == "hood" || kind == "helmet") {
+        return "head";
+    }
+    return kind;
+}
+
+// How far out a garment goes on: under everything (0), over it (1) or over all (2).
+int layer_of(std::string_view kind) {
+    if (kind == "jacket" || kind == "coat" || kind == "robe" || kind == "armor") {
+        return 1;
+    }
+    if (kind == "hood" || kind == "hat" || kind == "helmet" || kind == "cape" || kind == "belt" ||
+        kind == "scarf") {
+        return 2;
+    }
+    return 0;
+}
+
+// A garment the brief names that the outfit lacks: its material and length as most of its kind.
+world::Garment brief_garment(std::string_view kind, Vec4 color) {
+    std::string material = "cloth";
+    if (kind == "boots" || kind == "shoes" || kind == "gloves" || kind == "belt") {
+        material = "leather";
+    } else if (kind == "armor" || kind == "helmet") {
+        material = "metal";
+    }
+    float length = 1.0F;
+    if (kind == "coat" || kind == "dress") {
+        length = 0.7F;
+    } else if (kind == "robe") {
+        length = 0.8F;
+    } else if (kind == "skirt" || kind == "boots" || kind == "gloves" || kind == "cape") {
+        length = 0.6F;
+    } else if (kind == "hat") {
+        length = 0.3F;
+    }
+    return garment(std::string(kind), color, std::move(material), length);
+}
+
+// Puts a brief's garments and colors on an outfit: each garment it names replaces the one that
+// covers the same place (or is put on where it goes, if none does), and colors it was given
+// color it; the other color words color the other garments in the order they are worn.
+void dress(std::vector<world::Garment>& outfit, const CharacterWish& wish, Random& random,
+           const Colors& colors) {
+    const auto snapped = [&](Vec4 color) {
+        return colors.palette.empty() ? color : colors.nearest(color);
+    };
+    std::vector<bool> named(outfit.size(), false);
+    for (std::size_t w = 0; w < wish.garments.size(); ++w) {
+        const std::string_view kind = wish.garments[w];
+        const std::optional<Vec4>& given = wish.garment_colors[w];
+        const auto same = std::ranges::find_if(
+            outfit, [&](const world::Garment& worn) { return worn.kind == kind; });
+        if (same != outfit.end()) {
+            if (given) {
+                same->color = snapped(*given);
+                named[static_cast<std::size_t>(same - outfit.begin())] = true;
+            }
+            continue;
+        }
+        const auto place = std::ranges::find_if(outfit, [&](const world::Garment& worn) {
+            return slot_of(worn.kind) == slot_of(kind);
+        });
+        if (place != outfit.end()) {
+            const Vec4 color = given ? snapped(*given) : place->color;
+            *place = brief_garment(kind, color);
+            named[static_cast<std::size_t>(place - outfit.begin())] = given.has_value();
+            continue;
+        }
+        const Vec4 color = given ? snapped(*given) : colors.cloth(random);
+        std::size_t at = 0;
+        for (std::size_t g = 0; g < outfit.size(); ++g) {
+            if (layer_of(outfit[g].kind) <= layer_of(kind)) {
+                at = g + 1;
+            }
+        }
+        outfit.insert(outfit.begin() + static_cast<std::ptrdiff_t>(at), brief_garment(kind, color));
+        named.insert(named.begin() + static_cast<std::ptrdiff_t>(at), given.has_value());
+    }
+    std::size_t next = 0;
+    for (std::size_t g = 0; g < outfit.size() && next < wish.colors.size(); ++g) {
+        if (!named[g]) {
+            outfit[g].color = snapped(wish.colors[next++]);
+        }
+    }
+}
+
+// A candidate recipe. With a brief's wish, every random choice is made as it is without one, then
+// the value it asks for put in place of the one drawn, so the same seed makes the same
+// character with and without it, but for what the brief says.
 world::CharacterRecipe candidate(Random& random, const json::Value& params, const Colors& colors,
-                                 double min_height, double max_height) {
+                                 double min_height, double max_height, const CharacterWish& wish) {
     world::CharacterRecipe recipe;
     recipe.name = params.find("name")->as_string();
     if (const json::Value* role = params.find("role"); role != nullptr) {
@@ -663,6 +778,13 @@ world::CharacterRecipe candidate(Random& random, const json::Value& params, cons
     body.height =
         r2(random.between(static_cast<float>(min_height), static_cast<float>(max_height)));
     body.build = r2(random.between(0.15F, 0.9F));
+    if (wish.height_lean) {
+        body.height = r2(static_cast<float>(min_height) +
+                         (*wish.height_lean * static_cast<float>(max_height - min_height)));
+    }
+    if (wish.build_lean) {
+        body.build = r2(0.15F + (*wish.build_lean * 0.75F));
+    }
     body.head = r2(random.between(0.92F, 1.1F));
     body.neck = r2(random.between(0.9F, 1.1F));
     body.shoulders = r2(random.between(0.85F, 1.2F));
@@ -684,6 +806,7 @@ world::CharacterRecipe candidate(Random& random, const json::Value& params, cons
     recipe.hair.color = colors.hair(random);
     recipe.hair.length = r2(random.between(0.2F, 0.9F));
     recipe.clothing = outfit(random, colors);
+    dress(recipe.clothing, wish, random, colors);
     return recipe;
 }
 
@@ -825,12 +948,39 @@ Reply character_generate(Session& session, const json::Value& params) {
     const std::int64_t count =
         params.find("candidates") != nullptr ? params.find("candidates")->as_int() : 24;
     Random random{hash_text(name) ^ (seed * 0x9e3779b97f4a7c15ULL)};
+    // What the brief asks, if there is one. The face reader's part is the same for every
+    // candidate: the call's seed makes it.
+    const std::string brief =
+        params.find("brief") != nullptr ? params.find("brief")->as_string() : std::string();
+    const CharacterWish wish = read_character_brief(brief);
+    json::Value face_patch;
+    if (wish.face_understood) {
+        face_patch = face_json(read_brief(wish.face_words), seed);
+    }
+    std::optional<json::Value> best_file;
     std::optional<Look> best;
     float best_score = -1.0F;
     std::size_t best_nearest = 0;
     Apart best_apart;
     for (std::int64_t k = 0; k < count; ++k) {
-        auto look = look_of(out, candidate(random, params, colors, min_height, max_height), read);
+        world::CharacterRecipe made =
+            candidate(random, params, colors, min_height, max_height, wish);
+        std::optional<json::Value> made_file;
+        if (face_patch.is_object()) {
+            // The face the brief describes goes over the candidate's own, and what is measured
+            // is the recipe that is written.
+            json::Value doc = recipe_json(made);
+            for (const auto& [key, value] : face_patch.as_object()) {
+                doc["face"][key] = value;
+            }
+            auto parsed = world::parse_character(doc, read);
+            if (!parsed) {
+                return Reply::failure(parsed.error());
+            }
+            made = std::move(parsed).value();
+            made_file = std::move(doc);
+        }
+        auto look = look_of(out, std::move(made), read);
         if (!look) {
             return Reply::failure(look.error());
         }
@@ -850,6 +1000,7 @@ Reply character_generate(Session& session, const json::Value& params) {
         if (score > best_score) {
             best_score = score;
             best = std::move(look).value();
+            best_file = std::move(made_file);
             best_nearest = nearest;
             best_apart = nearest_apart;
         }
@@ -857,7 +1008,7 @@ Reply character_generate(Session& session, const json::Value& params) {
     if (!best) {
         return Reply::failure(code::kInternalError, "no candidate was made");
     }
-    const json::Value file = recipe_json(best->recipe);
+    const json::Value file = best_file ? *best_file : recipe_json(best->recipe);
     auto before = session.read_project_file(out);
     if (!before) {
         return Reply::failure(before.error());
@@ -877,6 +1028,12 @@ Reply character_generate(Session& session, const json::Value& params) {
         garments.emplace_back(worn.kind);
     }
     result["clothing"] = std::move(garments);
+    if (!wish.understood.empty()) {
+        result["understood"] = text_list(wish.understood);
+    }
+    if (!wish.ignored.empty()) {
+        result["ignored"] = text_list(wish.ignored);
+    }
     if (!others.empty()) {
         json::Value nearest;
         nearest["path"] = others[best_nearest].path;
@@ -1140,6 +1297,15 @@ Reply flesh_get(Session& session, const json::Value& params) {
 
 } // namespace
 
+Result<std::vector<std::pair<Vec4, float>>> main_colors(const world::CharacterRecipe& recipe,
+                                                        const scene3d::ModelReader& read) {
+    auto look = look_of("", recipe, read);
+    if (!look) {
+        return look.error();
+    }
+    return std::move(look).value().colors;
+}
+
 void register_character_commands(Registry& registry) {
     using enum Capability;
     json::Value role = property("string", R"("player" or "npc". Default npc.)");
@@ -1149,12 +1315,18 @@ void register_character_commands(Registry& registry) {
     json::Value candidates = property("integer", "How many to make and choose from. Default 24.");
     candidates["minimum"] = 1;
     candidates["maximum"] = 64;
+    json::Value brief = property(
+        "string", "The character in words: height (tall, short), build (thin, stocky), garments "
+                  "and their colors (a red coat, boots), and a face as face.generate reads it "
+                  "(old, stern, a scar). Returns the words it understood and ignored.");
+    brief["maxLength"] = 512;
     registry.add({
         .name = "character.generate",
         .description = "Writes a .character.json recipe for a new player or NPC: makes candidates "
                        "(build, face, hair, an outfit) within the storyboard's character_rules "
                        "(heights, palette) and keeps the one whose outline and colors are least "
-                       "like the project's other characters. Returns the file, its nearest "
+                       "like the project's other characters. A brief in words leans height, "
+                       "build, garments, colors and face. Returns the file, its nearest "
                        "other and how far apart they are.",
         .capabilities = {Read, Edit, Filesystem},
         .effect = Effect::Edit,
@@ -1164,7 +1336,8 @@ void register_character_commands(Registry& registry) {
                                  {"out", text_property("The file to write. Default "
                                                        "characters/<name>.character.json.")},
                                  {"seed", std::move(seed)},
-                                 {"candidates", std::move(candidates)}},
+                                 {"candidates", std::move(candidates)},
+                                 {"brief", std::move(brief)}},
                                 {"name"}),
         .handler = character_generate,
     });

@@ -1,5 +1,6 @@
 // The portrait module: the stage face.portrait draws on, and what the character sheet adds to it
 // (whole bodies, the back, a clear background).
+#include "../engine/command/src/character_brief.hpp"
 #include "../engine/command/src/portrait.hpp"
 #include "../engine/command/src/sheet.hpp"
 
@@ -8,6 +9,8 @@
 #include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
 #include "slash/platform/file.hpp"
+#include "slash/scene3d/model.hpp"
+#include "slash/world/character.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
 
@@ -155,6 +158,101 @@ slash::Result<slash::render::Image> draw_body(Project& project, float turn,
         },
         kTall);
 }
+
+// ---- character.generate's brief ----
+
+bool contains(const json::Value& list, std::string_view word) {
+    if (!list.is_array()) {
+        return false;
+    }
+    return std::ranges::any_of(list.as_array(), [&](const json::Value& item) {
+        return item.is_string() && item.as_string() == word;
+    });
+}
+
+// The words of a list, joined.
+std::string joined(const json::Value& list) {
+    std::string out;
+    if (list.is_array()) {
+        for (const json::Value& item : list.as_array()) {
+            out += (out.empty() ? "" : ",") + item.as_string();
+        }
+    }
+    return out;
+}
+
+json::Value file_json(Project& project, std::string_view path) {
+    auto text = project.session->read_project_file(path);
+    REQUIRE(text.ok());
+    REQUIRE(text.value().has_value());
+    return parse(*text.value());
+}
+
+slash::scene3d::ModelReader reader_of(Project& project) {
+    return [&project](std::string_view path) -> slash::Result<std::string> {
+        auto text = project.session->read_project_file(path);
+        if (!text) {
+            return text.error();
+        }
+        if (!text.value()) {
+            return slash::make_error(slash::ErrorCode::NotFound, "missing file");
+        }
+        return std::move(*text.value());
+    };
+}
+
+world::CharacterRecipe recipe_at(Project& project, std::string_view path) {
+    auto recipe = world::parse_character(file_json(project, path), reader_of(project));
+    REQUIRE_MESSAGE(recipe.ok(), recipe.error().message);
+    return std::move(recipe).value();
+}
+
+// The recipe's height in meters, from the file.
+double height_of(Project& project, std::string_view path) {
+    return file_json(project, path)["body"]["height"].as_double();
+}
+
+// Few candidates keep each call quick: every one builds a model.
+constexpr int kCandidates = 2;
+
+// A character made with a brief, its file path returned.
+std::string generate(Project& project, std::string_view name, std::string_view brief, int seed = 2,
+                     json::Value* reply = nullptr, int candidates = kCandidates) {
+    json::Value params = json::Object{};
+    params["name"] = std::string(name);
+    params["seed"] = seed;
+    params["candidates"] = candidates;
+    if (!brief.empty()) {
+        params["brief"] = std::string(brief);
+    }
+    command::Reply made = project.session->call("character.generate", params);
+    REQUIRE_MESSAGE(made.ok, made.message);
+    if (reply != nullptr) {
+        *reply = made.value;
+    }
+    return made.value["out"].as_string();
+}
+
+bool wears(const world::CharacterRecipe& recipe, std::string_view kind) {
+    return std::ranges::any_of(recipe.clothing,
+                               [&](const world::Garment& g) { return g.kind == kind; });
+}
+
+const world::Garment* garment_of(const world::CharacterRecipe& recipe, std::string_view kind) {
+    for (const world::Garment& garment : recipe.clothing) {
+        if (garment.kind == kind) {
+            return &garment;
+        }
+    }
+    return nullptr;
+}
+
+bool near(slash::Vec4 a, slash::Vec4 b) {
+    return std::abs(a.x - b.x) < 0.01F && std::abs(a.y - b.y) < 0.01F &&
+           std::abs(a.z - b.z) < 0.01F;
+}
+
+constexpr slash::Vec4 kRed{0.75F, 0.12F, 0.12F, 1.0F};
 
 } // namespace
 
@@ -395,4 +493,159 @@ TEST_CASE("character sheet: swatch codes contrast with the sheet and stay out of
         }
     }
     CHECK(!beneath);
+}
+
+TEST_CASE("character sheet: character.generate reads a brief") {
+    Project project("generate_brief_project", kFiles);
+    json::Value made;
+    const std::string out =
+        generate(project, "Old Brann",
+                 "a tall, stern old soldier with a scar, in a red coat and boots", 0, &made, 3);
+    CHECK(out == "characters/old_brann.character.json");
+    // Every word but the filler ("a", "with", "in", "and") is understood, once, in the brief's
+    // order, and none is ignored.
+    CHECK(joined(made["understood"]) == "tall,stern,old,soldier,scar,red,coat,boots");
+    CHECK(made.find("ignored") == nullptr);
+    // The recipe has a coat, boots, a scar, and red is what it mostly shows.
+    const json::Value file = file_json(project, out);
+    CHECK(world::validate_character(file).empty());
+    const world::CharacterRecipe recipe = recipe_at(project, out);
+    REQUIRE(garment_of(recipe, "coat") != nullptr);
+    CHECK(near(garment_of(recipe, "coat")->color, kRed));
+    CHECK(wears(recipe, "boots"));
+    REQUIRE(!recipe.face.marks.empty());
+    CHECK(recipe.face.marks.front().kind == "scar");
+    CHECK(recipe.face.skin.wrinkles > 0.0F);
+    auto colors = command::main_colors(recipe, reader_of(project));
+    REQUIRE(colors.ok());
+    REQUIRE(!colors.value().empty());
+    // (Results are exact: this seed and these three candidates make red the largest.)
+    CHECK(near(colors.value().front().first, kRed));
+    // It passes the project's checks as any recipe does.
+    json::Value checked =
+        project.ok("character.check", R"({"paths": ["characters/old_brann.character.json"]})");
+    CHECK(checked["errors"].as_array().empty());
+}
+
+TEST_CASE("character sheet: 'tall' makes a taller character than no brief, same seed") {
+    Project project("generate_tall_project", kFiles);
+    const std::string plain = generate(project, "Brann", "", 3);
+    const double none = height_of(project, plain);
+    json::Value params = json::Object{};
+    params["name"] = "Brann";
+    params["seed"] = 3;
+    params["candidates"] = kCandidates;
+    params["brief"] = "tall";
+    params["out"] = "characters/brann_tall.character.json";
+    command::Reply tall = project.session->call("character.generate", params);
+    REQUIRE_MESSAGE(tall.ok, tall.message);
+    params["brief"] = "short";
+    params["out"] = "characters/brann_short.character.json";
+    command::Reply shorter = project.session->call("character.generate", params);
+    REQUIRE_MESSAGE(shorter.ok, shorter.message);
+    const double tall_height = height_of(project, "characters/brann_tall.character.json");
+    const double short_height = height_of(project, "characters/brann_short.character.json");
+    // Whatever the seed, tall is taller than short; at this seed (the results are exact) it is
+    // taller than no brief too.
+    CHECK(tall_height > short_height);
+    CHECK(tall_height > none);
+}
+
+TEST_CASE("character sheet: briefs that don't parse cleanly still generate") {
+    Project project("generate_odd_briefs_project", kFiles);
+    json::Value reply;
+    // Nothing to read.
+    generate(project, "Empty", "", 1, &reply);
+    CHECK(reply.find("understood") == nullptr);
+    CHECK(reply.find("ignored") == nullptr);
+    // Capitals and punctuation are read as the face reader reads them.
+    generate(project, "Shouted", "Tall, RED coat.", 1, &reply);
+    CHECK(joined(reply["understood"]) == "tall,red,coat");
+    // The later of two words for one trait wins: both are understood, and short sets the height.
+    // (Two projects: each file is made among the same others.)
+    json::Value both;
+    const std::string both_file = generate(project, "Twice", "tall short", 1, &both);
+    CHECK(joined(both["understood"]) == "tall,short");
+    Project alone("generate_odd_briefs_alone_project", kFiles);
+    generate(alone, "Twice", "short", 1);
+    CHECK(file_json(project, both_file) == file_json(alone, both_file));
+    // A word nothing knows is ignored, and the character is made anyway.
+    generate(project, "Nonsense", "xyzzy", 1, &reply);
+    CHECK(joined(reply["ignored"]) == "xyzzy");
+    CHECK(reply.find("understood") == nullptr);
+    // A height word before a face feature is about the face, not the height.
+    generate(project, "Nosy", "a short nose", 1, &reply);
+    CHECK(contains(reply["understood"], "short nose"));
+    CHECK(!contains(reply["understood"], "short"));
+    // Colors the face reader doesn't read, and eyes it does.
+    generate(project, "Eyed", "blue eyes", 1, &reply);
+    CHECK(!contains(reply["understood"], "blue"));
+}
+
+TEST_CASE("character sheet: the same name, brief and seed make the same bytes") {
+    Project project("generate_same_bytes_project", kFiles);
+    const std::string_view brief = "a slim old woman in a dark blue cloak and a white hat";
+    const std::string first = generate(project, "Twin", brief, 5);
+    const auto before = project.session->read_project_file(first);
+    REQUIRE(before.ok());
+    // The same call in another project with the same files, and again in this one (a file is made
+    // among the others, never itself): the same bytes.
+    Project again("generate_same_bytes_again_project", kFiles);
+    generate(again, "Twin", brief, 5);
+    const auto after = again.session->read_project_file(first);
+    REQUIRE(after.ok());
+    CHECK(*before.value() == *after.value());
+    generate(project, "Twin", brief, 5);
+    CHECK(*project.session->read_project_file(first).value() == *before.value());
+    // Another seed or another brief makes another character.
+    generate(project, "Twin", brief, 6);
+    CHECK(*project.session->read_project_file(first).value() != *before.value());
+}
+
+TEST_CASE("character sheet: a brief's garments and colors dress the character") {
+    Project project("generate_dress_project", kFiles);
+    // A named garment replaces the one that covers its place, whatever the outfit drew, so the
+    // recipe stays valid; a color before it colors it, shaded by a word before the color.
+    for (int seed = 0; seed < 2; ++seed) {
+        const std::string out =
+            generate(project, "Dressed", "a dark blue cloak, a green robe and white boots", seed);
+        const json::Value file = file_json(project, out);
+        CHECK_MESSAGE(world::validate_character(file).empty(), "seed " << seed);
+        const world::CharacterRecipe recipe = recipe_at(project, out);
+        REQUIRE(garment_of(recipe, "cape") != nullptr);
+        CHECK(near(garment_of(recipe, "cape")->color, {0.11F, 0.19F, 0.44F, 1.0F}));
+        REQUIRE(garment_of(recipe, "robe") != nullptr);
+        CHECK(near(garment_of(recipe, "robe")->color, {0.2F, 0.55F, 0.25F, 1.0F}));
+        REQUIRE(garment_of(recipe, "boots") != nullptr);
+        CHECK(near(garment_of(recipe, "boots")->color, {0.93F, 0.93F, 0.9F, 1.0F}));
+    }
+    // Color words no garment takes color the others in the order they are worn.
+    const std::string out = generate(project, "Plain", "red and then white", 3);
+    const world::CharacterRecipe recipe = recipe_at(project, out);
+    REQUIRE(recipe.clothing.size() >= 2);
+    CHECK(near(recipe.clothing[0].color, kRed));
+    CHECK(near(recipe.clothing[1].color, {0.93F, 0.93F, 0.9F, 1.0F}));
+    // A color with a face word between is no garment's.
+    json::Value reply;
+    generate(project, "Apart", "red old coat", 3, &reply);
+    const world::CharacterRecipe apart = recipe_at(project, "characters/apart.character.json");
+    REQUIRE(garment_of(apart, "coat") != nullptr);
+    CHECK(!near(garment_of(apart, "coat")->color, kRed));
+    CHECK(near(apart.clothing[0].color, kRed));
+}
+
+TEST_CASE("character sheet: a brief leans the build") {
+    Project project("generate_build_project", kFiles);
+    json::Value params = json::Object{};
+    params["name"] = "Build";
+    params["seed"] = 4;
+    params["candidates"] = kCandidates;
+    params["brief"] = "thin";
+    params["out"] = "characters/thin.character.json";
+    REQUIRE(project.session->call("character.generate", params).ok);
+    params["brief"] = "heavy";
+    params["out"] = "characters/heavy.character.json";
+    REQUIRE(project.session->call("character.generate", params).ok);
+    CHECK(file_json(project, "characters/thin.character.json")["body"]["build"].as_double() <
+          file_json(project, "characters/heavy.character.json")["body"]["build"].as_double());
 }

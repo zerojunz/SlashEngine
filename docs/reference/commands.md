@@ -1218,8 +1218,26 @@ characters, writing it to `out` (default `characters/<name>.character.json`) wit
 `silhouette` and `color` are; a `warning` says none was as far apart as the rules ask. The same
 name, seed and project make the same file. Needs: `read`, `edit`, `filesystem`.
 
+A `brief` (at most 512 characters) says the character in words, as
+[`face.generate`](#facegenerate)'s does the face. Height words (`tall`, `short`, `towering`,
+`petite`) and build words (`thin`, `stocky`, `heavy`, `muscular`) lean the candidates to that
+fraction of the allowed height or build range (the later word wins); a height or build word
+before a face feature (`short nose`, `broad jaw`) is about the face. Garment words (`coat`,
+`cloak`, `boots`, `hat`, ...) put that garment on in place of the one that covers the same
+place, or besides it when the outfit has none; a color word right before one, with only filler
+or other colors between (`red coat`, `a dark blue cloak`), colors it, and the other color words
+color the other garments in the order they are worn. Every other word is read by
+`face.generate`'s reader into the recipe's face (`old`, `stern`, `a scar`). The same seed makes
+the same character with and without a brief, but for what the brief says. The reply adds
+`understood`, the words read (once each, filler left out, in the brief's order), and `ignored`,
+the words nothing read.
+
 ```json
 {"name": "Mira Vale", "seed": 1}
+```
+
+```json
+{"name": "Old Brann", "seed": 2, "brief": "a tall, stern old soldier with a scar, in a red coat and boots"}
 ```
 
 ### character.check

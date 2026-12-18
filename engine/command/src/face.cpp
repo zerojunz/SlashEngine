@@ -1,5 +1,6 @@
 #include "slash/command/face.hpp"
 
+#include "face_brief.hpp"
 #include "params.hpp"
 #include "portrait.hpp"
 #include "stage.hpp"
@@ -732,28 +733,6 @@ struct Random {
     }
 };
 
-// What a brief asks of a face: control values it leans toward (those it names fixed more
-// tightly), and the rest of the face.
-struct Wish {
-    std::map<std::string, float, std::less<>> controls;
-    std::optional<float> wrinkles;
-    std::optional<float> blotches;
-    std::optional<std::string> beard;
-    std::optional<std::string> brows;
-    std::optional<std::string> style;
-    std::vector<std::string> marks;
-    std::optional<float> asymmetry;
-    std::vector<std::string> understood;
-    std::vector<std::string> ignored;
-
-    void lean(std::string_view control, float value) {
-        auto [it, added] = controls.emplace(std::string(control), value);
-        if (!added) {
-            it->second = std::clamp(it->second + value, -1.0F, 1.0F);
-        }
-    }
-};
-
 struct Lean {
     std::string_view control;
     float value;
@@ -1120,7 +1099,16 @@ void lean_trait(Wish& wish, const Trait& trait) {
     }
 }
 
-// A brief, read as words: traits, modifiers before features, shapes, marks, beards and styles.
+} // namespace
+
+bool is_face_feature_word(std::string_view word) {
+    return feature_words().contains(word);
+}
+
+bool is_face_filler_word(std::string_view word) {
+    return filler(word);
+}
+
 Wish read_brief(std::string_view brief) {
     std::vector<std::string> words;
     std::string word;
@@ -1253,6 +1241,8 @@ Wish read_brief(std::string_view brief) {
     flush_pending();
     return wish;
 }
+
+namespace {
 
 // Where a kind of mark goes on a generated face, and its own look.
 world::FaceMark mark_for(std::string_view kind, Random& random) {
@@ -1437,6 +1427,20 @@ json::Value face_json(const world::CharacterFace& face, std::string_view name) {
     }
     return out;
 }
+
+} // namespace
+
+json::Value face_json(const Wish& wish, std::uint64_t seed) {
+    Random random{(seed * 0x9e3779b97f4a7c15ULL) ^ 0x6a09e667f3bcc909ULL};
+    const std::string style = wish.style.value_or("realistic");
+    const world::CharacterFace face = candidate(wish, {}, style, random, {});
+    json::Value out = face_json(face, "");
+    out.as_object().erase("format");
+    out.as_object().erase("name");
+    return out;
+}
+
+namespace {
 
 std::string slug(std::string_view name) {
     std::string out;
