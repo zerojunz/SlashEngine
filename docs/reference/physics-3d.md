@@ -192,6 +192,7 @@ so the same recipe makes the same bytes. `portrait.cpp` is the private stage ses
 `face.portrait`, `sheet.cpp` the canvas (blits, text, swatches) and `staging.cpp` the staging with
 undo. `examples/character-and-prop-sheets` makes Old Brann from a brief and draws his sheet; the
 design is [character-and-prop-generators.md](../character-and-prop-generators.md).
+
 Faces are MetaHuman Creator's too: a `.face.json` file or a recipe's inline `face`
 (`slash/world/face.hpp`, `engine/world/src/face.cpp`, built with `-ffp-contract=off`;
 `$cli schema face`) names 46 sculpt controls (`face_controls`, each -1 to 1), carves (dents,

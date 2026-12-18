@@ -1146,11 +1146,6 @@ bool is_face_filler_word(std::string_view word) {
     return filler(word);
 }
 
-bool is_face_mark_word(std::string_view word) {
-    return std::ranges::any_of(
-        extras(), [&](const Extra& extra) { return extra.word == word && !extra.mark.empty(); });
-}
-
 bool is_face_mark_noun(std::string_view word) {
     return std::ranges::any_of(extras(), [&](const Extra& extra) {
         return extra.word == word && !extra.mark.empty() && !extra.adjective;

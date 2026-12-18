@@ -673,7 +673,10 @@ TEST_CASE("character sheet: a height word before a colored feature or a mark is 
           "an old soldier with a small scar"}) {
         json::Value reply;
         const std::string with = generate(project, "Faced", brief, 0, &reply, 1);
+        // Both calls write the file named for the character, so what is compared is read
+        // after the call that wrote it.
         const double lean = height_of(project, with);
+        const json::Value with_build = file_json(project, with)["body"]["build"];
         const std::string_view modifier = brief.find("short") != std::string_view::npos   ? "short"
                                           : brief.find("small") != std::string_view::npos ? "small"
                                                                                           : "thin";
@@ -683,8 +686,7 @@ TEST_CASE("character sheet: a height word before a colored feature or a mark is 
         const std::string plain = generate(project, "Faced", "", 0, nullptr, 1);
         CHECK_MESSAGE(lean == height_of(project, plain), brief);
         if (modifier == "thin") {
-            CHECK(file_json(project, with)["body"]["build"] ==
-                  file_json(project, plain)["body"]["build"]);
+            CHECK(with_build == file_json(project, plain)["body"]["build"]);
         }
     }
 }
@@ -1167,17 +1169,36 @@ TEST_CASE("character.sheet: a caped character's turnaround keeps its captions") 
                            R"("size": [1536, 1152], "views": ["title", "turnaround", "cutout",
                                                               "callouts"])"));
     const slash::render::Image image = png_at(project, "characters/knight.sheet.png");
-    // The turnaround row's bottom: its band's end less the row margin under it.
-    const int bottom = (kHeight * 6 / 100) + (kHeight * 46 / 100) - std::max(kHeight / 96, 3);
-    const int ruler = std::max((kWidth - (2 * std::max(kWidth / 64, 4))) * 7 / 100, 28);
-    const int cell_width = (kWidth - (2 * std::max(kWidth / 64, 4)) - ruler) / 4;
-    const int left = std::max(kWidth / 64, 4) + ruler;
+    // The turnaround row: its band is 46% of the height, less the margins above (the sheet's
+    // `down` and `above_turnaround`) and below.
+    const int down = std::max(kHeight / 96, 3);
+    const int above = std::max(kHeight / 48, 4);
+    const int band_end = (kHeight * 6 / 100) + (kHeight * 46 / 100);
+    const int bottom = band_end - down;
+    const int row_height = (kHeight * 46 / 100) - (2 * down) - above;
+    const int across = std::max(kWidth / 64, 4);
+    const int ruler = std::max((kWidth - (2 * across)) * 7 / 100, 28);
+    const int cell_width = (kWidth - (2 * across) - ruler) / 4;
+    const int left = across + ruler;
+    // Each figure is drawn in a frame as tall as the cell and as wide as the knight reaches (the
+    // cape), then fitted into the cell, so the feet stand 6/112 of the figure's height above its
+    // bottom, which is the row's.
+    const float aspect =
+        portrait::body_aspect(*project.session, "characters/knight.character.json");
+    const float frame_width = std::ceil(
+        std::max(static_cast<float>(cell_width), aspect * static_cast<float>(row_height)));
+    const float shown = static_cast<float>(row_height) *
+                        std::min(1.0F, static_cast<float>(cell_width) / frame_width);
+    const int feet = static_cast<int>(std::lround(shown * 0.06F / portrait::kBodyView));
+    // A caption stands on the feet at its cell's left edge. The figure is centered in its cell
+    // and its toes reach a few pixels below the line the feet are framed on (perspective), so
+    // the strip under that line, in the cell's left quarter (the figure's leftmost pixel, cape
+    // included, is further in), holds the caption and nothing of the figure.
+    REQUIRE(feet > 6);
     for (int i = 0; i < 4; ++i) {
         INFO("view " << i);
-        // The last 14 rows of a cell hold the caption's glyphs and nothing of the figure, whose
-        // feet stand at least that far above the row's bottom.
         const int x = left + (i * cell_width);
-        CHECK(runs_in(image, x, x + cell_width, bottom - 14, bottom).size() >= 1);
+        CHECK(runs_in(image, x, x + (cell_width / 4), bottom - feet, bottom).size() >= 1);
     }
 }
 
@@ -1264,4 +1285,87 @@ TEST_CASE("character.sheet: a caped, groomed and armed knight draws every row") 
     };
     CHECK(from_behind("characters/groomed.character.json").pixels !=
           from_behind("characters/plain.character.json").pixels);
+}
+
+// ---- A recipe staged earlier in the same batch ----
+
+namespace {
+
+// A batch of character.generate (a new recipe or one that exists) and character.sheet on its file.
+std::string sheet_batch(std::string_view name, std::string_view brief, std::string_view recipe) {
+    return R"({"commands": [
+        {"command": "character.generate", "params": {"name": ")" +
+           std::string(name) + R"(", "seed": 1, "candidates": 2, "brief": ")" + std::string(brief) +
+           R"("}},
+        {"command": "character.sheet", "params": {"recipe": ")" +
+           std::string(recipe) + R"(", "size": [512, 384], "views": ["turnaround", "palette"]}}]})";
+}
+
+constexpr std::string_view kBatchSheet =
+    R"("size": [512, 384], "views": ["turnaround", "palette"])";
+
+} // namespace
+
+TEST_CASE("character.sheet: a recipe generated earlier in the same batch is the one drawn") {
+    Project project("sheet_batch_project", kFiles);
+    constexpr std::string_view recipe = "characters/new_guy.character.json";
+    constexpr std::string_view sheet_file = "characters/new_guy.sheet.png";
+    project.ok("batch", sheet_batch("New Guy", "a short man in a blue coat", recipe));
+    REQUIRE(exists_at(project, recipe));
+    const std::string in_batch = bytes_at(project, sheet_file);
+    // The same sheet drawn once the recipe is on disk is the same bytes.
+    project.ok("character.sheet", recipe_call(recipe, kBatchSheet));
+    CHECK(bytes_at(project, sheet_file) == in_batch);
+}
+
+TEST_CASE("character.sheet: a character regenerated in the same batch is drawn as regenerated") {
+    Project project("sheet_regenerate_project", kFiles);
+    constexpr std::string_view recipe = "characters/guy.character.json";
+    constexpr std::string_view sheet_file = "characters/guy.sheet.png";
+    json::Value green = json::Object{};
+    green["name"] = "Guy";
+    green["seed"] = 1;
+    green["candidates"] = 2;
+    green["brief"] = "a man in a green coat";
+    REQUIRE(project.session->call("character.generate", green).ok);
+    project.ok("character.sheet", recipe_call(recipe, kBatchSheet));
+    const std::string old_sheet = bytes_at(project, sheet_file);
+
+    project.ok("batch", sheet_batch("Guy", "a man in a red coat", recipe));
+    const std::string in_batch = bytes_at(project, sheet_file);
+    // Not the old figure beside the new palette...
+    CHECK(in_batch != old_sheet);
+    // ...but the sheet the committed recipe draws.
+    project.ok("character.sheet", recipe_call(recipe, kBatchSheet));
+    CHECK(bytes_at(project, sheet_file) == in_batch);
+}
+
+TEST_CASE("character.sheet: drawing loads nothing into the session's assets") {
+    Project project("sheet_assets_project", kFiles);
+    const auto listed = [&] { return slash::json::write(project.ok("asset.list")); };
+    CHECK(listed().find(".character.json") == std::string::npos);
+    project.ok("character.sheet", recipe_call("characters/knight.character.json", kText));
+    CHECK(listed().find(".character.json") == std::string::npos);
+    project.ok("character.sheet", recipe_call("characters/knight.character.json",
+                                              std::string(kText) + R"(, "dry_run": true)"));
+    CHECK(listed().find(".character.json") == std::string::npos);
+}
+
+TEST_CASE("character.sheet: a stage's read failure names the file it couldn't read") {
+    Project project("sheet_missing_project", kFiles);
+    const std::string missing = "characters/nobody.character.json";
+    auto image =
+        portrait::draw(*project.session, missing, {},
+                       [&](command::Session& stage) {
+                           return portrait::stage_3d(stage, {.recipe = missing}, {64.0F, 64.0F});
+                       },
+                       {64.0F, 64.0F});
+    REQUIRE_FALSE(image.ok());
+    CHECK(image.error().code == slash::ErrorCode::NotFound);
+    CHECK(image.error().message.find(missing) != std::string::npos);
+    // The command refuses a recipe that isn't there at /recipe, naming it.
+    command::Reply reply = project.call("character.sheet", recipe_call(missing, kText));
+    CHECK_FALSE(reply.ok);
+    CHECK(reply.message.find("/recipe") != std::string::npos);
+    CHECK(reply.message.find(missing) != std::string::npos);
 }

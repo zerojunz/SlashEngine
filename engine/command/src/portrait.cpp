@@ -53,7 +53,12 @@ Result<void> create(Session& stage, std::string_view id, json::Value components)
 // SessionOptions::files) is found.
 Result<world::CharacterMeasures> measures_of(Session& stage, const std::string& recipe) {
     const world::FileReader read = [&stage](std::string_view path) -> Result<std::string> {
-        return stage.assets().read(path, "character");
+        auto text = stage.assets().read(path, "character");
+        if (!text) {
+            return make_error(text.error().code,
+                              "can't read " + quoted(path) + ": " + text.error().message);
+        }
+        return text;
     };
     auto text = read(recipe);
     if (!text) {
@@ -179,7 +184,12 @@ Result<void> stage_3d(Session& stage, const View3D& view, Vec2 viewport) {
                   json::Object{{"Model3D", std::move(mesh)}, {"Transform3D", json::Object{}}});
 }
 
-float body_aspect(Session& session, const std::string& recipe) {
+float body_aspect(const Session& host, const std::string& recipe, const Files& files) {
+    SessionOptions options = stage_options_with_network(host);
+    for (const auto& [path, text] : files) {
+        options.files[path] = text;
+    }
+    Session session(host.components(), host.commands(), options);
     auto measures = measures_of(session, recipe);
     if (!measures || measures.value().top <= 0.0F) {
         return 0.0F;
@@ -253,9 +263,18 @@ Result<void> stage_2d(Session& stage, const std::string& recipe, float pixels_pe
 Result<render::Image> draw(Session& host, const std::string& recipe_path,
                            std::optional<std::string> recipe_text,
                            const std::function<Result<void>(Session&)>& stage, Vec2 viewport) {
-    SessionOptions options = stage_options_with_network(host);
+    Files files;
     if (recipe_text) {
-        options.files[recipe_path] = std::move(*recipe_text);
+        files[recipe_path] = std::move(*recipe_text);
+    }
+    return draw(host, files, stage, viewport);
+}
+
+Result<render::Image> draw(Session& host, const Files& files,
+                           const std::function<Result<void>(Session&)>& stage, Vec2 viewport) {
+    SessionOptions options = stage_options_with_network(host);
+    for (const auto& [path, text] : files) {
+        options.files[path] = text;
     }
     Session session(host.components(), host.commands(), options);
     if (auto built = stage(session); !built) {

@@ -52,8 +52,6 @@ struct Wish {
 [[nodiscard]] bool is_face_feature_word(std::string_view word);
 // Whether a lowercase word says nothing of a face ("a", "with", "in").
 [[nodiscard]] bool is_face_filler_word(std::string_view word);
-// Whether a lowercase word names a mark ("scar", "mole", "tattoo").
-[[nodiscard]] bool is_face_mark_word(std::string_view word);
 // Whether a lowercase word is a mark's noun ("scar", "freckles"), not its adjective ("scarred").
 [[nodiscard]] bool is_face_mark_noun(std::string_view word);
 

@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -19,6 +20,9 @@ namespace slash::command::portrait {
 // How many times its height a body view shows: 6% of the height is left above the figure and
 // below it.
 inline constexpr float kBodyView = 1.12F;
+
+// Project files by path, as SessionOptions::files holds them.
+using Files = std::map<std::string, std::string, std::less<>>;
 
 // What a 3D view frames: the head, as dialogue portraits do, or the whole body.
 enum class Framing : std::uint8_t { Head, Body };
@@ -45,8 +49,10 @@ struct View3D {
 // The narrowest frame (width over height) in which stage_3d's Body framing shows the model, a
 // cape or a sword turned to the side included, without backing the camera off, so the figure
 // stays as large as its height allows. In a narrower frame it backs off to fit the width. Zero
-// when the recipe can't be read.
-[[nodiscard]] float body_aspect(Session& session, const std::string& recipe);
+// when the recipe can't be read. It measures in a private stage made from `host` (with `files`
+// read in place of what is on disk), so nothing is loaded into the host's assets.
+[[nodiscard]] float body_aspect(const Session& host, const std::string& recipe,
+                                const Files& files = {});
 
 // Makes the 2D stage: the recipe's side-on cut-out at `pixels_per_meter`, facing left when
 // `flip`, with `focus` (meters forward and up from its feet) at the middle of a viewport of the
@@ -61,6 +67,12 @@ struct View3D {
 // `stage` fill it and draws it on the software device at the viewport's size.
 [[nodiscard]] Result<render::Image> draw(Session& host, const std::string& recipe_path,
                                          std::optional<std::string> recipe_text,
+                                         const std::function<Result<void>(Session&)>& stage,
+                                         Vec2 viewport);
+
+// The same with every file of `files` read in place of what is on disk, for a recipe and the
+// files it names that the host has staged but not written.
+[[nodiscard]] Result<render::Image> draw(Session& host, const Files& files,
                                          const std::function<Result<void>(Session&)>& stage,
                                          Vec2 viewport);
 

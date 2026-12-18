@@ -38,8 +38,6 @@ Most of the pieces exist, so this work is mostly about joining them up. The gaps
 
 A new `character.sheet` command draws a character recipe’s model sheet into one PNG and, for 2D games, a sprite sheet. `character.generate` gains a `brief`, so one call goes from words to a recipe.
 
-The figures stand in for the software renders; `views` decides which rows appear.
-
 **What the sheet holds.** By default it is one 2048 × 1536 PNG, drawn on the software device so the bytes match on every machine:
 
 1. A title row: name, role, faction, height and seed, set with the engine’s own text layout.
@@ -154,7 +152,7 @@ Approach C is the pick. The engine’s recipes make every character and prop, an
 - **Every AI result is kept in the asset library**, with the render as its parent, so `asset.refine` and feedback work on it.
 - **Tests and the example use the `test` generator and a replay file**, so CI stays offline and exact.
 
-One alternative I rejected: drawing 2D props natively with `Polygon2D` shapes. That doubles every template and the two forms drift apart. Characters keep their native 2D cut-out, which already exists.
+Drawing 2D props natively with `Polygon2D` shapes was rejected: it doubles every template and the two forms drift apart. Characters keep their native 2D cut-out, which already exists.
 
 ## Commands, code, tests and example
 

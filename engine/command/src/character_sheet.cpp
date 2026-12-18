@@ -93,6 +93,9 @@ struct Sheet {
     Session& session;
     sheet::Canvas canvas;
     std::string recipe_path;
+    // The recipe and every file the command read while checking and building it, as the session
+    // reads them (staged text included), which each stage reads in place of what is on disk.
+    portrait::Files files;
     world::CharacterMeasures measures;
     world::HeadShape head;
     // The narrowest frame a body view needs, width over height.
@@ -181,7 +184,7 @@ Result<render::Image> body_3d(Sheet& s, float turn, sheet::Rect cell) {
     // are drawn at one scale.
     const Vec2 viewport = frame_for(cell, s.body_aspect);
     return portrait::draw(
-        s.session, s.recipe_path, {},
+        s.session, s.files,
         [&](Session& stage) {
             return portrait::stage_3d(stage,
                                       {.recipe = s.recipe_path,
@@ -199,7 +202,7 @@ Result<render::Image> body_2d(Sheet& s, bool flip, sheet::Rect cell) {
     // The whole height with 6% above and below, standing on the frame's lower part.
     const float pixels_per_meter = viewport.y / (top * kBodyView);
     return portrait::draw(
-        s.session, s.recipe_path, {},
+        s.session, s.files,
         [&](Session& stage) {
             return portrait::stage_2d(stage, s.recipe_path, pixels_per_meter, flip, {}, kClear,
                                       viewport, {0.0F, top * 0.5F});
@@ -210,7 +213,7 @@ Result<render::Image> body_2d(Sheet& s, bool flip, sheet::Rect cell) {
 Result<render::Image> head_3d(Sheet& s, const Shapes& shapes, int side) {
     const Vec2 viewport{static_cast<float>(side), static_cast<float>(side)};
     return portrait::draw(
-        s.session, s.recipe_path, {},
+        s.session, s.files,
         [&](Session& stage) {
             return portrait::stage_3d(stage,
                                       {.recipe = s.recipe_path,
@@ -228,7 +231,7 @@ Result<render::Image> head_2d(Sheet& s, const Shapes& shapes, int side) {
     // The head fills about seven tenths of the frame's height, in its middle.
     const float pixels_per_meter = (viewport.y * 0.7F) / (s.head.radii.y * 2.0F);
     return portrait::draw(
-        s.session, s.recipe_path, {},
+        s.session, s.files,
         [&](Session& stage) {
             return portrait::stage_2d(stage, s.recipe_path, pixels_per_meter, false, shapes, kClear,
                                       viewport, {s.head.center.z, s.head.center.y});
@@ -313,8 +316,9 @@ Result<void> draw_turnaround(Sheet& s, sheet::Rect row) {
         if (!first) {
             first = covered;
         }
-        // A caption in the margin under the feet, when its glyphs fit: the stamp's own margin
-        // (kStampMargins, transparent) may hang past the figure's rect into the row's margin.
+        // A caption in the margin under the feet, when its glyphs fit: the stamp may hang up to
+        // kStampMargins (4) px past the figure's rect, and its glyphs (which start 2 px inside
+        // it) up to 2 px, into the row's margin (3 px or more).
         const float size = std::clamp(static_cast<float>(row.height) / 40.0F, 9.0F, 18.0F);
         const int room = to_int(kFeetRise * static_cast<float>(covered.height));
         if (room >= stamp_height(s, size) - kStampMargins) {
@@ -476,11 +480,15 @@ Result<void> draw_callouts(Sheet& s, const world::CharacterRecipe& recipe, sheet
         props.push_back(prop.point + ": " + model_stem(prop.model));
     }
     const float size = callout_size(s, std::max(outfit.size(), props.size()), row.height);
-    const int half = row.width / 2;
+    // A character with no props has no "Props" heading over nothing: the outfit takes the row.
+    const int half = props.empty() ? row.width : row.width / 2;
     if (auto done =
             draw_lines(s, "Outfit, inner to outer", outfit, {row.x, row.y, half, row.height}, size);
         !done) {
         return done;
+    }
+    if (props.empty()) {
+        return {};
     }
     return draw_lines(s, "Props", props, {row.x + half, row.y, row.width - half, row.height}, size);
 }
@@ -496,7 +504,18 @@ Reply character_sheet(Session& session, const json::Value& params) {
         return param_error(code::kInvalidParams, "/recipe",
                            quoted(path) + " isn't a .character.json file");
     }
-    const scene3d::ModelReader read = project_reader(session);
+    // Every file read is kept, so the figures are drawn from the text the command saw: a recipe
+    // (or a face, groom or prop model it names) that an earlier command of a batch staged is
+    // not on disk yet.
+    portrait::Files files;
+    const scene3d::ModelReader project = project_reader(session);
+    const scene3d::ModelReader read = [&](std::string_view file) -> Result<std::string> {
+        auto text = project(file);
+        if (text) {
+            files[std::string(file)] = text.value();
+        }
+        return text;
+    };
     auto text = read(path);
     if (!text) {
         return param_error(code::kNotFound, "/recipe", text.error().message);
@@ -589,9 +608,10 @@ Reply character_sheet(Session& session, const json::Value& params) {
     Sheet s{.session = session,
             .canvas = sheet::Canvas(width, height, background),
             .recipe_path = path,
+            .files = files,
             .measures = world::character_measures(recipe),
             .head = {},
-            .body_aspect = portrait::body_aspect(session, path),
+            .body_aspect = portrait::body_aspect(session, path, files),
             .ink = luma > 0.5F ? kDarkInk : kLightInk};
     s.head = world::character_head(s.measures);
 
@@ -666,6 +686,10 @@ Reply character_sheet(Session& session, const json::Value& params) {
             }
         }
         if (!drawn) {
+            // A file a stage couldn't read is the recipe's, or one it names.
+            if (drawn.error().code == ErrorCode::NotFound) {
+                return param_error(drawn.error(), "/recipe");
+            }
             return Reply::failure(drawn.error());
         }
     }
