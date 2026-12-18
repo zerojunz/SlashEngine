@@ -26,8 +26,16 @@ heights between 1.5 and 1.9 meters.
    and the props by point for a character that carries any). The reply gives the file's size and hash, and the palette with
    `in_palette`, which is false for a color the storyboard's palette lacks; all three are in it here.
    The drawing is on the software device, so the same recipe makes the same bytes on every machine.
+   With the default `export`, the call writes six more files after the sheet, named as it is:
+   the sprite sheet `old_brann.png` and its `old_brann.frames.json` (`idle` and `walk`, 8 frames
+   each in 128-pixel cells), the model as `old_brann.glb` (about 10 MB, with its hand poses,
+   `jaw_open`, `idle-loop` and `walk-loop`), `old_brann.scene.json` (the character placed in 3D as
+   the scene's root, for another scene's entity to `"extends"`), `old_brann_2d.prefab.json` (its 2D
+   cut-out) and `old_brann_sprites.prefab.json` (a `Flipbook2D` playing `idle`). Both prefabs show
+   the character at one size, standing on the entity's origin. The reply adds `sprites` and `glb`.
 3. `character.sheet` again with `views` and `size`: only the title and the palette, at 512 by 256,
    in a file named from `name` (`brann_small.sheet.png`). A row left out gives its space to the rest.
+   `"export": ["sheet"]` writes the sheet alone.
 4. A misspelt view is an error at its place in `views`, with the closest name:
 
 ```json
@@ -35,8 +43,8 @@ heights between 1.5 and 1.9 meters.
  "message": "/views/1: expected one of \"title\", \"turnaround\", \"cutout\", \"expressions\", \"palette\", \"callouts\", got \"cutouts\"; did you mean \"cutout\"?"}}
 ```
 
-The sheets are files in the project, written with undo: one `undo` removes a sheet, and a dry run
-lists the file and writes none. `ctest` runs this example in a copy of the folder under
+The sheets are files in the project, written with undo: one `undo` removes every file a call
+wrote, and a dry run lists the files and writes none. `ctest` runs this example in a copy of the folder under
 `build/dev/examples/character-and-prop-sheets/`, where the PNGs can be opened:
 
 ```bash
