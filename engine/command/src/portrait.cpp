@@ -126,8 +126,8 @@ Result<void> stage_3d(Session& stage, const View3D& view, Vec2 viewport) {
         // side) backs the camera off until the reach fits, with a margin.
         if (viewport.x > 0.0F && viewport.y > 0.0F) {
             const float aspect = viewport.x / viewport.y;
-            reach = std::max(reach, (body_radius(stage, view.recipe) * kReachMargin) /
-                                        (kHalfLens * aspect));
+            reach = std::max<real_t>(reach, (body_radius(stage, view.recipe) * kReachMargin) /
+                                                (kHalfLens * aspect));
         }
         target = c;
         eye = {c.x + (round.y * reach), c.y, c.z + (round.x * reach)};
