@@ -251,7 +251,6 @@ slash::render::Image flat_image(std::uint32_t width, std::uint32_t height, std::
 } // namespace
 
 TEST_CASE("character sheet: a blit fits an image into its rect") {
-    Project project("sheet_blit_project", kFiles);
     sheet::Canvas canvas(100, 100, {1.0F, 1.0F, 1.0F, 1.0F});
     // A 10x20 image fitted into 100x100 is 50x100 and centered starts at x = 25.
     const sheet::Rect covered = canvas.blit(flat_image(10, 20, 255, 0, 0, 255), {0, 0, 100, 100});
@@ -274,7 +273,6 @@ TEST_CASE("character sheet: a blit fits an image into its rect") {
 }
 
 TEST_CASE("character sheet: a blit blends its alpha over what is there") {
-    Project project("sheet_blend_project", kFiles);
     sheet::Canvas canvas(10, 10, {1.0F, 1.0F, 1.0F, 1.0F});
     const sheet::Rect covered = canvas.blit(flat_image(4, 4, 255, 0, 0, 128), {0, 0, 10, 10});
     CHECK(covered.width == 10);
@@ -286,6 +284,26 @@ TEST_CASE("character sheet: a blit blends its alpha over what is there") {
         CHECK(std::abs(static_cast<int>(channel_at(out, x, y, 2)) - 128) <= 1);
         CHECK(channel_at(out, x, y, 3) == 255);
     }
+}
+
+TEST_CASE("character sheet: a blit over a clear canvas leaves the rest clear") {
+    sheet::Canvas canvas(10, 10, {0.0F, 0.0F, 0.0F, 0.0F});
+    // A square image in a 5x10 rect is 5x5, standing on the rect's bottom edge.
+    const sheet::Rect covered = canvas.blit(flat_image(4, 4, 255, 0, 0, 255), {0, 0, 5, 10});
+    CHECK(covered.x == 0);
+    CHECK(covered.y == 5);
+    CHECK(covered.width == 5);
+    CHECK(covered.height == 5);
+    CHECK(channel_at(canvas.image(), 2, 7, 0) == 255);
+    CHECK(channel_at(canvas.image(), 2, 7, 3) == 255);
+    CHECK(channel_at(canvas.image(), 2, 2, 3) == 0);
+    CHECK(channel_at(canvas.image(), 8, 7, 3) == 0);
+    // Half-alpha red over clear stays red, half clear.
+    sheet::Canvas half(10, 10, {0.0F, 0.0F, 0.0F, 0.0F});
+    (void)half.blit(flat_image(4, 4, 255, 0, 0, 128), {0, 0, 10, 10});
+    CHECK(channel_at(half.image(), 5, 5, 0) == 255);
+    CHECK(channel_at(half.image(), 5, 5, 1) == 0);
+    CHECK(channel_at(half.image(), 5, 5, 3) == 128);
 }
 
 TEST_CASE("character sheet: text draws in the project's fonts") {
@@ -347,4 +365,34 @@ TEST_CASE("character sheet: swatches mark colors the palette lacks") {
     sheet::Canvas present(160, 100, {0.0F, 0.0F, 0.0F, 1.0F});
     sheet::swatches(present, *project.session, included, {8, 8, 144, 84});
     CHECK(!has_red(present.image()));
+}
+
+TEST_CASE("character sheet: swatch codes contrast with the sheet and stay out of narrow rows") {
+    Project project("sheet_swatch_layout_project", kFiles);
+    const std::array<sheet::Swatch, 1> one{sheet::Swatch{{0.2F, 0.4F, 0.8F, 1.0F}, true}};
+    // Over a light sheet the code is dark.
+    sheet::Canvas light(160, 100, {0.95F, 0.94F, 0.91F, 1.0F});
+    sheet::swatches(light, *project.session, one, {8, 8, 144, 84});
+    bool dark_ink = false;
+    for (int y = 64; y < 100; ++y) {
+        for (int x = 0; x < 160; ++x) {
+            if (channel_at(light.image(), x, y, 0) < 100 &&
+                channel_at(light.image(), x, y, 1) < 100) {
+                dark_ink = true;
+            }
+        }
+    }
+    CHECK(dark_ink);
+    // Ten colors in a 160-pixel row are 8-pixel squares, too narrow for codes: nothing is drawn
+    // beneath them.
+    const std::vector<sheet::Swatch> ten(10, sheet::Swatch{{0.2F, 0.4F, 0.8F, 1.0F}, true});
+    sheet::Canvas narrow(160, 100, {0.0F, 0.0F, 0.0F, 1.0F});
+    sheet::swatches(narrow, *project.session, ten, {0, 0, 160, 100});
+    bool beneath = false;
+    for (int y = 10; y < 100; ++y) {
+        for (int x = 0; x < 160; ++x) {
+            beneath = beneath || channel_at(narrow.image(), x, y, 0) != 0;
+        }
+    }
+    CHECK(!beneath);
 }

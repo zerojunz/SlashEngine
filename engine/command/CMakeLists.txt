@@ -75,7 +75,8 @@ if(TARGET slash_tinyexr)
     target_compile_definitions(slash_command PRIVATE SLASH_HAS_TINYEXR=1)
 endif()
 # Placing is the same everywhere, as the navigation geometry it reads, and so are
-# lighting.check's measures and generated characters, faces and creatures.
+# lighting.check's measures, generated characters, faces and creatures, and character sheets'
+# portraits and layout.
 set_source_files_properties(src/place.cpp src/lighting.cpp src/character.cpp src/face.cpp src/creature.cpp
     src/animation_layers.cpp src/skeleton2d.cpp src/portrait.cpp
     src/sheet.cpp PROPERTIES

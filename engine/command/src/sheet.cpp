@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 
 namespace slash::command::sheet {
 namespace {
@@ -61,6 +62,21 @@ void blend_over(std::uint8_t* into, const std::uint8_t* from) {
         into[channel] = static_cast<std::uint8_t>(std::min<std::uint64_t>(mixed, kOpaque));
     }
     into[3] = static_cast<std::uint8_t>(out_alpha);
+}
+
+// Whether the canvas is light at (x, y): a pixel clear or brighter than mid-gray by luma.
+bool light_under(const Canvas& canvas, int x, int y) {
+    const render::Image& image = canvas.image();
+    if (x < 0 || y < 0 || std::cmp_greater_equal(x, image.width) ||
+        std::cmp_greater_equal(y, image.height)) {
+        return true;
+    }
+    const std::uint8_t* pixel = &image.pixels[pixel_offset(image.width, x, y)];
+    if (pixel[3] == 0) {
+        return true;
+    }
+    const std::uint32_t luma = (pixel[0] * 299U) + (pixel[1] * 587U) + (pixel[2] * 114U);
+    return luma >= 128U * 1000U;
 }
 
 } // namespace
@@ -174,15 +190,21 @@ void swatches(Canvas& canvas, Session& session, std::span<const Swatch> colors, 
     // on each side.
     constexpr float kLabelLineHeight = 1.25F;
     constexpr int kLabelMargin = 4;
-    constexpr Vec4 kLabelColor{0.86F, 0.87F, 0.89F, 1.0F};
+    // A hex code at the smallest size is about 35 pixels wide.
+    constexpr int kLabelMinCell = 40;
+    constexpr Vec4 kLightLabel{0.86F, 0.87F, 0.89F, 1.0F};
+    constexpr Vec4 kDarkLabel{0.14F, 0.15F, 0.17F, 1.0F};
     constexpr Vec4 kMissingColor{1.0F, 0.0F, 0.0F, 1.0F};
     const int cell = std::max(1, (row.width - (kGap * (count - 1))) / count);
     const float label_size =
         std::clamp(static_cast<float>(cell) / 5.0F, kLabelMinSize, kLabelMaxSize);
     const int label_height =
         static_cast<int>(std::ceil(label_size * kLabelLineHeight)) + kLabelMargin;
-    // Each square leaves a gap and room for its hex code beneath it inside the row.
-    const int side = std::max(1, std::min(cell, row.height - label_height - kGap));
+    // Each square leaves a gap and room for its hex code beneath it inside the row, when the
+    // codes fit.
+    const bool labels = cell >= kLabelMinCell && row.height > label_height + kGap;
+    const int side =
+        std::max(1, std::min(cell, labels ? row.height - label_height - kGap : row.height));
     const int mark = std::min(side, std::max(3, side / 5));
     for (int i = 0; i < count; ++i) {
         const Swatch& swatch = colors[static_cast<std::size_t>(i)];
@@ -191,10 +213,15 @@ void swatches(Canvas& canvas, Session& session, std::span<const Swatch> colors, 
         if (!swatch.in_palette) {
             canvas.fill({x + side - mark, row.y, mark, mark}, kMissingColor);
         }
+        if (!labels) {
+            continue;
+        }
         const std::string hex =
             canvas::hex_color({to_byte(swatch.color.x), to_byte(swatch.color.y),
                                to_byte(swatch.color.z), to_byte(swatch.color.w)});
-        auto drawn = canvas.text(session, hex, x, row.y + side + kGap, label_size, kLabelColor);
+        const int label_y = row.y + side + kGap;
+        auto drawn = canvas.text(session, hex, x, label_y, label_size,
+                                 light_under(canvas, x, label_y) ? kDarkLabel : kLightLabel);
         if (!drawn) {
             log::warn("could not draw a swatch's hex code",
                       {{"text", hex}, {"reason", drawn.error().message}});

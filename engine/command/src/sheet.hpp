@@ -34,8 +34,9 @@ public:
     // the rect's bottom edge, blends it over the canvas and returns the rect it covered.
     Rect blit(const render::Image& image, Rect into);
 
-    // Draws text in the project's fonts with its top-left at (x, y), blended over the canvas,
-    // and returns the rect it covered. size is rounded to a whole pixel.
+    // Draws text in the project's fonts, blended over the canvas, and returns the rect of the
+    // stamp it drew, whose top-left is (x, y). The glyphs start two pixels inside it (the stamp's
+    // margin). size is rounded to a whole pixel.
     Result<Rect> text(Session& session, std::string_view text, int x, int y, float size,
                       Vec4 color);
 
@@ -53,7 +54,9 @@ struct Swatch {
 };
 
 // Draws the colors as squares left to right across row, each with its hex code beneath, and a
-// red corner mark on each square whose color the palette lacks.
+// red corner mark on each square whose color the palette lacks. Hex codes need squares at least
+// 40 pixels apart and room beneath them in the row; without it the squares take the whole row
+// and the codes are left out. Codes are dark over a light background and light over a dark one.
 void swatches(Canvas& canvas, Session& session, std::span<const Swatch> colors, Rect row);
 
 } // namespace slash::command::sheet
