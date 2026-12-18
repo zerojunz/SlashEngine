@@ -1,6 +1,7 @@
 // The portrait module: the stage face.portrait draws on, and what the character sheet adds to it
 // (whole bodies, the back, a clear background).
 #include "../engine/command/src/character_brief.hpp"
+#include "../engine/command/src/character_testing.hpp"
 #include "../engine/command/src/portrait.hpp"
 #include "../engine/command/src/sheet.hpp"
 
@@ -500,7 +501,7 @@ TEST_CASE("character sheet: character.generate reads a brief") {
     json::Value made;
     const std::string out =
         generate(project, "Old Brann",
-                 "a tall, stern old soldier with a scar, in a red coat and boots", 0, &made, 3);
+                 "a tall, stern old soldier with a scar, in a red coat and boots", 2, &made, 4);
     CHECK(out == "characters/old_brann.character.json");
     // Every word but the filler ("a", "with", "in", "and") is understood, once, in the brief's
     // order, and none is ignored.
@@ -519,8 +520,17 @@ TEST_CASE("character sheet: character.generate reads a brief") {
     auto colors = command::main_colors(recipe, reader_of(project));
     REQUIRE(colors.ok());
     REQUIRE(!colors.value().empty());
-    // (Results are exact: this seed and these three candidates make red the largest.)
+    // The coat is worn at its full length, and candidates whose main color is red are preferred.
+    CHECK(garment_of(recipe, "coat")->length == 1.0F);
     CHECK(near(colors.value().front().first, kRed));
+    // The same at another seed.
+    const std::string other =
+        generate(project, "Old Brann",
+                 "a tall, stern old soldier with a scar, in a red coat and boots", 7, nullptr, 4);
+    auto other_colors = command::main_colors(recipe_at(project, other), reader_of(project));
+    REQUIRE(other_colors.ok());
+    REQUIRE(!other_colors.value().empty());
+    CHECK(near(other_colors.value().front().first, kRed));
     // It passes the project's checks as any recipe does.
     json::Value checked =
         project.ok("character.check", R"({"paths": ["characters/old_brann.character.json"]})");
@@ -648,4 +658,88 @@ TEST_CASE("character sheet: a brief leans the build") {
     REQUIRE(project.session->call("character.generate", params).ok);
     CHECK(file_json(project, "characters/thin.character.json")["body"]["build"].as_double() <
           file_json(project, "characters/heavy.character.json")["body"]["build"].as_double());
+}
+
+// ---- Fixes to the brief's reading ----
+
+TEST_CASE("character sheet: a height word before a colored feature or a mark is about the face") {
+    Project project("generate_feature_words_project", kFiles);
+    for (const std::string_view brief :
+         {"an old man with short grey hair", "an old man with a thin grey beard",
+          "an old soldier with a small scar"}) {
+        json::Value reply;
+        const std::string with = generate(project, "Faced", brief, 0, &reply, 1);
+        const double lean = height_of(project, with);
+        const std::string_view modifier = brief.find("short") != std::string_view::npos   ? "short"
+                                          : brief.find("small") != std::string_view::npos ? "small"
+                                                                                          : "thin";
+        // Still understood, by the face reader.
+        CHECK_MESSAGE(contains(reply["understood"], modifier), brief);
+        // The same height as no brief at that seed.
+        const std::string plain = generate(project, "Faced", "", 0, nullptr, 1);
+        CHECK_MESSAGE(lean == height_of(project, plain), brief);
+        if (modifier == "thin") {
+            CHECK(file_json(project, with)["body"]["build"] ==
+                  file_json(project, plain)["body"]["build"]);
+        }
+    }
+}
+
+TEST_CASE("character sheet: clean-shaven reaches the recipe over a random beard") {
+    Project project("generate_shaven_project", kFiles);
+    int shaved = 0;
+    for (int seed = 0; seed < 8 && shaved == 0; ++seed) {
+        const std::string plain = generate(project, "Shave", "", seed, nullptr, 1);
+        if (file_json(project, plain)["face"]["beard"].as_string() == "none") {
+            continue;
+        }
+        // The candidate drew a beard: the brief takes it off.
+        const std::string made =
+            generate(project, "Shave", "a clean-shaven old man", seed, nullptr, 1);
+        CHECK(file_json(project, made)["face"]["beard"].as_string() == "none");
+        ++shaved;
+    }
+    CHECK(shaved == 1);
+}
+
+TEST_CASE("character sheet: the brief's face keeps the storyboard's face rules") {
+    std::map<std::string, std::string_view> files = kFiles;
+    files["storyboard/design.json"] = R"({"format": 1, "entries": {
+        "face_rules/cast": {"name": "Cast", "shape_difference": 0.1, "marks": ["freckles"],
+            "max_marks": 1, "controls": {"nose.hook": [0, 0.1]}, "links": ["characters"]}}})";
+    Project project("generate_face_rules_project", files);
+    const std::string out = generate(
+        project, "Ruled", "a stern old man with a hooked nose, a scar and freckles", 1, nullptr, 1);
+    const world::CharacterRecipe recipe = recipe_at(project, out);
+    // The scar isn't an allowed mark; the freckles are.
+    REQUIRE(recipe.face.marks.size() == 1);
+    CHECK(recipe.face.marks.front().kind == "freckles");
+    // The hooked nose is held to the rules' range.
+    const json::Value file = file_json(project, out);
+    const json::Value* controls = file.find("face")->find("controls");
+    const json::Value* hook = controls != nullptr ? controls->find("nose.hook") : nullptr;
+    CHECK((hook == nullptr || hook->as_double() <= 0.1));
+    json::Value checked = project.ok("face.check", "{}");
+    CHECK(json::write(checked).find("nose.hook") == std::string::npos);
+}
+
+TEST_CASE("character sheet: two names with one brief and seed get different faces") {
+    Project project("generate_names_project", kFiles);
+    const std::string_view brief = "a stern old man with a scar";
+    const std::string first = generate(project, "Probe", brief, 0, nullptr, 1);
+    const std::string second = generate(project, "Other", brief, 0, nullptr, 1);
+    const json::Value a = file_json(project, first);
+    const json::Value b = file_json(project, second);
+    // What the brief made of the face (not the candidate's own eyes, nose and the rest).
+    const auto patch_of = [](const json::Value& file) {
+        std::string text;
+        for (const std::string_view key :
+             {"controls", "marks", "brows", "skin", "asymmetry", "seed"}) {
+            if (const json::Value* part = file.find("face")->find(key); part != nullptr) {
+                text += json::write(*part);
+            }
+        }
+        return text;
+    };
+    CHECK(patch_of(a) != patch_of(b));
 }

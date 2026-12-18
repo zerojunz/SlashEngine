@@ -1,6 +1,7 @@
 #include "slash/command/character.hpp"
 
 #include "character_brief.hpp"
+#include "character_testing.hpp"
 #include "face_brief.hpp"
 #include "params.hpp"
 #include "values.hpp"
@@ -443,14 +444,6 @@ Reply character_check(Session& session, const json::Value& params) {
 
 // ---- character.generate ----
 
-json::Array text_list(const std::vector<std::string>& items) {
-    json::Array out;
-    for (const std::string& item : items) {
-        out.emplace_back(item);
-    }
-    return out;
-}
-
 // Random numbers from a seed, the same everywhere: splitmix64.
 struct Random {
     std::uint64_t state;
@@ -658,27 +651,6 @@ std::vector<world::Garment> outfit(Random& random, const Colors& colors) {
     return std::move(w.out);
 }
 
-// Which garments share a place on the body: the places world::validate_character gives a
-// garment each of.
-std::string_view slot_of(std::string_view kind) {
-    if (kind == "shirt" || kind == "dress") {
-        return "top";
-    }
-    if (kind == "jacket" || kind == "coat" || kind == "robe") {
-        return "outer";
-    }
-    if (kind == "pants" || kind == "shorts" || kind == "skirt") {
-        return "legs";
-    }
-    if (kind == "boots" || kind == "shoes") {
-        return "feet";
-    }
-    if (kind == "hat" || kind == "hood" || kind == "helmet") {
-        return "head";
-    }
-    return kind;
-}
-
 // How far out a garment goes on: under everything (0), over it (1) or over all (2).
 int layer_of(std::string_view kind) {
     if (kind == "jacket" || kind == "coat" || kind == "robe" || kind == "armor") {
@@ -714,9 +686,10 @@ world::Garment brief_garment(std::string_view kind, Vec4 color) {
 
 // Puts a brief's garments and colors on an outfit: each garment it names replaces the one that
 // covers the same place (or is put on where it goes, if none does), and colors it was given
-// color it; the other color words color the other garments in the order they are worn.
-void dress(std::vector<world::Garment>& outfit, const CharacterWish& wish, Random& random,
-           const Colors& colors) {
+// color it and are worn at their full length; the other color words color the other garments in
+// the order they are worn. Draws nothing, so the outfit's random choices are the same with a
+// brief and without.
+void dress(std::vector<world::Garment>& outfit, const CharacterWish& wish, const Colors& colors) {
     const auto snapped = [&](Vec4 color) {
         return colors.palette.empty() ? color : colors.nearest(color);
     };
@@ -729,27 +702,38 @@ void dress(std::vector<world::Garment>& outfit, const CharacterWish& wish, Rando
         if (same != outfit.end()) {
             if (given) {
                 same->color = snapped(*given);
+                same->length = 1.0F;
                 named[static_cast<std::size_t>(same - outfit.begin())] = true;
             }
             continue;
         }
         const auto place = std::ranges::find_if(outfit, [&](const world::Garment& worn) {
-            return slot_of(worn.kind) == slot_of(kind);
+            return world::garment_slot(worn.kind) == world::garment_slot(kind);
         });
         if (place != outfit.end()) {
             const Vec4 color = given ? snapped(*given) : place->color;
             *place = brief_garment(kind, color);
+            if (given) {
+                place->length = 1.0F;
+            }
             named[static_cast<std::size_t>(place - outfit.begin())] = given.has_value();
             continue;
         }
-        const Vec4 color = given ? snapped(*given) : colors.cloth(random);
+        // Put on where it goes, in the color it was given, else the first garment's.
+        const Vec4 color =
+            given ? snapped(*given)
+                  : (outfit.empty() ? Vec4{0.5F, 0.5F, 0.5F, 1.0F} : outfit.front().color);
         std::size_t at = 0;
         for (std::size_t g = 0; g < outfit.size(); ++g) {
             if (layer_of(outfit[g].kind) <= layer_of(kind)) {
                 at = g + 1;
             }
         }
-        outfit.insert(outfit.begin() + static_cast<std::ptrdiff_t>(at), brief_garment(kind, color));
+        world::Garment added = brief_garment(kind, color);
+        if (given) {
+            added.length = 1.0F;
+        }
+        outfit.insert(outfit.begin() + static_cast<std::ptrdiff_t>(at), std::move(added));
         named.insert(named.begin() + static_cast<std::ptrdiff_t>(at), given.has_value());
     }
     std::size_t next = 0;
@@ -806,7 +790,7 @@ world::CharacterRecipe candidate(Random& random, const json::Value& params, cons
     recipe.hair.color = colors.hair(random);
     recipe.hair.length = r2(random.between(0.2F, 0.9F));
     recipe.clothing = outfit(random, colors);
-    dress(recipe.clothing, wish, random, colors);
+    dress(recipe.clothing, wish, colors);
     return recipe;
 }
 
@@ -955,10 +939,26 @@ Reply character_generate(Session& session, const json::Value& params) {
     const CharacterWish wish = read_character_brief(brief);
     json::Value face_patch;
     if (wish.face_understood) {
-        face_patch = face_json(read_brief(wish.face_words), seed);
+        // Seeded by the name too, so characters of one brief and seed differ, and the same for
+        // every candidate.
+        auto made = wish_face_json(session, wish.face, out,
+                                   hash_text(name) ^ (seed * 0x9e3779b97f4a7c15ULL));
+        if (!made) {
+            return Reply::failure(made.error());
+        }
+        face_patch = std::move(made).value();
+    }
+    // The color the brief gives its first colored garment: candidates whose main color it is are
+    // preferred.
+    std::optional<std::string> wanted_kind;
+    for (std::size_t w = 0; w < wish.garments.size() && !wanted_kind; ++w) {
+        if (wish.garment_colors[w]) {
+            wanted_kind = wish.garments[w];
+        }
     }
     std::optional<json::Value> best_file;
     std::optional<Look> best;
+    bool best_preferred = false;
     float best_score = -1.0F;
     std::size_t best_nearest = 0;
     Apart best_apart;
@@ -984,6 +984,18 @@ Reply character_generate(Session& session, const json::Value& params) {
         if (!look) {
             return Reply::failure(look.error());
         }
+        // Whether the brief's first colored garment is the color the character mostly shows.
+        bool preferred = false;
+        if (wanted_kind && !look.value().colors.empty()) {
+            for (const world::Garment& worn : look.value().recipe.clothing) {
+                if (worn.kind == *wanted_kind) {
+                    const Vec4 main = look.value().colors.front().first;
+                    preferred = std::abs(main.x - worn.color.x) < 0.01F &&
+                                std::abs(main.y - worn.color.y) < 0.01F &&
+                                std::abs(main.z - worn.color.z) < 0.01F;
+                }
+            }
+        }
         // How far it is from the nearest other, in shares of what the rules ask.
         float score = others.empty() ? 0.0F : 1e9F;
         std::size_t nearest = 0;
@@ -997,7 +1009,9 @@ Reply character_generate(Session& session, const json::Value& params) {
                 nearest_apart = measured;
             }
         }
-        if (score > best_score) {
+        // Preferred candidates first; the most distinct within each group.
+        if ((preferred && !best_preferred) || (preferred == best_preferred && score > best_score)) {
+            best_preferred = preferred;
             best_score = score;
             best = std::move(look).value();
             best_file = std::move(made_file);

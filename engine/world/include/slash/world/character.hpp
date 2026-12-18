@@ -100,6 +100,9 @@ struct CharacterRecipe {
 
 // Every garment kind, in the schema's order.
 [[nodiscard]] const std::vector<std::string_view>& garment_kinds();
+// The place on the body a garment kind goes: kinds with the same place can't both be worn
+// ("top", "outer", "legs", "feet", "head", or the kind itself).
+[[nodiscard]] std::string_view garment_slot(std::string_view kind);
 
 // Where a recipe's body is, in meters with y up and the feet at 0, which its 3D model and 2D
 // cut-out are both built by: joints' heights, bones' lengths, half widths across the body (x),

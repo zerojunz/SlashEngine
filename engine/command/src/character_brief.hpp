@@ -3,14 +3,13 @@
 // The words of a character brief: what character.generate leans a candidate toward (height,
 // build, garments and their colors), with every other word left for face.generate's reader.
 
+#include "face_brief.hpp"
+
 #include "slash/core/math.hpp"
-#include "slash/scene3d/model.hpp"
-#include "slash/world/character.hpp"
 
 #include <optional>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 namespace slash::command {
@@ -32,16 +31,12 @@ struct CharacterWish {
     // order. Filler words are in neither.
     std::vector<std::string> understood;
     std::vector<std::string> ignored;
-    // What face.generate's reader made of face_words.
+    // What face.generate's reader made of face_words (read once, here).
+    Wish face;
     bool face_understood = false;
 };
 
 // Reads a brief: "a tall, stern old soldier with a scar, in a red coat and boots".
 [[nodiscard]] CharacterWish read_character_brief(std::string_view brief);
-
-// A recipe's main colors, largest share of its model's area first (what character.check
-// compares): those covering a twentieth of it or more, at most six.
-[[nodiscard]] Result<std::vector<std::pair<Vec4, float>>>
-main_colors(const world::CharacterRecipe& recipe, const scene3d::ModelReader& read);
 
 } // namespace slash::command

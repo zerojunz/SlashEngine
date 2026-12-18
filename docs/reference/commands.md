@@ -1222,15 +1222,23 @@ A `brief` (at most 512 characters) says the character in words, as
 [`face.generate`](#facegenerate)'s does the face. Height words (`tall`, `short`, `towering`,
 `petite`) and build words (`thin`, `stocky`, `heavy`, `muscular`) lean the candidates to that
 fraction of the allowed height or build range (the later word wins); a height or build word
-before a face feature (`short nose`, `broad jaw`) is about the face. Garment words (`coat`,
+before a face feature or a mark, past any colors between (`short nose`, `short grey hair`,
+`a small scar`), is about the face, and is still listed as understood. Garment words (`coat`,
 `cloak`, `boots`, `hat`, ...) put that garment on in place of the one that covers the same
 place, or besides it when the outfit has none; a color word right before one, with only filler
-or other colors between (`red coat`, `a dark blue cloak`), colors it, and the other color words
-color the other garments in the order they are worn. Every other word is read by
-`face.generate`'s reader into the recipe's face (`old`, `stern`, `a scar`). The same seed makes
-the same character with and without a brief, but for what the brief says. The reply adds
-`understood`, the words read (once each, filler left out, in the brief's order), and `ignored`,
-the words nothing read.
+or other colors between (`red coat`, `a dark blue cloak`), colors it, and the garment is worn at
+its full length, so its color shows. The other color words color the other garments in the order
+they are worn. When the brief colors a garment, `character.generate` prefers candidates whose
+main color is that color (the first colored garment's) over those whose isn't; how far they are
+from the other characters ranks them within each group. Every other word is read by
+`face.generate`'s reader into the recipe's face (`old`, `stern`, `a scar`, `clean-shaven`): the
+face is made as `face.generate` makes one, drawn from the name and seed and the same for every
+candidate, within the storyboard's `face_rules` that cover the recipe's file (the style, the
+marks they allow and the ranges of the controls), and what the brief names (a beard, `none`
+included) is written over the candidate's own. The candidates' other random choices are made as
+they are without a brief, so the same seed makes the same candidates but for what the brief
+says. The reply adds `understood`, the words read (once each, filler left out, in the brief's
+order), and `ignored`, the words nothing read.
 
 ```json
 {"name": "Mira Vale", "seed": 1}

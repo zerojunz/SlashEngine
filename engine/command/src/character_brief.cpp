@@ -8,7 +8,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -80,6 +79,9 @@ constexpr std::array<Named, 41> kGarments{
 struct ColorWord {
     std::string_view word;
     Vec4 color;
+    // A height or build word that is about a face feature or a mark that follows: the face
+    // reader gets it, and it counts as understood if the face reader took no phrase from it.
+    bool about_face = false;
 };
 
 constexpr std::array<ColorWord, 25> kColors{
@@ -129,40 +131,6 @@ bool is_body_part(std::string_view word) {
     return is_face_feature_word(word) || std::ranges::find(kParts, word) != kParts.end();
 }
 
-// The lowercase words of a brief as face.generate's reader splits them: letters, digits and
-// hyphens inside a word, with "low poly" and "clean shaven" joined.
-std::vector<std::string> words_of(std::string_view brief) {
-    std::vector<std::string> words;
-    std::string word;
-    const auto flush = [&] {
-        while (!word.empty() && word.back() == '-') {
-            word.pop_back();
-        }
-        if (!word.empty()) {
-            words.push_back(std::move(word));
-        }
-        word.clear();
-    };
-    for (const char c : brief) {
-        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (c == '-' && !word.empty())) {
-            word += c;
-        } else if (c >= 'A' && c <= 'Z') {
-            word += static_cast<char>(c - 'A' + 'a');
-        } else {
-            flush();
-        }
-    }
-    flush();
-    for (std::size_t i = 0; i + 1 < words.size(); ++i) {
-        if ((words[i] == "low" && words[i + 1] == "poly") ||
-            (words[i] == "clean" && words[i + 1] == "shaven")) {
-            words[i] += "-" + words[i + 1];
-            words.erase(words.begin() + static_cast<std::ptrdiff_t>(i) + 1);
-        }
-    }
-    return words;
-}
-
 enum class Kind : std::uint8_t { Other, Height, Build, Garment, Color, Shade };
 
 struct Token {
@@ -170,7 +138,18 @@ struct Token {
     float number = 0.0F;
     std::string_view kind_name; // a garment's kind
     Vec4 color;
+    // A height or build word that is about a face feature or a mark that follows: the face
+    // reader gets it, and it counts as understood if the face reader took no phrase from it.
+    bool about_face = false;
 };
+
+// Hair and skin tones the color table has no entry for: colors in front of a feature, as the
+// others are.
+bool is_tone_word(std::string_view word) {
+    static constexpr std::array<std::string_view, 8> kTones{
+        "blond", "blonde", "auburn", "ginger", "raven", "chestnut", "platinum", "hazel"};
+    return std::ranges::find(kTones, word) != kTones.end();
+}
 
 std::optional<Vec4> color_of(std::string_view word) {
     for (const ColorWord& entry : kColors) {
@@ -184,8 +163,15 @@ std::optional<Vec4> color_of(std::string_view word) {
 // What each word is to this reader.
 std::vector<Token> classify(const std::vector<std::string>& words) {
     std::vector<Token> tokens(words.size());
+    // Whether the word at i is about a face feature or a mark that follows it, past the colors
+    // and shades between ("short grey hair", "a small scar").
     const auto blocked = [&](std::size_t i) {
-        return i + 1 < words.size() && is_body_part(words[i + 1]);
+        std::size_t next = i + 1;
+        while (next < words.size() && (color_of(words[next]) || number_of(kShades, words[next]) ||
+                                       is_tone_word(words[next]))) {
+            ++next;
+        }
+        return next < words.size() && (is_body_part(words[next]) || is_face_mark_word(words[next]));
     };
     const auto is_color = [&](std::size_t i) {
         return i < words.size() && color_of(words[i]) && !blocked(i);
@@ -208,6 +194,8 @@ std::vector<Token> classify(const std::vector<std::string>& words) {
         } else if (const auto build = number_of(kBuilds, word); build && !blocked(i)) {
             token.kind = Kind::Build;
             token.number = *build;
+        } else if (number_of(kHeights, word) || number_of(kBuilds, word)) {
+            token.about_face = true;
         }
     }
     return tokens;
@@ -239,7 +227,7 @@ std::size_t position_of(const std::string& entry, const std::vector<std::size_t>
 
 CharacterWish read_character_brief(std::string_view brief) {
     CharacterWish wish;
-    const std::vector<std::string> words = words_of(brief);
+    const std::vector<std::string> words = brief_words(brief);
     const std::vector<Token> tokens = classify(words);
     // The words this reader doesn't take, for the face reader, and where each was.
     std::vector<std::string> face_words;
@@ -320,15 +308,25 @@ CharacterWish read_character_brief(std::string_view brief) {
         }
         wish.face_words += face_words[j];
     }
-    const Wish face = read_brief(wish.face_words);
+    wish.face = read_brief(wish.face_words);
+    const Wish& face = wish.face;
     wish.face_understood = !face.understood.empty();
     std::size_t cursor = 0;
+    std::vector<std::size_t> taken; // the brief's words the face reader's entries start at
     for (const std::string& entry : face.understood) {
         const std::size_t at = position_of(entry, face_positions, face_words, cursor);
+        taken.push_back(at);
         const bool seen =
             std::ranges::any_of(understood, [&](const auto& item) { return item.second == entry; });
         if (!seen) {
             understood.emplace_back(at, entry);
+        }
+    }
+    // "short grey hair", "a small scar": a height or build word about the face is a word read,
+    // even though the face reader makes nothing of it alone.
+    for (std::size_t i = 0; i < words.size(); ++i) {
+        if (tokens[i].about_face && std::ranges::find(taken, i) == taken.end()) {
+            understand(i);
         }
     }
     std::ranges::stable_sort(understood,
@@ -337,7 +335,10 @@ CharacterWish read_character_brief(std::string_view brief) {
         wish.understood.push_back(std::move(text));
     }
     for (const std::string& entry : face.ignored) {
-        if (std::ranges::find(wish.ignored, entry) == wish.ignored.end()) {
+        // A word one reader understood (the first "red" of "a red coat and red eyes") isn't
+        // ignored by the other.
+        if (std::ranges::find(wish.ignored, entry) == wish.ignored.end() &&
+            std::ranges::find(wish.understood, entry) == wish.understood.end()) {
             wish.ignored.push_back(entry);
         }
     }

@@ -1109,7 +1109,12 @@ bool is_face_filler_word(std::string_view word) {
     return filler(word);
 }
 
-Wish read_brief(std::string_view brief) {
+bool is_face_mark_word(std::string_view word) {
+    return std::ranges::any_of(
+        extras(), [&](const Extra& extra) { return extra.word == word && !extra.mark.empty(); });
+}
+
+std::vector<std::string> brief_words(std::string_view brief) {
     std::vector<std::string> words;
     std::string word;
     const auto flush = [&] {
@@ -1139,6 +1144,11 @@ Wish read_brief(std::string_view brief) {
             words.erase(words.begin() + static_cast<std::ptrdiff_t>(i) + 1);
         }
     }
+    return words;
+}
+
+Wish read_brief(std::string_view brief) {
+    const std::vector<std::string> words = brief_words(brief);
     Wish wish;
     std::optional<Change> pending;
     std::string pending_word;
@@ -1430,16 +1440,6 @@ json::Value face_json(const world::CharacterFace& face, std::string_view name) {
 
 } // namespace
 
-json::Value face_json(const Wish& wish, std::uint64_t seed) {
-    Random random{(seed * 0x9e3779b97f4a7c15ULL) ^ 0x6a09e667f3bcc909ULL};
-    const std::string style = wish.style.value_or("realistic");
-    const world::CharacterFace face = candidate(wish, {}, style, random, {});
-    json::Value out = face_json(face, "");
-    out.as_object().erase("format");
-    out.as_object().erase("name");
-    return out;
-}
-
 namespace {
 
 std::string slug(std::string_view name) {
@@ -1459,12 +1459,38 @@ std::string slug(std::string_view name) {
     return out.empty() ? std::string("face") : out;
 }
 
-json::Array text_list(const std::vector<std::string>& items) {
-    json::Array out;
-    for (const std::string& item : items) {
-        out.emplace_back(item);
+// The style a face is made in: asked for, else the brief's, else the first the rules allow.
+std::string style_for(const Wish& wish, const json::Value* given,
+                      const std::vector<const Rules*>& covering) {
+    if (given != nullptr) {
+        return given->as_string();
     }
-    return out;
+    if (wish.style) {
+        return *wish.style;
+    }
+    for (const Rules* rule : covering) {
+        if (!rule->styles.empty()) {
+            return rule->styles.front();
+        }
+    }
+    return "realistic";
+}
+
+// The wish without the marks the rules don't allow, and with no more than they allow.
+Wish allowed_by(const Wish& wish, const std::vector<const Rules*>& covering) {
+    Wish allowed = wish;
+    std::erase_if(allowed.marks, [&](const std::string& kind) {
+        return std::ranges::any_of(covering, [&](const Rules* rule) {
+            return rule->marks && std::ranges::find(*rule->marks, kind) == rule->marks->end();
+        });
+    });
+    for (const Rules* rule : covering) {
+        if (rule->max_marks && static_cast<std::int64_t>(allowed.marks.size()) > *rule->max_marks) {
+            allowed.marks.resize(
+                static_cast<std::size_t>(std::max<std::int64_t>(0, *rule->max_marks)));
+        }
+    }
+    return allowed;
 }
 
 Reply face_generate(Session& session, const json::Value& params) {
@@ -1499,33 +1525,8 @@ Reply face_generate(Session& session, const json::Value& params) {
         return Reply::failure(rules.error());
     }
     const std::vector<const Rules*> covering = rules_for(rules.value().rules, out);
-    // The style: asked for, else the brief's, else the first the rules allow.
-    std::string style = "realistic";
-    if (const json::Value* given = params.find("style"); given != nullptr) {
-        style = given->as_string();
-    } else if (wish.style) {
-        style = *wish.style;
-    } else {
-        for (const Rules* rule : covering) {
-            if (!rule->styles.empty()) {
-                style = rule->styles.front();
-                break;
-            }
-        }
-    }
-    // Marks the rules don't allow are left out.
-    Wish allowed = wish;
-    std::erase_if(allowed.marks, [&](const std::string& kind) {
-        return std::ranges::any_of(covering, [&](const Rules* rule) {
-            return rule->marks && std::ranges::find(*rule->marks, kind) == rule->marks->end();
-        });
-    });
-    for (const Rules* rule : covering) {
-        if (rule->max_marks && static_cast<std::int64_t>(allowed.marks.size()) > *rule->max_marks) {
-            allowed.marks.resize(
-                static_cast<std::size_t>(std::max<std::int64_t>(0, *rule->max_marks)));
-        }
-    }
+    const std::string style = style_for(wish, params.find("style"), covering);
+    const Wish allowed = allowed_by(wish, covering);
     std::vector<std::string> files_but_out;
     for (const std::string& path : files.value()) {
         if (path != out) {
@@ -1749,6 +1750,49 @@ Reply face_portrait(Session& session, const json::Value& params) {
 }
 
 } // namespace
+
+json::Array text_list(const std::vector<std::string>& items) {
+    json::Array out;
+    for (const std::string& item : items) {
+        out.emplace_back(item);
+    }
+    return out;
+}
+
+Result<json::Value> wish_face_json(Session& session, const Wish& wish, std::string_view path,
+                                   std::uint64_t random_seed) {
+    auto rules = load_rules(session);
+    if (!rules) {
+        return rules.error();
+    }
+    const std::vector<const Rules*> covering = rules_for(rules.value().rules, path);
+    const std::string style = style_for(wish, nullptr, covering);
+    const Wish allowed = allowed_by(wish, covering);
+    Random random{random_seed};
+    const world::CharacterFace face = candidate(allowed, covering, style, random, {});
+    json::Value out = face_json(face, "");
+    out.as_object().erase("format");
+    out.as_object().erase("name");
+    // What the wish names is written even where it is a .face.json file's default, since the
+    // patch goes over a face that may have set it otherwise.
+    out["style"] = style;
+    if (allowed.beard) {
+        out["beard"] = *allowed.beard;
+    }
+    if (allowed.wrinkles) {
+        out["skin"]["wrinkles"] = rounded(face.skin.wrinkles, 100.0);
+    }
+    if (allowed.blotches) {
+        out["skin"]["blotches"] = rounded(face.skin.blotches, 100.0);
+    }
+    if (allowed.asymmetry) {
+        out["asymmetry"] = rounded(face.asymmetry, 100.0);
+    }
+    if (allowed.brows) {
+        out["brows"]["shape"] = *allowed.brows;
+    }
+    return out;
+}
 
 void register_face_commands(Registry& registry) {
     using enum Capability;
