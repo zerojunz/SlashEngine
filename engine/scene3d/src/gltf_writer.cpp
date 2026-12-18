@@ -583,11 +583,34 @@ struct Writer {
         }
     }
 
+    // An accessor of `count` zero vectors that holds no data: glTF reads an accessor with no
+    // bufferView as zeros. A position accessor needs its bounds, which are zero too.
+    int zero_accessor(std::size_t count, bool bounds) {
+        json::Value out = json::Object{};
+        out["componentType"] = kFloat;
+        out["count"] = static_cast<std::int64_t>(count);
+        out["type"] = "VEC3";
+        if (bounds) {
+            out["min"] = json::Array{0.0F, 0.0F, 0.0F};
+            out["max"] = json::Array{0.0F, 0.0F, 0.0F};
+        }
+        return add("accessors", std::move(out));
+    }
+
     // A surface's morph targets, shapes of them (its mesh's count), each with its position
-    // offsets (zero where it has none) and its normal and tangent offsets where it has them.
+    // offsets (zero where it has none) and its normal and tangent offsets where it has them. A
+    // target with no offsets, a shape the surface lacks or one that moves nothing, is an accessor
+    // with no data, shared by every such target of the surface.
     json::Value targets(const ModelSurface& surface, std::size_t shapes) {
         const std::size_t count = surface.vertices.size();
         json::Value out = json::Array{};
+        int zero_position = -1;
+        int zero_offset = -1;
+        const auto is_zero = [](const std::vector<std::array<float, 3>>& offsets) {
+            return std::ranges::all_of(offsets, [](const std::array<float, 3>& o) {
+                return o[0] == 0.0F && o[1] == 0.0F && o[2] == 0.0F;
+            });
+        };
         for (std::size_t k = 0; k < shapes; ++k) {
             const SurfaceBlendShape empty;
             const SurfaceBlendShape& shape =
@@ -601,28 +624,44 @@ struct Writer {
                 }
                 return values;
             };
-            json::Value target = json::Object{};
-            const std::vector<float> positions = flat(shape.positions);
-            std::array<float, 3> low{};
-            std::array<float, 3> high{};
-            for (std::size_t i = 0; i < count; ++i) {
-                for (std::size_t c = 0; c < 3; ++c) {
-                    const float v = positions[(i * 3) + c];
-                    low.at(c) = i == 0 ? v : std::min(low.at(c), v);
-                    high.at(c) = i == 0 ? v : std::max(high.at(c), v);
+            const auto offsets_accessor = [&](const std::vector<std::array<float, 3>>& offsets) {
+                if (is_zero(offsets)) {
+                    if (zero_offset < 0) {
+                        zero_offset = zero_accessor(count, false);
+                    }
+                    return zero_offset;
                 }
+                return accessor(flat(offsets), 3, kFloat, "VEC3", kArrayBuffer);
+            };
+            json::Value target = json::Object{};
+            if (is_zero(shape.positions)) {
+                if (zero_position < 0) {
+                    zero_position = zero_accessor(count, true);
+                }
+                target["POSITION"] = zero_position;
+            } else {
+                const std::vector<float> positions = flat(shape.positions);
+                std::array<float, 3> low{};
+                std::array<float, 3> high{};
+                for (std::size_t i = 0; i < count; ++i) {
+                    for (std::size_t c = 0; c < 3; ++c) {
+                        const float v = positions[(i * 3) + c];
+                        low.at(c) = i == 0 ? v : std::min(low.at(c), v);
+                        high.at(c) = i == 0 ? v : std::max(high.at(c), v);
+                    }
+                }
+                const int position = accessor(positions, 3, kFloat, "VEC3", kArrayBuffer);
+                document["accessors"].as_array()[static_cast<std::size_t>(position)]["min"] =
+                    json::Array{low[0], low[1], low[2]};
+                document["accessors"].as_array()[static_cast<std::size_t>(position)]["max"] =
+                    json::Array{high[0], high[1], high[2]};
+                target["POSITION"] = position;
             }
-            const int position = accessor(positions, 3, kFloat, "VEC3", kArrayBuffer);
-            document["accessors"].as_array()[static_cast<std::size_t>(position)]["min"] =
-                json::Array{low[0], low[1], low[2]};
-            document["accessors"].as_array()[static_cast<std::size_t>(position)]["max"] =
-                json::Array{high[0], high[1], high[2]};
-            target["POSITION"] = position;
             if (!shape.normals.empty()) {
-                target["NORMAL"] = accessor(flat(shape.normals), 3, kFloat, "VEC3", kArrayBuffer);
+                target["NORMAL"] = offsets_accessor(shape.normals);
             }
             if (!shape.tangents.empty()) {
-                target["TANGENT"] = accessor(flat(shape.tangents), 3, kFloat, "VEC3", kArrayBuffer);
+                target["TANGENT"] = offsets_accessor(shape.tangents);
             }
             out.push_back(std::move(target));
         }
