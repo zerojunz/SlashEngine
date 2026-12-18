@@ -1,0 +1,236 @@
+#include "portrait.hpp"
+
+#include "stage.hpp"
+
+#include "slash/canvas/canvas.hpp"
+#include "slash/core/json.hpp"
+#include "slash/core/math.hpp"
+#include "slash/core/text.hpp"
+#include "slash/procedural/texture.hpp"
+#include "slash/world/character.hpp"
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string_view>
+
+namespace slash::command::portrait {
+namespace {
+
+json::Value vec3(Vec3 v) {
+    return json::Array{static_cast<double>(v.x), static_cast<double>(v.y),
+                       static_cast<double>(v.z)};
+}
+
+json::Value color_of(Vec4 c) {
+    return json::Array{static_cast<double>(c.x), static_cast<double>(c.y), static_cast<double>(c.z),
+                       static_cast<double>(c.w)};
+}
+
+json::Value expressions_of(const std::vector<std::pair<std::string, float>>& expressions) {
+    json::Value out = json::Object{};
+    for (const auto& [shape, weight] : expressions) {
+        out[shape] = static_cast<double>(weight);
+    }
+    return out;
+}
+
+// Euler angles (YXZ, radians) that turn a camera or light at from to look at to.
+Vec3 looking(Vec3 from, Vec3 to) {
+    const Vec3f d = to_float(to - from);
+    const float across = std::sqrt((d.x * d.x) + (d.z * d.z));
+    return {slash::atan2(d.y, across), slash::atan2(-d.x, -d.z), 0.0F};
+}
+
+Result<void> create(Session& stage, std::string_view id, json::Value components) {
+    json::Value params;
+    params["id"] = id;
+    params["components"] = std::move(components);
+    return called(stage.call("entity.create", params), "making the portrait's stage");
+}
+
+// The recipe's measures, read as the stage's assets read files, so a recipe the host staged (in
+// SessionOptions::files) is found.
+Result<world::CharacterMeasures> measures_of(Session& stage, const std::string& recipe) {
+    const world::FileReader read = [&stage](std::string_view path) -> Result<std::string> {
+        return stage.assets().read(path, "character");
+    };
+    auto text = read(recipe);
+    if (!text) {
+        return text.error();
+    }
+    auto doc = json::parse(text.value());
+    if (!doc) {
+        return doc.error();
+    }
+    auto parsed = world::parse_character(doc.value(), read);
+    if (!parsed) {
+        return parsed.error();
+    }
+    return world::character_measures(parsed.value());
+}
+
+} // namespace
+
+Result<void> stage_3d(Session& stage, const View3D& view, Vec2 /*viewport*/) {
+    auto measures = measures_of(stage, view.recipe);
+    if (!measures) {
+        return measures.error();
+    }
+    const float turn = view.turn;
+    const Vec2f round = cos_sin(turn);
+    // A 30 degree lens. A head and neck fill about four fifths of the frame; a body its whole
+    // height less 6% of it at each end.
+    Vec3 c{};
+    real_t reach = 0;
+    Vec3 target{};
+    Vec3 eye{};
+    Vec3 key_from{};
+    Vec3 fill_from{};
+    if (view.framing == Framing::Head) {
+        const world::HeadShape head = world::character_head(measures.value());
+        c = head.center;
+        const Vec3 r = head.radii;
+        reach = (r.y * 1.55F) / 0.2679F;
+        target = {c.x, c.y - (r.y * 0.12F), c.z};
+        eye = {c.x + (round.y * reach), c.y + (r.y * 0.1F), c.z + (round.x * reach)};
+    } else {
+        const real_t height = measures.value().top;
+        c = {0.0F, height * 0.5F, 0.0F};
+        reach = (height * 0.5F * 1.12F) / 0.2679F;
+        target = c;
+        eye = {c.x + (round.y * reach), c.y, c.z + (round.x * reach)};
+    }
+    key_from = {c.x + (round.y * 0.6F) + 0.5F, c.y + 0.7F, c.z + (round.x * 0.6F) + 0.4F};
+    fill_from = {c.x - 0.7F, c.y + 0.1F, c.z + 0.5F};
+    if (view.framing == Framing::Body) {
+        // The lights stand off from the character by its height, not the head's.
+        const real_t scale = measures.value().top * 0.5F;
+        key_from = {c.x + (round.y * scale) + (0.5F * scale), c.y + (0.7F * scale),
+                    c.z + (round.x * scale) + (0.4F * scale)};
+        fill_from = {c.x - (0.7F * scale), c.y + (0.1F * scale), c.z + (0.5F * scale)};
+    }
+    if (auto made = create(
+            stage, "camera",
+            json::Object{{"Camera3D", json::Object{{"current", true}, {"fov", 30.0}}},
+                         {"Transform3D", json::Object{{"position", vec3(eye)},
+                                                      {"rotation", vec3(looking(eye, target))}}}});
+        !made) {
+        return made;
+    }
+    if (auto made = create(
+            stage, "key",
+            json::Object{{"SunLight3D", json::Object{{"light_energy", 1.1}}},
+                         {"Transform3D", json::Object{{"rotation", vec3(looking(key_from, c))}}}});
+        !made) {
+        return made;
+    }
+    if (auto made = create(
+            stage, "fill",
+            json::Object{{"SunLight3D", json::Object{{"light_energy", 0.35}}},
+                         {"Transform3D", json::Object{{"rotation", vec3(looking(fill_from, c))}}}});
+        !made) {
+        return made;
+    }
+    if (auto made = create(
+            stage, "environment",
+            json::Object{
+                {"Environment3D",
+                 json::Object{{"background_mode", "color"},
+                              {"background_color", color_of(view.background)},
+                              {"ambient_light_source", "color"},
+                              {"ambient_light_color", json::Array{0.35, 0.35, 0.38, 1.0}}}}});
+        !made) {
+        return made;
+    }
+    json::Value mesh = json::Object{{"mesh", view.recipe}};
+    if (!view.expressions.empty()) {
+        mesh["blend_shapes"] = expressions_of(view.expressions);
+    }
+    return create(stage, "subject",
+                  json::Object{{"Model3D", std::move(mesh)}, {"Transform3D", json::Object{}}});
+}
+
+Result<void> stage_2d(Session& stage, const std::string& recipe, float pixels_per_meter, bool flip,
+                      const std::vector<std::pair<std::string, float>>& expressions,
+                      Vec4 background, Vec2 viewport, Vec2 focus) {
+    if (background.w > 0.0F) {
+        render::Image white;
+        white.width = 4;
+        white.height = 4;
+        white.pixels.assign(std::size_t{4} * 4 * 4, 255);
+        auto texture =
+            procedural::make_texture(stage.world(), "portrait_background", std::move(white));
+        if (!texture) {
+            return texture.error();
+        }
+        if (auto made = create(
+                stage, "background",
+                json::Object{
+                    {"Sprite2D", json::Object{{"texture", texture.value()},
+                                              {"centered", false},
+                                              {"sort_order", -100},
+                                              {"tint", color_of(background)}}},
+                    {"Transform2D",
+                     json::Object{{"scale", json::Array{static_cast<double>(viewport.x) / 4.0,
+                                                        static_cast<double>(viewport.y) / 4.0}}}}});
+            !made) {
+            return made;
+        }
+    } else {
+        // Nothing behind the cut-out: the frame is cleared to nothing.
+        canvas::Settings frame = canvas::settings(stage.world());
+        frame.clear_color = {.r = 0.0F, .g = 0.0F, .b = 0.0F, .a = 0.0F};
+        canvas::set_settings(stage.world(), frame);
+    }
+    const real_t ppm = pixels_per_meter;
+    const real_t across = flip ? focus.x * ppm : -focus.x * ppm;
+    json::Value place;
+    place["recipe"] = recipe;
+    place["id"] = "subject";
+    place["at"] = json::Array{static_cast<double>((viewport.x * 0.5F) + across),
+                              static_cast<double>((viewport.y * 0.5F) + (focus.y * ppm))};
+    place["pixels_per_meter"] = static_cast<double>(ppm);
+    if (flip) {
+        place["flip_h"] = true;
+    }
+    if (auto placed = called(stage.call("character.place", place), "placing the cut-out");
+        !placed) {
+        return placed;
+    }
+    if (!expressions.empty()) {
+        json::Value set;
+        set["id"] = "subject";
+        set["components"]["Character2D"]["expressions"] = expressions_of(expressions);
+        if (auto done = called(stage.call("component.set", set), "setting its expressions");
+            !done) {
+            return done;
+        }
+    }
+    json::Value step;
+    step["ticks"] = 1;
+    return called(stage.call("step", step), "stepping the cut-out");
+}
+
+Result<render::Image> draw(Session& host, const std::string& recipe_path,
+                           std::optional<std::string> recipe_text,
+                           const std::function<Result<void>(Session&)>& stage, Vec2 viewport) {
+    SessionOptions options = stage_options_with_network(host);
+    if (recipe_text) {
+        options.files[recipe_path] = *recipe_text;
+    }
+    Session session(host.components(), host.commands(), options);
+    if (auto built = stage(session); !built) {
+        return built.error();
+    }
+    canvas::CaptureOptions capture;
+    capture.viewport = viewport;
+    auto captured = canvas::capture(session.world(), session.assets(), capture);
+    if (!captured) {
+        return captured.error();
+    }
+    return std::move(captured.value().image);
+}
+
+} // namespace slash::command::portrait

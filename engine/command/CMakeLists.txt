@@ -58,6 +58,7 @@ add_library(slash_command
     src/test.cpp
     src/work.cpp
     src/work_view.cpp
+    src/portrait.cpp
     src/checkpoints.cpp
     src/thumbnail.cpp)
 add_library(slash::command ALIAS slash_command)
@@ -75,5 +76,5 @@ endif()
 # Placing is the same everywhere, as the navigation geometry it reads, and so are
 # lighting.check's measures and generated characters, faces and creatures.
 set_source_files_properties(src/place.cpp src/lighting.cpp src/character.cpp src/face.cpp src/creature.cpp
-    src/animation_layers.cpp src/skeleton2d.cpp PROPERTIES
+    src/animation_layers.cpp src/skeleton2d.cpp src/portrait.cpp PROPERTIES
     COMPILE_OPTIONS "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>")
