@@ -1222,8 +1222,10 @@ A `brief` (at most 512 characters) says the character in words, as
 [`face.generate`](#facegenerate)'s does the face. Height words (`tall`, `short`, `towering`,
 `petite`) and build words (`thin`, `stocky`, `heavy`, `muscular`) lean the candidates to that
 fraction of the allowed height or build range (the later word wins); a height or build word
-before a face feature or a mark, past any colors between (`short nose`, `short grey hair`,
-`a small scar`), is about the face, and is still listed as understood. Garment words (`coat`,
+before a face feature or a mark noun, past any colors between (`short nose`, `short grey hair`,
+`a small scar`), is about the face, and is still listed as understood; only feature and mark
+nouns (`scar`, `freckles`, `mole`, `tattoo`, ...) do this, so a mark's adjective (`a tall scarred
+veteran`, `a thin freckled girl`) leaves the height or build to lean the body. Garment words (`coat`,
 `cloak`, `boots`, `hat`, ...) put that garment on in place of the one that covers the same
 place, or besides it when the outfit has none; a color word right before one, with only filler
 or other colors between (`red coat`, `a dark blue cloak`), colors it, and the garment is worn at

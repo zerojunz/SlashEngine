@@ -1039,25 +1039,62 @@ struct Extra {
     std::string_view beard;
     std::string_view brows;
     std::string_view style;
+    // A mark's adjective form ("scarred"), which describes the person and is not itself a mark.
+    bool adjective = false;
 };
 
 const std::vector<Extra>& extras() {
     static const std::vector<Extra> list = {
         {.word = "scar", .mark = "scar", .beard = "", .brows = "", .style = ""},
-        {.word = "scarred", .mark = "scar", .beard = "", .brows = "", .style = ""},
+        {.word = "scarred",
+         .mark = "scar",
+         .beard = "",
+         .brows = "",
+         .style = "",
+         .adjective = true},
         {.word = "freckles", .mark = "freckles", .beard = "", .brows = "", .style = ""},
-        {.word = "freckled", .mark = "freckles", .beard = "", .brows = "", .style = ""},
+        {.word = "freckled",
+         .mark = "freckles",
+         .beard = "",
+         .brows = "",
+         .style = "",
+         .adjective = true},
         {.word = "mole", .mark = "mole", .beard = "", .brows = "", .style = ""},
         {.word = "tattoo", .mark = "tattoo", .beard = "", .brows = "", .style = ""},
-        {.word = "tattooed", .mark = "tattoo", .beard = "", .brows = "", .style = ""},
+        {.word = "tattooed",
+         .mark = "tattoo",
+         .beard = "",
+         .brows = "",
+         .style = "",
+         .adjective = true},
         {.word = "warpaint", .mark = "paint", .beard = "", .brows = "", .style = ""},
-        {.word = "painted", .mark = "paint", .beard = "", .brows = "", .style = ""},
+        {.word = "painted",
+         .mark = "paint",
+         .beard = "",
+         .brows = "",
+         .style = "",
+         .adjective = true},
         {.word = "burn", .mark = "burn", .beard = "", .brows = "", .style = ""},
-        {.word = "burned", .mark = "burn", .beard = "", .brows = "", .style = ""},
+        {.word = "burned",
+         .mark = "burn",
+         .beard = "",
+         .brows = "",
+         .style = "",
+         .adjective = true},
         {.word = "bruise", .mark = "bruise", .beard = "", .brows = "", .style = ""},
-        {.word = "bruised", .mark = "bruise", .beard = "", .brows = "", .style = ""},
+        {.word = "bruised",
+         .mark = "bruise",
+         .beard = "",
+         .brows = "",
+         .style = "",
+         .adjective = true},
         {.word = "wound", .mark = "wound", .beard = "", .brows = "", .style = ""},
-        {.word = "wounded", .mark = "wound", .beard = "", .brows = "", .style = ""},
+        {.word = "wounded",
+         .mark = "wound",
+         .beard = "",
+         .brows = "",
+         .style = "",
+         .adjective = true},
         {.word = "birthmark", .mark = "birthmark", .beard = "", .brows = "", .style = ""},
         {.word = "rash", .mark = "rash", .beard = "", .brows = "", .style = ""},
         {.word = "beard", .mark = "", .beard = "short", .brows = "", .style = ""},
@@ -1112,6 +1149,12 @@ bool is_face_filler_word(std::string_view word) {
 bool is_face_mark_word(std::string_view word) {
     return std::ranges::any_of(
         extras(), [&](const Extra& extra) { return extra.word == word && !extra.mark.empty(); });
+}
+
+bool is_face_mark_noun(std::string_view word) {
+    return std::ranges::any_of(extras(), [&](const Extra& extra) {
+        return extra.word == word && !extra.mark.empty() && !extra.adjective;
+    });
 }
 
 std::vector<std::string> brief_words(std::string_view brief) {

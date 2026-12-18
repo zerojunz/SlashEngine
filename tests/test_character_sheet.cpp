@@ -685,6 +685,27 @@ TEST_CASE("character sheet: a height word before a colored feature or a mark is 
     }
 }
 
+TEST_CASE("character sheet: a height or build word before a mark adjective still leans") {
+    Project project("generate_mark_adjective_project", kFiles);
+    // Each call writes the file named for the character, so each is read before the next.
+    const auto made = [&](std::string_view brief, json::Value* reply = nullptr) {
+        const std::string file = generate(project, "Adjective", brief, 0, reply, 1);
+        return std::pair{height_of(project, file), file_json(project, file)["body"]["build"]};
+    };
+    const auto [plain_height, plain_build] = made("");
+    // "scarred" describes the veteran, so "tall" is the veteran's height, not the scar's.
+    json::Value reply;
+    const auto [tall_height, tall_build] = made("a tall scarred veteran", &reply);
+    CHECK(tall_height > plain_height);
+    CHECK(contains(reply["understood"], "tall"));
+    CHECK(contains(reply["understood"], "scarred"));
+    // The same for build: "thin freckled" leans as "thin" alone does.
+    const auto [freckled_height, freckled_build] = made("a thin freckled girl");
+    const auto [thin_height, thin_build] = made("thin");
+    CHECK(freckled_build == thin_build);
+    CHECK(freckled_build != plain_build);
+}
+
 TEST_CASE("character sheet: clean-shaven reaches the recipe over a random beard") {
     Project project("generate_shaven_project", kFiles);
     int shaved = 0;

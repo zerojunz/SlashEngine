@@ -79,9 +79,6 @@ constexpr std::array<Named, 41> kGarments{
 struct ColorWord {
     std::string_view word;
     Vec4 color;
-    // A height or build word that is about a face feature or a mark that follows: the face
-    // reader gets it, and it counts as understood if the face reader took no phrase from it.
-    bool about_face = false;
 };
 
 constexpr std::array<ColorWord, 25> kColors{
@@ -163,15 +160,16 @@ std::optional<Vec4> color_of(std::string_view word) {
 // What each word is to this reader.
 std::vector<Token> classify(const std::vector<std::string>& words) {
     std::vector<Token> tokens(words.size());
-    // Whether the word at i is about a face feature or a mark that follows it, past the colors
-    // and shades between ("short grey hair", "a small scar").
+    // Whether the word at i is about a face feature or a mark noun that follows it, past the
+    // colors and shades between ("short grey hair", "a small scar"). A mark's adjective
+    // ("scarred") is the person's, so "a tall scarred veteran" is tall.
     const auto blocked = [&](std::size_t i) {
         std::size_t next = i + 1;
         while (next < words.size() && (color_of(words[next]) || number_of(kShades, words[next]) ||
                                        is_tone_word(words[next]))) {
             ++next;
         }
-        return next < words.size() && (is_body_part(words[next]) || is_face_mark_word(words[next]));
+        return next < words.size() && (is_body_part(words[next]) || is_face_mark_noun(words[next]));
     };
     const auto is_color = [&](std::size_t i) {
         return i < words.size() && color_of(words[i]) && !blocked(i);

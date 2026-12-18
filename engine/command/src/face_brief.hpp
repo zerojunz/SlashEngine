@@ -54,6 +54,8 @@ struct Wish {
 [[nodiscard]] bool is_face_filler_word(std::string_view word);
 // Whether a lowercase word names a mark ("scar", "mole", "tattoo").
 [[nodiscard]] bool is_face_mark_word(std::string_view word);
+// Whether a lowercase word is a mark's noun ("scar", "freckles"), not its adjective ("scarred").
+[[nodiscard]] bool is_face_mark_noun(std::string_view word);
 
 // The face a wish makes for the file at path, as the fields of a .face.json file without its
 // "format" and "name": the first candidate for the wish, drawn from random_seed, in a style, with
