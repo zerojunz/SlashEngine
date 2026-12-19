@@ -294,6 +294,7 @@ struct Report {
         Products,
         ProductsFailed,
         Purchase,
+        FinishFailed,
         RestoreFinished,
         SignedIn,
         SignInFailed,
@@ -340,6 +341,9 @@ public:
     // A purchase's outcome, or one the store delivers unasked: approved later, restored, or
     // left unfinished when the game last ran.
     void purchase(Purchase purchase);
+    // Finishing a purchase failed after the backend stopped retrying; it can be retried.
+    void finish_failed(std::string_view product, std::string_view transaction,
+                       std::string_view error);
     void restore_finished(std::string_view error = {});
     void signed_in(Player player);
     void sign_in_failed(std::string_view error);
@@ -650,6 +654,8 @@ Result<void> request_tracking(world::World& world);
 //   purchase_pending                     waiting on the player or a parent: {"transaction"}
 //   purchase_cancelled                   the player cancelled it
 //   purchase_failed                      {"error"}
+//   finish_failed                        finishing a purchase failed: {"product",
+//                                        "transaction", "error"}
 //   restore_finished                     restore_purchases is done: {"error"} if it failed
 //   signed_in                            the player, by ID: {"name"}
 //   sign_in_failed                       {"error"}
