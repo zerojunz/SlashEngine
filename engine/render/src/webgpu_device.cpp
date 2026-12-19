@@ -777,6 +777,11 @@ public:
             destroy_buffer(system.buffer);
             destroy_buffer(system.emissions);
         }
+        for (const auto& [id, system] : particle_systems_3d_) {
+            destroy_buffer(system.buffer);
+            destroy_buffer(system.keys);
+            destroy_buffer(system.snapshot);
+        }
         for (WGPUBuffer buffer :
              {no_source_, no_target_, particle_data_, vertex_buffer_, uniform_buffer_,
               cluster_lights_.buffer, cluster_cells_.buffer, probe_buffer_.buffer,

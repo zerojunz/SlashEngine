@@ -693,6 +693,13 @@ public:
                 SDL_ReleaseGPUBuffer(device_, system.emissions);
             }
         }
+        for (const auto& [id, system] : particle_systems_3d_) {
+            for (SDL_GPUBuffer* buffer : {system.buffer, system.keys, system.snapshot}) {
+                if (buffer != nullptr) {
+                    SDL_ReleaseGPUBuffer(device_, buffer);
+                }
+            }
+        }
         for (SDL_GPUBuffer* unbound : {no_source_, no_target_}) {
             if (unbound != nullptr) {
                 SDL_ReleaseGPUBuffer(device_, unbound);
