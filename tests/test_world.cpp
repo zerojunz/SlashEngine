@@ -2,12 +2,14 @@
 #include "slash/core/json.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/serialize.hpp"
+#include "slash/world/tree3d.hpp"
 #include "slash/world/world.hpp"
 
 #include <doctest/doctest.h>
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -494,3 +496,54 @@ TEST_CASE("the world reports what it holds in memory, the largest part first") {
     CHECK(std::ranges::count(parts, std::string("cache"), &slash::world::MemoryPart::name) == 1);
     CHECK(part_named(parts, "cache")->bytes == 2);
 }
+
+#if defined(SLASH_REAL_T_IS_DOUBLE)
+TEST_CASE("Tree3D keeps real_t precision in double builds") {
+    constexpr double kAngle = 0.123456789;
+    const double half = kAngle * 0.5;
+    const slash::Quat q{0.0, std::sin(half), 0.0, std::cos(half)};
+    slash::world::Affine3D parent = slash::world::rotation_basis(q);
+    parent.origin = {1.0e8, 0.0, 0.0};
+
+    const slash::world::Affine3D round_trip = parent.inverse() * parent;
+    CHECK(std::abs(round_trip.origin.x) < 1e-6);
+    CHECK(std::abs(round_trip.origin.y) < 1e-6);
+    CHECK(std::abs(round_trip.origin.z) < 1e-6);
+
+    const slash::world::Affine3D right_inverse = parent * parent.inverse();
+    CHECK(std::abs(right_inverse.origin.x) < 1e-6);
+    CHECK(std::abs(right_inverse.origin.y) < 1e-6);
+    CHECK(std::abs(right_inverse.origin.z) < 1e-6);
+
+    const slash::Vec3 offset{0.0, 0.0, 0.001};
+    const slash::world::Affine3D child{.origin = offset};
+    const slash::world::Affine3D placed = parent * child;
+    const double c = std::cos(kAngle);
+    const double s = std::sin(kAngle);
+    const slash::Vec3 expected{
+        1.0e8 + (s * offset.z),
+        0.0,
+        c * offset.z,
+    };
+    CHECK(std::abs(placed.origin.x - expected.x) < 1e-9);
+    CHECK(std::abs(placed.origin.y - expected.y) < 1e-9);
+    CHECK(std::abs(placed.origin.z - expected.z) < 1e-9);
+
+    const double qx = 0.123456789;
+    const double qy = 0.23456789;
+    const double qz = 0.3456789;
+    const double qw = 0.9;
+    const double norm = std::sqrt((qx * qx) + (qy * qy) + (qz * qz) + (qw * qw));
+    const slash::world::Affine3D basis =
+        slash::world::rotation_basis({qx / norm, qy / norm, qz / norm, qw / norm});
+    const auto dot3 = [](slash::Vec3 a, slash::Vec3 b) {
+        return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
+    };
+    CHECK(std::abs(std::sqrt(dot3(basis.x, basis.x)) - 1.0) < 1e-12);
+    CHECK(std::abs(std::sqrt(dot3(basis.y, basis.y)) - 1.0) < 1e-12);
+    CHECK(std::abs(std::sqrt(dot3(basis.z, basis.z)) - 1.0) < 1e-12);
+    CHECK(std::abs(dot3(basis.x, basis.y)) < 1e-12);
+    CHECK(std::abs(dot3(basis.x, basis.z)) < 1e-12);
+    CHECK(std::abs(dot3(basis.y, basis.z)) < 1e-12);
+}
+#endif
