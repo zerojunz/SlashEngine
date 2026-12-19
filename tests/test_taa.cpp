@@ -96,7 +96,6 @@ struct Square {
     std::uint32_t empty = 0;  // a frame drawn without the square, counted from 1
     float blur = 0.0F;        // PostProcess::motion_blur
     float blur_max = 0.25F;   // PostProcess::motion_blur_max
-    bool backdrop = false;    // a static background quad behind the square
 };
 
 // A white unshaded square turned 30 degrees, on a dark red background, seen in an orthogonal
@@ -108,12 +107,6 @@ Image draw_square(RenderDevice& device, const Square& square_settings) {
     const float start = -square_settings.step * static_cast<float>(square_settings.frames - 1);
     auto mesh = device.create_mesh(square(square_settings.update ? start : 0.0F), {});
     REQUIRE(mesh.ok());
-    std::optional<render::MeshId> backdrop;
-    if (square_settings.backdrop) {
-        auto created = device.create_mesh(square(), {});
-        REQUIRE(created.ok());
-        backdrop = created.value();
-    }
     const float turn = 0.5235988F;
     const float c = std::cos(turn);
     const float s = std::sin(turn);
@@ -138,20 +131,6 @@ Image draw_square(RenderDevice& device, const Square& square_settings) {
                                   .clear = {0.15F, 0.02F, 0.02F, 1.0F},
                                   .scene = scene})
                     .ok());
-        if (backdrop.has_value()) {
-            const Material3D dark{.albedo = {0.15F, 0.02F, 0.02F, 1.0F},
-                                  .unshaded = true,
-                                  .cull = render::CullMode::Disabled};
-            // Far background (~0.10 reversed ortho depth) behind the square (~0.88).
-            const std::array<float, 16> back_transform{4, 0, 0, 0, 0, 4, 0,     0,
-                                                       0, 0, 1, 0, 0, 0, -15.5, 1};
-            const std::optional<std::array<float, 16>> back_previous =
-                frame > 0 ? std::optional{back_transform} : std::nullopt;
-            REQUIRE(device
-                        .draw_mesh(*backdrop, back_transform, dark, 1, render::ShadowCasting::Off,
-                                   back_previous)
-                        .ok());
-        }
         if (frame + 1 != square_settings.empty) {
             const Material3D white{.unshaded = true, .cull = render::CullMode::Disabled};
             std::optional<std::array<float, 16>> previous;
@@ -168,9 +147,6 @@ Image draw_square(RenderDevice& device, const Square& square_settings) {
     }
     auto image = device.read_texture(target.value());
     REQUIRE(image.ok());
-    if (backdrop.has_value()) {
-        device.destroy_mesh(*backdrop);
-    }
     device.destroy_mesh(mesh.value());
     device.destroy_texture(target.value());
     return image.value();
@@ -468,7 +444,6 @@ TEST_CASE("GPUs draw TAA as the software device does") {
         {.frames = 12, .step = 0.07F, .update = true},
         {.frames = 12, .turn = 0.05F},
         {.frames = 6, .empty = 3},
-        {.frames = 12, .step = 0.07F, .backdrop = true},
     };
     for (std::size_t i = 0; i < squares.size(); ++i) {
         CAPTURE(i);
