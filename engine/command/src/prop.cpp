@@ -70,16 +70,15 @@ std::string folder_of(std::string folder) {
 }
 
 bool has_letter_or_digit(std::string_view name) {
-    return std::ranges::any_of(name, [](unsigned char c) {
-        return (c < 0x80U) && (std::isalnum(c) != 0);
-    });
+    return std::ranges::any_of(
+        name, [](unsigned char c) { return (c < 0x80U) && (std::isalnum(c) != 0); });
 }
 
 // A name that can be part of a file's name.
 bool is_file_word(std::string_view name) {
     return !name.empty() && std::ranges::all_of(name, [](unsigned char c) {
-               return (c < 0x80U) && (std::isalnum(c) != 0 || c == '_' || c == '-');
-           });
+        return (c < 0x80U) && (std::isalnum(c) != 0 || c == '_' || c == '-');
+    });
 }
 
 // A number as JSON, a whole one as an integer.
@@ -266,7 +265,8 @@ struct Pointer {
     std::size_t given_parts = 0;
 
     [[nodiscard]] Reply operator()(std::string_view at, const std::string& message) const {
-        const std::string prefixed = (at.empty() ? std::string() : std::string(at) + ": ") + message;
+        const std::string prefixed =
+            (at.empty() ? std::string() : std::string(at) + ": ") + message;
         if (source == Source::Kind) {
             return param_error(code::kInvalidParams, "/kind", prefixed);
         }
@@ -282,7 +282,8 @@ struct Pointer {
                     const std::size_t end = index.find('/');
                     const std::string digits = index.substr(0, end);
                     if (!digits.empty() &&
-                        std::ranges::all_of(digits, [](unsigned char c) { return std::isdigit(c); }) &&
+                        std::ranges::all_of(digits,
+                                            [](unsigned char c) { return std::isdigit(c); }) &&
                         std::stoull(digits) >= given_parts) {
                         break;
                     }
@@ -622,9 +623,8 @@ void keep_words(const Made& made, json::Value& prop) {
         json::Value copy = *word;
         json::Object& fields = copy.as_object();
         if (const auto remove = fields.find("remove"); remove != fields.end()) {
-            std::erase_if(remove->second.as_array(), [&](const json::Value& name) {
-                return !is_present(name.as_string());
-            });
+            std::erase_if(remove->second.as_array(),
+                          [&](const json::Value& name) { return !is_present(name.as_string()); });
             if (remove->second.as_array().empty()) {
                 fields.erase(remove);
             }
@@ -947,8 +947,8 @@ Reply prop_generate(Session& session, const json::Value& params) {
     result["understood"] = text_list(made->wish.understood);
     result["ignored"] = text_list(made->wish.ignored);
     const scene3d::Bounds& box = built->summary.bounds;
-    result["size"] = vector_value(
-        {box.max.x - box.min.x, box.max.y - box.min.y, box.max.z - box.min.z}, false);
+    result["size"] =
+        vector_value({box.max.x - box.min.x, box.max.y - box.min.y, box.max.z - box.min.z}, false);
     result["triangles"] = static_cast<std::int64_t>(built->summary.triangles);
     result["files"] = std::move(written);
     return Reply::success(std::move(result));

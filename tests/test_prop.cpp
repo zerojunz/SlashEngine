@@ -1044,15 +1044,15 @@ TEST_CASE("prop.generate makes a crate's recipe and materials, the same bytes tw
     json::Value body = project.file("props/crate_body.standard_material.json");
     CHECK(body["albedo_color"].as_array().size() == 4);
     // It loads as a model, its materials read from the files.
-    auto loaded = scene3d::load_model(
-        *project.text("props/crate.model.json"), "props/crate.model.json",
-        [&](std::string_view path) -> slash::Result<std::string> {
-            const auto text = project.text(path);
-            if (!text) {
-                return slash::make_error(slash::ErrorCode::NotFound, "no file");
-            }
-            return *text;
-        });
+    auto loaded =
+        scene3d::load_model(*project.text("props/crate.model.json"), "props/crate.model.json",
+                            [&](std::string_view path) -> slash::Result<std::string> {
+                                const auto text = project.text(path);
+                                if (!text) {
+                                    return slash::make_error(slash::ErrorCode::NotFound, "no file");
+                                }
+                                return *text;
+                            });
     REQUIRE_MESSAGE(loaded.ok(), (loaded.ok() ? "" : loaded.error().message));
     CHECK_FALSE(loaded.value().collision.empty());
 
@@ -1068,8 +1068,8 @@ TEST_CASE("prop.generate makes a crate's recipe and materials, the same bytes tw
 
 TEST_CASE("prop.generate with dry_run writes nothing and lists the files") {
     Project project("prop_generate_dry");
-    json::Value dry = project.ok(
-        "prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1, "dry_run": true,
+    json::Value dry = project.ok("prop.generate",
+                                 R"({"name": "Crate", "kind": "crate", "seed": 1, "dry_run": true,
             "export": ["recipe"]})");
     CHECK(dry["dry_run"].as_bool());
     json::Value listed = dry["result"];
@@ -1107,8 +1107,7 @@ TEST_CASE("prop.generate: another seed overwrites the files and undo puts the fi
 
 TEST_CASE("prop.generate names the closest kind for a misspelt one") {
     Project project("prop_generate_kind_typo");
-    command::Reply reply =
-        project.call("prop.generate", R"({"name": "Crate", "kind": "crat"})");
+    command::Reply reply = project.call("prop.generate", R"({"name": "Crate", "kind": "crat"})");
     REQUIRE_FALSE(reply.ok);
     CHECK(reply.data["path"].as_string() == "/kind");
     CHECK(reply.message.find("\"crate\"") != std::string::npos);
@@ -1187,8 +1186,7 @@ TEST_CASE("prop.generate builds a wheelbarrow from parts, with collision, and sa
 
 TEST_CASE("prop.generate: a kind saved earlier in the same batch is found") {
     Project project("prop_generate_batch_kind");
-    command::Reply reply = project.call(
-        "batch", R"({"commands": [
+    command::Reply reply = project.call("batch", R"({"commands": [
         {"command": "prop.generate", "params": {"name": "Plank", "save_kind": "plank_kind",
             "parts": [{"name": "plank", "shape": "box", "size": [1, 0.1, 0.2],
                        "position": [0, 0.05, 0]}], "export": ["recipe"]}},
@@ -1198,10 +1196,10 @@ TEST_CASE("prop.generate: a kind saved earlier in the same batch is found") {
     CHECK(project.text("props/plank_two.model.json").has_value());
 }
 
-TEST_CASE("prop.generate: a subtraction that empties the model fails in /parts and writes nothing") {
+TEST_CASE(
+    "prop.generate: a subtraction that empties the model fails in /parts and writes nothing") {
     Project project("prop_generate_empty");
-    command::Reply reply = project.call(
-        "prop.generate", R"({"name": "Void", "export": ["recipe"],
+    command::Reply reply = project.call("prop.generate", R"({"name": "Void", "export": ["recipe"],
         "parts": [{"name": "keep", "shape": "box", "size": [1, 1, 1],
                    "children": [{"shape": "box", "operation": "subtraction",
                                  "size": [2, 2, 2]}]}]})");
@@ -1228,8 +1226,7 @@ TEST_CASE("prop.generate: more than 4096 shapes fail at /parts and write nothing
 TEST_CASE("prop.generate: a misspelt part field is named at its pointer with the field it means") {
     Project project("prop_generate_misspelt");
     command::Reply reply = project.call(
-        "prop.generate",
-        R"({"name": "Bad", "parts": [{"shape": "box", "sizee": [1, 1, 1]}]})");
+        "prop.generate", R"({"name": "Bad", "parts": [{"shape": "box", "sizee": [1, 1, 1]}]})");
     REQUIRE_FALSE(reply.ok);
     CHECK(reply.data["path"].as_string() == "/parts/0/sizee");
     CHECK(reply.message.find("size") != std::string::npos);
@@ -1239,8 +1236,7 @@ TEST_CASE("prop.generate: a misspelt part field is named at its pointer with the
 
 TEST_CASE("prop.generate: an error in a parameter or a material keeps its own pointer") {
     Project project("prop_generate_pointers");
-    command::Reply reply = project.call(
-        "prop.generate", R"({"name": "Bad", "parameters": {"w": 1},
+    command::Reply reply = project.call("prop.generate", R"({"name": "Bad", "parameters": {"w": 1},
         "parts": [{"shape": "box", "size": ["=width", 1, 1]}]})");
     REQUIRE_FALSE(reply.ok);
     CHECK(reply.data["path"].as_string().starts_with("/parts/0/size"));
@@ -1258,8 +1254,8 @@ TEST_CASE("prop.generate: recipe makes the other files again, byte for byte") {
     // The material files are gone; the recipe stays and makes them again.
     REQUIRE(std::filesystem::remove(project.root + "/props/crate_body.standard_material.json"));
     REQUIRE(std::filesystem::remove(project.root + "/props/crate_trim.standard_material.json"));
-    json::Value again = project.ok(
-        "prop.generate", R"({"recipe": "props/crate.model.json", "export": ["recipe"]})");
+    json::Value again = project.ok("prop.generate",
+                                   R"({"recipe": "props/crate.model.json", "export": ["recipe"]})");
     CHECK(paths_of(again) == paths_of(made));
     CHECK(hashes_of(again) == hashes_of(made));
     CHECK(*project.text("props/crate.model.json") == recipe_bytes);
@@ -1283,12 +1279,13 @@ TEST_CASE("prop.generate: recipe of parts keeps the materials as written") {
 TEST_CASE("prop.generate: recipe's name and out must match the file") {
     Project project("prop_generate_recipe_names");
     project.ok("prop.generate", kCrate);
-    command::Reply reply = project.call(
-        "prop.generate", R"({"recipe": "props/crate.model.json", "name": "Barrel"})");
+    command::Reply reply =
+        project.call("prop.generate", R"({"recipe": "props/crate.model.json", "name": "Barrel"})");
     REQUIRE_FALSE(reply.ok);
     CHECK(reply.data["path"].as_string() == "/name");
-    reply = project.call("prop.generate",
-                         R"({"recipe": "props/crate.model.json", "name": "Crate", "out": "other"})");
+    reply =
+        project.call("prop.generate",
+                     R"({"recipe": "props/crate.model.json", "name": "Crate", "out": "other"})");
     REQUIRE_FALSE(reply.ok);
     CHECK(reply.data["path"].as_string() == "/out");
     reply = project.call("prop.generate", R"({"recipe": "props/nothing.model.json"})");
@@ -1331,8 +1328,9 @@ TEST_CASE("prop.generate: a brief with parts reads colors and conditions, and si
     CHECK(hashes_of(again) == hashes_of(made));
 }
 
-TEST_CASE("prop.generate: a palette covering the recipe's folder moves the colors, one that doesn't "
-          "leaves them") {
+TEST_CASE(
+    "prop.generate: a palette covering the recipe's folder moves the colors, one that doesn't "
+    "leaves them") {
     const std::string covering = R"({"format": 1, "entries": {"palette/props": {"name": "Props",
         "colors": {"brown": "#734d2b"}, "links": ["props"]}}})";
     const std::string elsewhere = R"({"format": 1, "entries": {"palette/other": {"name": "Other",
@@ -1391,8 +1389,8 @@ TEST_CASE("prop.generate: save_kind writes a kind parse_prop_kind accepts, and a
     CHECK(saved["prop"]["words"].find("iron bands") != nullptr);
     CHECK(saved["prop"]["extras"].find("bands") != nullptr);
     // The saved kind makes crates in the narrowed ranges.
-    json::Value other = project.ok(
-        "prop.generate", R"({"name": "Mine", "kind": "my_crate", "export": ["recipe"]})");
+    json::Value other = project.ok("prop.generate",
+                                   R"({"name": "Mine", "kind": "my_crate", "export": ["recipe"]})");
     CHECK(other["kind"].as_string() == "my_crate");
 
     command::Reply bad = project.call(
@@ -1406,8 +1404,8 @@ TEST_CASE("prop.generate: save_kind writes a kind parse_prop_kind accepts, and a
 TEST_CASE("prop.generate: save_kind of a recipe saves its material files inline") {
     Project project("prop_generate_save_recipe_kind");
     project.ok("prop.generate", kCrate);
-    json::Value made = project.ok(
-        "prop.generate", R"({"recipe": "props/crate.model.json", "save_kind": "kept",
+    json::Value made =
+        project.ok("prop.generate", R"({"recipe": "props/crate.model.json", "save_kind": "kept",
             "export": ["recipe"]})");
     CHECK(paths_of(made).back() == "props/kinds/kept.model.json");
     json::Value saved = project.file("props/kinds/kept.model.json");
@@ -1421,7 +1419,7 @@ TEST_CASE("prop.generate: a project kind wins over a built-in one of the same na
     project.ok("prop.generate", R"({"name": "Mine", "save_kind": "crate", "export": ["recipe"],
         "parts": [{"name": "plank", "shape": "box", "size": [1, 0.1, 0.2],
                    "position": [0, 0.05, 0]}]})");
-    json::Value made = project.ok(
-        "prop.generate", R"({"name": "Made", "kind": "crate", "export": ["recipe"]})");
+    json::Value made =
+        project.ok("prop.generate", R"({"name": "Made", "kind": "crate", "export": ["recipe"]})");
     CHECK(made["triangles"].as_int() == 12);
 }
