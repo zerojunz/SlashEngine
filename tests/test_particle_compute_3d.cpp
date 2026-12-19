@@ -754,20 +754,38 @@ ParticleProcess3D flock_process(bool flat) {
     return process;
 }
 
+render::ParticleStages3D flock_stages() {
+    render::ParticleStages3D stages;
+    stages.neighbor_radius = 0.6F;
+    stages.max_neighbors = 8;
+    stages.separation = 2.0F;
+    stages.cohesion = 1.0F;
+    stages.alignment = 2.0F;
+    stages.curl_strength = 1.5F;
+    stages.curl_scale = 0.8F;
+    stages.curl_speed = 0.5F;
+    stages.drag = 0.3F;
+    stages.max_speed = 1.2F;
+    return stages;
+}
+
+std::unique_ptr<RenderDevice> reopen_device(render::Backend backend) {
+    if (backend == render::Backend::Software) {
+        return render::create_software_device();
+    }
+    if (backend == render::Backend::OpenGl) {
+        return slash::test::gl_device("opengl");
+    }
+    if (backend == render::Backend::OpenGlEs) {
+        return slash::test::gl_device("opengl_es");
+    }
+    return slash::test::gpu_device();
+}
+
 TEST_CASE("every device runs simulation stages over 3D particles as the CPU twin does") {
     constexpr std::uint32_t kAmount = 64;
     std::vector<ParticleStep3D> steps = run_steps(25, 0.02F, 4.0F, 1.0F);
-    render::ParticleStages3D flock;
-    flock.neighbor_radius = 0.6F;
-    flock.max_neighbors = 8;
-    flock.separation = 2.0F;
-    flock.cohesion = 1.0F;
-    flock.alignment = 2.0F;
-    flock.curl_strength = 1.5F;
-    flock.curl_scale = 0.8F;
-    flock.curl_speed = 0.5F;
-    flock.drag = 0.3F;
-    flock.max_speed = 1.2F;
+    const render::ParticleStages3D flock = flock_stages();
     render::ParticleStages3D drifting;
     drifting.curl_strength = 2.0F;
     drifting.min_speed = 0.9F;
@@ -1003,5 +1021,44 @@ TEST_CASE("every device refuses the same 3D particle mistakes") {
         device->destroy_texture(target.value());
         device->destroy_particles_3d(system.value());
         CHECK_FALSE(device->read_particles_3d(system.value()).ok());
+    }
+}
+
+TEST_CASE("destroying a device with live 3D particle systems releases them") {
+    INFO("smoke test: Dawn reports no leaked buffers and no LSan runs here, so this passes before "
+         "the destructor fix too");
+    constexpr std::uint32_t kAmount = 64;
+    const ParticleProcess3D process = flock_process(false);
+    std::vector<ParticleStep3D> steps = run_steps(2, 0.02F, 4.0F, 1.0F);
+    for (ParticleStep3D& step : steps) {
+        step.stages = flock_stages();
+    }
+    std::vector<render::Backend> backends;
+    {
+        std::vector<std::unique_ptr<RenderDevice>> devices = slash::test::hardware_devices();
+        devices.push_back(render::create_software_device());
+        for (auto& device : devices) {
+            const render::Backend backend = device->backend();
+            CAPTURE(render::backend_name(backend));
+            backends.push_back(backend);
+            auto system = device->create_particles_3d(kAmount);
+            REQUIRE_MESSAGE(system.ok(), error_of(system));
+            const auto ran = device->process_particles_3d(system.value(), process, steps);
+            REQUIRE_MESSAGE(ran.ok(), error_of(ran));
+            device.reset();
+        }
+    }
+    for (const render::Backend backend : backends) {
+        CAPTURE(render::backend_name(backend));
+        std::unique_ptr<RenderDevice> fresh = reopen_device(backend);
+        REQUIRE(fresh != nullptr);
+        auto system = fresh->create_particles_3d(kAmount);
+        REQUIRE_MESSAGE(system.ok(), error_of(system));
+        const auto ran = fresh->process_particles_3d(system.value(), process, steps);
+        REQUIRE_MESSAGE(ran.ok(), error_of(ran));
+        const auto read = fresh->read_particles_3d(system.value());
+        REQUIRE_MESSAGE(read.ok(), error_of(read));
+        CHECK(read.value().size() == kAmount);
+        fresh->destroy_particles_3d(system.value());
     }
 }
