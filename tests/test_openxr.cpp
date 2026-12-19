@@ -1,3 +1,5 @@
+#include "../engine/xr/src/internal.hpp"
+
 #include "slash/asset/assets.hpp"
 #include "slash/canvas/canvas.hpp"
 #include "slash/command/builtin.hpp"
@@ -51,6 +53,20 @@ TEST_CASE("openxr: the default action map") {
     });
     REQUIRE(pico != map.profiles.end());
     CHECK(pico->extension == "XR_BD_controller_interaction");
+}
+
+TEST_CASE("openxr: position tracking checks POSITION_TRACKED_BIT, not ORIENTATION_TRACKED_BIT") {
+    constexpr std::uint64_t kOriValid = xr::detail::kLocationOrientationValid;
+    constexpr std::uint64_t kPosValid = xr::detail::kLocationPositionValid;
+    constexpr std::uint64_t kOriTracked = xr::detail::kLocationOrientationTracked;
+    constexpr std::uint64_t kPosTracked = xr::detail::kLocationPositionTracked;
+
+    CHECK(xr::detail::location_confidence(kOriValid | kOriTracked | kPosValid) ==
+          xr::Confidence::Low);
+    CHECK(xr::detail::location_confidence(kPosValid | kPosTracked) == xr::Confidence::High);
+    CHECK(xr::detail::location_confidence(kOriValid | kOriTracked | kPosValid | kPosTracked) ==
+          xr::Confidence::High);
+    CHECK(xr::detail::location_confidence(0) == xr::Confidence::None);
 }
 
 #if defined(SLASH_FAKE_OPENXR)

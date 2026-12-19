@@ -60,6 +60,13 @@ struct Server {
     void emit(world::World& world, std::string kind, json::Value event) const;
 };
 
+constexpr std::uint64_t kLocationOrientationValid = 0x1;
+constexpr std::uint64_t kLocationPositionValid = 0x2;
+constexpr std::uint64_t kLocationOrientationTracked = 0x4;
+constexpr std::uint64_t kLocationPositionTracked = 0x8;
+
+[[nodiscard]] Confidence location_confidence(std::uint64_t flags);
+
 [[nodiscard]] Server* server_of(const world::World& world);
 [[nodiscard]] Server& server(world::World& world);
 

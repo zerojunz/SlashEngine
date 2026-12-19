@@ -100,8 +100,12 @@ world::Affine3D transform_from_pose(const XrPosef& pose) {
     return out;
 }
 
+static_assert(detail::kLocationOrientationValid == XR_SPACE_LOCATION_ORIENTATION_VALID_BIT);
+static_assert(detail::kLocationPositionValid == XR_SPACE_LOCATION_POSITION_VALID_BIT);
+static_assert(detail::kLocationOrientationTracked == XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT);
+static_assert(detail::kLocationPositionTracked == XR_SPACE_LOCATION_POSITION_TRACKED_BIT);
+
 Confidence transform_from_location(const XrSpaceLocation& location, world::Affine3D& transform) {
-    Confidence confidence = Confidence::None;
     const XrPosef& pose = location.pose;
     if ((location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0) {
         const world::Affine3D basis = world::rotation_basis(
@@ -109,9 +113,6 @@ Confidence transform_from_location(const XrSpaceLocation& location, world::Affin
         transform.x = basis.x;
         transform.y = basis.y;
         transform.z = basis.z;
-        confidence = (location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT) != 0
-                         ? Confidence::High
-                         : Confidence::Low;
     } else {
         const world::Affine3D identity;
         transform.x = identity.x;
@@ -120,15 +121,10 @@ Confidence transform_from_location(const XrSpaceLocation& location, world::Affin
     }
     if ((location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0) {
         transform.origin = {pose.position.x, pose.position.y, pose.position.z};
-        if ((location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT) == 0) {
-            confidence = Confidence::Low;
-        } else if (confidence == Confidence::None) {
-            confidence = Confidence::High;
-        }
     } else {
         transform.origin = {};
     }
-    return confidence;
+    return detail::location_confidence(location.locationFlags);
 }
 
 void parse_velocities(const XrSpaceVelocity& velocity, Vec3& linear, Vec3& angular) {

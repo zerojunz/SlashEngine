@@ -270,6 +270,25 @@ std::string_view tracking_status_name(TrackingStatus status) {
 
 namespace detail {
 
+Confidence location_confidence(std::uint64_t flags) {
+    Confidence confidence = Confidence::None;
+    if ((flags & kLocationOrientationValid) != 0) {
+        confidence =
+            (flags & kLocationOrientationTracked) != 0 ? Confidence::High : Confidence::Low;
+    }
+    if ((flags & kLocationPositionValid) != 0) {
+        /* Departs from Godot's OpenXRAPI::_transform_from_location
+           (https://github.com/godotengine/godot/blob/master/modules/openxr/openxr_api.cpp), which
+           checks ORIENTATION_TRACKED_BIT here; a position is tracked by POSITION_TRACKED_BIT. */
+        if ((flags & kLocationPositionTracked) == 0) {
+            confidence = Confidence::Low;
+        } else if (confidence == Confidence::None) {
+            confidence = Confidence::High;
+        }
+    }
+    return confidence;
+}
+
 Server* server_of(const world::World& world) {
     const auto* found = world.ecs().ctx().find<std::shared_ptr<Server>>();
     return found != nullptr ? found->get() : nullptr;
