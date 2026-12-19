@@ -1,5 +1,3 @@
-// The prompt panel: text and images to a model, which edits the world through the engine's
-// commands.
 #include "colors.hpp"
 #include "prompting.hpp"
 
@@ -19,9 +17,6 @@
 namespace slash::editor {
 namespace {
 
-// The engine's commands a prompt may use: the ones agents use most, less those that run the game
-// or replace the scene, which are the editor's to do; and the code.* commands and editor.select.
-// The history is the person's too: undo, redo and restoring a snapshot are theirs.
 constexpr std::array<std::string_view, 15> kLeftOut{
     "scene.new",     "scene.open",       "play",         "pause",        "step", "run.until",
     "input.inject",  "events.subscribe", "events.read",  "playtest.run", "undo", "redo",
@@ -36,18 +31,11 @@ constexpr std::string_view kInstructions =
     "is in meters with y up. When you are done, answer in one or two plain sentences that say "
     "what you changed. If you can't do it, say why without changing anything.";
 
-// What a selected entity holds, cut to this many characters for the context.
 constexpr std::size_t kSelectionChars = 4000;
-// A command's params as the panel shows them.
 constexpr std::size_t kCommandChars = 160;
-// A tool's result as the model reads it, cut to this many characters (a whole scene.get can be
-// megabytes), and the biggest image a prompt sends.
 constexpr std::size_t kResultChars = 24000;
 constexpr std::size_t kMaxImageBytes = std::size_t{20} << 20U;
-// Frames to wait for the view before the prompt goes without it, as when the window is hidden.
 constexpr int kViewFrames = 120;
-// Messages the conversation keeps; older turns are dropped whole, and images sent with turns
-// before the last are dropped too.
 constexpr std::size_t kMaxMessages = 80;
 
 std::string cut(std::string text, std::size_t length) {
@@ -84,7 +72,6 @@ std::string_view media_type(std::string_view path) {
     return {};
 }
 
-// What a line of the prompt panel starts with.
 std::string_view prefix_of(PromptLine::Kind kind) {
     switch (kind) {
     case PromptLine::Kind::Person:
@@ -96,8 +83,6 @@ std::string_view prefix_of(PromptLine::Kind kind) {
     }
 }
 
-// Keeps the conversation small: images only in the last turn the person sent, and at most
-// kMaxMessages messages, dropping whole turns from the start (a turn starts with a User message).
 void trim_conversation(std::vector<ai::Message>& messages) {
     std::size_t last_user = messages.size();
     for (std::size_t i = 0; i < messages.size(); ++i) {
@@ -122,12 +107,10 @@ void trim_conversation(std::vector<ai::Message>& messages) {
     }
 }
 
-} // namespace
+}
 
 Editor::~Editor() {
     forget_snapshot_pictures();
-    // A prompt still running holds its history change open; closing the editor lets go of it, so
-    // the session's later edits make changes of their own.
     if (prompting()) {
         if (history::Recorder* recorder = session_->options().history; recorder != nullptr) {
             recorder->release();
@@ -183,7 +166,6 @@ Result<std::shared_ptr<ai::Provider>> Editor::assistant() {
                 names.emplace_back(name);
             }
         }
-        // The game's code too, so a prompt can write it, and the selection.
         for (const std::string_view name :
              {"code.list", "code.read", "code.edit", "code.write", "editor.select"}) {
             if (session_->commands().find(name) != nullptr) {
@@ -217,7 +199,6 @@ Result<void> Editor::prompt(const std::string& text, PromptOptions options) {
                           "the game is playing: stop it first, so the prompt edits the world as "
                           "authored");
     }
-    // Images mentioned as @path go with the prompt too.
     for (std::size_t at = text.find('@'); at != std::string::npos; at = text.find('@', at + 1)) {
         const std::size_t end = text.find_first_of(" \t\n,;()", at);
         const std::string path =
@@ -241,7 +222,6 @@ Result<void> Editor::prompt(const std::string& text, PromptOptions options) {
                               "/images/" + std::to_string(i) + ": \"" + path +
                                   "\" is not a .png, .jpg, .gif or .webp file");
         }
-        // Only the project's own files go to the model.
         auto resolved = session_->resolve_path(path);
         if (!resolved) {
             return make_error(ErrorCode::InvalidArgument,
@@ -282,11 +262,9 @@ Result<void> Editor::prompt(const std::string& text, PromptOptions options) {
     p.history_before = session_->history_changes();
     p.view_frames = 0;
     p.label = "prompt: " + cut(text, 60);
-    // Every round's edits are one history change, however long the model takes between them.
     if (history::Recorder* recorder = session_->options().history; recorder != nullptr) {
         recorder->hold(session_->history_client());
     }
-    // The view is drawn by the window: in Headless Mode there is none.
     p.waiting_for_view = options.view && drawn_;
     if (options.view && !drawn_) {
         prompt_note(PromptLine::Kind::Note, "no view to send in Headless Mode; sending the text");
@@ -348,7 +326,6 @@ void Editor::start_round() {
 }
 
 void Editor::advance_prompt() {
-    // A view that never comes, as from a hidden window, doesn't hold the prompt.
     if (wants_view() && ++prompting_->view_frames > kViewFrames) {
         view_drawn({});
     }
@@ -378,8 +355,6 @@ void Editor::advance_prompt() {
     for (const ai::ToolCall& call : reply.tool_calls) {
         std::string name = call.name;
         std::ranges::replace(name, '_', '.');
-        // A command's own underscores (engine_describe aside) come back as dots: name the
-        // command as the session knows it.
         if (session_->commands().find(name) == nullptr) {
             name = call.name;
         }
@@ -387,7 +362,6 @@ void Editor::advance_prompt() {
                     name + " " +
                         cut(json::write(call.arguments, json::Style::Compact), kCommandChars));
     }
-    // Only the tools offered run: a model may name any command.
     ai::Message offered = reply;
     std::erase_if(offered.tool_calls, [&](const ai::ToolCall& call) {
         return std::ranges::none_of(
@@ -433,8 +407,6 @@ void Editor::finish_prompt(std::string note) {
     if (!note.empty()) {
         prompt_note(PromptLine::Kind::Note, std::move(note));
     }
-    // Everything the prompt changed is one undo step, unless the history moved meanwhile, when
-    // the last steps may not be the prompt's.
     const std::uint64_t steps = session_->recorded_steps() - p.steps_before;
     if (steps > 0 && session_->history_changes() == p.history_before) {
         session_->merge_undo(static_cast<std::size_t>(steps), p.label);
@@ -445,8 +417,6 @@ void Editor::finish_prompt(std::string note) {
     if (history::Recorder* recorder = session_->options().history; recorder != nullptr) {
         recorder->release();
     }
-    // A conversation cut off mid-call can't go on: the model's calls have no results. It ends
-    // with the model's turn, so the next prompt follows the person's last one.
     if (!p.messages.empty() && !p.messages.back().tool_calls.empty()) {
         p.messages.pop_back();
     }
@@ -523,4 +493,4 @@ void Editor::sync_prompt() {
     ecs.get<world::Button>(world_.find("prompt_stop")).disabled = !running;
 }
 
-} // namespace slash::editor
+}

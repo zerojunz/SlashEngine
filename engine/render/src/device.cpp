@@ -138,8 +138,6 @@ Error unknown_shader(ShaderId shader) {
 Result<void> check_compiled_shader(const CompiledShader& shader, Backend backend) {
     bool present = true;
     if (shader.type == ShaderType::Spatial) {
-        // The fragment stages, the vertex stages with a vertex() and the shadow passes' where
-        // they run it.
         std::vector<const ShaderStage*> stages{&shader.clustered, &shader.normal_roughness,
                                                &shader.motion};
         if (shader.vertex_used) {
@@ -194,7 +192,6 @@ Result<void> check_compiled_shader(const CompiledShader& shader, Backend backend
             break;
         case Backend::OpenGl:
         case Backend::OpenGlEs:
-            // The OpenGL devices draw no compositor effects, as the compatibility renderer.
             present = shader.type == ShaderType::Compositor ||
                       (!shader.glsl_vertex.empty() && !shader.glsl_fragment.empty());
             break;
@@ -249,7 +246,6 @@ bool finite(float value) {
     return std::isfinite(value);
 }
 
-// That a curve or gradient has at most kMaxParticleCurvePoints points, their offsets in order.
 template <typename OffsetAt>
 Result<void> check_offsets(std::string_view what, std::size_t count, const OffsetAt& offset_at) {
     if (count > kMaxParticleCurvePoints) {
@@ -271,7 +267,6 @@ Result<void> check_curve(std::string_view what, const ParticleCurve& curve) {
     return check_offsets(what, curve.size(), [&](std::size_t i) { return curve[i].x; });
 }
 
-// The curves and gradients 2D and 3D process materials share.
 template <typename Process>
 Result<void> check_curves(const Process& process) {
     for (const ParticleCurve& curve : process.param_curve) {
@@ -300,10 +295,8 @@ Result<void> check_curves(const Process& process) {
     return {};
 }
 
-// The most emission points a process material has.
 constexpr std::size_t kMaxEmissionPoints = 65536;
 
-// That a process material has no more emission points than a device takes.
 template <typename Process>
 Result<void> check_emission_points(const Process& process) {
     if (process.emission_points.size() > kMaxEmissionPoints) {
@@ -314,7 +307,6 @@ Result<void> check_emission_points(const Process& process) {
     return {};
 }
 
-// That a particle step's lifetime and delta are numbers in range.
 template <typename Step>
 Result<void> check_step_timing(const Step& step) {
     if (!(step.lifetime > 0.0F) || !finite(step.lifetime) || !(step.delta >= 0.0F) ||
@@ -325,7 +317,6 @@ Result<void> check_step_timing(const Step& step) {
     return {};
 }
 
-// That a particle step's collision size is a number of 0 or more.
 template <typename Step>
 Result<void> check_collision_size(const Step& step) {
     if (!(step.collision_size >= 0.0F) || !finite(step.collision_size)) {
@@ -335,7 +326,7 @@ Result<void> check_collision_size(const Step& step) {
     return {};
 }
 
-} // namespace
+}
 
 Result<void> check_particle_process(const ParticleProcess& process,
                                     std::span<const ParticleStep> steps,
@@ -639,7 +630,7 @@ std::array<std::uint8_t, 4> to_rgba8(const Color& color) {
     return {byte(color.r), byte(color.g), byte(color.b), byte(color.a)};
 }
 
-} // namespace detail
+}
 
 std::uint16_t float_to_half(float value) noexcept {
     std::uint32_t bits = 0;
@@ -648,7 +639,6 @@ std::uint16_t float_to_half(float value) noexcept {
     const std::uint32_t exponent = (bits >> 23U) & 0xFFU;
     std::uint32_t mantissa = bits & 0x7FFFFFU;
     if (exponent == 0xFFU) {
-        // Infinity, or NaN with a mantissa bit kept.
         return static_cast<std::uint16_t>(sign | 0x7C00U | (mantissa != 0 ? 0x200U : 0U));
     }
     const int rebiased = static_cast<int>(exponent) - 127 + 15;
@@ -656,7 +646,6 @@ std::uint16_t float_to_half(float value) noexcept {
         return static_cast<std::uint16_t>(sign | 0x7C00U);
     }
     if (rebiased <= 0) {
-        // A subnormal half, or zero: the mantissa with its leading 1, shifted into place.
         if (rebiased < -10) {
             return sign;
         }
@@ -673,7 +662,7 @@ std::uint16_t float_to_half(float value) noexcept {
     std::uint32_t half = (static_cast<std::uint32_t>(rebiased) << 10U) | (mantissa >> 13U);
     const std::uint32_t rest = mantissa & 0x1FFFU;
     if (rest > 0x1000U || (rest == 0x1000U && (half & 1U) != 0)) {
-        ++half; // may carry into the exponent, up to infinity, as it should
+        ++half;
     }
     return static_cast<std::uint16_t>(sign | half);
 }
@@ -688,7 +677,6 @@ float half_to_float(std::uint16_t bits) noexcept {
     } else if (exponent != 0) {
         out |= ((exponent + 127U - 15U) << 23U) | (mantissa << 13U);
     } else if (mantissa != 0) {
-        // A subnormal half is a normal float: shift its mantissa up to the leading 1.
         exponent = 127U - 15U + 1U;
         while ((mantissa & 0x400U) == 0) {
             mantissa <<= 1U;
@@ -713,7 +701,6 @@ public:
 
     [[nodiscard]] Backend backend() const override { return Backend::Null; }
 
-    // The null device stands in for any GPU, so it takes every format.
     [[nodiscard]] bool supports(TextureFormat /*format*/) const override { return true; }
 
     Result<TextureId> create_texture(const TextureDesc& desc,
@@ -781,7 +768,6 @@ public:
         if (auto checked = check_draw(texture, {}, material); !checked) {
             return checked;
         }
-        // As the GPU device, each draw of particles is a draw of its own.
         ++stats_.draws;
         last_texture_.reset();
         const std::size_t vertices =
@@ -802,9 +788,7 @@ public:
         return std::vector<Particle>(std::size_t{it->second.amount} * it->second.trail);
     }
 
-    // 3D systems are checked as every device checks them, and run nothing.
     Result<Particles3DId> create_particles_3d(std::uint32_t amount) override {
-        // The base device's store checks the amount as every device does.
         auto made = RenderDevice::create_particles_3d(amount);
         if (made) {
             particles_3d_[made.value()] = amount;
@@ -946,7 +930,6 @@ public:
             }
         }
         if (capture) {
-            // A capture checks its draws and draws nothing, like every frame here.
             if (frame.target != TextureId::None) {
                 return make_error(ErrorCode::InvalidArgument,
                                   "a capture frame draws into its atlas; its target is None");
@@ -996,7 +979,6 @@ public:
         if (vertices.empty()) {
             return {};
         }
-        // Batched as the GPU device batches.
         if (last_texture_ != texture || last_material_ != material) {
             ++stats_.draws;
             last_texture_ = texture;
@@ -1032,7 +1014,6 @@ public:
                 return detail::not_spatial_shader(material.shader);
             }
         }
-        // Each mesh is a draw of its own, as on the GPU device.
         ++stats_.draws;
         stats_.triangles += it->second.triangles[lod];
         return {};
@@ -1089,7 +1070,6 @@ private:
         std::array<std::uint8_t, 4> cleared{};
     };
 
-    // What every draw checks: its texture, material, vertices and the frame's lights.
     Result<void> check_draw(TextureId texture, std::span<const Vertex2D> vertices,
                             const Material& material) {
         if (texture != TextureId::None && !textures_.contains(texture)) {
@@ -1118,17 +1098,16 @@ private:
     std::uint32_t next_texture_ = 1;
     std::unordered_map<ShaderId, ShaderType> shaders_;
     std::uint32_t next_shader_ = 1;
-    // A particle system's amount and trail.
     struct Shape {
         std::uint32_t amount = 0;
         std::uint32_t trail = 1;
     };
     std::unordered_map<ParticlesId, Shape> particles_;
     std::uint32_t next_particles_ = 1;
-    std::unordered_map<Particles3DId, std::uint32_t> particles_3d_; // amounts
+    std::unordered_map<Particles3DId, std::uint32_t> particles_3d_;
     struct Counts {
         std::size_t vertices = 0;
-        std::vector<std::size_t> triangles; // the mesh's, then each LOD's
+        std::vector<std::size_t> triangles;
     };
     std::unordered_map<MeshId, Counts> meshes_;
     std::uint32_t next_mesh_ = 1;
@@ -1146,7 +1125,7 @@ private:
 constexpr std::array<std::string_view, 4> kVsyncModes = {"disabled", "enabled", "adaptive",
                                                          "mailbox"};
 
-} // namespace
+}
 
 std::string_view vsync_mode_name(VsyncMode mode) {
     return kVsyncModes.at(static_cast<std::size_t>(mode));
@@ -1210,8 +1189,6 @@ Mat4 multiply(const Mat4& a, const Mat4& b) {
 
 float distance_field_coverage(const std::array<float, 4>& texel, const DistanceField& field,
                               float scale) {
-    // As field_coverage in shaders/material.hlsl, where the screen size of the texture over its
-    // size in texels is the scale.
     const float px_size = std::max(field.pixel_range * scale, 1.0F);
     float d =
         std::max(std::min(texel[0], texel[1]), std::min(std::max(texel[0], texel[1]), texel[2]));
@@ -1248,7 +1225,6 @@ Result<std::unique_ptr<RenderDevice>> create_device(const DeviceOptions& options
         return detail::create_gl_device(options);
     }
 #ifdef __EMSCRIPTEN__
-    // SDL's GPU API has no web backend, so browsers draw with WebGPU, where they have it.
     if (options.driver == "auto" || options.driver == "webgpu") {
         return detail::create_webgpu_device(options);
     }
@@ -1263,7 +1239,6 @@ Result<std::unique_ptr<RenderDevice>> create_device(const DeviceOptions& options
 
 bool uses_opengl(std::string_view driver) {
 #ifdef __EMSCRIPTEN__
-    // WebGL 2 where the browser has no WebGPU.
     if (driver == "auto") {
         return !detail::webgpu_available();
     }
@@ -1276,13 +1251,10 @@ std::string choose_driver(const std::string& driver, bool fallback_to_opengl) {
         return driver;
     }
 #ifdef __EMSCRIPTEN__
-    // auto is WebGPU here only where it works, and SDL's GPU backends never do.
     if (driver == "auto" || (driver == "webgpu" && detail::webgpu_available())) {
         return driver;
     }
 #else
-    // Where the video driver has no OpenGL either, the window stays as it was and the device
-    // falls back to the null one.
     if ((driver != "webgpu" && detail::gpu_backend_works(driver)) || !detail::gl_library_loads()) {
         return driver;
     }
@@ -1300,7 +1272,7 @@ Result<void> draw_empty_frame(RenderDevice& device, const Color& clear) {
     if (!began) {
         return began.error();
     }
-    return device.end_frame(); // also ends a skipped frame, e.g. while minimized
+    return device.end_frame();
 }
 
 std::unique_ptr<RenderDevice> create_device_or_null(const DeviceOptions& options) {
@@ -1313,4 +1285,4 @@ std::unique_ptr<RenderDevice> create_device_or_null(const DeviceOptions& options
     return create_null_device();
 }
 
-} // namespace slash::render
+}

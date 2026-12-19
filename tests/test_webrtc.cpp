@@ -31,7 +31,6 @@ std::string text(std::span<const std::uint8_t> data) {
     return {data.begin(), data.end()};
 }
 
-// Polls until done says so, for up to ten seconds.
 bool pump(const std::function<void()>& poll, const std::function<bool()>& done) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     while (std::chrono::steady_clock::now() < deadline) {
@@ -44,7 +43,6 @@ bool pump(const std::function<void()>& poll, const std::function<bool()>& done) 
     return false;
 }
 
-// Passes descriptions and candidates between two connections, as a signaling server would.
 void wire(Connection& a, Connection& b) {
     a.set_on_session_description([&a, &b](const std::string& type, const std::string& sdp) {
         REQUIRE(a.set_local_description(type, sdp).ok());
@@ -68,10 +66,9 @@ std::string take(Channel& channel) {
     return text(packet.value());
 }
 
-} // namespace
+}
 
 TEST_CASE("STUN messages carry ICE's attributes, integrity and fingerprint") {
-    // RFC 5769 2.1: a request with a SOFTWARE attribute ICE skips, keyed by its password.
     const std::array<std::uint8_t, 108> sample{
         0x00, 0x01, 0x00, 0x58, 0x21, 0x12, 0xa4, 0x42, 0xb7, 0xe7, 0xa7, 0x01, 0xbc, 0x34,
         0xd6, 0x86, 0xfa, 0x87, 0xdf, 0xae, 0x80, 0x22, 0x00, 0x10, 0x53, 0x54, 0x55, 0x4e,
@@ -157,7 +154,6 @@ TEST_CASE("two peers connect and talk over data channels") {
     CHECK(fast_a->id() == 7);
     CHECK(fast_a->max_retransmits() == 0);
 
-    // Text and bytes arrive as what they were sent as, empty ones too, both ways.
     chat->set_write_mode(net::WriteMode::Text);
     REQUIRE(chat->put_packet(bytes("hello")).ok());
     REQUIRE(chat->put_packet({}).ok());
@@ -185,7 +181,6 @@ TEST_CASE("two peers connect and talk over data channels") {
     CHECK(take(*fast_a) == "quick");
     CHECK(chat->buffered_amount() == 0);
 
-    // A channel closes on both sides; the connection stays.
     chat->close();
     REQUIRE(pump(poll, [&] {
         return chat->ready_state() == Channel::ReadyState::Closed &&
@@ -259,7 +254,6 @@ TEST_CASE("WebRTC multiplayer peers connect as a server and clients, and as a me
         CHECK(alice.take_events() ==
               std::vector<net::PeerEvent>{{net::PeerEvent::Kind::Connected, 1}});
 
-        // Clients send to the server whatever the target; the server reaches each or all.
         alice.set_target_peer(30);
         alice.set_transfer_mode(net::TransferMode::UnreliableOrdered);
         REQUIRE(alice.put_packet(bytes("from alice")).ok());
@@ -288,7 +282,6 @@ TEST_CASE("WebRTC multiplayer peers connect as a server and clients, and as a me
         std::sort(got.begin(), got.end());
         CHECK(got == std::vector<std::string>{"not alice", "to all"});
 
-        // A client that leaves is gone on the server.
         alice.close();
         REQUIRE(pump(poll, [&] { return server.connected_peers().size() == 1; }));
         CHECK(server.take_events() ==

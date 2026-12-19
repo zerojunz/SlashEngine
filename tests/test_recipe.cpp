@@ -37,7 +37,6 @@ std::vector<json::ValidationError> errors_of(std::string_view text) {
     return scene3d::validate_model_recipe(parse(text));
 }
 
-// The first error's path and message, joined, for readable checks.
 std::string first_error(std::string_view text) {
     const auto errors = errors_of(text);
     REQUIRE_FALSE(errors.empty());
@@ -71,7 +70,7 @@ constexpr std::string_view kTable = R"({
   ]
 })";
 
-} // namespace
+}
 
 TEST_CASE("a model recipe builds a node and a mesh per part, sized by its parameters") {
     const scene3d::Model model = build(kTable);
@@ -81,20 +80,17 @@ TEST_CASE("a model recipe builds a node and a mesh per part, sized by its parame
     CHECK(model.nodes[1].name == "leg");
     CHECK(model.nodes[2].name == "leg2");
     CHECK(model.parts.size() == 3);
-    // Each material is the recipe's, by name.
     REQUIRE(model.materials.size() == 2);
     CHECK(model.materials[0].name == "wood");
     CHECK(model.materials[1].name == "steel");
     CHECK(model.meshes[0].surfaces.at(0).material == 0);
     CHECK(model.meshes[1].surfaces.at(0).material == 1);
-    // The legs stand on the floor under the top's corners, which reach the table's height.
     const scene3d::Bounds box = scene3d::bounds(model);
     CHECK(near(box.min.y, 0.0F));
     CHECK(near(box.max.y, 0.75F));
     CHECK(near(box.min.x, -0.6F));
     CHECK(near(box.max.x, 0.6F));
     CHECK(near(model.nodes[2].position.x, 0.6F - 0.06F));
-    // Building it again makes the same bits.
     const scene3d::Model again = build(kTable);
     for (std::size_t m = 0; m < model.meshes.size(); ++m) {
         const auto& a = model.meshes[m].surfaces.at(0);
@@ -117,7 +113,6 @@ TEST_CASE("a recipe's children combine with their parent in order, as CSG shapes
     const scene3d::Bounds box = scene3d::bounds(holed);
     CHECK(near(box.max.x, 1.0F));
     CHECK(near(box.max.y, 0.5F));
-    // An intersection keeps only what both hold: a box cut down to a cylinder's height.
     const scene3d::Model cut = build(R"({"format": 1, "parts": [
         {"shape": "box", "size": [2, 2, 2], "children": [
           {"shape": "sphere", "operation": "intersection", "radius": 1.2,
@@ -127,18 +122,15 @@ TEST_CASE("a recipe's children combine with their parent in order, as CSG shapes
 }
 
 TEST_CASE("recipes push, spin and sweep polygons, and round boxes' and cylinders' edges") {
-    // A lathe: a profile spun around y.
     const scene3d::Model vase = build(R"({"format": 1, "parts": [
         {"name": "vase", "shape": "polygon", "mode": "spin", "spin_sides": 16,
          "polygon": [[0, 0], [0.3, 0], [0.4, 0.5], [0.2, 1], [0, 1]]}]})");
     const scene3d::Bounds vase_box = scene3d::bounds(vase);
     CHECK(near(vase_box.max.y, 1.0F));
     CHECK(vase_box.max.x > 0.35F);
-    // An extrusion along -z.
     const scene3d::Model plank = build(R"({"format": 1, "parts": [
         {"shape": "polygon", "depth": 3, "polygon": [[0, 0], [0, 0.2], [1, 0.2], [1, 0]]}]})");
     CHECK(near(scene3d::bounds(plank).min.z, -3.0F));
-    // A sweep along a path.
     const scene3d::Model rail = build(R"({"format": 1, "parts": [
         {"shape": "polygon", "mode": "path",
          "polygon": [[-0.1, -0.1], [-0.1, 0.1], [0.1, 0.1], [0.1, -0.1]],
@@ -146,7 +138,6 @@ TEST_CASE("recipes push, spin and sweep polygons, and round boxes' and cylinders
     CHECK(triangles(rail) > 0);
     CHECK(near(scene3d::bounds(rail).min.z, -4.0F));
 
-    // A rounded box fills its size, its flat faces flat and its edges smooth.
     const scene3d::Model rounded = build(R"({"format": 1, "parts": [
         {"shape": "box", "size": [2, 1, 1], "bevel": 0.2, "bevel_segments": 3}]})");
     const scene3d::Bounds rounded_box = scene3d::bounds(rounded);
@@ -161,7 +152,6 @@ TEST_CASE("recipes push, spin and sweep polygons, and round boxes' and cylinders
     const scene3d::Bounds drum_box = scene3d::bounds(drum);
     CHECK(near(drum_box.max.y, 0.5F));
     CHECK(drum_box.max.x > 0.99F);
-    // Capsules and prisms come from the primitive meshes.
     const scene3d::Model pill = build(R"({"format": 1, "parts": [
         {"shape": "capsule", "radius": 0.25, "height": 1, "radial_segments": 16, "rings": 4}]})");
     CHECK(near(scene3d::bounds(pill).max.y, 0.5F));
@@ -188,7 +178,6 @@ TEST_CASE("a recipe reports each mistake at its pointer, with the closest name")
               .starts_with("/parts/0/size/0: "));
     CHECK(first_error(R"({"format": 1, "parameters": {"PI": 3}, "parts": [{"shape": "box"}]})")
               .starts_with("/parameters/PI: isn't a parameter name"));
-    // What the CSG can't make is reported at the shape that makes it.
     CHECK(first_error(R"({"format": 1, "parts": [
         {"shape": "box", "children": [{"shape": "box", "size": [2, 2, 2],
                                        "operation": "subtraction"}]}]})")
@@ -197,7 +186,6 @@ TEST_CASE("a recipe reports each mistake at its pointer, with the closest name")
         {"shape": "polygon", "polygon": [[0, 0], [1, 1]]}]})") ==
           "/parts/0/polygon: has 2 points; a polygon needs at least 3");
     CHECK(errors_of(kTable).empty());
-    // Building fails with the first error the schema, an expression or a field gives.
     auto failed = scene3d::build_model_recipe(parse(R"({"format": 1, "parts": []})"));
     REQUIRE_FALSE(failed.ok());
     CHECK(failed.error().message.starts_with("/parts: "));
@@ -212,7 +200,6 @@ TEST_CASE("a recipe's points are nodes with no mesh, placed in their parts") {
                          "position": ["=width / 2", 0, 0.01]}]}],
         "points": [{"name": "handle", "part": "door", "position": ["=width - 0.05", 0, 0.04]},
                    {"name": "top", "position": [0, 1, 0], "rotation": [0, 1, 0]}]})");
-    // The points come after the parts' nodes, so the parts keep theirs.
     REQUIRE(model.nodes.size() == 4);
     CHECK(model.nodes[2].name == "handle");
     CHECK(model.nodes[2].parent == 1);
@@ -305,8 +292,6 @@ TEST_CASE("a recipe's model parts place other model files' nodes under their own
         names.push_back(node.name);
         parents.push_back(node.parent);
     }
-    // Each copy's nodes under its own, renamed where they would clash; the OBJ model's mesh
-    // given a node named for it; then the points.
     CHECK(names == std::vector<std::string>{"body", "door", "board", "knob", "door2", "board2",
                                             "knob2", "sign", "Mesh", "top"});
     CHECK(parents == std::vector<int>{-1, -1, 1, 2, -1, 4, 5, -1, 7, 4});
@@ -318,7 +303,6 @@ TEST_CASE("a recipe's model parts place other model files' nodes under their own
     CHECK(model.parts[2].transform.origin.x == doctest::Approx(0.3));
     CHECK(model.parts[3].node == "Mesh");
     CHECK(model.parts[3].transform.origin.y == doctest::Approx(1.0));
-    // The door's material comes along once, shared by both copies.
     REQUIRE(model.materials.size() == 1);
     CHECK(model.materials[0].name == "oak");
     CHECK(model.meshes[model.parts[1].mesh].surfaces[0].material == 0);
@@ -334,14 +318,12 @@ TEST_CASE("a recipe's model parts place other model files' nodes under their own
     CHECK(scene3d::check_model(files["props/cabinet.model.json"], "props/cabinet.model.json", read)
               .empty());
 
-    // A model part takes only its file and where it goes, at the top level.
     CHECK(first_error(R"({"format": 1, "parts": [{"model": "a.glb", "shape": "box"}]})") ==
           "/parts/0/shape: a model part takes only name, position, rotation, scale and array; "
           "its model has its own shapes and materials");
     CHECK(first_error(R"({"format": 1, "parts": [{"shape": "box",
         "children": [{"model": "a.glb"}]}]})")
               .starts_with("/parts/0/children/0/model: only a top-level part can be a model"));
-    // Its file must load, and not take in the recipe itself.
     files["props/bad.model.json"] = R"({"format": 1, "parts": [{"model": "props/nope.glb"}]})";
     auto errors = scene3d::check_model(files["props/bad.model.json"], "props/bad.model.json", read);
     REQUIRE(errors.size() == 1);
@@ -354,7 +336,6 @@ TEST_CASE("a recipe's model parts place other model files' nodes under their own
     CHECK(loop.error().message ==
           "/parts/0/model: \"props/loop.model.json\" didn't load: it takes in itself through its "
           "model parts");
-    // Without files to read them from.
     auto alone = scene3d::build_model_recipe(parse(files["props/cabinet.model.json"]));
     REQUIRE_FALSE(alone.ok());
     CHECK(alone.error().message.starts_with("/parts/1/model: a model part's file is read"));
@@ -382,7 +363,6 @@ TEST_CASE("a recipe's variants and quality tiers change its parameters, material
     CHECK(scene3d::recipe_forms(doc, scene3d::kQuality) == std::vector<std::string>{"phone"});
     CHECK(errors_of(crate).empty());
 
-    // The recipe as written builds without its forms.
     const scene3d::Model plain = build(crate);
     CHECK(plain.nodes.size() == 2);
     CHECK(near(scene3d::bounds(plain).max.x, 0.5F));
@@ -393,7 +373,6 @@ TEST_CASE("a recipe's variants and quality tiers change its parameters, material
     CHECK(big.value().find("quality") != nullptr);
     CHECK(near(scene3d::bounds(build(json::write(big.value()))).max.x, 1.0F));
 
-    // Materials change field by field, and parts by name, wherever they are; null removes one.
     auto burnt = scene3d::recipe_form(doc, scene3d::kVariants, "burnt");
     REQUIRE(burnt.ok());
     const scene3d::Model charred = build(json::write(burnt.value()));
@@ -410,7 +389,6 @@ TEST_CASE("a recipe's variants and quality tiers change its parameters, material
     CHECK(phone.value()["parts"].as_array()[0].find("children")->as_array().empty());
     CHECK(triangles(build(json::write(phone.value()))) < triangles(plain));
 
-    // load_model builds the variant a path names after "::"; other model files have none.
     const scene3d::ModelReader no_files =
         [](std::string_view /*path*/) -> slash::Result<std::string> {
         return slash::make_error(slash::ErrorCode::NotFound, "no such file");
@@ -431,7 +409,6 @@ TEST_CASE("a recipe's variants and quality tiers change its parameters, material
     CHECK(turned.error().message ==
           "only a model recipe (.model.json) has variants to pick after \"::\"");
 
-    // Each form is checked as the recipe it makes, at the form.
     CHECK(first_error(R"({"format": 1, "parameters": {"size": 1},
         "parts": [{"name": "box", "shape": "box"}],
         "variants": {"wide": {"parameters": {"sise": 2}}}})") ==
@@ -479,7 +456,6 @@ TEST_CASE("a recipe's checks hold its size, pivot, budget and names, and its for
     CHECK(errors[6].message == "the model has no animation \"fold\"; it has none");
     CHECK(first_error(with_checks(R"({"size": {"max": [1, 1]}})")).starts_with("/checks/size/max"));
 
-    // A form's checks go over the recipe's, field by field: one without a lid lets it go.
     const std::string crate = R"({"format": 1,
         "parts": [{"name": "box", "shape": "box"},
                   {"name": "lid", "shape": "box", "size": [1, 0.1, 1], "position": [0, 0.55, 0]}],
@@ -497,7 +473,6 @@ TEST_CASE("a recipe's checks hold its size, pivot, budget and names, and its for
 
 TEST_CASE("checks name a model's bones and animations, telling a bone from a plain node") {
     scene3d::Model model;
-    // Fields set one by one: GCC warns of the ones a designated initializer leaves out.
     for (const auto& [name, parent] :
          {std::pair<const char*, int>{"Armature", -1}, {"Hips", 0}, {"Spine", 1}, {"Hat", 2}}) {
         scene3d::ModelNode node;
@@ -531,8 +506,6 @@ TEST_CASE("checks name a model's bones and animations, telling a bone from a pla
 
 namespace {
 
-// Two boxes side by side as two parts of their own, with different materials: two meshes, one
-// surface each.
 constexpr std::string_view kTwoBoxes = R"({
   "format": 1,
   "materials": {"wood": {"albedo_color": [0.6, 0.4, 0.2, 1]}, "steel": {"metallic": 1}},
@@ -544,7 +517,6 @@ constexpr std::string_view kTwoBoxes = R"({
   ]
 })";
 
-// How much of the covered texels two triangles share, baking the model's first coordinates.
 float overlap_of(const scene3d::Model& model) {
     scene3d::MeshMapSettings settings;
     settings.width = 128;
@@ -555,15 +527,13 @@ float overlap_of(const scene3d::Model& model) {
     return baked.value().overlap;
 }
 
-} // namespace
+}
 
 TEST_CASE("replace_uvs unwraps every surface of every mesh into one shared atlas") {
     const scene3d::Model made = build(kTwoBoxes);
     REQUIRE(made.meshes.size() == 2);
     REQUIRE(made.parts.size() == 2);
 
-    // As built, and with uvs alone (which leaves surfaces that have coordinates), each box has
-    // the whole texture to itself, so they lie over each other.
     CHECK(overlap_of(made) > 0.0F);
     scene3d::Model only_uvs = made;
     auto skipped = scene3d::cleanup_model(only_uvs, {.uvs = true});
@@ -578,7 +548,6 @@ TEST_CASE("replace_uvs unwraps every surface of every mesh into one shared atlas
     CHECK(report.value().shared == 0);
     CHECK(overlap_of(shared) == 0.0F);
     CHECK(triangles(shared) == triangles(made));
-    // Each surface keeps its material and its vertices in its mesh's space.
     for (std::size_t m = 0; m < made.meshes.size(); ++m) {
         REQUIRE(shared.meshes[m].surfaces.size() == made.meshes[m].surfaces.size());
         for (std::size_t s = 0; s < made.meshes[m].surfaces.size(); ++s) {
@@ -606,7 +575,6 @@ TEST_CASE("replace_uvs unwraps every surface of every mesh into one shared atlas
 
 TEST_CASE("replace_uvs unwraps a mesh drawn by several parts once and says so") {
     scene3d::Model model = build(kTwoBoxes);
-    // The second part draws the first mesh again, further along.
     model.parts[1].mesh = 0;
     model.parts[1].transform.origin.x += 3.0F;
     auto report = scene3d::cleanup_model(model, {.replace_uvs = true});
@@ -617,8 +585,6 @@ TEST_CASE("replace_uvs unwraps a mesh drawn by several parts once and says so") 
 
 namespace {
 
-// Each triangle's direction of increasing u in its plane, from its positions and coordinates, and
-// whether every vertex's tangent points along it. Counts vertices that don't.
 std::size_t tangents_against_u(const scene3d::Model& model) {
     const auto sub = [](const std::array<float, 3>& a, const std::array<float, 3>& b) {
         return std::array<float, 3>{a[0] - b[0], a[1] - b[1], a[2] - b[2]};
@@ -644,7 +610,6 @@ std::size_t tangents_against_u(const scene3d::Model& model) {
                 if (det <= 0.0F) {
                     continue;
                 }
-                // The gradient of u over the triangle: g . e1 = du1 and g . e2 = du2, in the plane.
                 const float k1 = ((du1 * c) - (du2 * b)) / det;
                 const float k2 = ((du2 * a) - (du1 * b)) / det;
                 const std::array<float, 3> g{(k1 * e1[0]) + (k2 * e2[0]),
@@ -662,7 +627,6 @@ std::size_t tangents_against_u(const scene3d::Model& model) {
     return wrong;
 }
 
-// The coordinates' triangles' area in the unit square, summed over every surface.
 float uv_area(const scene3d::Model& model) {
     float area = 0.0F;
     for (const scene3d::ModelMesh& mesh : model.meshes) {
@@ -679,16 +643,14 @@ float uv_area(const scene3d::Model& model) {
     return area;
 }
 
-} // namespace
+}
 
 TEST_CASE("replace_uvs makes tangents that run along each triangle's increasing u") {
     const scene3d::Model made = build(kTwoBoxes);
-    // As built, the coordinates are the boxes' own and the tangents agree with them.
     CHECK(tangents_against_u(made) == 0);
     scene3d::Model shared = made;
     auto report = scene3d::cleanup_model(shared, {.replace_uvs = true});
     REQUIRE_MESSAGE(report.ok(), (report.ok() ? "" : report.error().message));
-    // Every vertex has a tangent of unit length and unit sign.
     for (const auto& mesh : shared.meshes) {
         for (const auto& surface : mesh.surfaces) {
             for (const auto& vertex : surface.vertices) {
@@ -707,9 +669,6 @@ TEST_CASE("replace_uvs scales the atlas to fill about a paint texture") {
     scene3d::Model shared = build(kTwoBoxes);
     auto report = scene3d::cleanup_model(shared, {.replace_uvs = true});
     REQUIRE_MESSAGE(report.ok(), (report.ok() ? "" : report.error().message));
-    // The charts cover at least 0.6 of the unit square (the packing allowance). At the lightmap's
-    // 0.2 m texel they were a few texels across, padding and block alignment left much of the
-    // atlas empty, and they covered 0.45.
     const float area = uv_area(shared);
     INFO("uv area " << area);
     CHECK(area >= 0.6F);

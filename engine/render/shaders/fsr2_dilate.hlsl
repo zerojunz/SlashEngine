@@ -23,7 +23,6 @@
 
 #include "fsr2.hlsl"
 
-// The prepass's depth (reversed: 1 at the near plane) and motion vectors, and the world.
 Texture2D<float4> input_depth : register(t0, space2);
 Texture2D<float4> input_motion : register(t1, space2);
 Texture2D<float4> input_color : register(t2, space2);
@@ -34,7 +33,6 @@ SamplerState input_color_sampler : register(s2, space2);
 float LoadInputDepth(int2 iPxPos) {
     return input_depth.Load(int3(Inside(iPxPos, RenderSize()), 0)).r;
 }
-// The motion vectors are already in texture coordinates: AMD's scale is 1.
 float2 LoadInputMotionVector(int2 iPxPos) {
     int2 iPos = Inside(iPxPos, RenderSize());
     return ValidMotionVector(input_motion.Load(int3(iPos, 0)).xy, iPos, LoadInputDepth(iPos));

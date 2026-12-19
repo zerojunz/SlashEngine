@@ -1,8 +1,3 @@
-// api.search: finds C++ functions, types and macros by name or by what they do, in the engine's
-// public headers and the project's gameplay sources, read as text with outline_cpp. Each result
-// carries its signature, its doc comment, where it is declared, and the lines of the engine's
-// examples (built and run by its tests) or of the project's other files that use it, so an agent
-// writes calls that compile instead of guessing names.
 #include "slash/command/cpp_outline.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/json_schema.hpp"
@@ -33,14 +28,12 @@ using command::CppOutline;
 using command::CppSymbol;
 using command::Reply;
 
-constexpr std::size_t kMaxCode = 160; // characters of an example line
+constexpr std::size_t kMaxCode = 160;
 
 struct SourceFile {
-    std::string path;    // as results show it: from the engine folder, or from the project
-    std::string include; // how code includes it ("slash/world/world.hpp"), or ""
+    std::string path;
+    std::string include;
     std::vector<std::string> lines;
-    // The lines with comments and what string literals hold turned into spaces, for finding
-    // names in code.
     std::vector<std::string> code;
     CppOutline outline;
 };
@@ -54,8 +47,6 @@ std::vector<std::string> split_lines(const std::string& text) {
     return lines;
 }
 
-// Text with comments and the insides of string and character literals (raw ones included)
-// turned into spaces, keeping line breaks and the quotes.
 std::string blank_comments_and_strings(std::string text) {
     const auto blank = [&](std::size_t from, std::size_t to) {
         for (std::size_t k = from; k < to && k < text.size(); ++k) {
@@ -107,8 +98,6 @@ std::string blank_comments_and_strings(std::string text) {
     return text;
 }
 
-// Files read before, kept while they are unchanged, so a session's searches after the first
-// read only what changed.
 class FileCache {
 public:
     std::shared_ptr<const SourceFile> get(const fs::path& file, std::string path,
@@ -168,7 +157,6 @@ bool source_extension(const fs::path& file, bool headers_only) {
     return !headers_only && (extension == ".cpp" || extension == ".cc" || extension == ".cxx");
 }
 
-// Every C++ file under a folder, sorted.
 std::vector<fs::path> files_under(const fs::path& folder, bool headers_only) {
     std::vector<fs::path> files;
     std::error_code error;
@@ -186,7 +174,6 @@ std::string path_from(const fs::path& file, const fs::path& root) {
     return file.lexically_relative(root).generic_string();
 }
 
-// The engine's public headers (engine/<module>/include/...) and its examples' code.
 void read_engine(const fs::path& engine, std::vector<std::shared_ptr<const SourceFile>>& headers,
                  std::vector<std::shared_ptr<const SourceFile>>& examples) {
     std::error_code error;
@@ -210,8 +197,6 @@ void read_engine(const fs::path& engine, std::vector<std::shared_ptr<const Sourc
     }
 }
 
-// The folders project.json's gameplay.sources names, read even when the rest of the file has
-// problems.
 std::vector<std::string> source_folders(const std::string& root) {
     std::vector<std::string> folders;
     const std::ifstream in(fs::path(root) / runtime::kProjectFile, std::ios::binary);
@@ -235,7 +220,6 @@ std::vector<std::string> source_folders(const std::string& root) {
     return folders;
 }
 
-// The project's gameplay sources.
 std::vector<std::shared_ptr<const SourceFile>> read_project(const std::string& root) {
     std::vector<std::shared_ptr<const SourceFile>> files;
     std::set<std::string> seen;
@@ -253,8 +237,6 @@ std::vector<std::shared_ptr<const SourceFile>> read_project(const std::string& r
     return files;
 }
 
-// --- Words -------------------------------------------------------------------------------------
-
 bool is_stop_word(std::string_view word) {
     static const std::set<std::string_view> kStopWords = {
         "a",    "an",   "and",  "are",   "as",    "at",   "be",   "by",   "can",  "do",
@@ -264,7 +246,6 @@ bool is_stop_word(std::string_view word) {
     return kStopWords.contains(word);
 }
 
-// A word's stem, so "plays", "playing" and "played" all match "play".
 std::string stem(std::string word) {
     const auto ends = [&](std::string_view suffix) { return word.ends_with(suffix); };
     if (word.size() > 5 && ends("ing")) {
@@ -284,9 +265,6 @@ std::string stem(std::string word) {
     return word;
 }
 
-// The words in text, lower case and stemmed unless asked not to be: identifiers split at
-// underscores and changes of case ("is_action_pressed", "Flipbook2D"), stop words left
-// out.
 std::vector<std::string> words_of(std::string_view text, bool stemmed = true) {
     std::vector<std::string> words;
     std::string word;
@@ -304,7 +282,6 @@ std::vector<std::string> words_of(std::string_view text, bool stemmed = true) {
             flush();
             continue;
         }
-        // A capital starts a word after a small letter, or before one ("HTTPServer").
         if (std::isupper(c) != 0 && !word.empty() &&
             (std::islower(static_cast<unsigned char>(text[i - 1])) != 0 ||
              (i + 1 < text.size() && std::islower(static_cast<unsigned char>(text[i + 1])) != 0 &&
@@ -317,7 +294,6 @@ std::vector<std::string> words_of(std::string_view text, bool stemmed = true) {
     return words;
 }
 
-// Words joined by underscores: "add_system" for "add a system" or "addSystem".
 std::string snake(std::string_view text) {
     std::string out;
     for (const std::string& word : words_of(text, false)) {
@@ -334,24 +310,20 @@ std::string lower(std::string_view text) {
     return out;
 }
 
-// --- Entries -----------------------------------------------------------------------------------
-
-// One function (its overloads together), type or macro.
 struct Entry {
-    std::string name;  // qualified: "slash::world::World::find"
-    std::string local; // the last part: "find"
-    std::string kind;  // "function", "struct", "class", "union", "enum", "alias" or "macro"
+    std::string name;
+    std::string local;
+    std::string kind;
     std::string member_of;
     std::vector<std::string> signatures;
     std::string doc;
-    std::string at;      // where it is declared: "path:line"
-    std::string defined; // a project function's definition elsewhere: "path:line"
+    std::string at;
+    std::string defined;
     const SourceFile* file = nullptr;
     bool project = false;
-    bool definition = false; // a function's body, which a declaration elsewhere stands for
+    bool definition = false;
     std::vector<std::string> fields;
     std::vector<std::string> members;
-    // What matching weighs, from the name down to the signature.
     std::set<std::string> name_words;
     std::set<std::string> class_words;
     std::set<std::string> scope_words;
@@ -368,7 +340,6 @@ std::string last_part(std::string_view name) {
     return std::string(colon == std::string_view::npos ? name : name.substr(colon + 2));
 }
 
-// A doc's first sentence, which is enough beside a field.
 std::string first_sentence(std::string_view doc) {
     const std::size_t end = doc.find(". ");
     return std::string(end == std::string_view::npos ? doc : doc.substr(0, end + 1));
@@ -388,7 +359,7 @@ public:
         for (const command::CppDefine& define : file.outline.defines) {
             if (define.name.ends_with("_H") || define.name.ends_with("_HPP") ||
                 define.name.ends_with('_')) {
-                continue; // include guards and helpers
+                continue;
             }
             Entry entry;
             entry.name = define.name;
@@ -409,7 +380,6 @@ private:
     void add_symbol(const SourceFile& file, const CppSymbol& symbol, bool project) {
         const bool out_of_class = symbol.name.find("::") != std::string::npos;
         if (!project) {
-            // The engine's API is what its headers declare public, outside detail namespaces.
             if ((symbol.access != "public" && !symbol.member_of.empty()) || out_of_class ||
                 symbol.scope.find("detail") != std::string::npos ||
                 symbol.scope.find("internal") != std::string::npos) {
@@ -449,8 +419,6 @@ private:
         insert(std::move(entry));
     }
 
-    // Another declaration of an entry's name: an overload, or the definition of a project
-    // function declared elsewhere (a header, or its class), which the declaration stands for.
     static void merge(Entry& entry, Entry other) {
         if (entry.definition && !other.definition) {
             std::swap(entry, other);
@@ -482,9 +450,8 @@ private:
     std::map<std::string, std::size_t> by_name_;
 };
 
-// Fills in what matching needs and each type's members.
 void prepare(std::vector<Entry>& entries) {
-    std::map<std::string, std::vector<std::string>> members; // by qualified class name
+    std::map<std::string, std::vector<std::string>> members;
     for (const Entry& entry : entries) {
         if (entry.kind == "function" && !entry.member_of.empty() &&
             entry.local != entry.member_of) {
@@ -512,7 +479,6 @@ void prepare(std::vector<Entry>& entries) {
             entry.scope_words.insert(std::move(word));
         }
         if (!entry.project) {
-            // The header's name says what part of the engine it is: "audio", "tilemap".
             for (std::string& word : words_of(fs::path(entry.file->include).stem().string())) {
                 entry.scope_words.insert(std::move(word));
             }
@@ -528,9 +494,6 @@ void prepare(std::vector<Entry>& entries) {
     }
 }
 
-// How well an entry matches the query: its words found in the name count most, then in the
-// class, the namespace and header, the doc, and last the signature; rarer words count more, and
-// the share of the query's words found scales the sum. A query that is a name matches it first.
 class Scorer {
 public:
     Scorer(std::string_view query, const std::vector<Entry>& entries)
@@ -605,23 +568,20 @@ public:
                                static_cast<double>(local.size()));
             }
         } else if (!snake_query_.empty() && snake(entry.local) == snake_query_) {
-            total += 50; // "is action pressed" names is_action_pressed
+            total += 50;
         }
         return total;
     }
 
 private:
     std::string query_;
-    std::string name_query_;  // the query when it is one word or name, else ""
-    std::string snake_query_; // its words as a name: "add_system"
+    std::string name_query_;
+    std::string snake_query_;
     std::vector<std::string> terms_;
     std::vector<double> weights_;
     double entries_;
 };
 
-// --- Examples ----------------------------------------------------------------------------------
-
-// The engine headers each file includes, directly or through other files, by include path.
 class Includes {
 public:
     Includes(const std::vector<std::shared_ptr<const SourceFile>>& headers,
@@ -635,7 +595,6 @@ public:
         }
     }
 
-    // Whether file includes the engine header with this include path.
     bool includes(const SourceFile& file, const std::string& include) {
         return closure(file).contains(include);
     }
@@ -645,7 +604,7 @@ private:
         if (const auto found = closures_.find(&file); found != closures_.end()) {
             return found->second;
         }
-        std::set<std::string>& out = closures_[&file]; // empty while it is being made
+        std::set<std::string>& out = closures_[&file];
         std::set<std::string> found;
         const fs::path folder = fs::path(file.path).parent_path();
         for (const std::string& include : file.outline.includes) {
@@ -676,8 +635,6 @@ bool identifier_char(char c) {
     return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_';
 }
 
-// The name of what code[0, end) ends with, past a call's or a subscript's brackets:
-// "world" in "session.world()" or "game_world".
 std::string_view receiver(std::string_view code, std::size_t end) {
     while (end > 0 && code[end - 1] == ' ') {
         --end;
@@ -705,12 +662,6 @@ std::string_view receiver(std::string_view code, std::size_t end) {
     return code.substr(begin, end - begin);
 }
 
-// Whether a line of code (comments and strings blanked) uses an entry: its name as a whole word,
-// qualified, if at all, by one of its namespaces or classes, and called if it is a function not
-// named that way.
-// A member function must be called through its class ("World::find") or on something whose
-// name shares a word with it ("game_world.find"), since other classes have members of the same
-// name.
 bool uses(std::string_view code, const Entry& entry) {
     const std::size_t first = code.find_first_not_of(" \t");
     if (first == std::string_view::npos || code[first] == '#') {
@@ -762,7 +713,6 @@ bool uses(std::string_view code, const Entry& entry) {
                     }
                 }
             }
-            // Called, or named through its namespace or class, as when passed to add_system.
             const bool called = next < code.size() && (code[next] == '(' || code[next] == '{');
             if (!called && !qualified) {
                 continue;
@@ -800,7 +750,6 @@ std::string code_line(std::string_view line) {
     return code;
 }
 
-// The first line of each file that uses the entry, up to count of them.
 json::Array examples_of(const Entry& entry, const std::vector<const SourceFile*>& files,
                         Includes& includes, std::size_t count) {
     json::Array out;
@@ -825,8 +774,6 @@ json::Array examples_of(const Entry& entry, const std::vector<const SourceFile*>
     }
     return out;
 }
-
-// --- The command -------------------------------------------------------------------------------
 
 json::Value result_of(const Entry& entry, json::Array examples) {
     json::Value out;
@@ -987,7 +934,7 @@ Reply api_search(command::Session& session, const json::Value& params) {
 
 using json::property;
 
-} // namespace
+}
 
 void register_api_commands(command::Registry& registry) {
     json::Value params;
@@ -1023,4 +970,4 @@ void register_api_commands(command::Registry& registry) {
     });
 }
 
-} // namespace slash::exporter
+}

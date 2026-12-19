@@ -71,7 +71,6 @@ namespace slash::scene3d {
 
 namespace {
 
-// A lit surface's triangles to the end of its unwrap.
 constexpr std::uint32_t kAllIndices = std::numeric_limits<std::uint32_t>::max();
 
 constexpr float kDegrees = 180.0F / std::numbers::pi_v<float>;
@@ -96,7 +95,6 @@ std::array<float, 3> rgb(const Vec4& color) {
 
 using detail::made;
 
-// Whether an entity is under a VirtualTexture3D, as decals drawn only into its tiles are.
 bool under_virtual_texture(const world::World& world, const world::Tree3D& tree,
                            entt::entity entity) {
     for (entt::entity above = tree.parent(entity); above != entt::null;
@@ -108,7 +106,6 @@ bool under_virtual_texture(const world::World& world, const world::Tree3D& tree,
     return false;
 }
 
-// FNV-1a over a value's bytes, for telling when what tiles were baked from changes.
 class Hash {
 public:
     template <typename T>
@@ -135,7 +132,6 @@ private:
     std::uint64_t value_ = 14695981039346656037ULL;
 };
 
-// A surface's LODs' indices, as create_mesh takes them.
 std::vector<std::span<const std::uint32_t>> lod_spans(const std::vector<SurfaceLod>& lods) {
     std::vector<std::span<const std::uint32_t>> out;
     out.reserve(lods.size());
@@ -145,7 +141,6 @@ std::vector<std::span<const std::uint32_t>> lod_spans(const std::vector<SurfaceL
     return out;
 }
 
-// The bounds of vertices, in their own space.
 Bounds bounds_of(std::span<const render::Vertex3D> vertices) {
     if (vertices.empty()) {
         return {};
@@ -178,8 +173,6 @@ render::TextureChannel channel_of(const std::string& name) {
     return render::TextureChannel::Red;
 }
 
-// A light's IES pattern times its projector texture, read at the pattern's texels by the
-// nearest texel, a channel's bytes multiplied and rounded, so the same everywhere.
 render::Image multiply_projector(const render::Image& pattern, const render::Image& texture) {
     render::Image out = pattern;
     for (std::uint32_t y = 0; y < pattern.height; ++y) {
@@ -198,7 +191,6 @@ render::Image multiply_projector(const render::Image& pattern, const render::Ima
     return out;
 }
 
-// The light's own fields, which the three kinds share.
 template <typename T>
 render::Light3D light_base(const T& light, render::LightType type, bool units) {
     render::Light3D out;
@@ -206,8 +198,6 @@ render::Light3D light_base(const T& light, render::LightType type, bool units) {
     out.color = rgb(light.light_color);
     out.energy = light.light_negative ? -light.light_energy : light.light_energy;
     if (units) {
-        // Physical light units: the color tinted by the temperature in linear light, and
-        // the energy by the lux or lumens.
         out.color = render::tint_by_temperature(out.color, light.light_temperature);
         if constexpr (std::is_same_v<T, world::SunLight3D>) {
             out.energy *= render::directional_light_units(light.light_intensity_lux);
@@ -228,7 +218,6 @@ render::Light3D light_base(const T& light, render::LightType type, bool units) {
     out.shadow_caster_mask = light.shadow_caster_mask;
     out.baked = light.light_bake_mode == "static";
     out.volumetric_fog_energy = light.light_volumetric_fog_energy;
-    // SDFGI leaves out lights whose bake mode is disabled.
     out.indirect_energy = light.light_bake_mode == "disabled" ? 0.0F : light.light_indirect_energy;
     return out;
 }
@@ -259,8 +248,6 @@ render::ShadowCasting casting_of(const std::string& name) {
     return render::ShadowCasting::On;
 }
 
-// How a mesh casts shadows: nothing when it casts none and the camera's layers miss it, shadows
-// only when just the camera's layers miss it.
 std::optional<render::ShadowCasting> casting_for(const std::string& name, std::uint32_t layers,
                                                  std::uint32_t cull_mask) {
     const render::ShadowCasting casting = casting_of(name);
@@ -273,7 +260,6 @@ std::optional<render::ShadowCasting> casting_for(const std::string& name, std::u
     return casting;
 }
 
-// Gives a material the textures of a model's material, each found by `texture` from an image index.
 template <class Texture>
 void fill_model_textures(render::Material3D& out, const ModelMaterial& from,
                          const Texture& texture) {
@@ -290,7 +276,6 @@ void fill_model_textures(render::Material3D& out, const ModelMaterial& from,
     }
 }
 
-// The triangles of an index list that a tear has not taken out; `torn` is sorted.
 std::vector<std::uint32_t> without_torn(const std::vector<std::uint32_t>& all,
                                         const std::vector<int>& torn_triangles) {
     std::vector<std::uint32_t> indices;
@@ -308,7 +293,6 @@ std::vector<std::uint32_t> without_torn(const std::vector<std::uint32_t>& all,
     return indices;
 }
 
-// `amount` copies of a piece's triangles, each over its own `corners` vertices.
 std::vector<std::uint32_t> repeated_indices(std::size_t corners,
                                             const std::vector<std::uint32_t>& indices,
                                             std::size_t amount) {
@@ -324,14 +308,12 @@ std::vector<std::uint32_t> repeated_indices(std::size_t corners,
     return all;
 }
 
-// A light that shines, the entity it is on and its place in tree order.
 struct Shone {
     std::size_t place = 0;
     entt::entity entity = entt::null;
     render::Light3D light;
 };
 
-// Each light of type T that shines, with where it is.
 template <typename T>
 void add_lights(const world::World& world, const world::Tree3D& tree,
                 const std::function<world::Affine3D(entt::entity)>& global,
@@ -386,7 +368,6 @@ void add_lights(const world::World& world, const world::Tree3D& tree,
     }
 }
 
-// Every light that shines, in tree order.
 std::vector<Shone> shining(const world::World& world, const world::Tree3D& tree,
                            const std::function<world::Affine3D(entt::entity)>& global) {
     std::unordered_map<entt::entity, std::size_t> order;
@@ -405,9 +386,6 @@ std::array<float, 4> rgba(const Vec4& color) {
     return {color.x, color.y, color.z, color.w};
 }
 
-// The sky material on a Environment3D's entity as a frame's sky: the first of SkyGradient,
-// SkyScattering, SkyAtmosphere and SkyPanorama it has, or a default SkyGradient; and its
-// VolumetricClouds.
 void add_sky(const world::World& world, entt::entity entity, Environment& out) {
     const auto& ecs = world.ecs();
     const auto* procedural = ecs.try_get<const world::SkyGradient>(entity);
@@ -528,10 +506,8 @@ constexpr std::string_view kNoDrawPassMesh =
     "or "
     "another primitive mesh";
 
-// What's wrong with a Model3D's mesh path, without reading it; "" for nothing.
 std::string mesh_path_problem(const world::World& world, entt::entity entity,
                               const std::string& path) {
-    // A made mesh (asset::Assets::put) is gameplay code's, made while the game runs.
     const bool made = asset::is_made_path(path);
     if (!made && !is_project_path(asset::file_of(path))) {
         return "expected a path inside the project folder, separated by '/', with no \".\" or "
@@ -556,7 +532,6 @@ std::string mesh_path_problem(const world::World& world, entt::entity entity,
     return {};
 }
 
-// The entity's primitive mesh when it can draw one; otherwise nullopt, with the problem.
 std::optional<Primitive> drawable(const world::World& world, entt::entity entity,
                                   std::vector<Problem>& problems) {
     auto primitive = primitive_of(world, entity);
@@ -578,7 +553,6 @@ std::optional<Primitive> drawable(const world::World& world, entt::entity entity
     return mesh;
 }
 
-// Moves the model problems found since `from` to the field of the component that owns the model.
 template <class Problems, class Field>
 void retarget_problems(Problems& problems, std::size_t from, const Field& field) {
     for (std::size_t p = from; p < problems.size(); ++p) {
@@ -588,7 +562,7 @@ void retarget_problems(Problems& problems, std::size_t from, const Field& field)
     }
 }
 
-} // namespace
+}
 
 entt::entity current_camera(const world::World& world, const world::Tree3D& tree) {
     return world::current_camera(world, tree);
@@ -624,7 +598,6 @@ CameraView camera_view(const world::Camera3D& camera, const world::Affine3D& glo
     } else {
         float fov_y = camera.fov;
         if (keep_width) {
-            // The height's angle for a width's, with 1 / aspect.
             const Vec2 half = cos_sin(camera.fov * 0.5F * kRadians);
             fov_y = atan2(half.y / half.x, aspect) * 2.0F * kDegrees;
         }
@@ -646,11 +619,10 @@ Vec3 render_origin_for(Vec3 eye) {
 }
 
 namespace {
-// Whether the world uses physical light units, in its context.
 struct PhysicalLightUnits {
     bool on = false;
 };
-} // namespace
+}
 
 void set_physical_light_units(world::World& world, bool on) {
     world.ecs().ctx().insert_or_assign(PhysicalLightUnits{.on = on});
@@ -676,7 +648,6 @@ Environment world_environment(const world::World& world, render::Color clear) {
                       .b = env.background_color.z,
                       .a = env.background_color.w};
     }
-    // With physical light units, the background and sky shine by their nits too.
     const float energy = env.background_energy_multiplier *
                          (physical_light_units(world) ? env.background_intensity : 1.0F);
     out.background = {.r = background.r * energy,
@@ -685,8 +656,6 @@ Environment world_environment(const world::World& world, render::Color clear) {
                       .a = background.a};
     out.entity = environments.front();
     const bool sky = env.background_mode == "sky";
-    // A sky's light (its radiance) lights
-    // surfaces through ambient_light_color, by ambient_light_sky_contribution.
     const bool sky_ambient =
         env.ambient_light_source == "sky" || (env.ambient_light_source == "background" && sky);
     const bool sky_reflections =
@@ -735,7 +704,6 @@ Environment world_environment(const world::World& world, render::Color clear) {
         gi.enabled = true;
         gi.cascades = env.field_lighting_cascades;
         gi.min_cell_size = env.field_lighting_min_cell_size;
-        // The SDFGI y scale: heights count twice as much at 50 percent.
         gi.y_scale = 1.5F;
         if (env.field_lighting_y_scale == "50_percent") {
             gi.y_scale = 2.0F;
@@ -773,7 +741,6 @@ Environment world_environment(const world::World& world, render::Color clear) {
         add_sky(world, out.entity, out);
         out.sky_material = out.sky.kind;
         out.sky.custom_fov = env.sky_custom_fov;
-        // The world to the sky's space: the inverse, so the transpose, of the sky's turn.
         const world::Affine3D turn = world::rotation_basis(world::quaternion(env.sky_rotation));
         const std::array<Vec3, 3> columns{turn.x, turn.y, turn.z};
         for (std::size_t row = 0; row < 3; ++row) {
@@ -800,8 +767,6 @@ Environment world_environment(const world::World& world, render::Color clear) {
     if (!sky) {
         out.sky.kind = render::SkyKind::None;
         if (env.fog_enabled) {
-            // Fog over the background: a sky of the background's color,
-            // which its energy multiplies twice.
             out.sky.kind = render::SkyKind::Color;
             out.sky.color = {out.background.r, out.background.g, out.background.b};
         }
@@ -812,7 +777,6 @@ Environment world_environment(const world::World& world, render::Color clear) {
         }
     }
     out.post.exposure = env.tonemap_exposure;
-    // AgX has a white of its own.
     out.post.white =
         out.post.tonemapper == render::Tonemapper::Agx ? env.tonemap_agx_white : env.tonemap_white;
     out.post.agx_contrast = env.tonemap_agx_contrast;
@@ -829,7 +793,6 @@ Environment world_environment(const world::World& world, render::Color clear) {
         out.post.glow_levels.at(i) = env.glow_levels[i];
         sum += env.glow_levels[i];
     }
-    // Where every level is 0 they stay 0, with no divide by 0.
     if (env.glow_normalized && sum != 0.0F) {
         for (float& level : out.post.glow_levels) {
             level /= sum;
@@ -856,11 +819,9 @@ Environment world_environment(const world::World& world, render::Color clear) {
 
 namespace {
 
-// Versions of auto exposure measures, unique across renderers, since a device keeps one
-// measure.
 std::atomic<std::uint64_t> exposure_versions{0};
 
-} // namespace
+}
 
 entt::entity camera_attributes(const world::World& world, entt::entity camera) {
     const auto& ecs = world.ecs();
@@ -881,13 +842,8 @@ Environment environment(const world::World& world, render::Color clear, entt::en
         return out;
     }
     const auto& attributes = world.ecs().get<const world::CameraLens>(out.attributes);
-    // The exposure normalization without physical light units is exposure_multiplier alone.
-    // Like bg_energy_multiplier, it brightens the background and the sky, and so the sky's
-    // light, but not ambient_light_color or fog; a fogged background's sky, which the background's
-    // energy multiplies twice, takes it twice.
     out.exposure = attributes.exposure_multiplier;
     if (physical_light_units(world)) {
-        // With physical light units, times the sensitivity's exposure normalization.
         out.exposure *= render::exposure_normalization(attributes.exposure_sensitivity);
     }
     out.background.r *= out.exposure;
@@ -897,7 +853,6 @@ Environment environment(const world::World& world, render::Color clear, entt::en
     if (out.sky.kind == render::SkyKind::Color) {
         out.sky.color = {out.background.r, out.background.g, out.background.b};
     }
-    // Depth of field.
     out.post.dof_far = attributes.dof_blur_far_enabled;
     out.post.dof_far_distance = attributes.dof_blur_far_distance;
     out.post.dof_far_transition = attributes.dof_blur_far_transition;
@@ -905,7 +860,6 @@ Environment environment(const world::World& world, render::Color clear, entt::en
     out.post.dof_near_distance = attributes.dof_blur_near_distance;
     out.post.dof_near_transition = attributes.dof_blur_near_transition;
     out.post.dof_amount = attributes.dof_blur_amount;
-    // Lens effects.
     out.post.chromatic_aberration = attributes.chromatic_aberration;
     out.post.lens_flare = attributes.lens_flare;
     out.post.lens_flare_ghosts = attributes.lens_flare_ghosts;
@@ -928,7 +882,6 @@ Environment environment(const world::World& world, render::Color clear, entt::en
                                 "is above 0 for auto exposure; drawing without it"});
         return out;
     }
-    // Auto exposure turns sensitivities into luminances.
     const float luminance = 0.125F / attributes.exposure_sensitivity;
     out.post.auto_exposure = true;
     out.post.auto_exposure_scale = attributes.auto_exposure_scale;
@@ -942,7 +895,6 @@ std::vector<render::Light3D> lights(const world::World& world, const world::Tree
                                     const std::function<world::Affine3D(entt::entity)>& global,
                                     std::vector<entt::entity>* entities) {
     std::vector<Shone> found = shining(world, tree, global);
-    // Directional lights first, so Compatibility's first render::kMaxLights3D keep them all.
     std::ranges::stable_partition(found, [](const Shone& shone) {
         return shone.light.type == render::LightType::Directional;
     });
@@ -986,7 +938,6 @@ sky_lights(const world::World& world, const world::Tree3D& tree,
         sun.color = rgb(light.light_color);
         sun.energy = light.light_negative ? -light.light_energy : light.light_energy;
         if (physical_light_units(world)) {
-            // The sun's color as the light's, energy times its lux.
             sun.color = render::tint_by_temperature(sun.color, light.light_temperature);
             sun.energy *= light.light_intensity_lux;
         }
@@ -1007,9 +958,6 @@ sky_lights(const world::World& world, const world::Tree3D& tree,
 
 namespace {
 
-// Why a Model3D's material can't draw, as far as can be told without loading it:
-// it isn't a material file, can't be read, or (a .material.json file) isn't a spatial material;
-// "" for none. Its file's own mistakes are its file's to report.
 std::string override_problem(const world::World& world, const std::string& path) {
     if (path.empty()) {
         return {};
@@ -1041,11 +989,10 @@ std::string override_problem(const world::World& world, const std::string& path)
     return {};
 }
 
-} // namespace
+}
 
 std::vector<Problem> check_meshes(const world::World& world) {
     std::vector<Problem> problems;
-    // A Skeleton3D's bone names, checked against the model its entity draws, if it loads.
     const auto check_bones = [&](entt::entity entity, const Model* model) {
         const auto* skeleton = world.ecs().try_get<const world::Skeleton3D>(entity);
         if (skeleton == nullptr) {
@@ -1056,7 +1003,6 @@ std::vector<Problem> check_meshes(const world::World& world) {
                 {entity, "/components/Skeleton3D" + problem.path, std::move(problem.message)});
         }
     };
-    // Its skeleton modifiers' bones, chains, targets and names.
     const auto check_ik = [&](entt::entity entity, const Model* model) {
         for (ModifierProblem& problem : check_modifiers(world, entity, model)) {
             problems.push_back(
@@ -1066,7 +1012,6 @@ std::vector<Problem> check_meshes(const world::World& world) {
             problems.push_back({entity, std::move(problem.path), std::move(problem.message)});
         }
     };
-    // The entities bone attachments follow, and the models they draw, loaded for their checks.
     std::set<entt::entity> followed;
     {
         const world::Tree3D tree(world);
@@ -1074,7 +1019,6 @@ std::vector<Problem> check_meshes(const world::World& world) {
             followed.insert(attachment_skeleton(world, tree, entity));
         }
     }
-    // A problem a model's file has, said at the field that names it.
     const auto report_model_error = [&](entt::entity entity, std::string_view field,
                                         const std::string& path,
                                         const json::ValidationError& error) {
@@ -1082,7 +1026,6 @@ std::vector<Problem> check_meshes(const world::World& world) {
                             "\"" + path + "\"" + (error.path.empty() ? "" : " at " + error.path) +
                                 ": " + error.message});
     };
-    // A primitive mesh that is missing or can't be made, said where it is.
     const auto check_primitive_mesh = [&](entt::entity entity, const auto& primitive,
                                           const std::string& field, std::string_view missing) {
         if (!primitive) {
@@ -1113,7 +1056,7 @@ std::vector<Problem> check_meshes(const world::World& world) {
         }
         const world::FileReader& reader = world.file_reader();
         if (!reader || asset::is_made_path(path)) {
-            continue; // a made mesh exists only while the game runs
+            continue;
         }
         auto bytes = reader(asset::file_of(path));
         if (!bytes) {
@@ -1134,7 +1077,6 @@ std::vector<Problem> check_meshes(const world::World& world) {
             }
         }
     }
-    // A ModelInstances3D draws its model at each instance.
     for (const entt::entity entity : made<world::ModelInstances3D>(world)) {
         const std::string& path = world.ecs().get<const world::ModelInstances3D>(entity).mesh;
         if (path.empty()) {
@@ -1160,7 +1102,6 @@ std::vector<Problem> check_meshes(const world::World& world) {
             report_model_error(entity, kMultiMeshField, path, error);
         }
     }
-    // A Emitter3D draws its model or its primitive mesh at each particle.
     for (const entt::entity entity : made<world::Emitter3D>(world)) {
         const std::string& path = world.ecs().get<const world::Emitter3D>(entity).mesh;
         if (!path.empty()) {
@@ -1171,12 +1112,11 @@ std::vector<Problem> check_meshes(const world::World& world) {
         }
         auto primitive = primitive_of(world, entity);
         if (!primitive) {
-            continue; // reported with the other entities' primitive meshes below
+            continue;
         }
         check_primitive_mesh(entity, primitive.value(), "/components/Emitter3D/mesh",
                              kNoParticleMesh);
     }
-    // A GpuEmitter3D draws its draw passes' models, or for the first "" its primitive mesh.
     for (const entt::entity entity : made<world::GpuEmitter3D>(world)) {
         const auto& emitter = world.ecs().get<const world::GpuEmitter3D>(entity);
         const std::array<const std::string*, 4> passes{&emitter.mesh_1, &emitter.mesh_2,
@@ -1198,12 +1138,11 @@ std::vector<Problem> check_meshes(const world::World& world) {
             }
             auto primitive = primitive_of(world, entity);
             if (!primitive) {
-                continue; // reported with the other entities' primitive meshes below
+                continue;
             }
             check_primitive_mesh(entity, primitive.value(), field, kNoDrawPassMesh);
         }
     }
-    // A vector field's texture must read and cut into its slices.
     for (const entt::entity entity : made<world::ParticleFlowField3D>(world)) {
         const auto& field = world.ecs().get<const world::ParticleFlowField3D>(entity);
         const world::FileReader& reader = world.file_reader();
@@ -1245,7 +1184,6 @@ std::vector<Problem> check_meshes(const world::World& world) {
             check_bones(entity, nullptr);
         }
     }
-    // A primitive mesh draws only on an entity with a Model3D, but two are always wrong.
     std::vector<entt::entity> others;
     if (const auto* entities = world.ecs().storage<entt::entity>(); entities != nullptr) {
         for (const entt::entity entity : *entities) {
@@ -1488,7 +1426,6 @@ void Renderer::add_effects(const world::World& world, entt::entity camera,
         problem("\"" + choice.path + "\" isn't a .pipeline.json file");
         return;
     }
-    // The file, through the world's assets (so it reloads) else its file reader.
     std::shared_ptr<const PipelineFile> file;
     if (asset::Assets* assets = asset::assets_of(world.ecs()); assets != nullptr) {
         auto doc = assets->load<json::Value>(choice.path);
@@ -1694,7 +1631,6 @@ void Renderer::find_lightmaps(const world::World& world, float exposure,
                                std::to_string(data.height * data.slices) +
                                " its slices take: bake it again";
             } else {
-                // Half floats, for lightmaps.
                 std::vector<std::uint8_t> bytes(std::size_t{texels.width} * texels.height * 8);
                 for (std::size_t i = 0; i < std::size_t{texels.width} * texels.height; ++i) {
                     const std::array<std::uint16_t, 4> half{
@@ -1744,7 +1680,6 @@ void Renderer::find_lightmaps(const world::World& world, float exposure,
             if (unwrap == data.meshes.end()) {
                 continue;
             }
-            // The slices lie one under another in the texture.
             Lit place{
                 .data = kept.source.data,
                 .unwrap = &unwrap->second,
@@ -1782,9 +1717,6 @@ render::LightmapCapture Renderer::capture(entt::entity entity, const Vec3& cente
         return out;
     }
     const LightmapSh& target = *taken;
-    // A mesh's light eases by its lightmap_probe_update_speed (probe_update_speed_, 15 by
-    // default) times the frame's time;
-    // the first frame, and after game time goes back, it is set at once.
     auto [found, made] = captured_.try_emplace(entity);
     Captured& captured = found->second;
     if (made || captured.used + 1 != frame_ || capture_time_ < captured.time) {
@@ -1842,7 +1774,6 @@ const render::LightmapShading* Renderer::lit_surface(entt::entity entity, std::u
         if (!made) {
             source.make(vertices, indices);
         }
-        // The unwrap's vertices of these triangles, with their lightmap UVs.
         const LightmapUnwrap& unwrap = *lit.unwrap;
         if (count == kAllIndices) {
             count = static_cast<std::uint32_t>(unwrap.indices.size()) -
@@ -1867,7 +1798,6 @@ const render::LightmapShading* Renderer::lit_surface(entt::entity entity, std::u
             }
             lit_indices.push_back(at->second);
         }
-        // A mesh's LODs are made after its unwrap, from the unwrapped vertices.
         ModelSurface unwrapped;
         if (fits && with_lods) {
             unwrapped.vertices = lit_vertices;
@@ -1925,7 +1855,6 @@ Result<render::MeshId> Renderer::mesh_for(const world::World& world, entt::entit
                                           const Primitive& primitive) {
     auto cached = cached_.find(entity);
     if (cached == cached_.end() || !(cached->second.primitive == primitive)) {
-        // Meshes of equal settings share one, keyed by the component's name and fields.
         const std::string key =
             std::string(kPrimitiveNames[primitive.index()]) +
             std::visit(
@@ -1995,8 +1924,6 @@ Result<render::MeshId> Renderer::soft_mesh(const std::string& key, const Primiti
                           "the soft body's points don't match its mesh's vertices");
     }
     std::vector<render::Vertex3D>& vertices = *vertices_made;
-    // Each vertex where its point is, with the smooth normal of the
-    // faces around it; the rest of the vertex stays as the mesh made it.
     for (std::size_t i = 0; i < vertices.size(); ++i) {
         const Vec3 position = pose->positions[i];
         const Vec3 normal = pose->normals[i];
@@ -2005,7 +1932,6 @@ Result<render::MeshId> Renderer::soft_mesh(const std::string& key, const Primiti
         vertices[i].normal = {static_cast<float>(normal.x), static_cast<float>(normal.y),
                               static_cast<float>(normal.z)};
     }
-    // A tear takes triangles out: the mesh is made again with the indices left.
     if (soft.id != render::MeshId::None && soft.torn != pose->torn) {
         device_->destroy_mesh(soft.id);
         soft.id = render::MeshId::None;
@@ -2014,7 +1940,7 @@ Result<render::MeshId> Renderer::soft_mesh(const std::string& key, const Primiti
         const std::vector<std::uint32_t> indices = without_torn(data.value().indices, pose->torn);
         if (indices.empty()) {
             skinned_.erase(key);
-            return render::MeshId::None; // torn to nothing: nothing draws
+            return render::MeshId::None;
         }
         auto made = device_->create_mesh(vertices, indices);
         if (!made) {
@@ -2058,7 +1984,6 @@ Result<render::MeshId> Renderer::cloth_mesh(const std::string& key, const ModelS
         skinned_vertices_[i].normal = {static_cast<float>(normal.x), static_cast<float>(normal.y),
                                        static_cast<float>(normal.z)};
     }
-    // A tear takes triangles out: the mesh is made again with the indices left.
     if (cloth.id != render::MeshId::None && cloth.torn != where.torn) {
         device_->destroy_mesh(cloth.id);
         cloth.id = render::MeshId::None;
@@ -2067,7 +1992,7 @@ Result<render::MeshId> Renderer::cloth_mesh(const std::string& key, const ModelS
         const std::vector<std::uint32_t> indices = without_torn(surface.indices, where.torn);
         if (indices.empty()) {
             skinned_.erase(key);
-            return render::MeshId::None; // torn to nothing: nothing draws
+            return render::MeshId::None;
         }
         auto made = device_->create_mesh(skinned_vertices_, indices);
         if (!made) {
@@ -2087,10 +2012,8 @@ Result<render::MeshId> Renderer::cloth_mesh(const std::string& key, const ModelS
 
 namespace {
 
-// The weight at or below which a blend shape is left out, as blend_shapes.cpp's kNoWeight.
 constexpr float kNoShapeWeight = 0.0001F;
 
-// A skin on the device of a surface's rest vertices, weights and blend shapes.
 Result<render::SkinId> make_skin(render::RenderDevice& device, const ModelSurface& surface) {
     std::vector<render::SkinWeights> weights(surface.weights.size());
     for (std::size_t i = 0; i < weights.size(); ++i) {
@@ -2105,13 +2028,11 @@ Result<render::SkinId> make_skin(render::RenderDevice& device, const ModelSurfac
     return device.create_skin({.vertices = surface.vertices, .weights = weights, .shapes = shapes});
 }
 
-// A box with nothing in it, which any box added to it replaces.
 Bounds empty_box() {
     constexpr real_t kFar = std::numeric_limits<float>::max();
     return {.min = {kFar, kFar, kFar}, .max = {-kFar, -kFar, -kFar}};
 }
 
-// Adds a box, grown by grow on each side and placed by joint (or as it is), to out.
 void add_box(Bounds& out, const Bounds& box, Vec3 grow, const world::Affine3D* joint) {
     if (box.min.x > box.max.x) {
         return;
@@ -2125,7 +2046,7 @@ void add_box(Bounds& out, const Bounds& box, Vec3 grow, const world::Affine3D* j
     }
 }
 
-} // namespace
+}
 
 Result<render::MeshId> Renderer::skinned_mesh(const std::string& key, const ModelSurface& surface,
                                               const std::vector<world::Affine3D>& joints,
@@ -2139,8 +2060,6 @@ Result<render::MeshId> Renderer::skinned_mesh(const std::string& key, const Mode
         (flesh == nullptr || skinned.flesh_at == flesh_at)) {
         return skinned.id;
     }
-    // A device that skins moves the vertices itself,
-    // unless flesh moves them after. A skin it can't take moves on the CPU.
     if (device_->gpu_skinning() && flesh == nullptr && !skinned.on_cpu) {
         if (skinned.skin == render::SkinId::None) {
             auto made = make_skin(*device_, surface);
@@ -2159,7 +2078,6 @@ Result<render::MeshId> Renderer::skinned_mesh(const std::string& key, const Mode
         device_->destroy_skin(skinned.skin);
         skinned.skin = render::SkinId::None;
     }
-    // Blend shapes first, then the skin.
     if (any_blend(shape_weights)) {
         blend_vertices(surface, shape_weights, skinned_vertices_);
         if (!joints.empty()) {
@@ -2170,7 +2088,6 @@ Result<render::MeshId> Renderer::skinned_mesh(const std::string& key, const Mode
     } else {
         skinned_vertices_ = surface.vertices;
     }
-    // Flesh moves the skin over the muscles it follows, after skinning, in the model's space.
     if (flesh != nullptr && flesh_surface < flesh->surfaces.size()) {
         const FleshPose::Surface& moved = flesh->surfaces[flesh_surface];
         const std::size_t count = std::min(moved.now.size(), skinned_vertices_.size());
@@ -2269,8 +2186,6 @@ Result<render::MeshId> Renderer::skin_on_device(const std::string& key, Skinned&
                     .z = words(joint.z),
                     .origin = words(joint.origin)};
     }
-    // The vertices' bounds: each joint's box placed by the joint, after the blend shapes at
-    // their weights move the rest vertices at most their reach.
     std::vector<float> weights(shape_weights);
     Vec3 grow;
     for (std::size_t k = 0; k < weights.size(); ++k) {
@@ -2285,7 +2200,6 @@ Result<render::MeshId> Renderer::skin_on_device(const std::string& key, Skinned&
         add_box(box, bounds_of(surface.vertices), grow, nullptr);
     } else {
         for (std::size_t j = 0; j < skinned.joint_boxes.size(); ++j) {
-            // A joint the pose lacks moves nothing.
             add_box(box, skinned.joint_boxes[j], grow, j < joints.size() ? &joints[j] : nullptr);
         }
         if (skinned.has_unweighed) {
@@ -2372,8 +2286,6 @@ void Renderer::add_model(const world::World& world, entt::entity entity,
         return;
     }
     const Model& model = *source.value().model;
-    // Its material, or a Surface3D on the entity, takes the place of every
-    // surface's.
     bool shadows_disabled = false;
     const std::optional<render::Material3D> override =
         override_material(world, entity, instance, shadows_disabled);
@@ -2384,8 +2296,6 @@ void Renderer::add_model(const world::World& world, entt::entity entity,
     const std::string prefix =
         "model:" + instance.mesh + "@" + std::to_string(source.value().version) + "#";
 
-    // A model with a skin, an animation playing, a Skeleton3D or skeleton modifiers is posed: its
-    // parts go where its nodes are posed, and its skins move their surfaces' vertices.
     PoseKey now{.clips = clips(world, entity), .skeleton = std::nullopt};
     if (const auto* skeleton = world.ecs().try_get<const world::Skeleton3D>(entity);
         skeleton != nullptr) {
@@ -2401,7 +2311,6 @@ void Renderer::add_model(const world::World& world, entt::entity entity,
         }
         return loaded.value().model;
     };
-    // Its blend shapes' weights by name, part of the way from those before the last tick.
     std::map<std::string, float> shape_weights;
     if (std::ranges::any_of(model.meshes,
                             [](const ModelMesh& mesh) { return !mesh.blend_shapes.empty(); })) {
@@ -2423,14 +2332,12 @@ void Renderer::add_model(const world::World& world, entt::entity entity,
             return skeleton.has_value() ? &skeleton.value() : nullptr;
         };
         std::vector<NodePose> pose = pose_of(model, now.clips, skeleton_of(now.skeleton), load);
-        // Part of the way from the pose before the last tick, as Transform3Ds are.
         if (const auto was = before_poses_.find(entity);
             interpolation < 1.0F && was != before_poses_.end() && !(was->second == now)) {
             const std::vector<NodePose> before =
                 pose_of(model, was->second.clips, skeleton_of(was->second.skeleton), load);
             pose = blend_poses(before, pose, interpolation);
         }
-        // Modifiers turn bones after that, toward targets where they are drawn.
         if (modified) {
             apply_modifiers(world, entity, model, place, global, pose);
         }
@@ -2438,7 +2345,6 @@ void Renderer::add_model(const world::World& world, entt::entity entity,
     }
     const std::string skin_prefix =
         "skin:" + std::to_string(entt::to_integral(entity)) + ":" + prefix;
-    // A moving mesh takes the light probes' light at its bounds' middle.
     render::LightmapCapture captured;
     if (instance.lighting_mode == "dynamic") {
         auto center = model_centers_.find(prefix);
@@ -2470,7 +2376,6 @@ void Renderer::add_model(const world::World& world, entt::entity entity,
             joints = joint_transforms(model.skins[static_cast<std::size_t>(part.skin)], globals);
         }
         const ModelMesh& mesh = model.meshes[part.mesh];
-        // A part's surfaces were unwrapped together for its lightmap, one after another.
         const LitSource lit_source{.key = prefix + "part" + std::to_string(part.mesh),
                                    .make = [&mesh](std::vector<render::Vertex3D>& vertices,
                                                    std::vector<std::uint32_t>& indices) {
@@ -2489,15 +2394,12 @@ void Renderer::add_model(const world::World& world, entt::entity entity,
             const ModelSurface& surface = mesh.surfaces[i];
             const std::uint32_t first = first_index;
             first_index += static_cast<std::uint32_t>(surface.indices.size());
-            // A skin places its surfaces by its joints, leaving out its part's node. Blend
-            // shapes move a surface's vertices in a mesh of the entity's own, as a skin does.
             const bool skinned = !joints.empty() && !surface.weights.empty();
             std::vector<float> surface_weights;
             if (!surface.blend_shapes.empty()) {
                 surface_weights = mesh_weights(mesh, shape_weights);
             }
             const bool morphed = any_blend(surface_weights);
-            // A Cloth3D's surfaces draw where physics put them, in the model's space.
             std::size_t moved = 0;
             while (cloth != nullptr && moved < cloth->surfaces.size() &&
                    (cloth->surfaces[moved].part != p || cloth->surfaces[moved].surface != i)) {
@@ -2511,7 +2413,6 @@ void Renderer::add_model(const world::World& world, entt::entity entity,
             if (simulated) {
                 made = cloth_mesh(deformed_key, surface, cloth, moved);
             } else if (deformed) {
-                // Flesh moves a skinned surface's skin over its muscles.
                 std::size_t fleshed = 0;
                 while (
                     flesh != nullptr && skinned && fleshed < flesh->surfaces.size() &&
@@ -2534,7 +2435,7 @@ void Renderer::add_model(const world::World& world, entt::entity entity,
                 continue;
             }
             if (made.value() == render::MeshId::None) {
-                continue; // cloth torn to nothing
+                continue;
             }
             Draw draw;
             draw.mesh = made.value();
@@ -2572,7 +2473,6 @@ void Renderer::add_model(const world::World& world, entt::entity entity,
             }
             render::MeshId lit = render::MeshId::None;
             if (instance.lighting_mode != "static" || deformed || part.skin >= 0) {
-                // Moving meshes aren't baked; dynamic ones take the light probes'.
                 draw.material.capture = captured;
             } else if (const render::LightmapShading* lightmap =
                            lit_surface(entity, static_cast<std::uint32_t>(p), lit_source, first,
@@ -2581,8 +2481,6 @@ void Renderer::add_model(const world::World& world, entt::entity entity,
                 draw.mesh = lit;
                 draw.material.lightmap = *lightmap;
             }
-            // A virtualized surface draws as the camera cuts its cluster hierarchy (pick_lods):
-            // the last cut until then. Skinned and lightmapped surfaces draw as they are.
             if (instance.virtualized && !deformed && draw.mesh == made.value()) {
                 const std::string key =
                     prefix + std::to_string(part.mesh) + "/" + std::to_string(i);
@@ -2626,11 +2524,9 @@ render::Material3D Renderer::surface_material(const SurfaceMaterial& from, entt:
         static_cast<std::size_t>(from.model_material) >= from.model->materials.size()) {
         return {};
     }
-    // A model's own material, its images found as a Model3D's are.
     const ModelMaterial& model_material =
         from.model->materials[static_cast<std::size_t>(from.model_material)];
     render::Material3D out = material(model_material.standard, textures_, problems_, from.entity);
-    // Its images are kept by the model's version where models load here.
     SourceModel source{.model = from.model, .version = 0};
     if (models_) {
         if (auto loaded = models_(from.model_path); loaded && loaded.value().model == from.model) {
@@ -2653,7 +2549,6 @@ void Renderer::face_camera(const world::Surface3D& standard, const world::Affine
     draw.transform =
         billboard(place, camera_place_, mode, standard.billboard_keep_scale, 0.0F).matrix();
     if (mode == Billboard::Particles) {
-        // Frame 0 of the texture's frames, as a mesh that isn't a particle's shows.
         const float h = static_cast<float>(std::max(standard.particles_anim_h_frames, 1));
         const float v = static_cast<float>(std::max(standard.particles_anim_v_frames, 1));
         draw.material.uv1_scale = {draw.material.uv1_scale[0] / h, draw.material.uv1_scale[1] / v};
@@ -2667,7 +2562,6 @@ void Renderer::add_piece(const world::World& world, entt::entity entity,
                          render::ShadowCasting casting) {
     auto damaged = damaged_piece_of(world, entity);
     if (!damaged) {
-        // A piece its cuts don't make is a problem at them; the rest at what it draws.
         std::string path = "/components/Model3D";
         if (const auto* piece = world.ecs().try_get<const world::FracturePiece3D>(entity);
             piece != nullptr && damaged.error().message.starts_with("its mesh breaks into")) {
@@ -2749,7 +2643,6 @@ void Renderer::add_multimesh(const world::World& world, entt::entity entity,
         return;
     }
     const render::ShadowCasting casting = *cast;
-    // Each instance draws as a Model3D of the model would, where it puts it.
     world::Model3D instance;
     instance.mesh = multimesh.mesh;
     instance.layers = multimesh.layers;
@@ -2771,7 +2664,6 @@ void Renderer::add_multimesh(const world::World& world, entt::entity entity,
         add_model(world, entity, instance, place * world::affine(local), global, casting,
                   interpolation);
         if (problems_.size() > before) {
-            // The model can't draw: say so once, at the ModelInstances3D's field.
             retarget_problems(problems_, before, kMultiMeshField);
             return;
         }
@@ -2814,7 +2706,6 @@ void Renderer::add_spline_mesh(const world::World& world, entt::entity entity,
         problems_.push_back({entity, field, source.error().message});
         return;
     }
-    // Bent again only when the model, the curve or the settings change.
     const std::string from =
         spline.mesh + "@" + std::to_string(source.value().version) + "|" +
         json::write(world::to_json(world, world.ecs().get<const world::Spline3D>(path)),
@@ -2852,7 +2743,6 @@ void Renderer::add_spline_mesh(const world::World& world, entt::entity entity,
         draw.mesh = made.value();
         draw.transform = transform;
         draw.entity = entity;
-        // The entity's Surface3D takes the place of the model's materials.
         draw.material = standard != nullptr ? material(*standard, textures_, problems_, entity)
                                             : surface_material(surface.material, entity, field);
         draw.layers = spline.layers;
@@ -2863,7 +2753,6 @@ void Renderer::add_spline_mesh(const world::World& world, entt::entity entity,
 
 void Renderer::add_gridmap(const world::World& world, entt::entity entity,
                            const world::Affine3D& place, std::uint32_t cull_mask) {
-    // An octant's MultiMesh instances are on the first render layer.
     constexpr std::uint32_t kLayers = 1;
     const std::shared_ptr<const GridMesh> mesh = grid_mesh(world, entity);
     problems_.insert(problems_.end(), mesh->problems.begin(), mesh->problems.end());
@@ -2929,7 +2818,6 @@ void Renderer::add_foliage(const world::World& world, entt::entity entity,
         instance.layers = foliage.layers;
         instance.cast_shadow = type->cast_shadow;
         instance.lighting_mode = "disabled";
-        // An impostor: a picture standing on the ground and turning to face the camera.
         std::optional<Bounds> impostor_box;
         if (!type->impostor.empty() && type->impostor_distance > 0.0F && models_) {
             if (auto source = models_(type->mesh)) {
@@ -2949,7 +2837,6 @@ void Renderer::add_foliage(const world::World& world, entt::entity entity,
             const float distance =
                 std::sqrt((to_camera.x * to_camera.x) + (to_camera.y * to_camera.y) +
                           (to_camera.z * to_camera.z));
-            // Faded out over its cull distance.
             float fade = 1.0F;
             if (type->cull_distance.y > 0.0F) {
                 if (distance >= type->cull_distance.y) {
@@ -2967,7 +2854,6 @@ void Renderer::add_foliage(const world::World& world, entt::entity entity,
             if (far && impostor_box) {
                 add_impostor(entity, *type, *impostor_box, placed, camera, foliage.layers, casting);
             } else {
-                // Leaning about its base: its up axis turned toward the lean, the rest kept.
                 const Vec2 lean = procedural::foliage_lean_3d(
                     world, entity, g, i, *type, base + render_origin_,
                     wind.at(base + render_origin_, world::wind_time(world)));
@@ -2982,7 +2868,6 @@ void Renderer::add_foliage(const world::World& world, entt::entity entity,
                 add_model(world, entity, instance, bend * placed, global, casting, interpolation);
             }
             if (problems_.size() > problems_before) {
-                // The model can't draw: say so once, at the group's type.
                 retarget_problems(problems_, problems_before, field);
                 break;
             }
@@ -2999,7 +2884,6 @@ void Renderer::add_foliage(const world::World& world, entt::entity entity,
 void Renderer::add_impostor(entt::entity entity, const world::FoliageType& type, const Bounds& box,
                             const world::Affine3D& placed, const world::Affine3D& camera,
                             std::uint32_t layers, render::ShadowCasting casting) {
-    // A quad one unit across and up, standing on its bottom edge, facing +z.
     static const std::vector<render::Vertex3D> kQuad = [] {
         std::vector<render::Vertex3D> out(4);
         const std::array<std::array<float, 2>, 4> corners{
@@ -3022,7 +2906,6 @@ void Renderer::add_impostor(entt::entity entity, const world::FoliageType& type,
                                   (placed.y.z * placed.y.z));
     const float width = std::max(box.max.x - box.min.x, box.max.z - box.min.z) * scale;
     const float height = (box.max.y - std::min<real_t>(box.min.y, 0.0F)) * scale;
-    // Turned about the up axis to face the camera.
     Vec3 facing = camera.origin - placed.origin;
     facing.y = 0.0F;
     const float length = std::sqrt((facing.x * facing.x) + (facing.z * facing.z));
@@ -3052,8 +2935,6 @@ bool Renderer::particle_pieces(const world::World& world, entt::entity entity,
                                std::vector<ParticlePiece>& pieces,
                                std::shared_ptr<const Model>& model, std::string_view no_mesh) {
     const auto* standard = world.ecs().try_get<const world::Surface3D>(entity);
-    // The mesh drawn at each particle: its surfaces, each where its part puts it, with what it is
-    // made of; the entity's Surface3D takes the place of a model's materials.
     if (!path.empty()) {
         if (std::string problem = mesh_path_problem(world, entity, path); !problem.empty()) {
             problems_.push_back({entity, std::string(field), std::move(problem)});
@@ -3153,7 +3034,6 @@ void Renderer::add_particles(const world::World& world, entt::entity entity,
     std::vector<Particle3D> particles = particles_3d(world, entity);
     const std::size_t amount = static_cast<std::size_t>(std::clamp(emitter.amount, 1, 65536));
     if (emitter.draw_order == "view_depth") {
-        // Back to front along the camera's z, in the particles' own space.
         Vec3 z = camera.z;
         if (emitter.local_space) {
             z = place.inverse().basis(z);
@@ -3187,7 +3067,6 @@ void Renderer::add_particles(const world::World& world, entt::entity entity,
         const Billboard mode =
             look != nullptr ? billboard_of(look->billboard) : Billboard::Disabled;
         const bool keep_scale = look != nullptr && look->billboard_keep_scale;
-        // The texture coordinates are moved here, so a particle's frame comes after uv1.
         const std::array<float, 2> uv_scale = made.uv1_scale;
         const std::array<float, 2> uv_offset = made.uv1_offset;
         made.uv1_scale = {1.0F, 1.0F};
@@ -3209,8 +3088,6 @@ void Renderer::add_particles(const world::World& world, entt::entity entity,
             }
             const world::Affine3D placed =
                 billboard(model_place * piece.place, camera, mode, keep_scale, p.angle);
-            // Normals turn with the basis: as it is for a
-            // billboard, its inverse's transpose otherwise.
             const world::Affine3D inverse = placed.inverse();
             const auto normal_of = [&](Vec3 n) {
                 return mode != Billboard::Disabled
@@ -3258,8 +3135,6 @@ void Renderer::add_particles(const world::World& world, entt::entity entity,
             kept.id = render::MeshId::None;
         }
         if (kept.id == render::MeshId::None) {
-            // Each particle's triangles over its own corners; those past the live ones are
-            // folded to a point, so they draw nothing.
             const std::vector<std::uint32_t> all =
                 repeated_indices(vertices.size(), indices, amount);
             auto created = device_->create_mesh(particle_vertices_, all);
@@ -3302,7 +3177,6 @@ world::Affine3D mixed(const world::Affine3D& a, const world::Affine3D& b, float 
 
 constexpr std::string_view kHairShells = "made:hair/shells";
 
-// Puts the soft disc that fluid and grain quads draw with in the world's assets.
 void ensure_disc_texture(const world::World& world) {
     if (asset::Assets* assets = asset::assets_of(world.ecs());
         assets != nullptr && !assets->load<render::Image>(kFluidDisc)) {
@@ -3317,7 +3191,7 @@ Vec3f unit_vector(Vec3f v) {
     return n > 1e-9F ? v * (1.0F / n) : v;
 }
 
-} // namespace
+}
 
 void Renderer::hair_mesh(const std::string& key, entt::entity entity,
                          std::span<const render::Vertex3D> vertices,
@@ -3381,11 +3255,10 @@ void Renderer::add_hair(const world::World& world, const world::Tree3D& tree, en
     const render::ShadowCasting casting = *cast;
     auto grown = hair_growth(world, entity);
     if (!grown) {
-        return; // check_hair says why
+        return;
     }
     const HairGrowth3D& growth = *grown.value();
     const world::Groom& groom = *growth.groom;
-    // The guides and their roots' frames now, relative to the render origin.
     std::vector<world::Affine3D> frames;
     std::vector<Vec3> guides;
     const world::HairStrands* simulated = world::hair_strands_3d(world, entity);
@@ -3434,8 +3307,6 @@ void Renderer::add_hair(const world::World& world, const world::Tree3D& tree, en
         hair_mesh(prefix + "0", entity, vertices, indices, made, layers, casting);
         return;
     }
-    // Fur: the skin where it is now, raised in layers, each showing the pattern's strands taller
-    // than its height.
     if (asset::Assets* assets = asset::assets_of(world.ecs());
         assets != nullptr && !assets->load<render::Image>(kHairShells)) {
         render::Image image = hair_shell_image();
@@ -3475,7 +3346,7 @@ void Renderer::add_fluid(const world::World& world, entt::entity entity, std::ui
     }
     auto loaded = world::load_fluid(world, fluid.recipe, fluid.overrides);
     if (!loaded) {
-        return; // the fluids system warns
+        return;
     }
     const world::FluidRecipe& recipe = *loaded.value();
     ensure_disc_texture(world);
@@ -3486,7 +3357,6 @@ void Renderer::add_fluid(const world::World& world, entt::entity entity, std::ui
     std::vector<render::Vertex3D> vertices;
     std::vector<std::uint32_t> indices;
     if (!recipe.gas && recipe.surface) {
-        // One surface, as the camera sees it, lit; spray flies off it as drops.
         fluid_surface(recipe, *particles,
                       FluidEye{.eye = camera_place_, .projection = scene.projection}, shift,
                       vertices, indices);
@@ -3503,8 +3373,6 @@ void Renderer::add_fluid(const world::World& world, entt::entity entity, std::ui
                     indices,
                     [&](std::size_t i) { return world::fluid_is_spray(recipe, *particles, i); });
     } else if (recipe.gas) {
-        // Smoke lit by the first directional light through the smoke between, over the
-        // ambient light; fire glows by itself.
         Vec3f toward;
         float energy = 0.0F;
         for (const render::Light3D& light : scene.lights) {
@@ -3555,7 +3423,7 @@ void Renderer::add_grains(const world::World& world, entt::entity entity, std::u
     }
     auto loaded = world::load_grains(world, body.recipe, body.overrides);
     if (!loaded) {
-        return; // the grains system warns
+        return;
     }
     ensure_disc_texture(world);
     std::vector<render::Vertex3D> vertices;
@@ -3563,7 +3431,6 @@ void Renderer::add_grains(const world::World& world, entt::entity entity, std::u
     const std::string key = "grains:" + std::to_string(entt::to_integral(entity));
     const world::GrainsRecipe& recipe = *loaded.value();
     if (recipe.surface) {
-        // One smooth surface, textured as the model it filled when it filled one.
         grain_surface(recipe, *grains, to_float(Vec3{} - render_origin_), vertices, indices);
         world::Surface3D look;
         look.vertex_color_use_as_albedo = true;
@@ -3618,7 +3485,6 @@ void Renderer::add_water(const world::WaterBody& body, std::uint32_t cull_mask, 
     const auto byte = [](float v) {
         return static_cast<std::uint8_t>(std::lround(std::clamp(v, 0.0F, 1.0F) * 255.0F));
     };
-    // Each corner where the waves and ripples move it, colored by its depth and foam.
     const auto corner = [&](Vec3f rest) {
         const world::WaterSample at = world::displace_water(body, rest, time);
         const Vec4 color = world::water_color(recipe, at.depth, at.foam);
@@ -3632,7 +3498,6 @@ void Renderer::add_water(const world::WaterBody& body, std::uint32_t cull_mask, 
     int columns = 0;
     int rows = 0;
     if (recipe.kind == world::WaterRecipe::Kind::River) {
-        // A strip along the river's middle, across its width.
         const std::size_t count = body.river.size();
         columns = std::clamp(static_cast<int>(std::ceil(body.width / recipe.spacing)), 1, 32);
         const float along_step = std::max(recipe.spacing, 0.25F);
@@ -3651,7 +3516,6 @@ void Renderer::add_water(const world::WaterBody& body, std::uint32_t cull_mask, 
             const float dx = b.x - a.x;
             const float dz = b.z - a.z;
             const float n = std::sqrt((dx * dx) + (dz * dz));
-            // To the river's right, so its triangles wind as a lake's grid does and face up.
             const Vec3f side = n > 1e-6F ? Vec3f{dz / n, 0.0F, -dx / n} : Vec3f{1.0F, 0.0F, 0.0F};
             for (int c = 0; c <= columns; ++c) {
                 const float across =
@@ -3660,8 +3524,6 @@ void Renderer::add_water(const world::WaterBody& body, std::uint32_t cull_mask, 
             }
         }
     } else {
-        // A grid over a lake's area, or round the camera on an ocean, snapped to its cells so
-        // corners stay put as the camera moves.
         Vec2f center;
         Vec2f half = body.half;
         if (!body.bounded) {
@@ -3713,11 +3575,8 @@ void Renderer::add_water(const world::WaterBody& body, std::uint32_t cull_mask, 
 
 namespace {
 
-// Defined with the VoxelGIs' code below.
 Bounds placed_bounds(const Bounds& box, const std::array<float, 16>& m);
 
-// Whether a box in the world is out of a camera's view: all its corners beyond one side of the
-// view, or behind the camera.
 bool out_of_view(const Bounds& box, const CameraView& view) {
     std::array<int, 5> beyond{};
     for (int corner = 0; corner < 8; ++corner) {
@@ -3743,7 +3602,7 @@ bool out_of_view(const Bounds& box, const CameraView& view) {
     return std::ranges::any_of(beyond, [](int count) { return count == 8; });
 }
 
-} // namespace
+}
 
 void Renderer::add_gpu_particles(const world::World& world, entt::entity entity,
                                  const world::Affine3D& place, const CameraView& view,
@@ -3755,15 +3614,12 @@ void Renderer::add_gpu_particles(const world::World& world, entt::entity entity,
         return;
     }
     const render::ShadowCasting casting = *cast;
-    // The particles are drawn in the visibility box, in the entity's space.
     const Vec3 corner = emitter.visibility_aabb_position;
     const Vec3 size = emitter.visibility_aabb_size;
     const Bounds box = placed_bounds({.min = corner, .max = corner + size}, place.matrix());
     if (casting != render::ShadowCasting::ShadowsOnly && out_of_view(box, view)) {
         return;
     }
-    // Each draw pass's mesh, which a pass after the first draws only when it names one;
-    // problems show before the first tick too.
     struct Pass {
         std::vector<ParticlePiece> pieces;
         std::shared_ptr<const Model> model;
@@ -3805,7 +3661,6 @@ void Renderer::add_gpu_particles(const world::World& world, entt::entity entity,
     }
     const render::ParticleProcess3D& rules = process ? *process : kStill;
 
-    // The system on the device runs the steps it hasn't, or all kept from a new one.
     GpuParticles3D& system = gpu_particles_[entity];
     system.used = frame_;
     const std::uint64_t end = kept->first + kept->steps.size();
@@ -3841,7 +3696,6 @@ void Renderer::add_gpu_particles(const world::World& world, entt::entity entity,
     }
     system.next = end;
 
-    // How each particle places a draw pass's mesh.
     render::ParticleMeshDraw3D look;
     look.order = particle_order_3d(emitter.draw_order);
     look.lifetime_split =
@@ -3857,13 +3711,10 @@ void Renderer::add_gpu_particles(const world::World& world, entt::entity entity,
     }
     look.sort_direction = to_float(normalized(sort));
     look.align_up = to_float(normalized(camera.y));
-    // Particles in world coordinates are in the world, not around the render origin: their meshes
-    // are made there and drawn moved by it.
     const Vec3 shift = emitter.local_space ? Vec3{} : render_origin_;
     world::Affine3D eye = camera;
     eye.origin = eye.origin + shift;
     look.camera = particle_transform(eye);
-    // The meshes are in the world, drawn in the visibility box.
     const Vec3 low = box.min + shift;
     const Vec3 high = box.max + shift;
     look.box_low = {static_cast<float>(low.x), static_cast<float>(low.y),
@@ -3871,8 +3722,6 @@ void Renderer::add_gpu_particles(const world::World& world, entt::entity entity,
     look.box_high = {static_cast<float>(high.x), static_cast<float>(high.y),
                      static_cast<float>(high.z)};
     if (emitter.interpolate) {
-        // Drawn between ticks, as the rest of the world is: where they were that much before the
-        // tick ended.
         const double behind = (1.0 - std::clamp(static_cast<double>(interpolation), 0.0, 1.0)) *
                               tick_seconds_ * std::max(emitter.speed_scale, 0.0F);
         look.remainder = kept->remainder - static_cast<float>(behind);
@@ -3900,7 +3749,6 @@ void Renderer::add_gpu_particles(const world::World& world, entt::entity entity,
                                          std::to_string(amount) + " of them"});
                 continue;
             }
-            // A model's part places its surface before the particle does.
             std::vector<render::Vertex3D> source(vertices.begin(), vertices.end());
             if (piece.surface != nullptr) {
                 const world::Affine3D& at = piece.place;
@@ -3951,8 +3799,6 @@ void Renderer::add_gpu_particles(const world::World& world, entt::entity entity,
                     static_cast<std::uint32_t>(std::max(standard->particles_anim_v_frames, 1));
                 at.anim_loop = standard->particles_anim_loop;
             }
-            // The texture coordinates are moved as the vertices are made, so a particle's frame
-            // comes after uv1.
             at.uv_scale = made.uv1_scale;
             at.uv_offset = made.uv1_offset;
             made.uv1_scale = {1.0F, 1.0F};
@@ -3968,7 +3814,6 @@ void Renderer::add_gpu_particles(const world::World& world, entt::entity entity,
                 mesh.id = render::MeshId::None;
             }
             if (mesh.id == render::MeshId::None) {
-                // Each particle's triangles over its own corners.
                 const std::vector<std::uint32_t> all =
                     repeated_indices(source.size(), indices, amount);
                 particle_vertices_.assign(count, render::Vertex3D{});
@@ -4001,8 +3846,6 @@ void Renderer::add_gpu_particles(const world::World& world, entt::entity entity,
 
 namespace {
 
-// Where a camera's forward ray first meets a terrain, in its cell space, as Terrain3D's
-// cell_raycast finds it for orthogonal cameras: stepping half a cell at a time up to far * 1.2.
 std::optional<Vec3> terrain_hit(const TerrainData& data, const world::Affine3D& to_cells,
                                 const world::Affine3D& camera, float far, float step) {
     constexpr int kMaxSteps = 1 << 14;
@@ -4028,7 +3871,7 @@ std::optional<Vec3> terrain_hit(const TerrainData& data, const world::Affine3D& 
     return std::nullopt;
 }
 
-} // namespace
+}
 
 render::MaterialTexture Renderer::kept_texture(const std::string& key, const render::Image& image) {
     Embedded& embedded = embedded_[key];
@@ -4072,8 +3915,6 @@ void Renderer::add_terrain(const world::World& world, entt::entity entity,
     const render::ShadowCasting casting = *cast;
     const world::Affine3D cells = terrain_transform(terrain, data->resolution, place);
     const world::Affine3D to_cells = cells.inverse();
-    // The viewer in cell space, 1 unit a cell; orthogonal cameras stand where they look at the
-    // terrain, as their distance says nothing of what they show.
     Vec3 viewer = to_cells.apply(camera.origin);
     if (lens.projection == "orthogonal") {
         const float step =
@@ -4144,7 +3985,6 @@ void Renderer::add_terrain(const world::World& world, entt::entity entity,
     const std::array<float, 16> transform = cells.matrix();
     const std::string prefix =
         "terrain:" + std::to_string(data->version) + "/" + std::to_string(chunk_size) + "/";
-    // The first virtual texture on its layers, for a terrain not turned about y.
     FrameVirtualTexture* virtual_frame = nullptr;
     const bool unturned = cells.x.x != 0 && cells.z.z != 0 && cells.x.y == 0 && cells.x.z == 0 &&
                           cells.z.x == 0 && cells.z.y == 0;
@@ -4226,8 +4066,6 @@ void Renderer::add_terrain(const world::World& world, entt::entity entity,
                       std::to_string(entt::to_integral(entity)) + "/" +
                       std::to_string(tiles->generation) + "/";
     }
-    // A chunk inside the virtual texture's area draws from the finest tile as big as it is, or
-    // the nearest one baked.
     const auto r = static_cast<real_t>(data->resolution);
     const auto draw_from_tile = [&](const TerrainChunk& chunk, render::Material3D& drawn) {
         const VirtualTextureLayout& layout = virtual_frame->layout;
@@ -4250,7 +4088,6 @@ void Renderer::add_terrain(const world::World& world, entt::entity entity,
                                 std::to_string(tile.x) + "," + std::to_string(tile.z);
         drawn.terrain.virtual_ground = kept_texture(key + "/ground", images.albedo);
         drawn.terrain.virtual_normal = kept_texture(key + "/normal", images.normal);
-        // The maps' coordinate u is cell u * r - 0.5, which cells places in the world.
         const Vec2 corner = layout.corner(tile);
         const Vec2 extent = layout.extent(tile.level);
         drawn.terrain.virtual_rect = {
@@ -4349,9 +4186,6 @@ void Renderer::prepare_virtual_textures(
 
 VirtualTile Renderer::resident_tile(FrameVirtualTexture& frame, VirtualTextureTiles& tiles,
                                     VirtualTile want, const VirtualGround& ground) {
-    // The deepest baked tile on the way from the root to want; the root is baked whatever the
-    // budget, then tiles toward want one level at a time while it lasts, so the ground sharpens
-    // from coarse to fine as frames go by.
     std::vector<VirtualTile> chain{want};
     while (chain.back().level > 0) {
         const VirtualTile& finer = chain.back();
@@ -4381,7 +4215,6 @@ VirtualTile Renderer::resident_tile(FrameVirtualTexture& frame, VirtualTextureTi
     }
     const VirtualTile tile = chain[at];
     tiles.tiles.at(tile).used = frame_;
-    // Past max_tiles, the least recently drawn go, never one drawn this frame.
     while (std::cmp_greater(tiles.tiles.size(), std::max(frame.settings.max_tiles, 1))) {
         auto oldest = tiles.tiles.end();
         for (auto it = tiles.tiles.begin(); it != tiles.tiles.end(); ++it) {
@@ -4400,10 +4233,8 @@ VirtualTile Renderer::resident_tile(FrameVirtualTexture& frame, VirtualTextureTi
 
 namespace {
 
-// rendering/global_illumination/voxel_gi: the most lights injected into a VoxelLighting3D.
 constexpr std::size_t kMaxVoxelGILights = 32;
 
-// The bounds of a box under a column-major transform.
 Bounds placed_bounds(const Bounds& box, const std::array<float, 16>& m) {
     Bounds out{.min = {std::numeric_limits<float>::max(), std::numeric_limits<float>::max(),
                        std::numeric_limits<float>::max()},
@@ -4422,15 +4253,11 @@ Bounds placed_bounds(const Bounds& box, const std::array<float, 16>& m) {
     return out;
 }
 
-// Whether two boxes overlap.
 bool touches(const Bounds& a, const Bounds& b) {
     return a.min.x < b.max.x && b.min.x < a.max.x && a.min.y < b.max.y && b.min.y < a.max.y &&
            a.min.z < b.max.z && b.min.z < a.max.z;
 }
 
-// The bounds of an omni or spot light's reach: a cube
-// its range across for an omni light, the box round its cone for a spot light (a cube for a cone
-// of 90 degrees or more, whose tangent turns the box inside out).
 Bounds light_bounds(const render::Light3D& light) {
     const Vec3 at{light.position[0], light.position[1], light.position[2]};
     const float range = light.range;
@@ -4454,7 +4281,6 @@ Bounds light_bounds(const render::Light3D& light) {
     return placed_bounds({.min = {-size, -size, -range}, .max = {size, size, 0.0F}}, place);
 }
 
-// What a light's component says of its indirect light: light_indirect_energy and bake_mode.
 std::pair<float, std::string_view> indirect_of(const world::World& world, const Shone& shone) {
     const auto& ecs = world.ecs();
     if (shone.light.type == render::LightType::Directional) {
@@ -4469,9 +4295,6 @@ std::pair<float, std::string_view> indirect_of(const world::World& world, const 
     return {light.light_indirect_energy, light.light_bake_mode};
 }
 
-// The lights a VoxelLighting3D of data, placed at place, whose box in the world is box, injects:
-// the omni and spot lights whose bake_mode isn't "disabled" and whose reach
-// touches its box, then every directional light, at most kMaxVoxelGILights.
 std::vector<VoxelGILight> voxel_gi_lights(const world::World& world, std::span<const Shone> shone,
                                           const VoxelGIData& data, const world::Affine3D& place,
                                           const Bounds& box) {
@@ -4497,10 +4320,8 @@ std::vector<VoxelGILight> voxel_gi_lights(const world::World& world, std::span<c
     return out;
 }
 
-} // namespace
+}
 
-// A dynamic mesh plotted into a VoxelLighting3D: its entity, the version of its meshes, which of
-// them, and its transform into the VoxelLighting3D's space.
 struct PlottedObject {
     entt::entity entity = entt::null;
     std::uint64_t version = 0;
@@ -4513,16 +4334,14 @@ struct PlottedObject {
 struct Renderer::KeptVoxelGI {
     std::shared_ptr<const VoxelGIData> data;
     VoxelGIOctree octree;
-    // What its light was injected with: none yet while lit is false.
     bool lit = false;
     std::vector<VoxelGILight> lights;
     VoxelGISettings settings;
-    VoxelGITexture texture; // the light of its cells
-    // The dynamic meshes plotted into that light, and the atlas of the two.
+    VoxelGITexture texture;
     std::vector<PlottedObject> plotted;
     VoxelGIAtlas atlas;
-    std::string problem;       // why its light can't be traced
-    std::uint64_t version = 0; // raised each time its light changes
+    std::string problem;
+    std::uint64_t version = 0;
 };
 
 struct Renderer::VoxelObject {
@@ -4530,12 +4349,11 @@ struct Renderer::VoxelObject {
     std::optional<Primitive> primitive;
     std::optional<world::Surface3D> standard;
     std::uint64_t model_version = 0;
-    // The images its materials read, and what each loaded as (null where it didn't).
     std::vector<std::pair<std::string, std::shared_ptr<const render::Image>>> images;
-    std::vector<VoxelGIMesh> meshes; // in its own space
-    std::vector<Bounds> boxes;       // each mesh's vertices' bounds, in its own space
+    std::vector<VoxelGIMesh> meshes;
+    std::vector<Bounds> boxes;
     std::uint64_t version = 0;
-    std::uint64_t used = 0; // the last frame that read it
+    std::uint64_t used = 0;
 };
 
 const Renderer::VoxelObject& Renderer::voxel_object(const world::World& world,
@@ -4596,8 +4414,6 @@ const Renderer::VoxelObject& Renderer::voxel_object(const world::World& world,
                 return loaded.value().model;
             };
         }
-        // What can't be read, its draws report; its emission is plotted at an exposure of 1, as
-        // dynamic objects are without physical light units.
         std::vector<Problem> unread;
         made->meshes = voxel_gi_meshes(world, entity, sources, 1.0F, unread);
         for (const VoxelGIMesh& mesh : made->meshes) {
@@ -4624,19 +4440,16 @@ void Renderer::trace_voxel_gis(const world::World& world, const world::Tree3D& t
                                const std::function<world::Affine3D(entt::entity)>& global,
                                const Environment& env, render::VolumetricFog3D& fog) {
     const auto& ecs = world.ecs();
-    // The VoxelGIs whose light is traced this frame, in the order they were made.
     struct Traced {
         entt::entity entity = entt::null;
         const KeptVoxelGI* kept = nullptr;
         const world::VoxelLighting3D* component = nullptr;
         world::Affine3D place;
-        Bounds box; // in the world
+        Bounds box;
     };
     std::vector<Traced> traced;
     std::vector<entt::entity> seen;
     std::optional<std::vector<Shone>> shone;
-    // The dynamic MeshInstance3Ds, read once a VoxelLighting3D
-    // needs them.
     struct Moving {
         entt::entity entity = entt::null;
         const VoxelObject* object = nullptr;
@@ -4682,7 +4495,6 @@ void Renderer::trace_voxel_gis(const world::World& world, const world::Tree3D& t
         const VoxelGISettings settings{.dynamic_range = gi.dynamic_range,
                                        .propagation = gi.propagation,
                                        .use_two_bounces = gi.use_two_bounces};
-        // The lights are injected again when they or the settings change.
         const bool relit = !kept->lit || lights != kept->lights || settings != kept->settings;
         if (relit) {
             kept->texture = light_voxel_gi(data, kept->octree, lights, settings, &world.pool());
@@ -4690,8 +4502,6 @@ void Renderer::trace_voxel_gis(const world::World& world, const world::Tree3D& t
             kept->lights = std::move(lights);
             kept->settings = settings;
         }
-        // The dynamic meshes whose bounds touch its box, plotted
-        // into its light again whenever they move or change, each frame it has any.
         if (!moving) {
             moving.emplace();
             for (const entt::entity object : made<world::Model3D>(world)) {
@@ -4751,7 +4561,6 @@ void Renderer::trace_voxel_gis(const world::World& world, const world::Tree3D& t
     });
     std::erase_if(voxel_objects_, [&](const auto& entry) { return entry.second->used != frame_; });
 
-    // Their atlases one under another in one atlas, which a mesh's two VoxelGIs share.
     std::vector<std::uint32_t> tops;
     std::vector<std::pair<entt::entity, std::uint64_t>> key;
     std::uint32_t width = 0;
@@ -4812,9 +4621,6 @@ void Renderer::trace_voxel_gis(const world::World& world, const world::Tree3D& t
         voxel_atlas_key_ = std::move(key);
     }
 
-    // Each draw traces the VoxelGIs its bounds touch, at most two in the order they were made;
-    // lightmapped, captured, terrain and shadow-only draws
-    // take none.
     std::vector<render::VoxelGIProbe> probes;
     probes.reserve(traced.size());
     for (std::size_t i = 0; i < traced.size(); ++i) {
@@ -4850,7 +4656,6 @@ void Renderer::trace_voxel_gis(const world::World& world, const world::Tree3D& t
             draw.material.voxel_gi = shading;
         }
     }
-    // Volumetric fog takes the light of the first kMaxFogVoxelGIs.
     if (fog.enabled) {
         fog.voxel_gi_atlas = voxel_atlas_;
         fog.voxel_gis.assign(
@@ -4882,7 +4687,6 @@ std::optional<Frame3D> Renderer::prepare(
     const world::Tree3D tree(world);
     const entt::entity camera = scene3d::current_camera(world, tree);
     if (camera == entt::null) {
-        // Meshes and images kept for a world that has none now go.
         for (auto it = shared_.begin(); it != shared_.end();) {
             device_->destroy_mesh(it->second.id);
             it = shared_.erase(it);
@@ -4920,7 +4724,6 @@ std::optional<Frame3D> Renderer::prepare(
         return std::nullopt;
     }
 
-    // Where entities are part of the way between the last two ticks.
     world::Tree3D::Locals locals;
     const auto t = static_cast<float>(std::clamp(interpolation, 0.0, 1.0));
     if (t < 1.0F) {
@@ -4944,9 +4747,6 @@ std::optional<Frame3D> Renderer::prepare(
             locals.emplace(entity, local);
         }
     }
-    // Positions are drawn relative to the render origin, which double-precision builds keep near
-    // the camera, so what the device sees in floats stays near the origin however far the world
-    // reaches.
     render_origin_ =
         render_origin_for(view_ ? view_->eye.origin : tree.global(camera, locals).origin);
     const auto global = [&](entt::entity entity) {
@@ -4974,9 +4774,6 @@ std::optional<Frame3D> Renderer::prepare(
     frame.scene.ambient_energy = env.ambient_energy;
     frame.scene.post = env.post;
     if (env.post.auto_exposure) {
-        // The brightness is measured afresh when auto exposure
-        // turns on or follows other attributes, and here when game time goes back too, as after a
-        // restore; otherwise it moves toward the frame's by auto_exposure_speed per second.
         if (exposure_version_ == 0 || env.attributes != exposure_entity_ || time < exposure_time_) {
             exposure_version_ = ++exposure_versions;
             exposure_entity_ = env.attributes;
@@ -4998,16 +4795,13 @@ std::optional<Frame3D> Renderer::prepare(
     frame.scene.sdfgi = env.sdfgi;
     frame.scene.volumetric_fog.settings = volumetric_fog;
     if (frame.scene.post.film_grain > 0.0F) {
-        // A new grain each tick of game time, which keeps frames repeatable.
         frame.scene.post.film_grain_seed = static_cast<std::uint32_t>(
             static_cast<std::int64_t>(std::floor(time * 60.0)) & 0xFFFFFF);
     }
     if (depth_of_field.use_jitter) {
-        // The jitter is seeded from the game time, which keeps frames repeatable.
         frame.scene.post.dof_jitter_seed = static_cast<float>(time - std::floor(time)) * 1000.0F;
     }
     if (env.post.adjustments && !env.color_correction.empty()) {
-        // Sampled smoothly, as LUTs are.
         auto lut = textures_(env.color_correction, render::Filter::Linear);
         const char* const field = "/components/Environment3D/adjustment_color_correction";
         if (!lut) {
@@ -5025,14 +4819,12 @@ std::optional<Frame3D> Renderer::prepare(
     }
     frame.scene.sky = env.sky;
     if (env.sky.clouds.enabled) {
-        // The clouds move with the game's time, and sit in the world, not the render's space.
         frame.scene.sky.time = static_cast<float>(time);
     }
     frame.scene.sky.origin = {static_cast<float>(render_origin_.x),
                               static_cast<float>(render_origin_.y),
                               static_cast<float>(render_origin_.z)};
     frame.scene.fog = env.fog;
-    // Height fog's height is in the world, measured from the render origin as the meshes are.
     frame.scene.fog.height -= static_cast<float>(render_origin_.y);
     frame.scene.radiance = env.radiance;
     frame.scene.radiance.ggx_samples = ggx_samples_;
@@ -5063,8 +4855,6 @@ std::optional<Frame3D> Renderer::prepare(
     add_projectors(world, light_entities, time, frame.scene.lights);
     frame.scene.shadows = shadows;
     frame.scene.voxel_gi_high_quality = voxel_gi_high_quality;
-    // The pipeline's passes come first, so what a pass that is off would use is never gathered.
-    // Its effects' materials read the frame's time, so that is set before.
     capture_time_ = time;
     add_effects(world, camera, method, frame);
     const bool taa_on = use_taa && !pipeline_pass_off(frame.pipeline_passes, "taa");
@@ -5092,7 +4882,6 @@ std::optional<Frame3D> Renderer::prepare(
         if (!tree.visible(entity)) {
             continue;
         }
-        // A mesh the camera doesn't see still casts: it draws only into shadow maps.
         const std::optional<render::ShadowCasting> cast =
             casting_for(instance.cast_shadow, instance.layers, lens.layer_filter);
         if (!cast) {
@@ -5121,7 +4910,6 @@ std::optional<Frame3D> Renderer::prepare(
         draw.mesh = mesh.value();
         draw.transform = global(entity).matrix();
         draw.entity = entity;
-        // A soft body's mesh draws where physics put its points, which are in world space.
         std::shared_ptr<const SoftBodyPose> soft;
         if (ecs.all_of<world::SoftBody3D>(entity)) {
             soft = soft_body_pose(world, entity);
@@ -5172,61 +4960,51 @@ std::optional<Frame3D> Renderer::prepare(
         draw.shadows = casting;
         draws_.push_back(draw);
     }
-    // MultiMeshInstance3Ds draw their model at each instance.
     for (const entt::entity entity : made<world::ModelInstances3D>(world)) {
         if (tree.visible(entity)) {
             add_multimesh(world, entity, global(entity), global, lens.layer_filter, t);
         }
     }
-    // Foliage3Ds draw their types' models at their instances.
     for (const entt::entity entity : made<world::Foliage3D>(world)) {
         if (tree.visible(entity)) {
             add_foliage(world, entity, global(entity), global, camera_global, lens.layer_filter, t);
         }
     }
-    // CSG roots draw their results; the shapes under them draw nothing of their own.
     for (const entt::entity root : csg_roots(world, tree)) {
         if (tree.visible(root)) {
             add_csg(world, tree, root, global(root), lens.layer_filter);
         }
     }
-    // SplineMesh3Ds draw their models bent along their paths.
     for (const entt::entity entity : made<world::SplineMesh3D>(world)) {
         if (tree.visible(entity)) {
             add_spline_mesh(world, entity, global, lens.layer_filter);
         }
     }
-    // GridMaps draw their octants.
     for (const entt::entity entity : made<world::BlockMap3D>(world)) {
         if (tree.visible(entity)) {
             add_gridmap(world, entity, global(entity), lens.layer_filter);
         }
     }
-    // CPUParticles3Ds draw their meshes at their particles.
     for (const entt::entity entity : made<world::Emitter3D>(world)) {
         if (tree.visible(entity)) {
             add_particles(world, entity, global(entity), camera_global, lens.layer_filter, t);
         }
     }
-    // HairInstance3Ds draw their grooms over their models.
     for (const entt::entity entity : made<world::Hair3D>(world)) {
         if (tree.visible(entity)) {
             add_hair(world, tree, entity, lens.layer_filter, t);
         }
     }
-    // Fluid3Ds draw their particles.
     for (const entt::entity entity : made<world::Fluid3D>(world)) {
         if (tree.visible(entity)) {
             add_fluid(world, entity, lens.layer_filter, frame.scene);
         }
     }
-    // Grains3Ds draw their grains.
     for (const entt::entity entity : made<world::Grains3D>(world)) {
         if (tree.visible(entity)) {
             add_grains(world, entity, lens.layer_filter);
         }
     }
-    // Water3Ds draw their surfaces, moved by their waves between ticks.
     if (!ecs.view<const world::Water3D>().empty()) {
         const double water_time = world::water_time(world, t);
         for (const world::WaterBody& body : world::water_bodies(world, false)) {
@@ -5235,14 +5013,11 @@ std::optional<Frame3D> Renderer::prepare(
             }
         }
     }
-    // GPUParticles3Ds run the steps their device hasn't, then draw their draw passes there.
     for (const entt::entity entity : made<world::GpuEmitter3D>(world)) {
         if (tree.visible(entity)) {
             add_gpu_particles(world, entity, global(entity), view, lens.layer_filter, t);
         }
     }
-    // Terrains draw the chunks their quad trees settle on for the camera, from virtual textures'
-    // tiles where they have them.
     prepare_virtual_textures(world, tree, global);
     for (const entt::entity entity : made<world::Terrain3D>(world)) {
         if (tree.visible(entity)) {
@@ -5258,15 +5033,12 @@ std::optional<Frame3D> Renderer::prepare(
         destroy_voxel_gis();
     }
     if (env.exposure != 1.0F || physical_light_units(world)) {
-        // With physical light units, emission shines by its nits too.
         const bool units = physical_light_units(world);
         for (Draw& draw : draws_) {
             draw.material.emission_energy *=
                 env.exposure * (units ? draw.material.emission_intensity : 1.0F);
         }
     }
-    // TAA, FSR 2, frame generation and motion blur move each mesh's pixels by how far it moved
-    // since the last frame: each entity's draws, in order, keep where they were drawn.
     std::map<std::pair<entt::entity, std::size_t>, std::array<float, 16>> drawn;
     const bool moving = taa_on || fsr2 || frame_generation_ || frame.scene.post.motion_blur > 0.0F;
     if (moving && method == render::RenderMethod::ForwardPlus) {
@@ -5274,7 +5046,6 @@ std::optional<Frame3D> Renderer::prepare(
         for (Draw& draw : draws_) {
             const std::pair key{draw.entity, counts[draw.entity]++};
             if (const auto found = drawn_.find(key); found != drawn_.end()) {
-                // Kept around the render origin of its frame: moved to this frame's.
                 std::array<float, 16> before = found->second;
                 if (drawn_origin_ != render_origin_) {
                     const Vec3 shift = drawn_origin_ - render_origin_;
@@ -5291,10 +5062,7 @@ std::optional<Frame3D> Renderer::prepare(
     }
     drawn_ = std::move(drawn);
     drawn_origin_ = render_origin_;
-    // A spatial shader's vertex() places corners where they were with the time of the frame before
-    // too.
     const double step = moving && drawn_time_ && *drawn_time_ <= time ? time - *drawn_time_ : 0.0;
-    // A spatial shader's WIND is the wind at its mesh's origin, as the wind system blows it.
     const world::WindField wind(world, tree);
     const double wind_time = world::wind_time(world);
     for (Draw& draw : draws_) {
@@ -5313,7 +5081,6 @@ std::optional<Frame3D> Renderer::prepare(
         }
     }
     drawn_time_ = time;
-    // Meshes no entity drew this frame go, and so do the entities' records of them.
     for (auto it = shared_.begin(); it != shared_.end();) {
         if (it->second.used != frame_) {
             device_->destroy_mesh(it->second.id);
@@ -5370,9 +5137,6 @@ std::optional<Frame3D> Renderer::prepare(
             {.entity = camera, .path = "ReflectionProbe", .message = reflected.error().message});
     }
     cull_occluded(world, tree, view, lens, width, height, occlusion);
-    // Model surfaces draw at the LODs the camera picks, into shadow maps too.
-    // Virtualized ones leave out the clusters the camera can't see, unless rays or SDFGI, which
-    // see the frame's triangles from elsewhere, need them.
     const bool rays = ray_tracing.shadows || ray_tracing.ambient_occlusion ||
                       ray_tracing.reflections || ray_tracing.global_illumination;
     const bool cull_clusters =
@@ -5454,8 +5218,6 @@ void Renderer::add_projectors(const world::World& world, const std::vector<entt:
         if (ies == nullptr) {
             light.projector = texture;
         } else {
-            // The profile baked as the light maps it, times the texture where both are set; made
-            // again only when either, or a spot light's angle, changes.
             const float angle = light.type == render::LightType::Spot ? light.spot_angle : 0.0F;
             auto found = std::ranges::find_if(projectors_, [&](const Projector& p) {
                 return p.texture == texture && p.ies == ies && p.spot_angle == angle;
@@ -5479,7 +5241,6 @@ void Renderer::add_projectors(const world::World& world, const std::vector<entt:
             found->used = true;
             light.projector = found->image;
         }
-        // Scrolled by game time, wrapping, so offsets stay small.
         for (std::size_t k = 0; k < 2; ++k) {
             const double rate = k == 0 ? double{scroll.x} : double{scroll.y};
             const double moved = rate * time;
@@ -5530,8 +5291,6 @@ void Renderer::add_decals(const world::World& world, const world::Tree3D& tree,
         d.emission_energy = decal.emission_energy * exposure;
         d.modulate = {decal.tint.x, decal.tint.y, decal.tint.z, decal.tint.w};
         d.albedo_mix = decal.albedo_mix;
-        // The upper and lower fades are kept at 0 or more, and the
-        // normal fade from 0 to 1.
         d.normal_fade = std::clamp(decal.normal_fade, 0.0F, 1.0F);
         d.upper_fade = std::max(decal.upper_fade, 0.0F);
         d.lower_fade = std::max(decal.lower_fade, 0.0F);
@@ -5555,7 +5314,6 @@ void Renderer::add_decals(const world::World& world, const world::Tree3D& tree,
     if (render::check_decals(out)) {
         return;
     }
-    // Their textures don't fit in one atlas: keep each that fits with those before it.
     render::Decals3D kept{.decals = {}, .filter = out.filter};
     for (std::size_t i = 0; i < out.decals.size(); ++i) {
         kept.decals.push_back(std::move(out.decals[i]));
@@ -5584,7 +5342,7 @@ render::FogVolumeShape fog_volume_shape(const std::string& shape) {
     return shape == "world" ? render::FogVolumeShape::World : render::FogVolumeShape::Box;
 }
 
-} // namespace
+}
 
 void Renderer::add_fog_volumes(const world::World& world, const world::Tree3D& tree,
                                const std::function<world::Affine3D(entt::entity)>& global,
@@ -5605,7 +5363,6 @@ void Renderer::add_fog_volumes(const world::World& world, const world::Tree3D& t
         }
         render::FogVolume3D v;
         v.transform = global(entity).matrix();
-        // Each axis is kept at 0 or more.
         v.size = {static_cast<float>(std::max<real_t>(volume.size.x, 0.0F)),
                   static_cast<float>(std::max<real_t>(volume.size.y, 0.0F)),
                   static_cast<float>(std::max<real_t>(volume.size.z, 0.0F))};
@@ -5632,7 +5389,7 @@ render::ReflectionAmbient reflection_ambient(const std::string& mode) {
                               : render::ReflectionAmbient::Environment;
 }
 
-} // namespace
+}
 
 Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render::Color clear,
                                const render::ReflectionAtlasSettings& settings,
@@ -5643,7 +5400,6 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
         placed.origin = placed.origin - render_origin_;
         return placed;
     };
-    // The probes, largest first, then in the order they were made.
     struct Found {
         entt::entity entity;
         const world::ReflectionProbe* probe;
@@ -5691,7 +5447,6 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
             atlas_cubes_ = cubes;
         }
     }
-    // Probes no longer drawn free their cubes; new ones take the first free cube.
     std::erase_if(probe_slots_, [&](const auto& entry) {
         return std::ranges::none_of(found, [&](const Found& f) { return f.entity == entry.first; });
     });
@@ -5705,7 +5460,7 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
         }
         const auto free = std::ranges::find(taken, false);
         if (free == taken.end()) {
-            continue; // past the atlas's cubes: no reflection
+            continue;
         }
         *free = true;
         probe_slots_[f.entity] = {
@@ -5729,8 +5484,6 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
                            .interior = p.interior,
                            .enable_shadows = p.enable_shadows};
         if (p.update_mode == "always" || slot->second.drawn != key) {
-            // The world from origin_offset through each
-            // face, linear and unprocessed, with no SSAO, SSR or probes.
             render::Scene3D scene = frame.scene;
             scene.method = render::RenderMethod::ForwardPlus;
             scene.ssao.enabled = false;
@@ -5754,8 +5507,6 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
             const std::array<float, 3> offset{static_cast<float>(p.origin_offset.x),
                                               static_cast<float>(p.origin_offset.y),
                                               static_cast<float>(p.origin_offset.z)};
-            // Its LODs are picked from where the cube is drawn, by its own threshold over the
-            // atlas's cube size.
             pick_lods(f.place.apply(p.origin_offset),
                       render::probe_face_projection(size, offset, p.max_distance, 0), false,
                       static_cast<float>(settings.reflection_size), p.mesh_lod_threshold, false);
@@ -5814,7 +5565,6 @@ Result<void> Renderer::reflect(const world::World& world, Frame3D& frame, render
 void Renderer::pick_lods(const Vec3& camera_position, const std::array<float, 16>& projection,
                          bool orthogonal, float width, float threshold_pixels, bool cut,
                          const CameraView* culled) {
-    // RendererViewport::_draw_3d's screen_mesh_lod_threshold and Projection::get_lod_multiplier.
     const float threshold = width > 0.0F ? threshold_pixels / width : 0.0F;
     const float multiplier = 2.0F / projection[0];
     lods_drawn_ = 0;
@@ -5827,7 +5577,6 @@ void Renderer::pick_lods(const Vec3& camera_position, const std::array<float, 16
         draw.lod = 0;
         if (!draw.cut.empty()) {
             if (cut) {
-                // The pixels a unit's error covers a unit away, as LODs' threshold measures it.
                 cut_clusters(draw, camera_position,
                              orthogonal ? 0.0F : projection[0] * 0.5F * width, threshold_pixels,
                              culled);
@@ -5837,8 +5586,6 @@ void Renderer::pick_lods(const Vec3& camera_position, const std::array<float, 16
         if (threshold <= 0.0F || draw.lods == nullptr || draw.lods->empty()) {
             continue;
         }
-        // RenderForwardClustered::_fill_render_list: the distance from the camera to the mesh's
-        // bounds where it is drawn, and RenderGeometryInstanceBase::set_transform's model scale.
         float distance = 1.0F;
         if (!orthogonal) {
             const Bounds box = placed_bounds(draw.box, draw.transform);
@@ -5872,7 +5619,6 @@ void Renderer::keep_clusters(Clustered& clustered, entt::entity entity, ClusterH
     clustered.streamer = nullptr;
     clustered.hierarchy = nullptr;
     if (streaming) {
-        // The page file stays in memory here, standing in for one read from disk.
         auto file =
             std::make_shared<const std::vector<std::uint8_t>>(write_cluster_pages(hierarchy));
         auto opened =
@@ -5887,8 +5633,6 @@ void Renderer::keep_clusters(Clustered& clustered, entt::entity entity, ClusterH
 }
 
 void Renderer::stream_clusters() {
-    // Each streamed surface cut this frame loads the pages its cuts asked for, which its next
-    // cuts draw.
     cluster_pages_ = 0;
     cluster_pages_pending_ = 0;
     for (auto& [key, clustered] : clustered_) {
@@ -5913,7 +5657,6 @@ void Renderer::cut_clusters(Draw& draw, const Vec3& camera_position, float pixel
     const float scale = std::max({std::sqrt((m[0] * m[0]) + (m[1] * m[1]) + (m[2] * m[2])),
                                   std::sqrt((m[4] * m[4]) + (m[5] * m[5]) + (m[6] * m[6])),
                                   std::sqrt((m[8] * m[8]) + (m[9] * m[9]) + (m[10] * m[10]))});
-    // An orthogonal view (no pixels a unit away to go by) draws the surface's own triangles.
     const ClusterView view{.camera = to_float(cut.place.inverse().apply(camera_position)),
                            .projection = pixels_per_unit,
                            .height = 2.0F,
@@ -5926,14 +5669,11 @@ void Renderer::cut_clusters(Draw& draw, const Vec3& camera_position, float pixel
     if (cut.id == render::MeshId::None || chosen != cut.clusters) {
         const std::vector<std::uint32_t> indices = cluster_indices(clustered.active(), chosen);
         if (indices.empty()) {
-            // A device mesh has triangles, so nothing is drawn until a cut has some; the mesh
-            // stays for it.
             cut.clusters = std::move(chosen);
             cut.triangles = 0;
             draw.hidden = true;
             return;
         }
-        // The vertices go up once, with the mesh; a later cut replaces only its indices.
         Result<void> made;
         if (cut.id == render::MeshId::None) {
             auto created = device_->create_mesh(clustered.vertices, indices);
@@ -5956,7 +5696,7 @@ void Renderer::cut_clusters(Draw& draw, const Vec3& camera_position, float pixel
         return;
     }
     if (cut.triangles == 0) {
-        draw.hidden = true; // the cut is still empty
+        draw.hidden = true;
         return;
     }
     draw.mesh = cut.id;
@@ -5975,16 +5715,11 @@ void Renderer::cull_clusters(Draw& draw, Cut& cut, const ClusterView& cluster_vi
         clusters_drawn_ += cut.clusters.size();
         cluster_triangles_drawn_ += cut.triangles;
     };
-    // A draw only into shadow maps, or casting from both sides (whose faces the camera's culling
-    // can't stand for), keeps its whole cut.
     if (draw.shadows == render::ShadowCasting::ShadowsOnly ||
         draw.shadows == render::ShadowCasting::DoubleSided) {
         keep_all();
         return;
     }
-    // The view's planes in the world (clip = projection * view; a point is seen where
-    // -w <= x, y <= w and w > 0), each scaled to measure distance, then taken into the surface's
-    // space through its place: plane * place.
     const std::array<float, 16>& p = camera.projection;
     const std::array<float, 16>& v = camera.view;
     std::array<float, 16> clip{};
@@ -6028,7 +5763,6 @@ void Renderer::cull_clusters(Draw& draw, Cut& cut, const ClusterView& cluster_vi
         }
         culling.planes.push_back(local);
     }
-    // Facing survives any place that doesn't mirror the surface.
     const float determinant = (m[0] * ((m[5] * m[10]) - (m[9] * m[6]))) -
                               (m[4] * ((m[1] * m[10]) - (m[9] * m[2]))) +
                               (m[8] * ((m[1] * m[6]) - (m[5] * m[2])));
@@ -6070,7 +5804,6 @@ void Renderer::cull_clusters(Draw& draw, Cut& cut, const ClusterView& cluster_vi
     }
     const bool casts = draw.shadows == render::ShadowCasting::On;
     if (seen.empty()) {
-        // Nothing of it is seen: it only casts, or isn't drawn.
         if (casts) {
             draw.shadows = render::ShadowCasting::ShadowsOnly;
         } else {
@@ -6142,7 +5875,6 @@ void Renderer::hide_out_of_range(const world::World& world, const Vec3& camera_p
         const Vec3 d = origin(entity) - camera_position;
         return std::sqrt((d.x * d.x) + (d.y * d.y) + (d.z * d.z));
     };
-    // A child is drawn only while its parent (its stand-in) is hidden for being too near.
     std::unordered_map<entt::entity, bool> shown;
     const auto in_range = [&](entt::entity entity) {
         if (const auto found = shown.find(entity); found != shown.end()) {
@@ -6186,7 +5918,6 @@ void Renderer::apply_mesh_blend(const world::World& world,
                                             blend->profile + "\""});
             return std::nullopt;
         }
-        // Ids with the top bit are groups'; the rest are entities', so the two never meet.
         constexpr std::uint32_t kGroup = 0x80000000U;
         const std::uint32_t id =
             blend->group != 0
@@ -6226,7 +5957,6 @@ void Renderer::cull_occluded(const world::World& world, const world::Tree3D& tre
         occlusion_timeouts_.clear();
         return;
     }
-    // RendererViewport::_draw_3d sizes the buffer; RaycastOcclusionCull::buffer_update casts it.
     const std::array<int, 2> size = OcclusionBuffer::size_for(
         static_cast<int>(width), static_cast<int>(height), settings.rays_per_thread);
     occlusion_buffer_.resize(size[0], size[1]);
@@ -6244,9 +5974,6 @@ void Renderer::cull_occluded(const world::World& world, const world::Tree3D& tre
                               .far = lens.far,
                               .orthogonal = lens.projection == "orthogonal"},
                              frame_, settings.jitter);
-    // Each draw is tested by its own bounds where it is drawn, not by an instance's
-    // whole mesh: a surface it hides can't be seen either way. Double-sided casters stay drawn,
-    // since a mesh drawn only into shadow maps casts as its material culls.
     const auto& ecs = world.ecs();
     const std::unordered_map<render::MeshId, Bounds> boxes = mesh_boxes();
     std::map<std::pair<entt::entity, std::size_t>, std::uint64_t> timeouts;
@@ -6291,7 +6018,6 @@ Result<void> Renderer::draw() {
             !drawn) {
             return drawn;
         }
-        // A culled cut casts its shadows whole.
         if (draw.shadow_mesh != render::MeshId::None) {
             if (auto drawn =
                     device_->draw_mesh(draw.shadow_mesh, draw.transform, draw.material, draw.layers,
@@ -6304,4 +6030,4 @@ Result<void> Renderer::draw() {
     return {};
 }
 
-} // namespace slash::scene3d
+}

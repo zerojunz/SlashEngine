@@ -1,18 +1,3 @@
-# What drawing into an OpenXR headset (engine/xr/src/openxr_graphics.cpp) needs of SDL3: the
-# runtime picks the GPU and, on Vulkan, makes the instance and the device, through hooks, and on
-# Direct3D 12 through the
-# adapter's LUID. SDL 3.6 makes the OpenXR instance itself (SDL_openxr.h); until SlashEngine moves
-# to it, these hooks keep the instance the engine's.
-#
-# On Vulkan, the "SlashEngine.gpu.vulkan.xr_hooks" pointer property is an SDL_SlashVulkanXrHooks:
-# SDL makes its instance with createInstance (xrCreateVulkanInstanceKHR), takes the physical
-# device choosePhysicalDevice names (xrGetVulkanGraphicsDevice2KHR) when it is suitable, and makes
-# its device with createDevice (xrCreateVulkanDeviceKHR). On Direct3D 12, the
-# "SlashEngine.gpu.d3d12.adapter_luid" number property, when not 0, is the LUID of the adapter to
-# use (xrGetD3D12GraphicsRequirementsKHR's), its HighPart in the upper 32 bits. On Metal, the
-# "SlashEngine.gpu.metal.device" pointer property, when set, is the id<MTLDevice> to draw with
-# (xrGetMetalGraphicsRequirementsKHR's), unretained.
-# slash_add_dependency(SDL3) runs it in SDL's source folder after the other SDL patches.
 
 function(patch_file file marker)
     file(READ ${file} text)

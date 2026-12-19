@@ -24,7 +24,7 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-} // namespace
+}
 
 TEST_CASE("every old component name stands for a component that exists") {
     world::ComponentRegistry registry;
@@ -35,7 +35,6 @@ TEST_CASE("every old component name stands for a component that exists") {
     for (const world::NameAlias& alias : aliases) {
         CAPTURE(alias.old_name);
         CHECK(olds.insert(alias.old_name).second);
-        // The new name is registered, the old one isn't, and finding either finds it.
         const world::ComponentType* type = registry.find(alias.name);
         REQUIRE(type != nullptr);
         CHECK(registry.find(alias.old_name) == type);
@@ -73,7 +72,6 @@ TEST_CASE("scenes written with old names load and save with the new ones") {
     REQUIRE(crate->find("Model3D") != nullptr);
     CHECK(crate->find("Model3D")->find("mesh")->as_string() == "crate.glb");
     CHECK(saved.find("entities")->find("hud")->find("components")->find("Widget") != nullptr);
-    // Given under both names, the current name's value wins.
     const json::Value* both = saved.find("entities")->find("both")->find("components");
     CHECK(both->find("Zone2D")->find("priority")->as_int() == 2);
 
@@ -161,7 +159,6 @@ TEST_CASE("scenes written with old field names load and save with the new ones")
 TEST_CASE("project.json settings at their old places move to their new ones") {
     const auto aliases = world::setting_aliases();
     REQUIRE_FALSE(aliases.empty());
-    // Deepest first, so a group moves after the settings inside it.
     for (std::size_t i = 1; i < aliases.size(); ++i) {
         CHECK(std::ranges::count(aliases[i - 1].old_path, '/') >=
               std::ranges::count(aliases[i].old_path, '/'));
@@ -189,7 +186,6 @@ TEST_CASE("project.json settings at their old places move to their new ones") {
     CHECK_FALSE(world::has_old_settings(project));
     CHECK(json::write(project) == json::write(current));
     CHECK(&world::current_settings(project, copy) == &project);
-    // The value at a JSON Pointer of plain names and indices, or null.
     const auto at = [&](std::string_view pointer) -> const json::Value* {
         const json::Value* value = &project;
         while (value != nullptr && !pointer.empty()) {
@@ -216,13 +212,11 @@ TEST_CASE("project.json settings at their old places move to their new ones") {
     CHECK(at("/localization/translations/0")->as_string() == "menu.csv");
     CHECK(at("/localization/fallback")->as_string() == "de");
     CHECK(at("/localization/pseudo/enabled")->as_bool());
-    // Given at both places, the new one's value is kept, under its own name now.
     CHECK(at("/rendering/renderer")->as_string() == "compatibility");
     CHECK(std::ranges::any_of(moved, [](const world::Renamed& one) {
         return one.path == "/rendering/renderer" && one.old_name == "gl_compatibility" &&
                one.name == "compatibility";
     }));
-    // Emptied groups go.
     CHECK(project.find("gui") == nullptr);
     CHECK(project.find("internationalization") == nullptr);
     CHECK(at("/rendering/lights_and_shadows") == nullptr);
@@ -283,7 +277,6 @@ TEST_CASE("commands and their params' values answer to their old names") {
     CHECK(params.find("kind")->as_string() == "voxel_light");
     CHECK_FALSE(world::upgrade_param_values("schema.get", params));
 
-    // Params' old names, nested ones too; given under both, the current one wins.
     REQUIRE_FALSE(world::param_name_aliases().empty());
     json::Value display =
         parse(R"({"vsync_mode": "mailbox", "scaling": {"fsr_sharpness": 1, "scale": 0.5}})");

@@ -48,7 +48,6 @@
 namespace slash::command {
 namespace {
 
-// Whether a command that succeeded is a checkpoint: a saved scene, or tests that all passed.
 bool passed_checkpoint(std::string_view name, const Reply& reply) {
     if (name == "scene.save") {
         return true;
@@ -60,10 +59,8 @@ bool passed_checkpoint(std::string_view name, const Reply& reply) {
     return failed != nullptr && failed->is_array() && failed->as_array().empty();
 }
 
-// How many log lines a session keeps for log.tail.
 constexpr std::size_t kMaxLogLines = 1000;
 
-// Whether two copies of the world hold the same entities, components and prefab links.
 bool same_world(const Session::SavedWorld& a, const Session::SavedWorld& b) {
     return a.scene == b.scene &&
            std::ranges::equal(a.links, b.links, [](const auto& left, const auto& right) {
@@ -71,7 +68,6 @@ bool same_world(const Session::SavedWorld& a, const Session::SavedWorld& b) {
            });
 }
 
-// The project's project.json, or null if it has none or it doesn't parse.
 json::Value read_project(const std::string& project_root) {
     auto text = platform::read_file_in(project_root, "project.json");
     if (!text) {
@@ -85,13 +81,11 @@ json::Value read_project(const std::string& project_root) {
     return std::move(project).value();
 }
 
-// The project's version, as its saves record it: "0.1.0" if it names none.
 std::string project_version(const json::Value& project) {
     const json::Value* version = project.is_object() ? project.find("version") : nullptr;
     return version != nullptr && version->is_string() ? version->as_string() : "0.1.0";
 }
 
-// The project's physics_2d settings, or the defaults if it has none or they don't validate.
 physics2d::Settings physics_settings(const json::Value& project) {
     const json::Value* settings = project.is_object() ? project.find("physics_2d") : nullptr;
     if (settings == nullptr || !json::validate(*settings, physics2d::settings_schema()).empty()) {
@@ -100,7 +94,6 @@ physics2d::Settings physics_settings(const json::Value& project) {
     return physics2d::parse_settings(*settings);
 }
 
-// The project's physics_3d settings, or the defaults if it has none or they don't validate.
 physics3d::Settings physics_3d_settings(const json::Value& project) {
     const json::Value* settings = project.is_object() ? project.find("physics_3d") : nullptr;
     if (settings == nullptr || !json::validate(*settings, physics3d::settings_schema()).empty()) {
@@ -109,8 +102,6 @@ physics3d::Settings physics_3d_settings(const json::Value& project) {
     return physics3d::parse_settings(*settings);
 }
 
-// The project's navigation_2d and navigation_3d settings; a map whose settings don't validate
-// keeps the defaults.
 navigation::Settings navigation_settings(const json::Value& project) {
     navigation::Settings out;
     if (!project.is_object()) {
@@ -129,7 +120,6 @@ navigation::Settings navigation_settings(const json::Value& project) {
     return out;
 }
 
-// The project's npc clock; settings that don't validate keep the defaults.
 npc::Settings npc_settings(const json::Value& project) {
     const json::Value* settings = project.is_object() ? project.find("npc") : nullptr;
     if (settings == nullptr || !json::validate(*settings, npc::settings_schema()).empty()) {
@@ -138,7 +128,6 @@ npc::Settings npc_settings(const json::Value& project) {
     return npc::parse_settings(*settings);
 }
 
-// The project's threading.max_threads, or -1 (one thread per core) if it doesn't validate.
 int max_threads(const json::Value& project) {
     const json::Value* threading = project.is_object() ? project.find("threading") : nullptr;
     if (threading == nullptr || !json::validate(*threading, jobs::settings_schema()).empty()) {
@@ -147,8 +136,6 @@ int max_threads(const json::Value& project) {
     return jobs::parse_max_threads(*threading);
 }
 
-// The project's input actions over the built-in ui_* ones, or only those if its "input" doesn't
-// validate.
 input::Map input_map(const json::Value& project) {
     const json::Value* map = project.is_object() ? project.find("input") : nullptr;
     if (map == nullptr) {
@@ -166,10 +153,8 @@ input::Settings input_settings(const json::Value& project) {
     return input::parse_settings(*settings);
 }
 
-// How long sessions keep each bus's sound for audio.capture.
 constexpr double kAudioHistorySeconds = 10.0;
 
-// The project's audio settings, or the defaults if they don't validate.
 audio::Settings audio_settings(const json::Value& project) {
     const json::Value* settings = project.is_object() ? project.find("audio") : nullptr;
     audio::Settings out;
@@ -180,7 +165,6 @@ audio::Settings audio_settings(const json::Value& project) {
     return out;
 }
 
-// The project's ad placements, products and consent, or none if they don't validate.
 services::Settings services_settings(const json::Value& project) {
     const json::Value* settings = project.is_object() ? project.find("services") : nullptr;
     if (settings == nullptr || !services::validate_settings(*settings, "").empty()) {
@@ -189,7 +173,6 @@ services::Settings services_settings(const json::Value& project) {
     return services::parse_settings(*settings);
 }
 
-// The project's translations and locale settings, or none if they don't validate.
 l10n::Settings l10n_settings(const json::Value& project) {
     const json::Value* settings = project.is_object() ? project.find("localization") : nullptr;
     if (settings == nullptr || !l10n::validate_settings(*settings, "").empty()) {
@@ -206,7 +189,6 @@ xr::Settings xr_settings(const json::Value& project) {
     return xr::parse_settings(*settings);
 }
 
-// The viewport controls are laid out in: the project's window size, or the default.
 ui::Settings ui_settings(const json::Value& project) {
     ui::Settings settings;
     const json::Value* window = project.is_object() ? project.find("window") : nullptr;
@@ -226,8 +208,6 @@ ui::Settings ui_settings(const json::Value& project) {
     return settings;
 }
 
-// How the project's frames look, for frame.capture: rendering's clear color and filter, and
-// the tick length, or the defaults for what doesn't validate.
 canvas::Settings canvas_settings(const json::Value& project) {
     canvas::Settings settings;
     if (!project.is_object()) {
@@ -301,13 +281,11 @@ canvas::Settings canvas_settings(const json::Value& project) {
     return settings;
 }
 
-} // namespace
+}
 
 Session::Session(const world::ComponentRegistry& component_registry,
                  const Registry& command_registry, SessionOptions session_options)
     : commands_(&command_registry), options_(std::move(session_options)),
-      // .blend files read as the glTF the artist's Blender makes of them, which runs a program,
-      // so only for callers with the build capability.
       assets_(scene3d::with_blender(
           asset::FileSource{
               .read = [this](std::string_view path) -> Result<std::string> {
@@ -320,7 +298,6 @@ Session::Session(const world::ComponentRegistry& component_registry,
                   return platform::read_file_in(options_.project_root, path);
               },
               .stamp = [this](std::string_view path) -> std::optional<platform::FileStamp> {
-                  // A file given in place of the disk's never changes.
                   if (auto given = options_.files.find(path); given != options_.files.end()) {
                       return platform::FileStamp{.modified = 0, .size = given->second.size()};
                   }
@@ -338,19 +315,14 @@ Session::Session(const world::ComponentRegistry& component_registry,
     world_.set_event_listener([this](const world::Event& event) { on_world_event(event); });
     world_.set_file_reader(
         [this](std::string_view path) { return assets_.read(path, world::kPrefabType); });
-    // Textures, fonts, sprite frames, animation libraries and the systems that play
-    // Flipbook2D and Animator, so step animates, 2D physics, input actions and
-    // sound.
     if (auto file = resolve_path("project.json")) {
         project_stamp_ = platform::file_stamp(file.value());
     }
     const json::Value project = read_project(options_.project_root);
-    // Game code saving in the session saves in the project's folder, as save.* reads it.
     if (options_.write_files) {
         platform::set_save_folder(platform::project_save_folder(options_.project_root),
                                   project_version(project));
     }
-    // The job system's threads, if nothing has started it yet.
     jobs::configure(max_threads(project));
     canvas::install(world_, assets_);
     canvas::set_settings(world_, canvas_settings(project));
@@ -362,12 +334,9 @@ Session::Session(const world::ComponentRegistry& component_registry,
     npc::install(world_, assets_, npc_settings(project));
     input::install(world_, input_map(project), input_settings(project));
     audio::install(world_, assets_, audio_settings(project));
-    // Ads load and purchases complete as services.test says, with no store account.
     services::install(world_, services_settings(project));
     services::use_test_backend(world_);
-    // Offline until net.host or net.join puts it on the network.
     net::install(world_);
-    // Game code's HTTP requests: answered from net.http_fake's fakes, then the network.
     net::HttpSender network;
     if (allowed(Capability::Network)) {
         network = [](net::HttpRequest request, std::function<void(net::HttpReply)> done) {
@@ -393,14 +362,9 @@ Session::Session(const world::ComponentRegistry& component_registry,
         };
     }
     install_session_http(world_, std::move(network));
-    // A headset agents move with xr.set, started when the project enables XR.
     xr::install(world_, xr_settings(project));
     xr::use_test_interface(world_);
-    // Sessions run in the project's test locale or its fallback, never the machine's, so they
-    // repeat everywhere.
     l10n::install(world_, assets_, l10n_settings(project));
-    // Gameplay code asks the models providers.json names. Ticks wait for replies, so runs
-    // repeat; a session without the network capability answers only from the replay file.
     ai::OpenOptions open;
     open.project_root = options_.project_root;
     open.write_replays = options_.write_files;
@@ -422,15 +386,12 @@ Session::Session(const world::ComponentRegistry& component_registry,
         });
     }
     if (options_.gameplay != nullptr) {
-        // Before any scene loads, so scenes may use the game's components.
         (void)options_.gameplay->attach(world_);
     }
     if (options_.plugins != nullptr) {
         options_.plugins->attach(world_);
     }
     if (options_.history != nullptr) {
-        // A writer that reopens has lines from worlds this session never held: they count as
-        // replaced.
         unsaved_world_from_ = options_.history->last_number();
     }
     publish_open_scene();
@@ -440,7 +401,6 @@ void Session::publish_open_scene() const {
     if (options_.history == nullptr) {
         return;
     }
-    // An editor borrowing the session doesn't change whose it is.
     const std::string client =
         client_ == kEditorClient && !own_client_.empty() ? own_client_ : history_client();
     if (auto published = options_.history->set_open_scene(scene_path_, client, unsaved_);
@@ -455,7 +415,6 @@ void Session::set_scene_path(std::string path) {
     unsaved_ = false;
     saved_in_call_ = world::save_scene(world_);
     if (depth_ == 0) {
-        // Inside a command, call() publishes once the command has settled.
         publish_open_scene();
     }
 }
@@ -483,7 +442,6 @@ Session::~Session() {
 
 Reply Session::call(std::string_view name, const json::Value& params) {
     SLASH_PROFILE_ZONE_NAMED(name);
-    // An attached editor's session sends commands to the session it mirrors.
     if (forward_) {
         if (std::optional<Reply> sent = forward_(name, params); sent) {
             return std::move(*sent);
@@ -500,11 +458,8 @@ Reply Session::call(std::string_view name, const json::Value& params) {
     const std::uint64_t tick = world_.tick();
     Reply reply = call_command(name, params);
     if (outermost) {
-        // Once the command has settled, so a dry run or a failed command that opened another
-        // scene never shows it; this also retries a publish that failed before.
         publish_open_scene();
     }
-    // Notes from the people watching ride on the agent's next reply, not on the editor's.
     if (outermost && !watching_ && client_ != kEditorClient && !steering_.notes.empty()) {
         json::Value& target = reply.ok ? reply.value : reply.data;
         if (target.is_null()) {
@@ -515,7 +470,6 @@ Reply Session::call(std::string_view name, const json::Value& params) {
             steering_.notes = {};
         }
     }
-    // work.plan and work.checkpoint write lines of their own.
     const bool own_line = reply.ok && (name == "work.plan" || name == "work.checkpoint");
     if (journal && own_line) {
         journaling_ = false;
@@ -526,7 +480,6 @@ Reply Session::call(std::string_view name, const json::Value& params) {
         const Command* command = commands_->find(name);
         const json::Value* dry_run = params.is_object() ? params.find("dry_run") : nullptr;
         const json::Value empty = json::Object{};
-        // A command that wrote files did something, even if it changed no entity.
         const bool read = journal_files_.empty() &&
                           (command == nullptr || command->effect == Effect::Read ||
                            (dry_run != nullptr && dry_run->is_bool() && dry_run->as_bool()));
@@ -544,8 +497,6 @@ Reply Session::call(std::string_view name, const json::Value& params) {
         });
         journal_changes_ = {};
         journal_files_.clear();
-        // A saved scene and tests that pass are moments to go back to. They are kept in the project
-        // history, so a session without one takes none, and says nothing.
         if (reply.ok && options_.journal->keeps_checkpoints() && options_.history != nullptr &&
             !options_.history->paused() && passed_checkpoint(name, reply)) {
             if (auto taken = work::take_checkpoint(*this, name, ""); !taken) {
@@ -557,7 +508,6 @@ Reply Session::call(std::string_view name, const json::Value& params) {
     if (outermost && reply.ok && call_listener_) {
         const json::Value* dry_run = params.is_object() ? params.find("dry_run") : nullptr;
         if (dry_run == nullptr || !dry_run->is_bool() || !dry_run->as_bool()) {
-            // A copy, since the listener may stop listening.
             const CallListener listener = call_listener_;
             listener(name, params.is_null() ? json::Value(json::Object{}) : params, tick);
         }
@@ -593,8 +543,6 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
                                   "\" is not open to watchers, who may run only commands that "
                                   "read and need nothing but the read capability");
     }
-    // While a person watching has paused the session, it runs what a watcher could: reads. The
-    // person's own editor still edits.
     if (!watching_ && depth_ == 0 && !reads_only && client_ != kEditorClient &&
         steering_.paused.is_object()) {
         const json::Value* why = steering_.paused.find("why");
@@ -621,7 +569,6 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
     }
 
     const json::Value empty = json::Object{};
-    // Components and fields may be named by their old names (slash/world/aliases.hpp).
     json::Value upgraded;
     const json::Value* given = params.is_null() ? &empty : &params;
     if (world::params_have_old_names(params)) {
@@ -629,7 +576,6 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
         world::upgrade_params(upgraded);
         given = &upgraded;
     }
-    // Some commands' string params may take an old value too ("schema.get"'s kinds).
     if (std::ranges::any_of(world::param_value_aliases(), [&](const world::ParamValueAlias& alias) {
             return alias.command == command->name;
         })) {
@@ -638,7 +584,6 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
             given = &upgraded;
         }
     }
-    // And some params their old names ("display.set"'s "vsync_mode").
     if (std::ranges::any_of(world::param_name_aliases(), [&](const world::ParamNameAlias& alias) {
             return alias.command == command->name;
         })) {
@@ -652,12 +597,8 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
         return Reply::invalid_params(errors);
     }
 
-    // Each command sees files as they are now: changed assets reload, and prefab files are read
-    // afresh.
     if (depth_ == 0) {
         loose_writes_.clear();
-        // Before the command, so an outside edit comes before the command's own entry. Not in
-        // poll_assets, which the run, edit and serve loops call every few ticks.
         scan_outside_edits();
         poll_assets();
         world_.forget_prefabs();
@@ -666,11 +607,8 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
         }
     }
 
-    // Nested calls are snapshotted, recorded and rolled back by the outermost call.
     const bool snapshots = changes_world(command->effect);
 
-    // dry_run is the session's param, added to the schema by the registry, so the command never
-    // sees it.
     bool dry_run = false;
     json::Value without_dry_run;
     const json::Value* command_args = &args;
@@ -691,8 +629,6 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
         Reply reply = run(*command, *command_args);
         if (outermost_call && reply.ok && !watching_ && options_.history != nullptr &&
             !loose_writes_.empty()) {
-            // A read command that wrote files, as scene.save does: the history keeps them, so
-            // the next scan doesn't take them for an outside edit.
             record_loose_writes(command->name, args, false);
         }
         if (outermost_call && reply.ok && !watching_ && options_.history != nullptr &&
@@ -705,9 +641,6 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
     Snapshot before{
         command->name,      save(), {}, true, {}, {}, WorldPlace{scene_path_, unsaved_}, false,
         unsaved_world_from_};
-    // Input events a failed command or dry run stepped through wait for the next tick again,
-    // focus, hover and buttons being pressed are as they were, and so are the world's events.
-    // Requests to models asked meanwhile are cancelled, and agents' paths are as they were.
     const input::Snapshot input_before = input::save(world_);
     const ui::Snapshot ui_before = ui::save(world_);
     const audio::Snapshot audio_before = audio::save(world_);
@@ -777,22 +710,18 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
         result["changes"] = std::move(changes);
         return Reply::success(std::move(result));
     }
-    // A new scene's entities are not news; its command event says what changed.
     for (const world::Event& event : pending_events_) {
         if (!replaced_ || !event.kind.starts_with("entity.")) {
             publish(event);
         }
     }
     pending_events_.clear();
-    // A command that changed only files, such as storyboard.edit, leaves the world alone on undo.
     bool world_changed = true;
     std::optional<SavedWorld> after;
     if (!calls.empty() || !files.empty()) {
         after = save();
         world_changed = !same_world(before.saved, *after);
     }
-    // A world that was opened is put back with its scene path and unsaved flag, even when its
-    // entities came out the same.
     const OpenedWorld* const opened = opened_.has_value() && !replaced_ ? &*opened_ : nullptr;
     if (opened != nullptr) {
         world_changed = true;
@@ -809,8 +738,6 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
                                      before.saved.links, after->links);
         publish_changes(command->name, before.saved, *after, &touched);
     }
-    // The files the command wrote, each once with its first before and last after, for its
-    // history entry.
     const auto take_file_edits = [&] {
         std::vector<history::FileEdit> file_edits;
         for (const std::vector<UndoFile>* source : {&files, &written_files_, &loose_writes_}) {
@@ -842,8 +769,6 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
                           {{"detail", dropped.error().message}});
             }
         }
-        // A batch that opens a scene can write files too (scene.save, storyboard.edit): they
-        // are its entry, or the next look would take them for an outside edit.
         if (outer_history) {
             if (std::vector<history::FileEdit> file_edits = take_file_edits();
                 !file_edits.empty()) {
@@ -863,12 +788,10 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
         if (options_.history != nullptr) {
             unsaved_world_from_ = options_.history->last_number();
         }
-        // A batch that opens a scene and then edits it leaves those edits unsaved.
         if (saved_in_call_) {
             unsaved_ = world::save_scene(world_) != *saved_in_call_;
         }
     } else if (edited_) {
-        // Edits before a save in the same call are saved; edits after it are not.
         const bool switched = opened != nullptr && opened->scene != path_before;
         bool next_unsaved =
             saved_in_call_ ? (after ? after->scene : world::save_scene(world_)) != *saved_in_call_
@@ -879,17 +802,12 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
         std::string history_id;
         if (outer_history) {
             std::vector<history::FileEdit> file_edits = take_file_edits();
-            // A saved world opened along with its scene file: the entry records the world's diff
-            // too, and the unsaved world it replaces is kept apart as a dropped one.
             const bool file_is_world =
                 opened != nullptr && !opened->unsaved &&
                 std::ranges::any_of(file_edits, [&](const history::FileEdit& edit) {
                     return edit.path == scene_path_;
                 });
             if (opened != nullptr && unsaved_before && (switched || file_is_world)) {
-                // The unsaved world the opened one replaces is kept, as scene.open keeps it: the
-                // entry's world diff leads to the opened world, and a revert of it leaves the
-                // file as it was, not this world.
                 if (auto dropped = options_.history->dropped(path_before, before.saved.scene,
                                                              history_client());
                     !dropped) {
@@ -902,7 +820,6 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
             }
             history::WorldChange change;
             if (world_changed && after) {
-                // An opened scene's world is diffed from the scene file as it was before.
                 change = switched ? history::diff_worlds(opened->base, after->scene, json::Value())
                                   : history::diff_worlds(before.saved.scene, after->scene, touched);
                 change.scene = scene_path_;
@@ -936,7 +853,6 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
         remember(undo_, std::move(before));
         ++recorded_steps_;
         redo_.clear();
-        // A batch that edits, then saves, leaves nothing unsaved.
         unsaved_ = next_unsaved;
     } else if (outer_history && !loose_writes_.empty()) {
         record_loose_writes(command->name, args, false);
@@ -980,8 +896,6 @@ void Session::scan_outside_edits() const {
 }
 
 Reply Session::keeps_tree(const std::vector<world::TreeProblem>& before, Reply reply) const {
-    // An entity that has a parent or is an ancestor can't be added as a child: an edit that breaks
-    // the Transform2D children's tree fails, unless the tree was already broken there.
     for (const world::TreeProblem& problem : world::check_tree(world_)) {
         if (std::ranges::none_of(before, [&](const world::TreeProblem& old) {
                 return old.path == problem.path && old.message == problem.message;
@@ -1062,7 +976,6 @@ Result<void> Session::write_file(const std::string& full, std::string_view conte
             return made.error();
         }
     }
-    // The history keeps what a command writes outside the staged path: what was there, and what is.
     std::optional<UndoFile> loose;
     if (options_.history != nullptr && !watching_ && !options_.history->paused() && depth_ > 0 &&
         !committing_) {
@@ -1089,7 +1002,6 @@ Result<void> Session::write_file(const std::string& full, std::string_view conte
     }
     std::string path;
     if (journaling_) {
-        // The journal names files by their project paths.
         path = std::filesystem::path(full)
                    .lexically_relative(std::filesystem::path(options_.project_root))
                    .generic_string();
@@ -1122,8 +1034,6 @@ Reply Session::undo() {
     written_files_.clear();
     const bool record_history =
         options_.history != nullptr && !watching_ && depth_ <= 1 && !options_.history->paused();
-    // The scene files as they are before the step's own file writes: the entry's diff starts from
-    // the one entered, and a world equal to the one left needs no dropped line.
     json::Value leaving_file;
     json::Value entering_file;
     if (record_history && undo_.back().restores_world && undo_.back().opened) {
@@ -1135,7 +1045,6 @@ Reply Session::undo() {
     }
     Snapshot target = std::move(undo_.back());
     undo_.pop_back();
-    // Redo goes back to where the session is now, and to the same unsaved world's drafts.
     Snapshot current{target.label,
                      target.restores_world ? save() : SavedWorld{},
                      std::move(target.calls),
@@ -1156,7 +1065,6 @@ Reply Session::undo() {
     }
     if (record_history && target.restores_world) {
         if (target.opened && target.place.scene != scene_path_) {
-            // Entering another scene: the entry is that scene's, diffed from its file.
             enter_scene(target.place, current.saved.scene, target.world_from, leaving_file);
             change = history::diff_worlds(entering_file, target.saved.scene, json::Value());
             change.scene = target.place.scene;
@@ -1219,8 +1127,6 @@ Reply Session::redo() {
     written_files_.clear();
     const bool record_history =
         options_.history != nullptr && !watching_ && depth_ <= 1 && !options_.history->paused();
-    // The scene files as they are before the step's own file writes: the entry's diff starts from
-    // the one entered, and a world equal to the one left needs no dropped line.
     json::Value leaving_file;
     json::Value entering_file;
     if (record_history && redo_.back().restores_world && redo_.back().opened) {
@@ -1252,7 +1158,6 @@ Reply Session::redo() {
     }
     if (record_history && target.restores_world) {
         if (target.opened && target.place.scene != scene_path_) {
-            // Entering another scene: the entry is that scene's, diffed from its file.
             enter_scene(target.place, current.saved.scene, target.world_from, leaving_file);
             change = history::diff_worlds(entering_file, target.saved.scene, json::Value());
             change.scene = target.place.scene;
@@ -1314,12 +1219,8 @@ void Session::merge_undo(std::size_t steps, std::string label) {
     }
     const bool record_history = options_.history != nullptr && !watching_;
     if (record_history) {
-        // The steps' change is the calling client's latest (the editor holds a prompt's rounds
-        // in one); an outside edit found meanwhile is a change of its own and keeps its name.
         (void)options_.history->label_client(label, history_client());
     }
-    // The world as it was before the first step that changed it, and every step's calls and
-    // files in order.
     Snapshot merged{.label = std::move(label),
                     .saved = {},
                     .calls = {},
@@ -1330,7 +1231,6 @@ void Session::merge_undo(std::size_t steps, std::string label) {
                     .opened = false,
                     .world_from = 0};
     const auto first = undo_.end() - static_cast<std::ptrdiff_t>(steps);
-    // Undoing goes back to where the session was before the first step.
     merged.place = first->place;
     merged.world_from = first->world_from;
     for (auto step = first; step != undo_.end(); ++step) {
@@ -1339,7 +1239,6 @@ void Session::merge_undo(std::size_t steps, std::string label) {
             merged.restores_world = true;
         }
         merged.opened = merged.opened || step->opened;
-        // Undoing the merged step reverts from its first recorded entry on, so it names that one.
         if (merged.history_id.empty()) {
             merged.history_id = step->history_id;
         }
@@ -1376,7 +1275,6 @@ Result<std::optional<std::string>> Session::read_disk(std::string_view path) con
     if (!file) {
         return file.error();
     }
-    // A file given to the session is read as if it were written, as the asset loader reads it.
     if (auto given = options_.files.find(path); given != options_.files.end()) {
         return std::optional<std::string>(given->second);
     }
@@ -1454,7 +1352,6 @@ Result<void> Session::stage_append(std::string_view path, std::string_view text)
 }
 
 void Session::set_history_extra(json::Value extra) {
-    // A command undo or redo runs adds nothing: their entries name the step they replay.
     if (options_.history == nullptr || replaying_ || !extra.is_object()) {
         return;
     }
@@ -1467,7 +1364,6 @@ void Session::set_history_extra(json::Value extra) {
             history_extra_[key] = std::move(value);
             continue;
         }
-        // Lists join, so a batch of two reverts names both entries, each once.
         for (json::Value& item : value.as_array()) {
             if (std::find(held->as_array().begin(), held->as_array().end(), item) ==
                 held->as_array().end()) {
@@ -1541,7 +1437,6 @@ Result<Session::StagedFile*> Session::staged(std::string_view path) {
 }
 
 Result<void> Session::commit_files() {
-    // The history takes what is committed from written_files_, so write_file leaves it alone.
     struct Committing {
         bool& flag;
         explicit Committing(bool& value) : flag(value) { flag = true; }
@@ -1549,7 +1444,6 @@ Result<void> Session::commit_files() {
         Committing(const Committing&) = delete;
         Committing& operator=(const Committing&) = delete;
     } const committing(committing_);
-    // Nothing is written if a file changed on disk since the command read it.
     for (const auto& [path, file] : staged_) {
         if (!file.text && !file.remove) {
             continue;
@@ -1573,7 +1467,6 @@ Result<void> Session::commit_files() {
         if (!resolved) {
             return resolved.error();
         }
-        // Assets reload what was written even when its stamp didn't change.
         assets_.mark_changed(path);
         std::optional<std::string> before = file.seen;
         std::optional<std::string> after;
@@ -1589,7 +1482,6 @@ Result<void> Session::commit_files() {
             if (file.text) {
                 text = *file.text;
             } else {
-                // Logs are appended to what is on disk now, whoever else wrote to them.
                 auto now = read_disk(path);
                 if (!now) {
                     return now.error();
@@ -1802,7 +1694,6 @@ void Session::poll_assets() {
         publish_changes("asset.reload", *before, save());
     }
     if (!reload.changed.empty() && call_listener_) {
-        // Replays keep what a reload did to the world, since the files may change again.
         const CallListener listener = call_listener_;
         listener("asset.reload", json::Value(json::Object{}), world_.tick());
     }
@@ -1817,7 +1708,6 @@ Result<void> Session::mirror(const json::Value& scene) {
     world_.clear();
     auto loaded = world::restore_scene(world_, scene, {});
     if (!loaded) {
-        // Entities that extend prefabs read them from the project, as a scene file's do.
         world_.clear();
         loaded = world::load_scene(world_, scene);
     }
@@ -1833,12 +1723,9 @@ Result<void> Session::mirror(const json::Value& scene) {
 void Session::restore(const SavedWorld& saved) {
     muted_events_ = true;
     world_.clear();
-    // Copies are saved from this world with the prefab each entity extends, so restoring one
-    // reads no files and cannot fail, even when a system moved a field outside its range.
     const auto loaded = world::restore_scene(world_, saved.scene, saved.links);
     muted_events_ = false;
     SLASH_ASSERT(loaded.ok(), "a session snapshot failed to load");
-    // The entities put back are the ones the other peers know.
     net::multiplayer(world_).rebind();
 }
 
@@ -1876,17 +1763,13 @@ json::Value Session::scene_file_base(const std::string& scene) const {
 
 void Session::enter_scene(const WorldPlace& place, const json::Value& leaving,
                           std::int64_t world_from, const json::Value& leaving_file) {
-    // A world equal to the scene file it came from loses nothing by being left.
     if (unsaved_ && (scene_path_.empty() || leaving != leaving_file)) {
-        // The unsaved world left behind is kept, as scene.open keeps it.
         if (auto dropped = options_.history->dropped(scene_path_, leaving, history_client());
             !dropped) {
             log::warn("the project history could not record a dropped world",
                       {{"detail", dropped.error().message}});
         }
     }
-    // The unsaved world's drafts are the entries after the world before it; a scene's, those after
-    // the lines that left the one before.
     unsaved_world_from_ = place.scene.empty() ? world_from : options_.history->last_number();
 }
 
@@ -1965,7 +1848,6 @@ void Session::publish(const world::Event& event) {
 
 void Session::publish_changes(std::string_view command, const SavedWorld& before,
                               const SavedWorld& after, const json::Value* precomputed) {
-    // Hot reloads go in the journal as lines of their own, and a command's changes with it.
     const bool reload = command == "asset.reload" || command == "gameplay.reload";
     const bool journal = options_.journal != nullptr && !watching_ && (journaling_ || reload);
     if (!wants("command") && !journal) {
@@ -2047,7 +1929,6 @@ void Session::set_aside_history() {
     if (options_.history != nullptr) {
         options_.history->pause();
     }
-    // Play's edits are undone by Stop, so the scene is as saved after it as before.
     unsaved_aside_ = unsaved_;
     undo_aside_ = std::move(undo_);
     redo_aside_ = std::move(redo_);
@@ -2061,7 +1942,6 @@ void Session::bring_back_history() {
         options_.history->resume();
     }
     unsaved_ = unsaved_aside_;
-    // The command running now, such as editor.stop, leaves no step on the history brought back.
     history_returned_ = depth_ > 0;
     undo_ = std::move(undo_aside_);
     redo_ = std::move(redo_aside_);
@@ -2079,4 +1959,4 @@ void Session::remember(std::deque<Snapshot>& stack, Snapshot snapshot) const {
     }
 }
 
-} // namespace slash::command
+}

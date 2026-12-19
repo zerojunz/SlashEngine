@@ -1,6 +1,3 @@
-# Fails unless examples/README.md links every example folder, as "(<folder>/)".
-#
-#   cmake -DEXAMPLES=<examples folder> -P check_index.cmake
 
 file(READ "${EXAMPLES}/README.md" index)
 file(GLOB entries LIST_DIRECTORIES true RELATIVE "${EXAMPLES}" "${EXAMPLES}/*")

@@ -1,10 +1,3 @@
-// Pipeline warm-up, as Unreal's PSO caches: a GPU device makes each pipeline the first time a
-// frame needs one, which stalls that frame. project.json's rendering.warm_up names
-// game.warmup.json, the pipelines a run of this frame made (`slash-cli run --record-warmup`
-// writes it), so a device made now makes them before its first frame, and that frame makes none.
-//
-// It draws on the GPU device where one starts, else on the software device, which makes no
-// pipelines; either way the lines below are the same, and what the devices made goes to stderr.
 #include "slash/core/json.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/render/device.hpp"
@@ -32,7 +25,6 @@ std::unique_ptr<render::RenderDevice> make_device() {
     return render::create_software_device();
 }
 
-// A square of side 2 facing +Z.
 std::vector<render::Vertex3D> card() {
     const auto corner = [](float x, float y) {
         return render::Vertex3D{.position = {x, y, 0.0F},
@@ -47,7 +39,6 @@ std::vector<render::Vertex3D> card() {
     return {a, b, c, a, c, d};
 }
 
-// The game's frame: an opaque card, a glass one in front that adds its light, and a 2D marker.
 void draw_frame(render::RenderDevice& device) {
     const render::TextureId target =
         device.create_texture({.width = 32, .height = 32, .render_target = true}).value();
@@ -73,7 +64,7 @@ void draw_frame(render::RenderDevice& device) {
     device.destroy_texture(target);
 }
 
-} // namespace
+}
 
 int main() {
     const runtime::Project project = runtime::load_project(".").value();
@@ -85,14 +76,12 @@ int main() {
         std::printf("  %s\n", json::write(key, json::Style::Compact).c_str());
     }
 
-    // Without warm-up, the first frame makes them while it draws.
     const auto cold = make_device();
     draw_frame(*cold);
     std::fprintf(stderr, "%s, cold: the first frame made %llu pipelines on demand\n",
                  std::string(render::backend_name(cold->backend())).c_str(),
                  static_cast<unsigned long long>(cold->stats().pipelines_on_demand));
 
-    // Warmed from the file, as a game does when its device starts, the frame makes none.
     const auto warm = make_device();
     const render::WarmUp warmed = runtime::warm_up_pipelines(*warm, project, ".").value();
     std::fprintf(stderr, "%s, warmed: made %u before the first frame, %u waiting, %u failed\n",
@@ -102,7 +91,6 @@ int main() {
     std::printf("warmed: the first frame made %llu pipelines on demand\n",
                 static_cast<unsigned long long>(warm->stats().pipelines_on_demand));
 
-    // Recording the run, as --record-warmup does, adds what the file lacks: nothing.
     const std::size_t listed = runtime::save_pipelines(*warm, ".", project.warm_up).value();
     std::printf("recording the run adds %zu pipelines the file lacks\n", listed - keys.size());
     return 0;

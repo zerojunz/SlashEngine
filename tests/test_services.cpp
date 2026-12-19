@@ -84,7 +84,6 @@ std::vector<std::string> kinds(const world::World& world) {
     return out;
 }
 
-// Steps one tick and returns its events.
 std::vector<std::string> step(world::World& world) {
     world.step(kTick);
     return kinds(world);
@@ -122,7 +121,6 @@ public:
             reports_->ad_shown(unit.placement);
             return;
         }
-        // As an SDK calls back on its own thread.
         std::thread([reports = reports_, placement = unit.placement] {
             reports->ad_shown(placement);
             reports->ad_rewarded(placement, {.type = "gems", .amount = 2});
@@ -167,7 +165,6 @@ public:
     void poll() override { ++polls; }
     void fetch_products(std::span<const services::Product> catalog) override {
         calls_->add("store.fetch " + std::to_string(catalog.size()));
-        // It sells all but the subscription, and remembers an unfinished purchase.
         std::vector<services::Product> products;
         for (const services::Product& product : catalog) {
             if (product.type != services::ProductType::Subscription) {
@@ -209,8 +206,6 @@ private:
     std::shared_ptr<services::Reports> reports_;
 };
 
-// A games service that signs in only when the player asks, and whose platform has first_win
-// unlocked and two of collector's steps from another device.
 class FakeGames : public services::GamesBackend {
 public:
     explicit FakeGames(std::shared_ptr<Calls> calls) : calls_(std::move(calls)) {}
@@ -238,7 +233,6 @@ public:
     }
     void submit_score(const services::LeaderboardUnit& unit, std::int64_t score) override {
         calls_->add("games.submit " + unit.leaderboard + " " + std::to_string(score));
-        // As an SDK calls back on its own thread.
         std::thread([reports = reports, leaderboard = unit.leaderboard, score] {
             reports->score_submitted(leaderboard, score);
         }).join();
@@ -269,7 +263,7 @@ private:
     std::shared_ptr<Calls> calls_;
 };
 
-} // namespace
+}
 
 TEST_CASE("services settings validate and parse project.json's services") {
     const services::Settings settings = test_settings();
@@ -312,7 +306,6 @@ TEST_CASE("services settings validate and parse project.json's services") {
     REQUIRE(schema_errors.size() == 1);
     CHECK(schema_errors[0].path == "/services/ads/placements/x/format");
 
-    // project.json takes them.
     auto project = slash::runtime::parse_project(parse(
         R"({"format": 1, "name": "Shop", "main_scene": "main.scene.json",
             "services": {"purchases": {"products": {"gold": {"type": "consumable"}}}}})"));
@@ -376,8 +369,6 @@ TEST_CASE("the test backend loads, shows and closes ads, and rewards watched one
     REQUIRE_FALSE(unloaded.ok());
     CHECK(unloaded.error().message == "no ad is loaded; load_ad it and show it after ad_loaded");
 
-    // A rewarded ad: shown at the next tick, closed after show_ticks with its reward, then
-    // loaded again since it auto-loads.
     REQUIRE(services::show_ad(world, "bonus").ok());
     CHECK(services::ad_status(world, "bonus") == services::AdStatus::Showing);
     CHECK_FALSE(services::show_ad(world, "bonus").ok());
@@ -387,7 +378,6 @@ TEST_CASE("the test backend loads, shows and closes ads, and rewards watched one
     CHECK(services::ad_status(world, "bonus") == services::AdStatus::Loading);
     CHECK(step(world) == std::vector<std::string>{"ad_loaded:bonus"});
 
-    // An interstitial the game loads itself, closing with no reward and not loading again.
     REQUIRE(services::load_ad(world, "between_levels").ok());
     auto loading = services::show_ad(world, "between_levels");
     REQUIRE_FALSE(loading.ok());
@@ -399,7 +389,6 @@ TEST_CASE("the test backend loads, shows and closes ads, and rewards watched one
     CHECK(step(world).empty());
     CHECK(services::ad_status(world, "between_levels") == services::AdStatus::Unloaded);
 
-    // A banner shows until hidden.
     auto hide_interstitial = services::hide_ad(world, "between_levels");
     REQUIRE_FALSE(hide_interstitial.ok());
     CHECK(hide_interstitial.error().message ==
@@ -411,7 +400,6 @@ TEST_CASE("the test backend loads, shows and closes ads, and rewards watched one
     CHECK(services::ad_status(world, "footer") == services::AdStatus::Loaded);
     CHECK_FALSE(services::hide_ad(world, "footer").ok());
 
-    // Skipped ads give nothing; unfilled ones fail.
     services::TestSettings test = *services::test_settings(world);
     test.watch_to_end = false;
     test.show_ticks = 3;
@@ -433,7 +421,6 @@ TEST_CASE("the test backend loads, shows and closes ads, and rewards watched one
               ->find("error")
               ->as_string() == "no fill");
 
-    // The world event carries the same.
     std::vector<world::Event> seen;
     world.set_event_listener([&](const world::Event& event) { seen.push_back(event); });
     test.fill = true;
@@ -475,7 +462,6 @@ TEST_CASE("the test backend sells products, and finishing lets consumables be bo
     REQUIRE_FALSE(misspelled.ok());
     CHECK(misspelled.error().message == "no product \"coins_10\"; did you mean \"coins_100\"?");
 
-    // A consumable: completed, then refused until finished.
     REQUIRE(services::buy(world, "coins_100").ok());
     auto twice = services::buy(world, "coins_100");
     REQUIRE_FALSE(twice.ok());
@@ -500,7 +486,6 @@ TEST_CASE("the test backend sells products, and finishing lets consumables be bo
     (void)step(world);
     REQUIRE(services::finish(world, "test-2").ok());
 
-    // A non-consumable is owned once bought, and restoring delivers it again.
     REQUIRE(services::buy(world, "remove_ads").ok());
     (void)step(world);
     CHECK(services::owns(world, "remove_ads"));
@@ -515,7 +500,6 @@ TEST_CASE("the test backend sells products, and finishing lets consumables be bo
     CHECK(services::events(world)[0].purchase.state == services::PurchaseState::Restored);
     CHECK(services::events(world)[1].error.empty());
 
-    // Pending purchases wait for a parent; cancelled and failed ones end with nothing.
     test.outcome = services::PurchaseState::Pending;
     REQUIRE(services::set_test_settings(world, test).ok());
     REQUIRE(services::buy(world, "vip").ok());
@@ -543,7 +527,6 @@ TEST_CASE("the test backend sells products, and finishing lets consumables be bo
     CHECK(state.find("unfinished")->as_array().size() == 2);
     CHECK(state.find("products")->find("remove_ads")->find("price")->as_string() == "$2.49");
 
-    // Snapshots put it all back; a reset is a fresh test store.
     const services::Snapshot before = services::save(world);
     REQUIRE(services::finish(world, services::unfinished(world).front().transaction).ok());
     services::restore(world, before);
@@ -635,7 +618,6 @@ TEST_CASE("backends get requests and report from any thread, at the next tick") 
     auto unsold = services::buy(world, "vip");
     REQUIRE_FALSE(unsold.ok());
     CHECK(unsold.error().message == "the store doesn't sell \"vip\"");
-    // The purchase the store delivered again waits to be finished.
     REQUIRE(services::unfinished(world).size() == 1);
     calls->list.clear();
     REQUIRE(services::finish(world, "GPA.1").ok());
@@ -654,7 +636,6 @@ TEST_CASE("backends get requests and report from any thread, at the next tick") 
                              "ads.show bonus bottom_center", "store.restore",
                              "ads.load bonus " + bonus_id, "store.finish GPA.2 non_consumable"});
 
-    // Analytics waits for consent, then gets what the game set before it.
     calls->list.clear();
     REQUIRE(services::log_event(world, "before").ok());
     services::set_consent(world, {.analytics = services::Consent::Granted,
@@ -670,11 +651,9 @@ TEST_CASE("backends get requests and report from any thread, at the next tick") 
     CHECK(compact(*state.find("backends")) ==
           R"({"ads":"fake_ads","analytics":["fake_analytics"],"games":"none",)"
           R"("purchases":"fake_store"})");
-    // A game with no achievements or leaderboards never signs in, and its state leaves them out.
     CHECK(state.find("games") == nullptr);
     CHECK_FALSE(services::set_test_settings(world, {}).ok());
 
-    // Reports about placements the game doesn't have are dropped.
     auto reports = std::make_shared<services::Reports>();
     reports->ad_loaded("nowhere");
     CHECK(reports->take().size() == 1);
@@ -709,7 +688,6 @@ TEST_CASE("services.state and services.test drive the test backend in a session"
     CHECK(reply.value.find("products_status")->as_string() == "fetched");
     CHECK(reply.value.find("ads")->find("bonus")->find("status")->as_string() == "loaded");
 
-    // A failed call changes nothing: the ad it showed first is not showing.
     reply = call("services.test", R"({"show": "bonus", "buy": "gold"})");
     REQUIRE_FALSE(reply.ok);
     CHECK(reply.code == command::code::kNotFound);
@@ -747,7 +725,6 @@ TEST_CASE("packages' backends merge, and stopping flushes analytics and lets go 
     first.ads = std::make_unique<FakeAds>(calls);
     first.analytics.push_back(std::make_unique<FakeAnalytics>(calls));
     services::merge_backends(backends, std::move(first), "first");
-    // Analytics backends all run; a second ads backend is dropped.
     services::Backends second;
     second.ads = std::make_unique<FakeAds>(calls);
     second.analytics.push_back(std::make_unique<FakeAnalytics>(calls));
@@ -767,7 +744,7 @@ TEST_CASE("packages' backends merge, and stopping flushes analytics and lets go 
     constexpr std::string_view kNone =
         R"({"ads":"none","analytics":[],"games":"none","purchases":"none"})";
     CHECK(compact(services::backends_json(world)) == kNone);
-    services::stop(world); // does nothing before install
+    services::stop(world);
     services::install(world, test_settings());
     services::set_backends(world, std::move(backends));
     CHECK(compact(services::backends_json(world)) ==
@@ -828,7 +805,6 @@ TEST_CASE("the test backend signs the player in, keeps achievements and ranks sc
     CHECK(step(world) == std::vector<std::string>{"achievements_loaded"});
     CHECK(services::events(world)[0].unlocked.empty());
 
-    // Unlocking is heard of once, and collector unlocks when all its steps are done.
     REQUIRE(services::unlock_achievement(world, "first_win").ok());
     REQUIRE(services::unlock_achievement(world, "first_win").ok());
     REQUIRE(services::increment_achievement(world, "collector", 4).ok());
@@ -840,7 +816,6 @@ TEST_CASE("the test backend signs the player in, keeps achievements and ranks sc
     CHECK(step(world) == std::vector<std::string>{"achievement_unlocked:collector"});
     CHECK(services::achievement(world, "nowhere") == nullptr);
 
-    // Leaderboards rank by their sort order, among the other players the test settings give.
     services::TestSettings test = *services::test_settings(world);
     test.scores["high_score"] = {{.rank = 0, .player = {}, .name = "Ana", .value = 900},
                                  {.rank = 0, .player = {}, .name = "Bo", .value = 500}};
@@ -876,11 +851,9 @@ TEST_CASE("the test backend signs the player in, keeps achievements and ranks sc
     CHECK(high.entries[1] ==
           services::Score{.rank = 2, .player = "test-player", .name = "Player", .value = 700});
     CHECK(high.total == 3);
-    // On fastest_lap lower is better, so the player's time beats Ana's.
     REQUIRE(services::events(world)[1].scores.player.has_value());
     CHECK(services::events(world)[1].scores.player->rank == 1);
 
-    // The screens show over the game until show_ticks have passed.
     REQUIRE(services::show_leaderboards(world, "high_score").ok());
     auto twice = services::show_achievements(world);
     REQUIRE_FALSE(twice.ok());
@@ -894,7 +867,6 @@ TEST_CASE("the test backend signs the player in, keeps achievements and ranks sc
           R"("high_score":{"best":700}},"player":{"id":"test-player","name":"Player"},)"
           R"("sign_in":"signed_in"})");
 
-    // Mistakes are refused with the reason and the closest name.
     auto unknown = services::unlock_achievement(world, "first_wn");
     REQUIRE_FALSE(unknown.ok());
     CHECK(unknown.error().message == "no achievement \"first_wn\"; did you mean \"first_win\"?");
@@ -915,7 +887,6 @@ TEST_CASE("the test backend signs the player in, keeps achievements and ranks sc
     REQUIRE_FALSE(count.ok());
     CHECK(count.error().message == "count must be 1 to 25");
 
-    // Resetting the world, as replays do, starts a fresh test games service.
     world.reset_state();
     CHECK_FALSE(services::achievement(world, "first_win")->unlocked);
     CHECK_FALSE(services::best_score(world, "high_score").has_value());
@@ -962,7 +933,6 @@ TEST_CASE("sign-in can wait for the player, fail, or have no backend") {
         services::install(world, games_settings());
         CHECK(step(world) == std::vector<std::string>{"sign_in_failed"});
         CHECK(services::events(world)[0].error == "no games backend");
-        // Progress is still kept for the game.
         REQUIRE(services::unlock_achievement(world, "first_win").ok());
         CHECK(step(world) == std::vector<std::string>{"achievement_unlocked:first_win"});
     }
@@ -982,7 +952,6 @@ TEST_CASE("progress and scores made before the player signs in reach the platfor
     CHECK(step(world) == std::vector<std::string>{"sign_in_failed"});
     CHECK(services::events(world)[0].error == "not signed in yet");
 
-    // Signed out, progress and the best score are kept for later.
     REQUIRE(services::increment_achievement(world, "collector", 5).ok());
     REQUIRE(services::submit_score(world, "high_score", 300).ok());
     REQUIRE(services::submit_score(world, "high_score", 800).ok());
@@ -990,11 +959,9 @@ TEST_CASE("progress and scores made before the player signs in reach the platfor
           R"({"fastest_lap":{},"high_score":{"best":800,"unsent":true}})");
     calls->list.clear();
     REQUIRE(services::sign_in(world).ok());
-    REQUIRE(services::sign_in(world).ok()); // signed in already: nothing more is asked
+    REQUIRE(services::sign_in(world).ok());
     CHECK(step(world) == std::vector<std::string>{"signed_in:g-7"});
     CHECK(services::events(world)[0].player == services::Player{.id = "g-7", .name = "Mira"});
-    // first_win was unlocked on another device: loaded, not unlocked now. The platform had two
-    // of collector's steps, and gets the five made while signed out.
     CHECK(step(world) ==
           std::vector<std::string>{"achievements_loaded", "score_submitted:high_score"});
     CHECK(services::events(world)[0].unlocked == std::vector<std::string>{"first_win"});
@@ -1003,7 +970,6 @@ TEST_CASE("progress and scores made before the player signs in reach the platfor
                              "games.sign_in interactive", "games.load_achievements 2",
                              "games.submit high_score 800", "games.set_steps collector 5/10"});
 
-    // Signed in, progress goes to the platform at once.
     calls->list.clear();
     REQUIRE(services::increment_achievement(world, "collector", 5).ok());
     REQUIRE(services::load_scores(world, "high_score",
@@ -1015,7 +981,6 @@ TEST_CASE("progress and scores made before the player signs in reach the platfor
     CHECK(step(world) == std::vector<std::string>{"achievement_unlocked:collector",
                                                   "scores_loaded:high_score", "games_ui_closed"});
     const services::Scores& loaded = services::events(world)[1].scores;
-    // The services fill in what was asked for.
     CHECK(loaded.query.collection == services::Collection::Friends);
     CHECK(loaded.player->name == "Mira");
     REQUIRE(services::show_leaderboards(world).ok());
@@ -1024,7 +989,6 @@ TEST_CASE("progress and scores made before the player signs in reach the platfor
                                                   "games.show_achievements",
                                                   "games.show_leaderboards all"});
 
-    // Reports about leaderboards the game doesn't have are dropped.
     games_view->reports->score_submitted("nowhere", 1);
     games_view->reports->achievement_failed("first_win", "quota exceeded");
     CHECK(step(world) == std::vector<std::string>{"achievement_failed:first_win"});
@@ -1075,7 +1039,6 @@ TEST_CASE("services.test signs in, unlocks, submits and loads scores in a sessio
     CHECK(compact(*reply.value.find("games")->find("achievements")) ==
           R"({"collector":{"of":10,"steps":3,"unlocked":false},"first_win":{"unlocked":true}})");
 
-    // Mistakes point at the bad value, and a failed call changes nothing.
     reply = call("services.test",
                  R"({"unlock": "collector", "submit": {"leaderboard": "high_scor", "score": 1}})");
     REQUIRE_FALSE(reply.ok);
@@ -1116,7 +1079,6 @@ TEST_CASE("Apple's tracking prompt answers once, and a refusal denies personaliz
     CHECK(services::state_json(world, 0).find("consent")->find("tracking")->as_string() ==
           "denied");
 
-    // An answer that allows tracking leaves the game's consent as it was.
     services::set_consent(world, {.analytics = services::Consent::Unknown,
                                   .personalized_ads = services::Consent::Granted});
     test.tracking = services::TrackingStatus::Authorized;
@@ -1125,7 +1087,6 @@ TEST_CASE("Apple's tracking prompt answers once, and a refusal denies personaliz
     (void)step(world);
     CHECK(services::consent(world).personalized_ads == services::Consent::Granted);
 
-    // Off Apple platforms there is no prompt: the answer is unavailable, and consent stays.
 #if !defined(__APPLE__)
     world::World game(components);
     services::install(game, settings);
@@ -1173,7 +1134,6 @@ TEST_CASE("banners show where their placements say, and move there while they sh
     (void)step(world);
     calls->list.clear();
 
-    // Before it shows, a new position waits for show_ad; while it shows, the banner moves.
     REQUIRE(services::set_banner_position(world, "footer", services::BannerPosition::TopLeft));
     REQUIRE(services::show_ad(world, "footer"));
     CHECK(step(world) == std::vector<std::string>{"ad_shown:footer"});

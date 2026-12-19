@@ -25,7 +25,6 @@ bool contains(std::string_view text, std::string_view part) {
     return text.find(part) != std::string_view::npos;
 }
 
-// The path and message of each error, as "path: message".
 std::vector<std::string> describe(const std::vector<slash::json::ValidationError>& errors) {
     std::vector<std::string> out;
     out.reserve(errors.size());
@@ -35,7 +34,6 @@ std::vector<std::string> describe(const std::vector<slash::json::ValidationError
     return out;
 }
 
-// A small cast: Mira, her faction and a place.
 json::Object cast() {
     return parse(R"({
     "character/mira": {"name": "Mira", "faction": "faction/couriers", "summary": "A courier.",
@@ -46,7 +44,7 @@ json::Object cast() {
         .as_object();
 }
 
-} // namespace
+}
 
 TEST_CASE("storyboard IDs are a known kind and a lowercase name") {
     CHECK(storyboard::id_error("character/mira").empty());
@@ -163,13 +161,11 @@ TEST_CASE("edits create, change and remove entries, all or nothing") {
     CHECK(result.previous.at("character/mira") == cast().at("character/mira"));
     CHECK(result.previous.at("item/key").is_null());
 
-    // Undoing applies the reverse edits, which restore every entry exactly.
     json::Object undone = entries;
     const json::Value reverse(storyboard::reverse_edits(entries, result.previous));
     REQUIRE(storyboard::apply_edits(undone, reverse).errors.empty());
     CHECK(undone == cast());
 
-    // Any error leaves every entry as it was, and every error is reported.
     const json::Object before = entries;
     result = storyboard::apply_edits(entries, parse(R"([
         {"id": "place/docks", "version": ")" + docks +
@@ -207,7 +203,6 @@ TEST_CASE("edits create, change and remove entries, all or nothing") {
                                 {"version", storyboard::version(entries.at("character/mira"))},
                             }));
 
-    // An entry other entries still name cannot be removed on its own.
     const std::string couriers = storyboard::version(entries.at("faction/couriers"));
     result = storyboard::apply_edits(entries, parse(R"([{"id": "faction/couriers", "version": ")" +
                                                     couriers + R"(", "remove": true}])"));
@@ -303,7 +298,6 @@ TEST_CASE("check finds broken references, avoided words and missing links") {
     CHECK(contains(errors[0], "did you mean \"place/docks\"?"));
     CHECK(errors[1] == "storyboard/story.json /entries/beat~1arrival/summary: uses \"Runners\", "
                        "which term/couriers says to avoid; write \"Couriers\"");
-    // "e-mail" holds "mail" as a whole word; "mailboxes" does not.
     CHECK(errors[2] == "storyboard/story.json /entries/beat~1arrival/summary: uses \"mail\", "
                        "which term/couriers says to avoid; write \"Couriers\"");
     CHECK(errors[3] == "storyboard/story.json /entries/quest~1delivery/steps/0: uses \"mail\", "
@@ -422,7 +416,7 @@ TEST_CASE("once there are cues, scenes and beats with no music are warnings") {
         "scenes/menu.scene.json"};
     std::vector<storyboard::FileError> warnings;
     storyboard::check_music(entries, scenes, warnings);
-    CHECK(warnings.empty()); // no music planned yet
+    CHECK(warnings.empty());
 
     entries["cue/docks"] = parse(R"({"name": "Docks", "beats": ["beat/arrival"],
                                     "scenes": ["scenes/docks.scene.json", "scenes/levels"]})");
@@ -460,16 +454,13 @@ TEST_CASE("a link to a folder covers what is in it") {
 }
 
 TEST_CASE("textures keep to the palettes and budgets that cover them") {
-    // Textures of 2x2 pixels: row by row, RGBA.
     const auto texture = [](std::uint32_t width, std::uint32_t height,
                             std::vector<std::uint8_t> pixels) {
         return storyboard::Texture{.width = width, .height = height, .pixels = std::move(pixels)};
     };
     std::map<std::string, storyboard::Texture, std::less<>> textures = {
-        // On the palette, with a transparent pixel of any color.
         {"art/sprites/hero.png",
          texture(2, 2, {0, 0, 0, 255, 255, 0, 77, 255, 9, 9, 9, 0, 255, 241, 232, 128})},
-        // Two colors off it, one of them twice; one within the second palette's tolerance.
         {"art/sprites/crate.png",
          texture(2, 2, {255, 0, 0, 255, 0, 255, 0, 255, 255, 0, 0, 255, 36, 30, 44, 255})},
         {"art/title.png", texture(512, 128, {})},
@@ -484,7 +475,6 @@ TEST_CASE("textures keep to the palettes and budgets that cover them") {
         "colors": {"black": "#000000", "red": "#FF004D", "white": "#fff1e8"}})");
     entries["palette/stone"] = parse(R"({"name": "Stone", "links": ["art/sprites/crate.png"],
         "colors": {"stone": "#202428"}, "tolerance": 8})");
-    // With no links, a palette guides the art but checks nothing.
     entries["palette/mood"] = parse(R"({"name": "Mood", "colors": {"teal": "#008080"}})");
 
     std::vector<std::string> loaded;
@@ -514,7 +504,6 @@ TEST_CASE("textures keep to the palettes and budgets that cover them") {
               "ui/icon.png is 64x64 pixels; budget/ui allows 32 on a side",
           });
 
-    // Only what something covers is read: with no budget for every texture, the title is left.
     entries.erase("budget/textures");
     loaded.clear();
     errors.clear();
@@ -522,8 +511,6 @@ TEST_CASE("textures keep to the palettes and budgets that cover them") {
     CHECK(loaded == std::vector<std::string>{"art/sprites/hero.png"});
     CHECK(errors.empty());
 
-    // A texture that can't be read is left to whatever reads it, and at most three colors are
-    // named.
     std::vector<std::uint8_t> rainbow;
     for (std::uint8_t i = 1; i <= 5; ++i) {
         rainbow.insert(rainbow.end(), {static_cast<std::uint8_t>(i * 40), 0, 0, 255});
@@ -550,7 +537,6 @@ TEST_CASE("models keep to the triangles and texture sizes of the budgets that co
     entries["budget/props"] =
         parse(R"({"name": "Props", "triangles": 100, "links": ["models/props"]})");
     entries["budget/textures"] = parse(R"({"name": "Textures", "texture_size": 256})");
-    // A palette checks textures, not models: their colors are lit.
     entries["palette/wood"] =
         parse(R"({"name": "Wood", "links": ["models"], "colors": {"oak": "#806040"}})");
 
@@ -581,7 +567,6 @@ TEST_CASE("models keep to the triangles and texture sizes of the budgets that co
                        "allows 256 on a side",
                    });
 
-    // Only what a budget covers is read.
     entries.erase("budget/textures");
     loaded.clear();
     errors.clear();
@@ -603,8 +588,6 @@ TEST_CASE("style_edits refine palettes, budgets and references from accepted ass
         return out;
     };
 
-    // A palette gains the colors an accepted image under it uses, budgets what no budget limits,
-    // and references the reasons assets were accepted for.
     json::Object entries = cast();
     entries["palette/pico"] = parse(R"({"name": "PICO-8", "links": ["art/sprites"],
         "colors": {"black": "#000000", "red": "#ff004d"}})");
@@ -632,8 +615,6 @@ TEST_CASE("style_edits refine palettes, budgets and references from accepted ass
               R"(null},{"id":"reference/tree_2","set":{"links":["models/tree.glb"],"name":"A )"
               R"(pine tree","summary":"low poly reads well"},"version":null}])");
 
-    // With no palette, the colors of images drawn in a few flat ones make palette/main; the
-    // budget for everything gains what it lacks.
     json::Object plain;
     plain["budget/all"] = parse(R"({"name": "All", "triangles": 2000})");
     std::vector<storyboard::Accepted> flat;
@@ -656,7 +637,6 @@ TEST_CASE("style_edits refine palettes, budgets and references from accepted ass
           R"("texture_size":32},"version":")" +
               all + R"("}])");
 
-    // Accepted assets the style already fits need nothing.
     plain["budget/all"]["texture_size"] = 64;
     plain["palette/main"] = parse(R"({"name": "Main", "links": ["art", "logo.png"], "tolerance": 8,
         "colors": {"a": "#102030", "b": "#c86400", "c": "#000000"}})");

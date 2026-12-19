@@ -30,7 +30,7 @@ Civil civil_from_days(std::int64_t days) {
     return {yoe + (era * 400) + (month <= 2 ? 1 : 0), month, day};
 }
 
-} // namespace
+}
 
 std::string format_utc_time(std::int64_t unix_milliseconds) {
     std::int64_t seconds = unix_milliseconds / 1000;
@@ -51,4 +51,4 @@ std::string format_utc_time(std::int64_t unix_milliseconds) {
            "." + pad(millis, 3) + "Z";
 }
 
-} // namespace slash
+}

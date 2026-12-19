@@ -30,20 +30,14 @@ namespace slash::command::work {
 namespace {
 
 constexpr std::string_view kJournalSuffix = ".jsonl";
-// A rotated journal's older part: <id>.1.jsonl.
 constexpr std::string_view kRotatedSuffix = ".1.jsonl";
-// A run of reads is written once it has this many, whatever the time.
 constexpr std::size_t kMaxReadRun = 200;
-// Reads are written when the last came this long ago.
 constexpr std::int64_t kReadQuietMs = 1000;
-// What a short form keeps.
 constexpr std::size_t kBriefString = 120;
 constexpr std::size_t kBriefArray = 8;
 constexpr std::size_t kBriefKeys = 16;
 constexpr int kBriefDepth = 4;
-// A kept result larger than this, written, is cut to its numbers and counts.
 constexpr std::size_t kMaxResultBytes = std::size_t{16} << 10U;
-// The entities a line names in each part of its changes.
 constexpr std::size_t kMaxIds = 20;
 
 std::string join(std::string_view root, std::string_view relative) {
@@ -98,8 +92,6 @@ Civil civil_from_days(std::int64_t days) {
     return {yoe + (era * 400) + (month <= 2 ? 1 : 0), month, day};
 }
 
-// Whether a param's name says it holds a secret: one of its parts ("api_key", "accessToken",
-// "x-api-key") is a word such as key or token. "keys" and "monkey" are not.
 bool is_secret_key(std::string_view key) {
     static constexpr std::array<std::string_view, 9> kWords{
         "key",      "apikey", "token",         "secret",    "secrets",
@@ -122,15 +114,12 @@ bool is_secret_key(std::string_view key) {
     });
 }
 
-// A short form of a value: long strings, arrays and objects cut, deep parts elided and anything
-// that looks like a secret left out.
 json::Value brief(const json::Value& value, int depth = 0) {
     if (value.is_string()) {
         const std::string& text = value.as_string();
         if (text.size() <= kBriefString) {
             return value;
         }
-        // Not inside a UTF-8 sequence.
         std::size_t end = kBriefString - 3;
         while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0U) == 0x80U) {
             --end;
@@ -170,13 +159,11 @@ json::Value brief(const json::Value& value, int depth = 0) {
     return value;
 }
 
-// Tests and checks keep their results, which say whether the work is good.
 bool keeps_result(std::string_view command) {
     return command == "test.run" || command == "build.check" || command == "playtest.run" ||
            command.ends_with(".check");
 }
 
-// A result cut to fit a line: its short form, or its numbers, flags and the size of each list.
 json::Value kept_result(const json::Value& result) {
     json::Value kept = brief(result);
     if (json::write(kept, json::Style::Compact).size() <= kMaxResultBytes || !result.is_object()) {
@@ -196,7 +183,6 @@ json::Value kept_result(const json::Value& result) {
     return cut;
 }
 
-// diff_scenes' changes by entity, component and field name, without the values.
 json::Value summarize_changes(const json::Value& changes) {
     json::Value out = json::Object{};
     if (!changes.is_object()) {
@@ -226,7 +212,6 @@ json::Value summarize_changes(const json::Value& changes) {
         std::size_t count = 0;
         const json::Value* added = changes.find("added");
         for (const auto& [id, components] : changed->as_object()) {
-            // An added entity's components are its whole self, not a change.
             if (added != nullptr && added->is_array() &&
                 std::ranges::find(added->as_array(), json::Value(id)) != added->as_array().end()) {
                 continue;
@@ -268,7 +253,6 @@ std::string time_of_day(const json::Value& line) {
     return time->as_string().substr(11, 8);
 }
 
-// A member that is there by construction.
 const json::Value& at(const json::Value& value, std::string_view key) {
     static const json::Value kNull;
     const json::Value* found = value.find(key);
@@ -279,7 +263,6 @@ std::string compact(const json::Value& value) {
     return json::write(value, json::Style::Compact);
 }
 
-// The ids of a part of a line's changes, as "+a +b" and the like.
 void add_ids(std::string& text, const json::Value& changes, std::string_view part,
              std::string_view mark) {
     const json::Value* ids = changes.find(part);
@@ -322,7 +305,6 @@ std::string describe_changes(const json::Value& changes) {
     return text;
 }
 
-// Whether a kept test or check line passed: no error, and nothing in its result says it failed.
 bool passed(const json::Value& line) {
     if (line.find("error") != nullptr) {
         return false;
@@ -353,7 +335,6 @@ bool passed(const json::Value& line) {
     });
 }
 
-// A kept result's gist in a few words: test counts, or its verdict.
 std::string result_gist(const json::Value& line) {
     const json::Value* result = line.find("result");
     std::string gist = passed(line) ? "ok" : "failing";
@@ -374,7 +355,7 @@ std::string result_gist(const json::Value& line) {
     return gist;
 }
 
-} // namespace
+}
 
 std::string make_session_id(std::int64_t unix_milliseconds) {
     const std::int64_t seconds = unix_milliseconds / 1000;
@@ -395,8 +376,6 @@ std::string make_session_id(std::int64_t unix_milliseconds) {
 json::Value short_params(const json::Value& params) {
     return brief(params);
 }
-
-// Settings ---------------------------------------------------------------------------------------
 
 Settings read_settings(std::string_view project_root) {
     Settings settings;
@@ -430,8 +409,6 @@ Settings read_settings(std::string_view project_root) {
     return settings;
 }
 
-// Times ------------------------------------------------------------------------------------------
-
 std::string format_time(std::int64_t unix_milliseconds) {
     return slash::format_utc_time(unix_milliseconds);
 }
@@ -442,7 +419,6 @@ std::optional<std::int64_t> line_time(const json::Value& line) {
         return std::nullopt;
     }
     const std::string& text = time->as_string();
-    // YYYY-MM-DDTHH:MM[:SS[.mmm]][Z]
     if (text.size() < 16 || text[4] != '-' || text[7] != '-' ||
         (text[10] != 'T' && text[10] != ' ') || text[13] != ':') {
         return std::nullopt;
@@ -524,8 +500,6 @@ Result<std::int64_t> parse_duration(std::string_view text) {
     return number * unit;
 }
 
-// The journal ------------------------------------------------------------------------------------
-
 Journal::Journal(JournalOptions options) : options_(std::move(options)) {}
 
 Result<std::unique_ptr<Journal>> Journal::open(JournalOptions options) {
@@ -536,8 +510,6 @@ Result<std::unique_ptr<Journal>> Journal::open(JournalOptions options) {
     if (auto made = platform::create_directories(folder); !made) {
         return made.error();
     }
-    // Room for this session: the oldest sessions' journals go until the project's take less than
-    // half the most they may.
     const std::vector<JournalFile> journals = list_journals(options.project_root);
     std::uint64_t total = 0;
     for (const JournalFile& file : journals) {
@@ -577,7 +549,6 @@ Result<std::unique_ptr<Journal>> Journal::open(JournalOptions options) {
 
 Journal::~Journal() {
     flush();
-    // A session that did nothing leaves no journal.
     if (started_) {
         json::Value line;
         line["end"] = true;
@@ -634,8 +605,6 @@ void Journal::write(json::Value line) {
     line["n"] = static_cast<std::int64_t>(++sequence_);
     std::string text = compact(line);
     text += '\n';
-    // A journal past a quarter of the project's share moves to its older part, replacing the
-    // part before.
     if (bytes_ > 0 && bytes_ + text.size() > options_.max_bytes / 4) {
         const std::string older =
             join(join(options_.project_root, kFolder), id_ + std::string(kRotatedSuffix));
@@ -680,7 +649,6 @@ void Journal::record(const Call& call) {
     if (!call.client.empty()) {
         line["client"] = std::string(call.client);
     }
-    // Tenths of a millisecond.
     line["ms"] = static_cast<double>(static_cast<std::int64_t>(call.milliseconds * 10.0)) / 10.0;
     if (call.read) {
         line["read"] = true;
@@ -745,8 +713,6 @@ void Journal::flush() {
     reads_client_.clear();
     write(std::move(line));
 }
-
-// Reading journals -------------------------------------------------------------------------------
 
 std::vector<JournalFile> list_journals(std::string_view project_root) {
     std::vector<JournalFile> journals;
@@ -813,8 +779,6 @@ Result<std::vector<json::Value>> read_journal(std::string_view project_root, std
     }
     return lines;
 }
-
-// sessions.json ----------------------------------------------------------------------------------
 
 json::Value SessionEntry::to_json() const {
     json::Value value;
@@ -902,7 +866,7 @@ Result<void> write_sessions(std::string_view project_root,
     return platform::write_private_file(path, json::write(file) + "\n");
 }
 
-} // namespace
+}
 
 std::vector<SessionEntry> live_sessions(std::string_view project_root) {
     std::vector<SessionEntry> sessions = listed_sessions(project_root);
@@ -929,7 +893,6 @@ std::string pick_session(std::string_view project_root, std::string_view id) {
         return std::string(id);
     }
     if (const std::vector<SessionEntry> live = live_sessions(project_root); !live.empty()) {
-        // Newest first: IDs start with the time they started.
         return std::ranges::max(live, {}, &SessionEntry::id).id;
     }
     if (const std::vector<JournalFile> journals = list_journals(project_root); !journals.empty()) {
@@ -938,11 +901,8 @@ std::string pick_session(std::string_view project_root, std::string_view id) {
     return {};
 }
 
-// Plain words ------------------------------------------------------------------------------------
-
 namespace {
 
-// Text with a full stop, unless it ends with one already.
 std::string sentence(std::string text) {
     if (text.empty() || (text.back() != '.' && text.back() != '?' && text.back() != '!')) {
         text += '.';
@@ -950,7 +910,7 @@ std::string sentence(std::string text) {
     return text;
 }
 
-} // namespace
+}
 
 std::string plan_gist(const json::Value& plan) {
     std::string text;
@@ -1098,8 +1058,6 @@ Result<std::int64_t> parse_since(std::string_view text) {
     return system_now() - stretch.value();
 }
 
-// Digest -----------------------------------------------------------------------------------------
-
 json::Value digest(std::string_view project_root, std::int64_t since, std::string_view session) {
     std::vector<std::string> ids;
     if (!session.empty()) {
@@ -1133,7 +1091,6 @@ json::Value digest(std::string_view project_root, std::int64_t since, std::strin
         std::set<std::string> clients;
         std::int64_t session_commands = 0;
         bool active = false;
-        // The session's plan and pause as they stand, from any time.
         json::Value plan;
         json::Value paused;
         for (const json::Value& line : lines.value()) {
@@ -1278,7 +1235,6 @@ json::Value digest(std::string_view project_root, std::int64_t since, std::strin
         }
         sessions.push_back(std::move(entry));
     }
-    // A check that passed earlier in the stretch and fails now started failing.
     for (auto& [name, state] : checks.as_object()) {
         const bool was_ok = state.find("was_ok") != nullptr;
         state.as_object().erase("was_ok");
@@ -1320,7 +1276,6 @@ json::Value digest(std::string_view project_root, std::int64_t since, std::strin
         result["last_failure"] = last_failure;
     }
 
-    // The same in plain lines.
     json::Array lines;
     if (sessions.empty()) {
         lines.emplace_back("Nothing was done since " + format_time(since).substr(0, 16) + ".");
@@ -1431,8 +1386,6 @@ json::Value digest(std::string_view project_root, std::int64_t since, std::strin
     return result;
 }
 
-// Commands ---------------------------------------------------------------------------------------
-
 void register_work_commands(Registry& registry) {
     json::Value session_param;
     session_param["type"] = "string";
@@ -1496,7 +1449,6 @@ void register_work_commands(Registry& registry) {
                     }
                     picked.push_back(&line);
                 }
-                // From the start of what follows `after`, else the last ones.
                 std::size_t from = 0;
                 std::size_t to = picked.size();
                 if (after != nullptr) {
@@ -1588,7 +1540,6 @@ void register_work_commands(Registry& registry) {
             },
     });
 
-    // The session named, else the newest; a failure when there is none.
     const auto pick = [](Session& session, const json::Value& params) -> Result<std::string> {
         if (session.options().journal != nullptr) {
             session.options().journal->flush();
@@ -1603,7 +1554,6 @@ void register_work_commands(Registry& registry) {
         return id;
     };
 
-    // The session's checkpoints, listed once; history off fails with its message.
     const auto kept_of = [](Session& session, const std::string& id) -> Result<CheckpointSet> {
         auto set = read_checkpoints(session, id);
         if (!set) {
@@ -1708,7 +1658,6 @@ void register_work_commands(Registry& registry) {
                 if (from != nullptr) {
                     first = from->as_int();
                 } else {
-                    // The checkpoint before it, or itself when it is the first.
                     for (const Checkpoint& checkpoint : list) {
                         if (checkpoint.n < last) {
                             first = checkpoint.n;
@@ -1735,8 +1684,6 @@ void register_work_commands(Registry& registry) {
                 return Reply::success(std::move(result));
             },
     });
-
-    // Steering ------------------------------------------------------------------------------------
 
     const auto watchers_only = [](Session& session, std::string_view name) -> std::optional<Reply> {
         if (session.watching()) {
@@ -2011,8 +1958,6 @@ void register_work_commands(Registry& registry) {
                         list[static_cast<std::size_t>(n - 1)]["done"] = true;
                     }
                 }
-                // Steps naming storyboard tasks: the task must exist, and a step just done hands
-                // back the edit that closes it.
                 json::Array story_edits;
                 if (std::ranges::any_of(list, [](const json::Value& entry) {
                         return entry.find("story") != nullptr;
@@ -2072,4 +2017,4 @@ void register_work_commands(Registry& registry) {
     register_view_commands(registry);
 }
 
-} // namespace slash::command::work
+}

@@ -31,7 +31,6 @@ using slash::test::Rgba;
 
 namespace {
 
-// Every channel odd, as a hand-written BC7 block needs.
 constexpr std::array<Rgba, 4> kQuadrants{
     {{255, 1, 1, 255}, {1, 255, 1, 255}, {1, 1, 255, 255}, {201, 101, 51, 129}}};
 
@@ -40,7 +39,6 @@ std::string error_of(const slash::Result<T>& result) {
     return result.ok() ? "(succeeded)" : result.error().message;
 }
 
-// A 16x16 picture with smooth color and alpha, as sprites have.
 std::vector<std::uint8_t> gradient() {
     std::vector<std::uint8_t> out;
     for (std::uint32_t y = 0; y < 16; ++y) {
@@ -63,7 +61,6 @@ int largest_difference(const std::vector<std::uint8_t>& a, const std::vector<std
     return largest;
 }
 
-// The peak signal-to-noise ratio of b against a, in decibels.
 double psnr(const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b) {
     REQUIRE(a.size() == b.size());
     double squared = 0;
@@ -94,7 +91,6 @@ std::vector<Vertex2D> whole(float size) {
     return {a, b, c, b, d, c};
 }
 
-// The texture drawn over a transparent target its size.
 std::vector<std::uint8_t> drawn(render::RenderDevice& device, render::TextureId texture,
                                 std::uint32_t size) {
     auto target = device.create_texture(
@@ -109,7 +105,6 @@ std::vector<std::uint8_t> drawn(render::RenderDevice& device, render::TextureId 
     return std::move(image).value().pixels;
 }
 
-// RGBA8 texels drawn as drawn draws a texture.
 std::vector<std::uint8_t> drawn_rgba(render::RenderDevice& device,
                                      const std::vector<std::uint8_t>& rgba, std::uint32_t size) {
     auto texture = device.create_texture(
@@ -120,7 +115,7 @@ std::vector<std::uint8_t> drawn_rgba(render::RenderDevice& device,
     return out;
 }
 
-} // namespace
+}
 
 TEST_CASE("texture formats have names") {
     CHECK(render::texture_format_name(TextureFormat::Rgba8) == "rgba8");
@@ -151,11 +146,9 @@ TEST_CASE("BC7 and ASTC blocks decode as their formats specify") {
         CHECK(error_of(render::decode_texels(format, 8, 8, std::vector<std::uint8_t>(63))) ==
               "a 8x8 texture takes 64 bytes of " + name + " blocks, not 63");
     }
-    // A BC7 block in no mode decodes as transparent black, as GPUs decode it.
     auto invalid = render::decode_texels(TextureFormat::Bc7, 4, 4, std::vector<std::uint8_t>(16));
     REQUIRE(invalid.ok());
     CHECK(invalid.value() == std::vector<std::uint8_t>(64, 0));
-    // RGBA8 is as it is.
     const std::vector<std::uint8_t> rgba = quadrant_pixels(kQuadrants);
     CHECK(render::decode_texels(TextureFormat::Rgba8, 8, 8, rgba).value() == rgba);
 }
@@ -166,16 +159,13 @@ TEST_CASE("encode_texels compresses texels close to what they were, the same eac
         CAPTURE(render::texture_format_name(format));
         auto blocks = render::encode_texels(format, 16, 16, source);
         REQUIRE(blocks.ok());
-        CHECK(blocks.value().size() == 256); // a quarter of RGBA8's 1024 bytes
+        CHECK(blocks.value().size() == 256);
         CHECK(render::encode_texels(format, 16, 16, source).value() == blocks.value());
         auto decoded = render::decode_texels(format, 16, 16, blocks.value());
         REQUIRE(decoded.ok());
-        // Color and alpha changing every way at once in each block is hard for 4x4 blocks: BC7
-        // stays within about 34 dB of it, ASTC 38.
         CHECK(largest_difference(decoded.value(), source) <= 16);
         CHECK(psnr(decoded.value(), source) >= 33.0);
 
-        // One color a block comes back as it was.
         const std::vector<std::uint8_t> flat = quadrant_pixels(kQuadrants);
         auto flat_blocks = render::encode_texels(format, 8, 8, flat);
         REQUIRE(flat_blocks.ok());
@@ -197,7 +187,6 @@ TEST_CASE("JPEG files decode to RGBA, and texture paths name them") {
     CHECK(render::is_image_path("photos/beach.png"));
     CHECK_FALSE(render::is_image_path("photos/beach.gif"));
 
-    // Four flat quadrants, which JPEG keeps close at quality 100.
     Image source{.width = 16, .height = 16, .pixels = {}};
     constexpr std::array<Rgba, 4> kColors{
         {{220, 30, 30, 255}, {30, 200, 40, 255}, {40, 50, 210, 255}, {128, 128, 128, 255}}};
@@ -222,10 +211,9 @@ TEST_CASE("JPEG files decode to RGBA, and texture paths name them") {
         for (std::size_t c = 0; c < 3; ++c) {
             CHECK(std::abs(int{decoded.value().pixels[at + c]} - int{want[c]}) <= 6);
         }
-        CHECK(decoded.value().pixels[at + 3] == 255); // JPEG has no alpha
+        CHECK(decoded.value().pixels[at + 3] == 255);
     }
 
-    // A file cut short is refused.
     auto cut = render::decode_image(file.substr(0, 40));
     REQUIRE_FALSE(cut.ok());
     CHECK(cut.error().message.starts_with("not a JPEG image it can read"));
@@ -246,11 +234,9 @@ TEST_CASE("KTX2 files hold RGBA8, BC7 and ASTC textures, and other KTX2 files ar
         CHECK(read.value().block_format == format);
         CHECK(read.value().blocks == image.blocks);
         CHECK(read.value().pixels == quadrant_pixels(kQuadrants));
-        // Writing what was read gives the same file.
         CHECK(ktx2_of(read.value()) == file);
     }
 
-    // RGBA8, from an image with no blocks.
     const Image plain{.width = 8, .height = 8, .pixels = quadrant_pixels(kQuadrants)};
     const std::string rgba8 = ktx2_of(plain);
     auto read = render::decode_image(rgba8);
@@ -259,7 +245,6 @@ TEST_CASE("KTX2 files hold RGBA8, BC7 and ASTC textures, and other KTX2 files ar
     CHECK(read.value().blocks.empty());
     CHECK(read.value().pixels == plain.pixels);
 
-    // The header names the Vulkan format, BC7's here, and the level starts on a whole block.
     Image bc7{.width = 8, .height = 8, .pixels = {}};
     bc7.block_format = TextureFormat::Bc7;
     bc7.blocks = quadrant_blocks(TextureFormat::Bc7, kQuadrants);
@@ -273,15 +258,15 @@ TEST_CASE("KTX2 files hold RGBA8, BC7 and ASTC textures, and other KTX2 files ar
     CHECK(error_of(render::decode_image(file.substr(0, 90))) ==
           refused + "its header is cut short");
     std::string other = file;
-    put32(other, 12, 147); // ETC2
+    put32(other, 12, 147);
     CHECK(error_of(render::decode_image(other)) ==
           refused + "its Vulkan format 147 is not RGBA8, BC7 or ASTC 4x4");
     other = file;
-    put32(other, 32, 2); // two layers
+    put32(other, 32, 2);
     CHECK(error_of(render::decode_image(other)) ==
           refused + "it is a 3D texture, an array or a cube map, not one 2D texture");
     other = file;
-    put32(other, 44, 2); // Zstandard
+    put32(other, 44, 2);
     CHECK(error_of(render::decode_image(other)) ==
           refused + "its levels are supercompressed (scheme 2)");
     other = file;
@@ -291,11 +276,10 @@ TEST_CASE("KTX2 files hold RGBA8, BC7 and ASTC textures, and other KTX2 files ar
     CHECK(error_of(render::decode_image(file.substr(0, file.size() - 1))) ==
           refused + "its first level runs past the end of the file");
     other = file;
-    put32(other, 20, 6); // 6 wide
+    put32(other, 20, 6);
     CHECK(error_of(render::decode_image(other)) ==
           "a bc7 texture is whole 4x4 blocks, so its sides are multiples of 4, not 6x8");
 
-    // Writing checks the blocks too.
     bc7.blocks.pop_back();
     CHECK(error_of(render::encode_ktx2(bc7)) ==
           "a 8x8 texture takes 64 bytes of bc7 blocks, not 63");
@@ -322,13 +306,11 @@ TEST_CASE("every device draws BC7 and ASTC textures as their decoded texels") {
             const std::uint64_t before = device->stats().texture_bytes;
             auto texture = device->create_texture(desc, quadrant_blocks(format, kQuadrants));
             REQUIRE(texture.ok());
-            // A quarter of RGBA8's bytes where the device samples the format, else decoded.
             CHECK(device->stats().texture_bytes - before ==
                   (device->supports(format) ? 64U : 256U));
             CHECK(largest_difference(drawn(*device, texture.value(), 8),
                                      drawn_rgba(*device, quadrant_pixels(kQuadrants), 8)) <= 1);
 
-            // An update takes the same format.
             const std::array<Rgba, 4> swapped{kQuadrants[3], kQuadrants[2], kQuadrants[1],
                                               kQuadrants[0]};
             REQUIRE(device->update_texture(texture.value(), quadrant_blocks(format, swapped)).ok());
@@ -339,7 +321,6 @@ TEST_CASE("every device draws BC7 and ASTC textures as their decoded texels") {
                       std::string(render::texture_format_name(format)) + " blocks, not 256");
             device->destroy_texture(texture.value());
 
-            // Encoded texels draw as decode_texels decodes them, whoever decodes them.
             auto blocks = render::encode_texels(format, 16, 16, source);
             REQUIRE(blocks.ok());
             auto encoded = device->create_texture({.width = 16,
@@ -356,7 +337,6 @@ TEST_CASE("every device draws BC7 and ASTC textures as their decoded texels") {
             device->destroy_texture(encoded.value());
         }
     }
-    // The null device stands in for any GPU, so it samples every format.
     auto null = render::create_null_device();
     CHECK(null->supports(TextureFormat::Bc7));
     CHECK(null->supports(TextureFormat::Astc4x4));

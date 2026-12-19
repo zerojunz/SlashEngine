@@ -1,5 +1,3 @@
-// Save data for game code (slash/platform/save_data.hpp): slots written whole and read back, the
-// process's save folder a game and a session set, and the save.* commands over a project's.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -31,13 +29,11 @@ json::Value parse(std::string_view text) {
     return parsed.value();
 }
 
-// An empty folder for the test.
 std::string fresh(const std::string& name) {
     std::filesystem::remove_all(name);
     return name;
 }
 
-// A project folder with a main scene, at version.
 std::string project(const std::string& root, std::string_view version) {
     std::filesystem::remove_all(root);
     REQUIRE(platform::create_directories(root).ok());
@@ -51,7 +47,7 @@ std::string project(const std::string& root, std::string_view version) {
     return root;
 }
 
-} // namespace
+}
 
 TEST_CASE("Save slots are written whole and read back with the game version") {
     const platform::SaveStore store{.folder = fresh("save_data_slots") + "/saves",
@@ -67,14 +63,11 @@ TEST_CASE("Save slots are written whole and read back with the game version") {
     REQUIRE(loaded.ok());
     CHECK(loaded.value().data == data);
     CHECK(loaded.value().game_version == "1.2.0");
-    // "2026-11-26T20:15:00Z"
     REQUIRE(loaded.value().saved.size() == 20);
     CHECK(loaded.value().saved[10] == 'T');
     CHECK(loaded.value().saved.back() == 'Z');
-    // Nothing is left beside it.
     CHECK_FALSE(platform::exists(store.folder + "/slot1.save.json.new"));
 
-    // A slot is replaced whole; slots list newest first, then by name.
     REQUIRE(platform::save_game(store, "slot1", parse(R"({"level": 4})")).ok());
     REQUIRE(platform::save_game(store, "auto-save", json::Value(true)).ok());
     CHECK(platform::load_game(store, "slot1").value().data == parse(R"({"level": 4})"));
@@ -86,7 +79,6 @@ TEST_CASE("Save slots are written whole and read back with the game version") {
     }
     CHECK(slots[1].bytes > 0);
 
-    // Deleting empties a slot, and an empty one too.
     REQUIRE(platform::delete_save(store, "slot1").ok());
     CHECK_FALSE(platform::has_save(store, "slot1"));
     CHECK(platform::delete_save(store, "slot1").ok());
@@ -128,7 +120,6 @@ TEST_CASE("A headless game saves in the project's folder, the process's save fol
     CHECK(platform::save_store().folder == platform::project_save_folder(root));
     CHECK(platform::save_store().game_version == "2.0.0");
     CHECK(platform::save_data_ready());
-    // Game code saves with the process's folder.
     REQUIRE(platform::save_game("quick", parse(R"({"x": 1})")).ok());
     CHECK(platform::has_save("quick"));
     CHECK(platform::load_game("quick").value().game_version == "2.0.0");
@@ -146,7 +137,6 @@ TEST_CASE("save.* commands read and write the project's save slots") {
     command::register_builtin_commands(commands);
     {
         command::Session session(components, commands, {.project_root = root});
-        // Game code in the session saves where the commands look.
         CHECK(platform::save_store().folder == platform::project_save_folder(root));
         const auto call = [&](std::string_view name, std::string_view params) {
             return session.call(name, parse(params));
@@ -167,7 +157,6 @@ TEST_CASE("save.* commands read and write the project's save slots") {
         CHECK(call("save.delete", R"({"slot": "slot1"})").value.find("deleted")->as_bool());
         CHECK_FALSE(call("save.delete", R"({"slot": "slot1"})").value.find("deleted")->as_bool());
     }
-    // A test's session writes nothing.
     command::Session tests(components, commands, {.project_root = root, .write_files = false});
     CHECK_FALSE(tests.call("save.write", parse(R"({"slot": "a", "data": 1})")).ok);
     CHECK(tests.call("save.list", parse("{}")).ok);

@@ -35,7 +35,6 @@ using Float3 = std::array<float, 3>;
 
 namespace {
 
-// The error a call failed with, or "(succeeded)".
 template <typename T>
 std::string error_of(const slash::Result<T>& result) {
     return result.ok() ? "(succeeded)" : result.error().message;
@@ -48,8 +47,6 @@ Float3 sum(const Float3& a, const Float3& b) {
     return {a[0] + b[0], a[1] + b[1], a[2] + b[2]};
 }
 
-// A square of side size around center, facing normal, with u along the texture's x and up
-// along its -y: cross(u, up) is normal. Its corners wind clockwise seen from the front.
 std::vector<Vertex3D> quad(const Float3& center, const Float3& u, const Float3& up,
                            const Float3& normal, float size) {
     const auto corner = [&](float s, float t) {
@@ -66,7 +63,6 @@ std::vector<Vertex3D> quad(const Float3& center, const Float3& u, const Float3& 
     return {top_left, top_right, bottom_right, top_left, bottom_right, bottom_left};
 }
 
-// A cube of side 1 around the origin.
 std::vector<Vertex3D> cube() {
     struct Face {
         Float3 normal;
@@ -90,7 +86,6 @@ std::vector<Vertex3D> cube() {
     return out;
 }
 
-// A turn of degrees about the Y axis, then a move to (x, y, z).
 Mat4 placed(float degrees, float x, float y, float z) {
     const slash::Vec2 turn = slash::cos_sin(degrees * 3.14159265F / 180.0F);
     return {static_cast<float>(turn.x), 0, static_cast<float>(-turn.y), 0, 0, 1, 0, 0,
@@ -127,7 +122,6 @@ render::TextureDesc target_desc(std::uint32_t size) {
     return {.width = size, .height = size, .render_target = true};
 }
 
-// An 8x8 texture of two colors in a checker of 2x2 squares, the left half's alpha 0.
 std::vector<std::uint8_t> checker() {
     std::vector<std::uint8_t> texels;
     for (int y = 0; y < 8; ++y) {
@@ -142,7 +136,6 @@ std::vector<std::uint8_t> checker() {
     return texels;
 }
 
-// A frame of every kind of mesh draw: lit, textured, emissive, blended, scissored and culled.
 Image draw_everything(RenderDevice& device, std::uint32_t size,
                       render::RenderMethod method = render::RenderMethod::ForwardPlus) {
     auto target = device.create_texture(target_desc(size));
@@ -154,7 +147,6 @@ Image draw_everything(RenderDevice& device, std::uint32_t size,
     auto box = device.create_mesh(cube(), {});
     REQUIRE(box.ok());
     const std::vector<Vertex3D> square = quad({0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, 1.0F);
-    // The same square through indices.
     const std::vector<Vertex3D> corners{square[0], square[1], square[2], square[5]};
     const std::vector<std::uint32_t> indices{0, 1, 2, 0, 2, 3};
     auto card = device.create_mesh(corners, indices);
@@ -181,7 +173,6 @@ Image draw_everything(RenderDevice& device, std::uint32_t size,
             .draw_mesh(box.value(), placed(30.0F, 0.0F, 0.0F, 0.0F),
                        {.albedo = {0.8F, 0.25F, 0.2F, 1.0F}, .metallic = 0.3F, .roughness = 0.45F})
             .ok());
-    // A small glowing cube, unshaded and emissive ones beside it.
     CHECK(device
               .draw_mesh(box.value(), placed(10.0F, -1.2F, -0.25F, 1.0F),
                          {.albedo = {0.1F, 0.1F, 0.1F, 1.0F},
@@ -192,8 +183,6 @@ Image draw_everything(RenderDevice& device, std::uint32_t size,
               .draw_mesh(box.value(), placed(-20.0F, 1.3F, -0.25F, -1.2F),
                          {.albedo = {0.9F, 0.9F, 0.2F, 1.0F}, .unshaded = true})
               .ok());
-    // A blended card in front of the cube, and a scissored one beside it, drawn before what it
-    // stands in front of, so only depth puts it there.
     CHECK(device
               .draw_mesh(
                   card.value(), placed(0.0F, 0.6F, 0.2F, 1.2F),
@@ -205,7 +194,6 @@ Image draw_everything(RenderDevice& device, std::uint32_t size,
                           .transparency = render::Transparency::AlphaScissor,
                           .cull = render::CullMode::Disabled})
               .ok());
-    // A card facing away from the camera: culled by default.
     CHECK(device.draw_mesh(card.value(), placed(180.0F, 0.0F, 1.2F, 0.0F), {}).ok());
     REQUIRE(device.end_frame().ok());
     auto image = device.read_texture(target.value());
@@ -224,7 +212,7 @@ std::array<int, 4> pixel(const Image& image, std::uint32_t x, std::uint32_t y) {
             image.pixels.at(at + 3)};
 }
 
-} // namespace
+}
 
 TEST_CASE("perspective and orthogonal projections use reversed depth") {
     const Mat4 p = render::perspective(75.0F, 1.5F, 0.05F, 4000.0F);
@@ -233,7 +221,6 @@ TEST_CASE("perspective and orthogonal projections use reversed depth") {
     CHECK(p[5] == doctest::Approx(f));
     CHECK(p[11] == -1.0F);
     CHECK(p[15] == 0.0F);
-    // The near plane goes to depth 1 and the far plane to 0.
     const auto depth_at = [](const Mat4& m, float distance) {
         const float z = (m[10] * -distance) + m[14];
         const float w = (m[11] * -distance) + m[15];
@@ -253,15 +240,12 @@ TEST_CASE("perspective and orthogonal projections use reversed depth") {
 }
 
 TEST_CASE("frustum is set from a view's tangents, as an XR eye's projection") {
-    // Symmetric tangents give the perspective projection.
     const float t = std::tan(37.5F * 3.14159265F / 180.0F);
     const Mat4 symmetric = render::frustum(-t * 1.5F, t * 1.5F, -t, t, 0.05F, 4000.0F);
     const Mat4 p = render::perspective(75.0F, 1.5F, 0.05F, 4000.0F);
     for (std::size_t i = 0; i < 16; ++i) {
         CHECK(symmetric[i] == doctest::Approx(p[i]).epsilon(1e-5));
     }
-    // A left eye seeing further out than in: a point straight ahead lands right of center, and
-    // the view's edges land at the image's.
     const Mat4 eye = render::frustum(-1.2F, 0.8F, -1.0F, 1.0F, 0.1F, 100.0F);
     const auto x_at = [&](float x, float distance) {
         return ((eye[0] * x) + (eye[8] * -distance)) / (eye[11] * -distance);
@@ -273,13 +257,11 @@ TEST_CASE("frustum is set from a view's tangents, as an XR eye's projection") {
 
 TEST_CASE("look_at sees the target straight ahead, down -Z") {
     const Mat4 camera = render::look_at({0.0F, 0.0F, 5.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
-    // The origin is 5 in front; a point above it is above in the camera's space.
     CHECK(camera[14] == doctest::Approx(-5.0F));
     CHECK(camera[12] == doctest::Approx(0.0F));
     CHECK(camera[5] == doctest::Approx(1.0F));
     const Mat4 side = render::look_at({3.0F, 0.0F, 0.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
-    // From +X, the world's -Z is to the camera's left... and +Z to its right.
-    const float right_of_plus_z = side[8]; // camera x of world (0, 0, 1)
+    const float right_of_plus_z = side[8];
     CHECK(right_of_plus_z == doctest::Approx(-1.0F));
     CHECK(side[14] == doctest::Approx(-3.0F));
 }
@@ -338,14 +320,12 @@ TEST_CASE("every device checks meshes, scenes and mesh draws") {
         REQUIRE(device->end_frame().ok());
         CHECK(error_of(device->draw_mesh(mesh.value(), identity, {})) ==
               "draw_mesh needs a frame; call begin_frame first");
-        // A mesh's vertices are replaced by as many, as a skinned mesh's are.
         CHECK(error_of(device->update_mesh(mesh.value(), std::span(triangle).first(2))) ==
               "a mesh's new vertices are as many as it has, 3, not 2");
         CHECK(error_of(device->update_mesh(mesh.value(), broken)) ==
               "vertex 1's numbers are finite");
         CHECK(error_of(device->update_mesh(static_cast<MeshId>(99), triangle)) == "no mesh 99");
         CHECK(device->update_mesh(mesh.value(), triangle).ok());
-        // A destroyed mesh is gone.
         device->destroy_mesh(mesh.value());
         REQUIRE(
             device->begin_frame({.target = target.value(), .clear = {}, .scene = render::Scene3D{}})
@@ -370,7 +350,6 @@ TEST_CASE("each mesh draw is a draw of its own, counting its triangles") {
                     .ok());
         REQUIRE(device->draw_mesh(box.value(), placed(0, 0, 0, 0), {}).ok());
         REQUIRE(device->draw_mesh(box.value(), placed(45, 0, 0, 0), {}).ok());
-        // Destroyed during the frame, it still draws in it.
         device->destroy_mesh(box.value());
         REQUIRE(device->end_frame().ok());
         CHECK(device->stats().draws - before.draws == 2);
@@ -401,8 +380,6 @@ TEST_CASE("every device lights a face by its formulas") {
         };
         render::Scene3D scene;
         scene.camera = render::look_at({0, 0, 3}, {0, 0, 0}, {0, 1, 0});
-        // A white light straight onto a gray face seen head on: Burley diffuse gives the albedo
-        // in linear, 0.21497, and Schlick-GGX specular adds 0.005 at roughness 1, so sRGB 129.
         scene.lights = {{.direction = {0.0F, 0.0F, -1.0F}}};
         const std::array<int, 4> lit = shade(scene);
         CAPTURE(lit);
@@ -410,13 +387,11 @@ TEST_CASE("every device lights a face by its formulas") {
         CHECK(lit[0] == lit[1]);
         CHECK(lit[1] == lit[2]);
         CHECK(lit[3] == 255);
-        // From behind, only the ambient light is left: 0.21404 times the albedo, sRGB 61.
         scene.lights = {{.direction = {0.0F, 0.0F, 1.0F}}};
         scene.ambient = {0.5F, 0.5F, 0.5F};
         const std::array<int, 4> ambient = shade(scene);
         CAPTURE(ambient);
         CHECK(std::abs(ambient[0] - 61) <= 1);
-        // A light whose cull mask misses the draw's layers lights nothing.
         scene.lights = {{.direction = {0.0F, 0.0F, -1.0F}, .cull_mask = 2}};
         CHECK(shade(scene) == ambient);
         device->destroy_mesh(card.value());
@@ -530,7 +505,6 @@ TEST_CASE("2D draws go over a frame's meshes") {
 TEST_CASE("GPUs draw meshes as the software device does") {
     const auto software = render::create_software_device();
     const Image forward = draw_everything(*software, 96);
-    // The OpenGL devices always draw as Compatibility, which blends the card in sRGB.
     const Image compatibility = draw_everything(*software, 96, render::RenderMethod::Compatibility);
     for (auto& device : slash::test::hardware_devices()) {
         CAPTURE(render::backend_name(device->backend()));
@@ -538,7 +512,6 @@ TEST_CASE("GPUs draw meshes as the software device does") {
                             device->backend() == render::Backend::OpenGlEs;
         const Image& expected = opengl ? compatibility : forward;
         const Image image = draw_everything(*device, 96);
-        // Edges may land a pixel apart, and the GPU's sin and pow differ in their last bits.
         int differing = 0;
         int worst = 0;
         std::string first;
@@ -563,7 +536,6 @@ TEST_CASE("GPUs draw meshes as the software device does") {
         CAPTURE(worst);
         CHECK(differing <= 20);
         if (differing > 20) {
-            // Both pictures, to see what differs where only the test's output reaches (CI).
             auto drawn = render::encode_png(image);
             auto wanted = render::encode_png(expected);
             REQUIRE(drawn.ok());
@@ -580,7 +552,6 @@ TEST_CASE("every device draws a mesh's LODs from their own indices") {
     const std::vector<Vertex3D> square = quad({0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, 1.0F);
     const std::vector<Vertex3D> corners{square[0], square[1], square[2], square[5]};
     const std::vector<std::uint32_t> indices{0, 1, 2, 0, 2, 3};
-    // The LOD keeps the upper right triangle: top left, top right, bottom right.
     const std::vector<std::uint32_t> upper_right{0, 1, 2};
     const std::array<std::span<const std::uint32_t>, 1> lods{upper_right};
     for (auto& device : devices) {
@@ -595,7 +566,6 @@ TEST_CASE("every device draws a mesh's LODs from their own indices") {
               "index 2 of LOD 1 is 9, past the mesh's 4 vertices");
         auto card = device->create_mesh(corners, indices, lods);
         REQUIRE_MESSAGE(card.ok(), error_of(card));
-        // A mesh without indices draws its vertices in order, and its LODs by theirs.
         auto unindexed = device->create_mesh(square, {}, lods);
         REQUIRE_MESSAGE(unindexed.ok(), error_of(unindexed));
         auto target = device->create_texture(target_desc(16));
@@ -657,7 +627,6 @@ TEST_CASE("every device replaces a mesh's indices and draws them as a new mesh w
         scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 10.0F);
         const Material3D white{.albedo = {1.0F, 1.0F, 1.0F, 1.0F}, .unshaded = true};
         const Mat4 identity = placed(0.0F, 0.0F, 0.0F, 0.0F);
-        // The triangles drawn, and the pixels they leave.
         const auto drawn = [&](MeshId mesh) {
             const render::Stats before = device->stats();
             REQUIRE(device
@@ -676,7 +645,6 @@ TEST_CASE("every device replaces a mesh's indices and draws them as a new mesh w
             return out;
         };
 
-        // A mesh with a LOD starts as one triangle.
         auto mesh = device->create_mesh(corners, upper_right, lods);
         REQUIRE_MESSAGE(mesh.ok(), error_of(mesh));
         CHECK(error_of(device->update_mesh_indices(mesh.value(), {})) ==
@@ -690,7 +658,6 @@ TEST_CASE("every device replaces a mesh's indices and draws them as a new mesh w
         CHECK(error_of(device->update_mesh_indices(static_cast<MeshId>(99), both)) == "no mesh 99");
         CHECK(drawn(mesh.value()).first == 1);
 
-        // More indices than it had, then fewer, each as a mesh made with them draws.
         for (const std::vector<std::uint32_t>* indices : {&both, &lower_left, &both}) {
             CAPTURE(indices->size());
             REQUIRE_MESSAGE(device->update_mesh_indices(mesh.value(), *indices).ok(),
@@ -704,8 +671,6 @@ TEST_CASE("every device replaces a mesh's indices and draws them as a new mesh w
             CHECK(replaced.second.pixels == made.second.pixels);
             device->destroy_mesh(fresh.value());
         }
-        // Grown past its room to an odd number of triangles (a buffer a storage binding reads
-        // whole is a multiple of 4 bytes), and drawn as a new mesh draws.
         std::vector<std::uint32_t> many;
         for (int t = 0; t < 1001; ++t) {
             many.insert(many.end(), {0, 1, 2});
@@ -713,7 +678,6 @@ TEST_CASE("every device replaces a mesh's indices and draws them as a new mesh w
         REQUIRE(device->update_mesh_indices(mesh.value(), many).ok());
         CHECK(drawn(mesh.value()).first == 1001);
         REQUIRE(device->update_mesh_indices(mesh.value(), both).ok());
-        // Its LODs went with the old indices.
         REQUIRE(device->begin_frame({.target = target.value(), .clear = {}, .scene = scene}).ok());
         CHECK(error_of(device->draw_mesh(mesh.value(), identity, white, 1,
                                          render::ShadowCasting::On, std::nullopt, 1)) ==
@@ -728,20 +692,17 @@ TEST_CASE("every device replaces a mesh's indices and draws them as a new mesh w
 
 namespace {
 
-// A linear color's byte in sRGB, by the exact curve.
 int srgb_byte(float linear) {
     const double s = linear <= 0.0031308F ? linear * 12.92
                                           : (1.055 * std::pow(double{linear}, 1.0 / 2.4)) - 0.055;
     return static_cast<int>(std::lround(std::clamp(s, 0.0, 1.0) * 255.0));
 }
 
-// An sRGB byte's linear value, by the exact curve.
 double linear_of(int byte) {
     const double s = byte / 255.0;
     return s <= 0.04045 ? s / 12.92 : std::pow((s + 0.055) / 1.055, 2.4);
 }
 
-// A sphere of radius around center, with its tangents along its lines of latitude.
 std::vector<Vertex3D> sphere(const Float3& center, float radius) {
     constexpr int kRings = 16;
     constexpr int kSegments = 24;
@@ -771,7 +732,6 @@ std::vector<Vertex3D> sphere(const Float3& center, float radius) {
     return out;
 }
 
-// Three spheres, with a rim, a clearcoat and anisotropy, under two lights and a sky they reflect.
 Image draw_layers(RenderDevice& device, std::uint32_t size, render::RenderMethod method) {
     auto target = device.create_texture(target_desc(size));
     REQUIRE(target.ok());
@@ -833,7 +793,7 @@ Image draw_layers(RenderDevice& device, std::uint32_t size, render::RenderMethod
     return image.value();
 }
 
-} // namespace
+}
 
 TEST_CASE("every device lights a rim, a clearcoat and anisotropy by its formulas") {
     for (auto& device : slash::test::drawing_devices()) {
@@ -841,7 +801,6 @@ TEST_CASE("every device lights a rim, a clearcoat and anisotropy by its formulas
         const std::vector<Vertex3D> square = quad({0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, 2.0F);
         auto card = device->create_mesh(square, {});
         REQUIRE(card.ok());
-        // An odd size, so the middle pixel sees the card head on.
         auto target = device->create_texture(target_desc(9));
         REQUIRE(target.ok());
         const auto shade = [&](const render::Scene3D& scene, const render::Material3D& material) {
@@ -857,10 +816,6 @@ TEST_CASE("every device lights a rim, a clearcoat and anisotropy by its formulas
         scene.camera = render::look_at({0, 0, 3}, {0, 0, 0}, {0, 1, 0});
         render::Material3D material{.albedo = {0.5F, 0.5F, 0.5F, 1.0F}};
 
-        // A light behind the card lights only its rim, which a light's shadow side doesn't stop:
-        // at roughness 1 the rim is the light's color (times pi), white
-        // toward the albedo by rim_tint, times the albedo as diffuse light is. The albedo is
-        // sRGB 0.5, linear 0.214.
         scene.lights = {{.direction = {0.1F, 0.0F, 0.995F}}};
         CHECK(shade(scene, material)[0] == 0);
         material.rim = 1.0F;
@@ -874,9 +829,6 @@ TEST_CASE("every device lights a rim, a clearcoat and anisotropy by its formulas
         CHECK(std::abs(rim[0] - srgb_byte(kPi * kAlbedo * kAlbedo)) <= 2);
         material.rim = 0.0F;
 
-        // A light straight on: the clearcoat adds its coat, the light (pi) times its specular
-        // (0.5, Light3D's light_specular), clearcoat, D_GGX at its roughness's alpha (0.1 at 1),
-        // 0.25 for its visibility and Fresnel's 0.04 at its peak.
         scene.lights = {{.direction = {0.0F, 0.0F, -1.0F}}};
         const std::array<int, 4> plain = shade(scene, material);
         material.clearcoat = 0.25F;
@@ -889,8 +841,6 @@ TEST_CASE("every device lights a rim, a clearcoat and anisotropy by its formulas
         CHECK(linear_of(coated[0]) - linear_of(plain[0]) == doctest::Approx(coat).epsilon(0.08));
         material.clearcoat = 0.0F;
 
-        // A light off to the side along the card's tangent (x) or across it (y): the same to an
-        // isotropic surface, but anisotropy stretches the highlight along the tangent.
         material.roughness = 0.4F;
         render::Scene3D along = scene;
         along.lights = {{.direction = {-0.5F, 0.0F, -0.866F}}};

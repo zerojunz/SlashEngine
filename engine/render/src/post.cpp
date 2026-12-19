@@ -15,7 +15,6 @@ namespace slash::render::detail {
 
 namespace {
 
-// x to the power y for x of 0 or more, the same bits on every platform.
 float power(float x, float y) {
     if (!(x > 0.0F)) {
         return 0.0F;
@@ -224,7 +223,7 @@ Float4 post_pixel(const PostUniforms& uniforms, const Image& source, const Image
     return {rgb[0], rgb[1], rgb[2], color[3]};
 }
 
-} // namespace
+}
 
 bool post_processes(const PostProcess& post) {
     return post.glow || post.adjustments;
@@ -338,4 +337,4 @@ void run_post_pass(const PostUniforms& uniforms, const Image& source, const Imag
     }
 }
 
-} // namespace slash::render::detail
+}

@@ -1,12 +1,8 @@
-# gitleaks config for scripts/check-secrets.sh: gitleaks' own rules, plus the credentials this
-# project's release, benchmark, export and store-publishing steps read from environment variables.
 title = "SlashEngine secret scan"
 
 [extend]
 useDefault = true
 
-# A value written next to one of the credential variables, in a shell script, YAML, JSON or a doc.
-# References ($VAR, ${{ secrets.VAR }}, <placeholder>, %VAR%) aren't values and don't match.
 [[rules]]
 id = "slash-credential-variable"
 description = "A credential written into a file instead of read from its environment variable"
@@ -14,7 +10,6 @@ regex = '''\b(?:APPLE_(?:ID|APP_PASSWORD|TEAM_ID|DEVELOPER_ID_CERTIFICATE(?:_PAS
 secretGroup = 1
 keywords = ["apple_", "bench_", "butler_api_key", "steam_", "epic_client_", "gog_", "password", "secret", "token"]
 
-# An Apple app-specific password (xxxx-xxxx-xxxx-xxxx) near a word that says what it is.
 [[rules]]
 id = "apple-app-specific-password"
 description = "An Apple app-specific password, as notarytool uses"
@@ -22,7 +17,6 @@ regex = '''(?i)(?:apple|app[_ -]?specific|notar|app_password|altool)[^\n]{0,40}?
 secretGroup = 1
 keywords = ["apple", "app-specific", "app specific", "app_specific", "notar", "app_password", "altool"]
 
-# A .p12/.pfx bundle (certificate and private key, such as a Developer ID export) in base64.
 [[rules]]
 id = "pkcs12-base64"
 description = "A base64 certificate bundle with its private key"

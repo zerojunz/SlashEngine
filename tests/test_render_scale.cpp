@@ -1,5 +1,3 @@
-// The render scale (render/upscaler.hpp) in the canvas renderer, project.json and the commands:
-// the world drawn smaller or larger and scaled to the screen, under controls drawn at full size.
 
 #include "slash/asset/assets.hpp"
 #include "slash/canvas/canvas.hpp"
@@ -51,7 +49,6 @@ bool contains(std::string_view text, std::string_view part) {
     return text.find(part) != std::string_view::npos;
 }
 
-// Files in memory, for a world's assets.
 struct MemoryFiles {
     std::map<std::string, std::string, std::less<>> files;
 
@@ -94,9 +91,6 @@ constexpr Rgba kBlack{0, 0, 0, 255};
 constexpr Rgba kRed{255, 0, 0, 255};
 constexpr Rgba kWhite{255, 255, 255, 255};
 
-// A 16x8 screen: a white 4x4 sprite at (4, 0) in the world, a red control over (10, 0) to
-// (14, 3), a green sprite at (12, 4) on a canvas layer below the world and a white one at (0, 4)
-// on a layer above it.
 struct Scene {
     MemoryFiles files;
     asset::Assets assets{files.source()};
@@ -150,7 +144,6 @@ struct Scene {
     }
 };
 
-// Checks a pixel's color within a tolerance a channel.
 void check_pixel(const render::Image& image, std::uint32_t x, std::uint32_t y, Rgba want,
                  int tolerance = 0) {
     const Rgba got = pixel(image, x, y);
@@ -163,7 +156,6 @@ void check_pixel(const render::Image& image, std::uint32_t x, std::uint32_t y, R
     }
 }
 
-// What an added upscaler was asked to do, for the test that counts its calls.
 struct Calls {
     int made = 0;
     int inputs = 0;
@@ -176,7 +168,6 @@ Calls& calls() {
     return instance;
 }
 
-// Stretches the render with no filtering, counting its calls.
 class Counting final : public render::Upscaler {
 public:
     Counting() { ++calls().made; }
@@ -216,7 +207,7 @@ private:
     render::TextureId texture_ = render::TextureId::None;
 };
 
-} // namespace
+}
 
 TEST_CASE("the world draws at the render scale under controls and layers drawn at full size") {
     Scene scene;
@@ -227,7 +218,6 @@ TEST_CASE("the world draws at the render scale under controls and layers drawn a
     check_pixel(native.image, 11, 5, kBlack);
     check_pixel(native.image, 12, 5, {0, 255, 0, 255});
 
-    // Bilinear at a scale of 1 is no scaling at all.
     scene.scale({.mode = "bilinear", .scale = 1.0F, .fsr_sharpness = 0.2F, .upscaler = ""});
     const canvas::Capture same = scene.capture();
     CHECK(same.scaled.upscaler.empty());
@@ -240,11 +230,8 @@ TEST_CASE("the world draws at the render scale under controls and layers drawn a
         CHECK(half.scaled.size ==
               render::UpscaleSize{
                   .render_width = 8, .render_height = 4, .output_width = 16, .output_height = 8});
-        // The sprite's left edge falls between texels 1 and 2 of the 8x4 render: a quarter and
-        // three quarters of the way to white.
         check_pixel(half.image, 3, 1, {64, 64, 64, 255}, 1);
         check_pixel(half.image, 4, 1, {191, 191, 191, 255}, 1);
-        // The layer below the world is scaled with it; the controls and the layer above aren't.
         check_pixel(half.image, 11, 5, {0, 64, 0, 255}, 1);
         check_pixel(half.image, 12, 5, {0, 191, 0, 255}, 1);
         check_pixel(half.image, 9, 1, kBlack);
@@ -267,7 +254,6 @@ TEST_CASE("the world draws at the render scale under controls and layers drawn a
         check_pixel(fsr.image, 9, 1, kBlack);
         check_pixel(fsr.image, 10, 1, kRed);
         check_pixel(fsr.image, 3, 5, kWhite);
-        // A softer sharpness (2 stops) changes what RCAS draws.
         scene.scale({.mode = "fsr", .scale = 0.5F, .fsr_sharpness = 2.0F, .upscaler = ""});
         const render::Image soft = scene.capture().image;
         CHECK(soft.pixels != fsr.image.pixels);
@@ -279,8 +265,6 @@ TEST_CASE("the world draws at the render scale under controls and layers drawn a
         CHECK(twice.scaled.upscaler == "bilinear");
         CHECK(twice.scaled.size.render_width == 32);
         CHECK(twice.scaled.size.render_height == 16);
-        // Every edge is on an even texel of the 32x16 render, so each pair averages to the
-        // native pixel.
         CHECK(twice.image.pixels == native.image.pixels);
     }
 
@@ -326,12 +310,10 @@ TEST_CASE("an added upscaler is made once, used where it runs and released") {
         CHECK(calls().inputs == 2);
         CHECK(calls().upscales == 2);
         CHECK(calls().released == 0);
-        // No filtering: the sprite's left edge stays one step, two pixels from where it was.
         const render::Image image = device->read_texture(target).value();
         check_pixel(image, 3, 1, kBlack);
         check_pixel(image, 4, 1, kWhite);
 
-        // Where it doesn't run (a vendor's on another vendor's GPU), the mode's takes over.
         calls().runs = false;
         REQUIRE(renderer.draw(scene.world, options).ok());
         CHECK(renderer.scaled().upscaler == "bilinear");
@@ -340,7 +322,6 @@ TEST_CASE("an added upscaler is made once, used where it runs and released") {
         REQUIRE(renderer.draw(scene.world, options).ok());
         CHECK(calls().made == 2);
     }
-    // The renderer releases the one it has when it goes.
     CHECK(calls().released == 2);
     render::clear_added_upscalers();
 }
@@ -353,7 +334,6 @@ TEST_CASE("project.json's rendering.scaling is read and checked") {
     const slash::runtime::Project parsed = slash::runtime::parse_project(project).value();
     CHECK(parsed.scaling ==
           render::Scaling{.mode = "fsr", .scale = 0.5F, .fsr_sharpness = 1.0F, .upscaler = ""});
-    // The default is no scaling.
     json::Value plain = project;
     plain["rendering"] = json::Value(json::Object{});
     CHECK(slash::runtime::parse_project(plain).value().scaling == render::Scaling{});
@@ -366,7 +346,6 @@ TEST_CASE("project.json's rendering.scaling is read and checked") {
     };
     project["rendering"]["scaling"] = parse(R"({"mode": "fsr2", "scale": 0.67})");
     CHECK(slash::runtime::validate_project(project).empty());
-    // The MetalFX modes are valid everywhere: where MetalFX isn't, they fall back.
     project["rendering"]["scaling"] = parse(R"({"mode": "metalfx_temporal", "scale": 0.67})");
     CHECK(slash::runtime::validate_project(project).empty());
     auto error = first_error(R"({"mode": "metalfx_temporl"})");
@@ -426,7 +405,6 @@ TEST_CASE("display.set changes the render scale, and frame.capture and display.l
         };
         ok("scene.open", R"({"path": "main.scene.json"})");
 
-        // The project's settings, and what the game's last frame drew with: none yet.
         CHECK(*ok("display.list", "{}").find("scaling") ==
               parse(R"({"sharpness": 0.2, "in_effect": "none", "mode": "fsr",
                         "scale": 0.5})"));
@@ -434,7 +412,6 @@ TEST_CASE("display.set changes the render scale, and frame.capture and display.l
         CHECK(captured.find("upscaler")->as_string() == "fsr");
         CHECK(*captured.find("render_size") == parse("[8, 4]"));
 
-        // The game draws a frame: display.list says what it scaled with.
         const render::TextureId target = device
                                              ->create_texture({.width = 16,
                                                                .height = 8,
@@ -447,7 +424,6 @@ TEST_CASE("display.set changes the render scale, and frame.capture and display.l
               parse(R"({"sharpness": 0.2, "in_effect": "fsr", "mode": "fsr", "scale": 0.5,
                         "render_size": [8, 4]})"));
 
-        // Fields left out stay as they were.
         const json::Value set = ok("display.set", R"({"scaling": {"mode": "bilinear"}})");
         CHECK(set.find("scaling")->find("mode")->as_string() == "bilinear");
         CHECK(set.find("scaling")->find("scale")->as_double() == doctest::Approx(0.5));
@@ -456,12 +432,9 @@ TEST_CASE("display.set changes the render scale, and frame.capture and display.l
         CHECK(captured.find("upscaler")->as_string() == "bilinear");
         CHECK(*captured.find("colors") ==
               parse("[[0.251, 0.251, 0.251, 1], [0.749, 0.749, 0.749, 1]]"));
-        // fsr2 scales only the 3D world: a world without one scales with bilinear.
         ok("display.set", R"({"scaling": {"mode": "fsr2"}})");
         captured = ok("frame.capture", R"({"points": [[3, 1], [4, 1]]})");
         CHECK(captured.find("upscaler")->as_string() == "bilinear");
-        // MetalFX's modes fall back where MetalFX isn't: the spatial one to FSR, and
-        // the temporal one to FSR 2, which here is bilinear too.
         ok("display.set", R"({"scaling": {"mode": "metalfx_spatial"}})");
         captured = ok("frame.capture", R"({"points": [[3, 1], [4, 1]]})");
         CHECK(captured.find("upscaler")->as_string() == "fsr");
@@ -475,7 +448,6 @@ TEST_CASE("display.set changes the render scale, and frame.capture and display.l
         CHECK(captured.find("upscaler") == nullptr);
         CHECK(*captured.find("colors") == parse("[[0, 0, 0, 1], [1, 1, 1, 1]]"));
 
-        // Bad settings change nothing.
         command::Reply bad =
             session.call("display.set", parse(R"({"scaling": {"mode": "metalfx_spatail"}})"));
         CHECK(bad.code == command::code::kInvalidArgument);

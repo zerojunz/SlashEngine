@@ -1,17 +1,3 @@
-// A game's own frame generator, as DLSS Frame Generation, DLSS Multi Frame Generation or XeSS
-// Frame Generation come in from a vendor's SDK, made with render::add_frame_generator and run by
-// the device in place of the engine's FSR 3 frame generation.
-//
-// A frame whose Scene3D names the generator keeps its prepass's depth and motion vectors for it;
-// RenderDevice::generate_frames then hands it the drawn frame, the depth and motion at the render
-// size and the targets to write, earliest first. On a GPU those are the native API's objects (a
-// VkImage, an ID3D12Resource, an MTLTexture) with the command buffer, which a vendor's library
-// takes; on the software device, used here, they are float pixels, so the output below is the
-// same on every machine.
-//
-// This one, "slide", makes three frames between two drawn ones, as Multi Frame Generation does:
-// it moves each pixel the meshes drew back along its motion vector, by the part of the frame each
-// generated frame is before the drawn one, over the background.
 
 #include "slash/render/device.hpp"
 #include "slash/render/frame_generator.hpp"
@@ -36,7 +22,6 @@ namespace render = slash::render;
 
 constexpr std::uint32_t kWidth = 48;
 constexpr std::uint32_t kHeight = 16;
-// The background the frames clear to.
 constexpr std::array<float, 4> kBackground{0.05F, 0.05F, 0.05F, 1.0F};
 
 void check(const slash::Result<void>& result) {
@@ -55,7 +40,6 @@ T value(slash::Result<T> result) {
     return std::move(result.value());
 }
 
-// Moves what the meshes drew back along the motion vectors, for each frame between.
 class Slide final : public render::FrameGenerator {
 public:
     slash::Result<void> generate(const render::GeneratedFrames& frames) override {
@@ -66,16 +50,13 @@ public:
                     frames.reset ? ", reset" : "");
         for (std::size_t i = 0; i < count; ++i) {
             const std::span<float> out = frames.outputs[i].pixels;
-            // The background, where nothing moves, is as drawn.
             std::copy(color.pixels.begin(), color.pixels.end(), out.begin());
             if (frames.reset || frames.depth.pixels.empty()) {
                 continue;
             }
-            // The output is this part of the way from the frame before to the drawn one.
             const float part = static_cast<float>(i + 1) / static_cast<float>(count + 1);
             const std::uint32_t w = frames.depth.width;
             const std::uint32_t h = frames.depth.height;
-            // What the meshes drew leaves where it is now, then lands where it was then.
             for (std::uint32_t y = 0; y < h; ++y) {
                 for (std::uint32_t x = 0; x < w; ++x) {
                     if (frames.depth.pixels[(std::size_t{y} * w) + x] != 0.0F) {
@@ -89,7 +70,6 @@ public:
                     if (frames.depth.pixels[at] == 0.0F) {
                         continue;
                     }
-                    // A pixel was at its own plus its motion a frame before.
                     const float back = 1.0F - part;
                     const long tx =
                         std::lround(static_cast<float>(x) +
@@ -111,7 +91,6 @@ public:
     }
 };
 
-// A rectangle w x h facing +Z, its corners clockwise from the front.
 std::vector<render::Vertex3D> rectangle(float w, float h) {
     const auto corner = [&](float cx, float cy) {
         return render::Vertex3D{.position = {cx * w * 0.5F, cy * h * 0.5F, 0.0F},
@@ -127,7 +106,6 @@ render::Mat4 at_x(float x) {
     return {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 0, 0, 1};
 }
 
-// The middle row of an image: # the card, . the background.
 std::string row(const render::Image& image) {
     std::string out;
     const std::size_t y = kHeight / 2;
@@ -137,12 +115,9 @@ std::string row(const render::Image& image) {
     return out;
 }
 
-} // namespace
+}
 
 int main() {
-    // A game adds its frame generators before it draws, for project.json's
-    // rendering.frame_generator to name; an SDK package's register function would add the
-    // vendor's, with a supports function that checks the GPU and driver.
     check(render::add_frame_generator(
         {.name = "slide", .max_frames = 3, .supports = {}, .make = [] {
              return std::unique_ptr<render::FrameGenerator>(std::make_unique<Slide>());
@@ -156,7 +131,6 @@ int main() {
         made = value(
             device->create_texture({.width = kWidth, .height = kHeight, .render_target = true}));
     }
-    // The card, 4 pixels wide (16 pixels a unit), moves 8 pixels right a frame.
     const render::MeshId card = value(device->create_mesh(rectangle(0.25F, 0.5F), {}));
     const render::Material3D white{.albedo = {1.0F, 1.0F, 1.0F, 1.0F}, .unshaded = true};
     std::optional<float> before;
@@ -185,7 +159,6 @@ int main() {
         std::printf("frame %d    %s\n", frame, row(value(device->read_texture(target))).c_str());
         before = x;
     }
-    // The engine's own generation makes one frame; asking it for three is refused.
     const auto refused = device->generate_frames(target, between, "");
     std::printf("fsr3 with 3 targets: %s\n", refused ? "made" : refused.error().message.c_str());
     return 0;

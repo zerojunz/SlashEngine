@@ -32,10 +32,6 @@
 #include <utility>
 #include <vector>
 
-// pcg.run, pcg.preview and pcg.check: follow a .pcg.json graph's nodes over the world, each
-// node's points from the nodes it reads, then (pcg.run) place what its spawners ask for under one
-// parent, replacing what the run before made there. Commands a graph calls run inside pcg.run,
-// so one undo takes the whole run back.
 namespace slash::command {
 namespace {
 
@@ -46,12 +42,10 @@ using procedural::PcgPoint;
 constexpr int kMaxPoints = 100000;
 constexpr std::uint32_t kPickSalt = 0x91C4U;
 
-// A number as replies give it: four decimals.
 double num(real_t value) {
     return std::round(static_cast<double>(value) * 10000.0) / 10000.0;
 }
 
-// Puts warnings in a reply, when there are any.
 void add_warnings(json::Value& out, std::vector<std::string>& warnings) {
     if (warnings.empty()) {
         return;
@@ -111,13 +105,11 @@ float number_of(const json::Value& node, std::string_view key, float fallback) {
     return value != nullptr ? static_cast<float>(value->as_double()) : fallback;
 }
 
-// ---- the graph ----
-
 struct Loaded {
     json::Value doc;
     PcgGraph graph;
     bool flat = false;
-    std::string nodes_path; // where errors about a node point: "/graph/nodes/" or "<file> at ..."
+    std::string nodes_path;
 };
 
 std::optional<Reply> load_graph(Session& session, const json::Value& params, Loaded& out) {
@@ -165,7 +157,6 @@ std::optional<Reply> load_graph(Session& session, const json::Value& params, Loa
     return std::nullopt;
 }
 
-// Where the ground under a point across it is: the highest triangle there in 3D, any cell in 2D.
 class GroundIndex {
 public:
     GroundIndex(std::vector<procedural::ScatterTriangle> triangles, bool flat)
@@ -202,7 +193,6 @@ public:
         }
     }
 
-    // The point on the ground under at, and the ground's normal there, facing up.
     [[nodiscard]] std::optional<std::pair<Vec3, Vec3>> under(Vec2 at) const {
         const auto it = cells_.find(cell_of(at));
         if (it == cells_.end()) {
@@ -257,17 +247,15 @@ private:
     std::map<std::pair<std::int64_t, std::int64_t>, std::vector<std::size_t>> cells_;
 };
 
-// The world the graph runs over, gathered once.
 struct Scene {
     world::World& world;
     bool flat;
-    std::unique_ptr<world::Tree3D> tree3; // set in 3D
-    std::unique_ptr<world::Tree2D> tree2; // set in 2D
+    std::unique_ptr<world::Tree3D> tree3;
+    std::unique_ptr<world::Tree2D> tree2;
     std::vector<navigation::EntityGeometry> geometry;
-    std::vector<entt::entity> old; // what the run before made, which isn't ground
+    std::vector<entt::entity> old;
 };
 
-// An entity's place as a point.
 PcgPoint entity_point(const Scene& scene, entt::entity entity) {
     PcgPoint point;
     if (scene.flat) {
@@ -293,7 +281,6 @@ bool has_transform(const Scene& scene, entt::entity entity) {
                       : scene.world.ecs().all_of<world::Transform3D>(entity);
 }
 
-// The entities whose StoryRef names one of ids, by ID.
 std::vector<entt::entity> story_entities(const world::World& world,
                                          const std::vector<std::string>& ids) {
     std::vector<std::pair<std::string, entt::entity>> found;
@@ -313,8 +300,6 @@ std::vector<entt::entity> story_entities(const world::World& world,
     return out;
 }
 
-// Positions of what difference and near measure from: earlier nodes' points, entities and
-// storyboard places.
 std::optional<Reply> targets_of(const Scene& scene, const PcgNode& node,
                                 const std::map<std::string, std::size_t>& index_of,
                                 const std::vector<std::vector<PcgPoint>>& done,
@@ -340,7 +325,6 @@ std::optional<Reply> targets_of(const Scene& scene, const PcgNode& node,
     return std::nullopt;
 }
 
-// The ground of the entities on names, or the area.
 std::optional<Reply> ground_of(Session& session, Scene& scene, const PcgNode& node,
                                const std::string& path,
                                std::vector<procedural::ScatterTriangle>& out) {
@@ -367,7 +351,6 @@ std::optional<Reply> ground_of(Session& session, Scene& scene, const PcgNode& no
     return std::nullopt;
 }
 
-// A sampler's points.
 std::optional<Reply> sample(Session& session, Scene& scene, const Loaded& loaded, std::size_t index,
                             const std::string& path, std::vector<PcgPoint>& out) {
     const PcgNode& node = loaded.graph.nodes[index];
@@ -540,7 +523,6 @@ std::optional<Reply> sample(Session& session, Scene& scene, const Loaded& loaded
                 continue;
             }
             PcgPoint point = entity_point(scene, entity);
-            // FNV-1a of the ID: the same seed on every machine, wherever the entity sits.
             std::uint32_t id_hash = 2166136261U;
             for (const char c : scene.world.id_of(entity)) {
                 id_hash = (id_hash ^ static_cast<std::uint8_t>(c)) * 16777619U;
@@ -552,7 +534,6 @@ std::optional<Reply> sample(Session& session, Scene& scene, const Loaded& loaded
     return std::nullopt;
 }
 
-// Every node's points, in order.
 struct Evaluated {
     std::vector<std::vector<PcgPoint>> points;
     std::vector<std::string> warnings;
@@ -688,7 +669,6 @@ std::optional<Reply> evaluate(Session& session, const Loaded& loaded, entt::enti
     return std::nullopt;
 }
 
-// What a spawner makes: an entity a point, or one.
 std::size_t made_by(const PcgNode& node, std::size_t points) {
     if (node.op == "spawn" || node.op == "command") {
         return points;
@@ -696,7 +676,6 @@ std::size_t made_by(const PcgNode& node, std::size_t points) {
     return points > 0 || node.op != "route" ? 1 : 0;
 }
 
-// The budget's first breach, or nothing.
 std::optional<Reply> over_budget(const Loaded& loaded, const Evaluated& done) {
     const PcgGraph& graph = loaded.graph;
     std::size_t entities = 0;
@@ -721,9 +700,6 @@ std::optional<Reply> over_budget(const Loaded& loaded, const Evaluated& done) {
     return std::nullopt;
 }
 
-// ---- placing ----
-
-// What $ names in a spawner's values stand for at one point.
 struct Bindings {
     const PcgPoint* point = nullptr;
     bool flat = false;
@@ -812,7 +788,6 @@ procedural::ScatterPlace place_of(const PcgPoint& point) {
             .normal = point.normal};
 }
 
-// Adds a child to the parent's Transform3D or Transform2D children, once.
 void adopt(world::World& world, entt::entity parent, entt::entity child, bool flat) {
     auto& ecs = world.ecs();
     std::vector<entt::entity>& children = flat ? ecs.get<world::Transform2D>(parent).children
@@ -841,7 +816,6 @@ Reply pcg_run(Session& session, const json::Value& params) {
                                " to place things in");
     }
 
-    // Every node's points, before anything changes.
     Evaluated done;
     if (auto failed = evaluate(session, loaded, parent, done)) {
         return std::move(*failed);
@@ -849,7 +823,6 @@ Reply pcg_run(Session& session, const json::Value& params) {
     if (auto failed = over_budget(loaded, done)) {
         return std::move(*failed);
     }
-    // Names and commands checked before anything is made, so a failure changes nothing.
     for (std::size_t i = 0; i < graph.nodes.size(); ++i) {
         const PcgNode& node = graph.nodes[i];
         if (!procedural::pcg_is_spawner(node.op)) {
@@ -899,7 +872,6 @@ Reply pcg_run(Session& session, const json::Value& params) {
         }
     }
 
-    // Out with the old.
     if (parent != entt::null) {
         std::vector<entt::entity> old;
         collect_descendants(world, parent, old);
@@ -967,7 +939,6 @@ Reply pcg_run(Session& session, const json::Value& params) {
         return transform;
     };
 
-    // In with the new.
     json::Array report;
     std::size_t made_total = 0;
     std::vector<std::string> by_commands;
@@ -1127,8 +1098,6 @@ Reply pcg_run(Session& session, const json::Value& params) {
         made_total += made;
         report.push_back(std::move(entry));
     }
-    // What commands made with no parent of their own goes under into too, so the next run
-    // replaces it.
     if (!by_commands.empty()) {
         std::vector<entt::entity> orphans;
         if (flat) {
@@ -1163,9 +1132,6 @@ Reply pcg_run(Session& session, const json::Value& params) {
     return Reply::success(std::move(out));
 }
 
-// ---- looking ----
-
-// The area points cover: their bounds, or what expect names.
 float covered_area(const std::array<float, 4>& bounds) {
     return std::max(0.0F, bounds[2] - bounds[0]) * std::max(0.0F, bounds[3] - bounds[1]);
 }
@@ -1226,7 +1192,6 @@ Reply pcg_preview(Session& session, const json::Value& params) {
     json::Value out;
     out["nodes"] = std::move(nodes);
 
-    // A top-down picture: every node's points as dots in its own color, later nodes over earlier.
     if (const json::Value* image_param = params.find("image"); image_param != nullptr) {
         const std::string file = image_param->as_string();
         if (!file.ends_with(".png")) {
@@ -1314,7 +1279,6 @@ Reply pcg_check(Session& session, const json::Value& params) {
     }
     const PcgGraph& graph = loaded.graph;
 
-    // Where reachability is walked from.
     std::optional<Vec3> reach_from;
     if (const json::Value* from = params.find("reach_from"); from != nullptr) {
         if (from->is_string()) {
@@ -1484,7 +1448,7 @@ json::Value graph_params() {
     return schema;
 }
 
-} // namespace
+}
 
 void register_pcg_commands(Registry& registry) {
     {
@@ -1563,4 +1527,4 @@ void register_pcg_commands(Registry& registry) {
     }
 }
 
-} // namespace slash::command
+}

@@ -1,5 +1,3 @@
-// Spatial shaders: a game's own 3D shaders, of shader_type spatial, whose fragment() gives a
-// mesh's surface.
 
 #include "devices.hpp"
 
@@ -23,7 +21,6 @@
 #include <doctest/doctest.h>
 
 #if defined(_WIN32)
-// Windows' HLSL compiler, which the Direct3D 12 device compiles a game's shaders with.
 #include "../engine/render/src/hlsl_compiler.hpp"
 #endif
 
@@ -55,7 +52,6 @@ namespace world = slash::world;
 
 namespace {
 
-// A test shader compiled for every backend, once per source: each takes a second or two.
 render::CompiledShader compiled(const render::ShaderSource& source) {
     static std::vector<std::pair<render::ShaderSource, render::CompiledShader>> made;
     for (const auto& [from, shader] : made) {
@@ -69,8 +65,6 @@ render::CompiledShader compiled(const render::ShaderSource& source) {
     return made.back().second;
 }
 
-// Spatial shaders made on a device once for every scene it draws, since a GPU device compiles
-// each of a shader's stages when it is made.
 class DeviceShaders {
 public:
     DeviceShaders(render::RenderDevice& device, std::initializer_list<render::ShaderSource> sources)
@@ -103,7 +97,6 @@ std::string error_of(const render::ShaderSource& source) {
     return result.ok() ? "(compiled)" : result.error().message;
 }
 
-// A glowing, bumpy surface: a number param, a color param and two textures, one of sRGB colors.
 render::ShaderSource glow() {
     return {.path = "shaders/glow.hlsl",
             .code = R"(// Pulses.
@@ -128,14 +121,11 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// The first error in a material document, as "path: message", or "(valid)".
 std::string first_error(std::string_view text) {
     const std::vector<json::ValidationError> all = canvas::validate_material(parse(text));
     return all.empty() ? "(valid)" : all.front().path + ": " + all.front().message;
 }
 
-// The lowercase names a shader file declares at its top level or in a uniform buffer: its globals,
-// functions and uniform buffers' fields.
 std::vector<std::string> globals_of(const std::string& file) {
     auto text = slash::platform::read_file(std::string(SLASH_TEST_DATA_DIR) +
                                            "/../../engine/render/shaders/" + file);
@@ -143,7 +133,7 @@ std::vector<std::string> globals_of(const std::string& file) {
     const std::regex declaration(
         R"(^\s*(?:static const |inline )?[A-Za-z_][A-Za-z0-9_<>]*\s+([a-z_][a-z0-9_]*)\s*[\[;:=(])");
     std::vector<std::string> names;
-    std::vector<char> blocks; // 'c' a uniform buffer, 's' a struct, 'f' anything else
+    std::vector<char> blocks;
     std::istringstream lines(text.value());
     std::string line;
     while (std::getline(lines, line)) {
@@ -180,8 +170,6 @@ std::vector<std::string> globals_of(const std::string& file) {
 using Float3 = std::array<float, 3>;
 using Mat4 = std::array<float, 16>;
 
-// A square of side size around center, facing normal, with u along the texture's x and up along
-// its -y. Its corners wind clockwise seen from the front.
 std::vector<render::Vertex3D> quad(const Float3& center, const Float3& u, const Float3& up,
                                    const Float3& normal, float size) {
     const auto corner = [&](float s, float t) {
@@ -199,7 +187,6 @@ std::vector<render::Vertex3D> quad(const Float3& center, const Float3& u, const 
             corner(-1, 1), corner(1, -1), corner(-1, -1)};
 }
 
-// A cube of side 1 around the origin.
 std::vector<render::Vertex3D> cube() {
     struct Face {
         Float3 normal;
@@ -223,14 +210,12 @@ std::vector<render::Vertex3D> cube() {
     return out;
 }
 
-// A turn of degrees about the Y axis, then a move to (x, y, z).
 Mat4 placed(float degrees, float x, float y, float z) {
     const slash::Vec2 turn = slash::cos_sin(degrees * std::numbers::pi_v<float> / 180.0F);
     return {static_cast<float>(turn.x), 0, static_cast<float>(-turn.y), 0, 0, 1, 0, 0,
             static_cast<float>(turn.y), 0, static_cast<float>(turn.x),  0, x, y, z, 1};
 }
 
-// A shader that reads the built-ins surfaces are made of, in view space.
 render::ShaderSource surface() {
     return {.path = "shaders/surface.hlsl",
             .code = R"(float stripe(float x) {
@@ -260,7 +245,6 @@ void fragment() {
                        {.name = "tint", .components = 4, .slot = 2}}};
 }
 
-// A glass of half the light through it.
 render::ShaderSource glass() {
     return {.path = "shaders/glass.hlsl",
             .code = "void fragment() {\n    ALBEDO = float3(0.3, 0.6, 1.0);\n"
@@ -269,8 +253,6 @@ render::ShaderSource glass() {
             .params = {}};
 }
 
-// Hills: vertex() lifts a sheet by a height texture and a wave in time and colors it by its UV,
-// and fragment() cuts a strip out of it, in its shadows too.
 render::ShaderSource hills() {
     return {.path = "shaders/hills.hlsl",
             .code = R"(void vertex() {
@@ -292,7 +274,6 @@ void fragment() {
                        {.name = "lift", .components = 1, .slot = 0}}};
 }
 
-// A swell: vertex() pushes the corners out along their normals, in the world.
 render::ShaderSource swell() {
     return {.path = "shaders/swell.hlsl",
             .code = "void vertex() {\n    VERTEX += normalize(NORMAL) * 0.15;\n}\n",
@@ -301,7 +282,6 @@ render::ShaderSource swell() {
             .world_vertex_coords = true};
 }
 
-// A card moved along x by vertex(), its right half cut away by fragment().
 render::ShaderSource shifted() {
     return {.path = "shaders/shifted.hlsl",
             .code = "void vertex() {\n    VERTEX.x += shift;\n}\n\n"
@@ -311,7 +291,6 @@ render::ShaderSource shifted() {
             .params = {{.name = "shift", .components = 1, .slot = 0}}};
 }
 
-// A sheet of cells by cells squares over -1 to 1 in x and z, facing up.
 std::vector<render::Vertex3D> grid(int cells) {
     std::vector<render::Vertex3D> out;
     const float size = 2.0F / static_cast<float>(cells);
@@ -331,7 +310,6 @@ std::vector<render::Vertex3D> grid(int cells) {
     return out;
 }
 
-// Where a point in the world lands on a square target size pixels across.
 std::array<std::uint32_t, 2> pixel_of(const render::Scene3D& scene, const Float3& point,
                                       std::uint32_t size) {
     const auto apply = [](const Mat4& m, const std::array<float, 4>& v) {
@@ -369,14 +347,10 @@ render::Scene3D lit_scene(render::RenderMethod method) {
     return scene;
 }
 
-// A frame of a lit cube, a cut card and a glass pane drawn with spatial shaders over a plain
-// floor, as the scene's renderer draws them.
-// shaders are surface()'s and glass()'s.
 render::Image draw_surfaces(render::RenderDevice& device, const render::Scene3D& scene,
                             const DeviceShaders& shaders) {
     auto target = device.create_texture({.width = 64, .height = 64, .render_target = true});
     REQUIRE(target.ok());
-    // A checker of two colors, the left half see-through, and bumps in rows.
     std::vector<std::uint8_t> checker;
     std::vector<std::uint8_t> bumps;
     for (int y = 0; y < 8; ++y) {
@@ -404,9 +378,9 @@ render::Image draw_surfaces(render::RenderDevice& device, const render::Scene3D&
 
     render::Material3D material;
     material.shader = shaders[0];
-    material.shader_constants[0] = {0.0F, 0.0F, 0.0F, 0.0F}; // cut
-    material.shader_constants[1] = {0.6F, 0.6F, 0.6F, 0.6F}; // metal
-    material.shader_constants[2] = {1.0F, 0.7F, 0.6F, 1.0F}; // tint
+    material.shader_constants[0] = {0.0F, 0.0F, 0.0F, 0.0F};
+    material.shader_constants[1] = {0.6F, 0.6F, 0.6F, 0.6F};
+    material.shader_constants[2] = {1.0F, 0.7F, 0.6F, 1.0F};
     material.shader_constants[render::kShaderTimeConstant] = {2.0F, 0.0F, 0.0F, 0.0F};
     material.shader_textures[0] = {.texture = bumpy.value(), .repeat = true};
     material.shader_textures[1] = {.texture = pattern.value()};
@@ -438,7 +412,6 @@ render::Image draw_surfaces(render::RenderDevice& device, const render::Scene3D&
     return image.value();
 }
 
-// A world whose files are in a map, as a project folder's would be.
 struct Scene {
     std::map<std::string, std::string, std::less<>> files;
     asset::Assets assets{source()};
@@ -488,7 +461,6 @@ struct Scene {
     }
 };
 
-// A shader of one fragment() and a light(), each code's body, with a tint param.
 render::ShaderSource lit_by(std::string_view light, std::string_view fragment = "") {
     return {.path = "shaders/lit.hlsl",
             .code = "void fragment() {\n    ALBEDO = tint.rgb;\n    ROUGHNESS = 0.4;\n" +
@@ -497,8 +469,6 @@ render::ShaderSource lit_by(std::string_view light, std::string_view fragment = 
             .params = {{.name = "tint", .components = 4, .slot = 0}}};
 }
 
-// A toon look: a band of fragment()'s, which light() reads, cuts its diffuse light into steps, with
-// a sharp highlight, and omni lights add a blue rim; all smooth enough that devices agree.
 render::ShaderSource toon() {
     render::ShaderSource source =
         lit_by(R"(    float lit = max(dot(NORMAL, LIGHT), 0.0) * ATTENUATION;
@@ -516,8 +486,6 @@ render::ShaderSource toon() {
     return source;
 }
 
-// A frame of a cube (unless card_only) and a card (seen from both sides) drawn with a spatial
-// shader, over the clear color, the card blended when blended.
 render::Image draw_lit(render::RenderDevice& device, const render::Scene3D& scene,
                        render::ShaderId shader, bool blended = false, bool card_only = false) {
     auto target = device.create_texture({.width = 64, .height = 64, .render_target = true});
@@ -551,7 +519,6 @@ render::Image draw_lit(render::RenderDevice& device, const render::Scene3D& scen
     return image.value();
 }
 
-// The same, with the shader made from source for this frame alone.
 render::Image draw_lit(render::RenderDevice& device, const render::Scene3D& scene,
                        const render::ShaderSource& source, bool blended = false,
                        bool card_only = false) {
@@ -559,7 +526,6 @@ render::Image draw_lit(render::RenderDevice& device, const render::Scene3D& scen
     return draw_lit(device, scene, shaders[0], blended, card_only);
 }
 
-// How many pixels differ by more than 2 in a channel, and the first of them.
 std::pair<int, std::string> differences(const render::Image& got, const render::Image& want) {
     REQUIRE(got.width == want.width);
     REQUIRE(got.height == want.height);
@@ -582,13 +548,11 @@ std::pair<int, std::string> differences(const render::Image& got, const render::
     return {count, first};
 }
 
-} // namespace
+}
 
 TEST_CASE("a spatial shader compiles into the mesh shader's fragment stages and the CPU") {
     const render::CompiledShader shader = compiled(glow());
     CHECK(shader.type == render::ShaderType::Spatial);
-    // With no vertex(), the mesh shader's own vertex stage draws it, and with no
-    // ALPHA_SCISSOR_THRESHOLD, the mesh shader's shadow stages draw its shadows.
     CHECK_FALSE(shader.vertex_used);
     CHECK_FALSE(shader.shadows_used());
     CHECK(shader.spirv_vertex.empty());
@@ -602,13 +566,10 @@ TEST_CASE("a spatial shader compiles into the mesh shader's fragment stages and 
     CHECK(shader.shadow == render::ShaderStage{});
     CHECK(shader.spirv_fragment.front() == 0x07230203U);
     CHECK(shader.msl_fragment.find("fs_main") != std::string::npos);
-    // The GL device binds the mesh shader's textures and varyings by name.
     CHECK(shader.glsl_fragment.find("albedo_texture") != std::string::npos);
     CHECK(shader.glsl_fragment.find("metallic_texture") != std::string::npos);
     CHECK(shader.glsl_fragment.find("v_world") != std::string::npos);
     CHECK(shader.glsl_fragment.find("GameMaterial") != std::string::npos);
-    // WGSL samplers sit 16 bindings after the textures, as the mesh shader's do, and its uniforms
-    // are the fourth of group 3.
     CHECK(shader.wgsl_fragment.find("@group(2u) @binding(16u)") != std::string::npos);
     CHECK(shader.wgsl_fragment.find("@group(3u) @binding(3u)") != std::string::npos);
     CHECK(shader.hlsl.find("#line 1 \"shaders/glow.hlsl\"") != std::string::npos);
@@ -635,7 +596,6 @@ TEST_CASE("a spatial shader compiles into the mesh shader's fragment stages and 
     CHECK(cut.alpha_used);
     CHECK(cut.alpha_scissor_used);
     CHECK_FALSE(cut.normal_map_used);
-    // It cuts its holes in its shadows too, so its shadow passes run it.
     CHECK(cut.shadows_used());
     CHECK_FALSE(cut.vertex_used);
     for (const render::ShaderStage* stage : {&cut.shadow_vertex, &cut.shadow}) {
@@ -690,14 +650,12 @@ TEST_CASE("param names the code around a spatial shader takes are reserved, and 
         CAPTURE(name);
         CHECK(render::shader_name_reserved(name, render::ShaderType::Spatial));
     }
-    // Canvas shaders don't see the mesh shader.
     CHECK_FALSE(render::shader_name_reserved("albedo_texture"));
     for (const char* name : {"tint", "speed", "noise_map", "metal"}) {
         CAPTURE(name);
         CHECK_FALSE(render::shader_name_reserved(name, render::ShaderType::Spatial));
     }
 
-    // Every other lowercase name in the code around a spatial shader compiles as a param.
     const shader_compiler::Wrapped wrapped = shader_compiler::wrap(
         {.path = "probe.hlsl", .code = "", .type = render::ShaderType::Spatial, .params = {}});
     std::set<std::string> free;
@@ -773,7 +731,6 @@ TEST_CASE("devices draw spatial shaders only on meshes, and canvas shaders only 
         device->destroy_shader(mesh_shader.value());
         device->destroy_shader(sprite_shader.value());
     }
-    // A spatial shader without a backend's clustered-renderer stages can't be made there.
     render::CompiledShader missing = spatial;
     missing.clustered = {};
     missing.cpu_fragment.clear();
@@ -798,7 +755,6 @@ TEST_CASE("every device draws spatial shaders' surfaces as the software device d
             expected.push_back(draw_surfaces(*software, scene, shaders));
         }
     }
-    // The shader's own surface shows: the cube isn't the plain white a material without one is.
     const auto at = [&](std::uint32_t x, std::uint32_t y) {
         const std::size_t i = ((std::size_t{y} * 64) + x) * 4;
         return std::array<int, 3>{expected[0].pixels[i], expected[0].pixels[i + 1],
@@ -812,7 +768,6 @@ TEST_CASE("every device draws spatial shaders' surfaces as the software device d
                             device->backend() == render::Backend::OpenGlEs;
         for (std::size_t i = 0; i < scenes.size(); ++i) {
             CAPTURE(scenes.at(i).first);
-            // The OpenGL devices draw only as Compatibility.
             const render::Image& want = opengl ? expected.back() : expected.at(i);
             const render::Image image = draw_surfaces(*device, scenes.at(i).second, shaders);
             const auto [count, first] = differences(image, want);
@@ -838,12 +793,9 @@ TEST_CASE("a spatial shader's vertex() compiles into the mesh shader's vertex st
     CHECK(shader.msl_vertex.find("vs_main") != std::string::npos);
     CHECK(shader.hlsl_vertex.find("#define GAME_VERTEX") != std::string::npos);
     CHECK(shader.hlsl_vertex.find("#line 1 \"shaders/hills.hlsl\"") != std::string::npos);
-    // Its uniforms follow the camera's and the instance's, and the GL device binds its textures
-    // by the names the fragment stage reads them by.
     CHECK(shader.glsl_vertex.find("GameMaterial") != std::string::npos);
     CHECK(shader.glsl_vertex.find("albedo_texture") != std::string::npos);
     CHECK(shader.glsl_vertex.find("v_world") != std::string::npos);
-    // WGSL reads its uniforms third in group 1 and its textures in the fragment stage's group.
     CHECK(shader.wgsl_vertex.find("@group(1u) @binding(2u)") != std::string::npos);
     CHECK(shader.wgsl_vertex.find("@group(2u) @binding(0u)") != std::string::npos);
     CHECK(shader.motion_vertex.hlsl.find("#define MOTION_VECTORS") != std::string::npos);
@@ -857,12 +809,10 @@ TEST_CASE("a spatial shader's vertex() compiles into the mesh shader's vertex st
     CHECK_FALSE(shader.shadow_vertex.glsl.empty());
     CHECK_FALSE(shader.shadow.glsl.empty());
     CHECK(render::ShaderVm::load(shader.cpu_vertex).ok());
-    // world_vertex_coords moves the corners in the world, so its code differs.
     render::ShaderSource local = swell();
     local.world_vertex_coords = false;
     CHECK(compiled(swell()).hlsl_vertex != compiled(local).hlsl_vertex);
 
-    // Material files keep every stage.
     json::Value doc = parse(
         R"({"format": 1, "params": {"heights": {"type": "texture"}, "lift": {"type": "float"}},
             "shader": "shaders/hills.hlsl", "shader_type": "spatial"})");
@@ -885,7 +835,6 @@ TEST_CASE("vertex() moves a mesh's corners, in its shadows too, which fragment()
     REQUIRE(target.ok());
     REQUIRE(ground.ok());
     REQUIRE(card.ok());
-    // Seen from above, lit from nearly above: the card casts without being drawn.
     render::Scene3D scene;
     scene.method = render::RenderMethod::Compatibility;
     scene.camera = render::look_at({0.8F, 6.0F, 0.01F}, {0.8F, 0.0F, 0.0F}, {0.0F, 0.0F, -1.0F});
@@ -917,11 +866,9 @@ TEST_CASE("vertex() moves a mesh's corners, in its shadows too, which fragment()
         const std::size_t i = ((std::size_t{py} * kSize) + px) * 4;
         return int{image.pixels.at(i)} + image.pixels.at(i + 1) + image.pixels.at(i + 2);
     };
-    // The card's left half shadows the ground under it; its right half is cut away.
     const render::Image still = frame(0.0F);
     CHECK(light(still, -0.25F) < light(still, 0.35F) - 100);
     CHECK(light(still, 1.8F) == light(still, 0.35F));
-    // Moved 2 along x by vertex(), its shadow goes with it.
     const render::Image moved = frame(2.0F);
     CHECK(light(moved, 1.8F) < light(moved, -0.25F) - 100);
     CHECK(light(moved, -0.25F) == light(still, 0.35F));
@@ -931,9 +878,6 @@ TEST_CASE("vertex() moves a mesh's corners, in its shadows too, which fragment()
     device->destroy_shader(shader.value());
 }
 
-// A frame of a sheet lifted into hills by vertex(), cut in a strip, and a box swelled in the
-// world, over a plain floor and lit by a shadowed sun, as the scene's renderer draws them.
-// shaders are hills()'s and swell()'s.
 render::Image draw_hills(render::RenderDevice& device, const render::Scene3D& scene,
                          const DeviceShaders& shaders) {
     auto target = device.create_texture({.width = 64, .height = 64, .render_target = true});
@@ -956,7 +900,7 @@ render::Image draw_hills(render::RenderDevice& device, const render::Scene3D& sc
     REQUIRE(floor.ok());
     render::Material3D hilly;
     hilly.shader = shaders[0];
-    hilly.shader_constants[0] = {0.6F, 0.6F, 0.6F, 0.6F}; // lift
+    hilly.shader_constants[0] = {0.6F, 0.6F, 0.6F, 0.6F};
     hilly.shader_constants[render::kShaderTimeConstant] = {2.0F, 1.9F, 0.0F, 0.0F};
     hilly.shader_textures[0] = {.texture = heights.value()};
     hilly.transparency = render::Transparency::AlphaScissor;
@@ -1009,12 +953,10 @@ TEST_CASE("every device draws spatial shaders' vertex() and shadows as the softw
                             device->backend() == render::Backend::OpenGlEs;
         for (std::size_t i = 0; i < scenes.size(); ++i) {
             CAPTURE(scenes.at(i).first);
-            // The OpenGL devices draw only as Compatibility.
             const render::Image& want = opengl ? expected.back() : expected.at(i);
             const render::Image image = draw_hills(*device, scenes.at(i).second, shaders);
             const auto [count, first] = differences(image, want);
             CAPTURE(first);
-            // SSAO over the shadows' edges rounds a few scattered pixels a level or three apart.
             CHECK(count <= 24);
             if (count > 24) {
                 auto drawn = render::encode_png(image);
@@ -1039,13 +981,11 @@ TEST_CASE("a spatial shader's light() compiles into the mesh shader's lit stages
     CHECK_FALSE(shader.clustered.spirv.empty());
     CHECK_FALSE(shader.clustered.wgsl.empty());
     CHECK_FALSE(shader.glsl_fragment.empty());
-    // Shadows don't light anything, so their passes leave it out.
     const render::CompiledShader cut =
         compiled(lit_by("    DIFFUSE_LIGHT += ATTENUATION;\n",
                         "    ALPHA = UV.x;\n    ALPHA_SCISSOR_THRESHOLD = 0.5;\n"));
     CHECK(cut.shadow.hlsl.find("#define GAME_LIGHT") == std::string::npos);
     CHECK_FALSE(cut.shadow.spirv.empty());
-    // A shader without one has none, and light()'s built-ins are light()'s alone.
     const render::CompiledShader plain = compiled(glow());
     CHECK_FALSE(plain.light_used);
     CHECK(plain.cpu_light.empty());
@@ -1061,7 +1001,6 @@ TEST_CASE("a spatial shader's light() compiles into the mesh shader's lit stages
         CAPTURE(name);
         CHECK(render::shader_name_reserved(name, render::ShaderType::Spatial));
     }
-    // The software device can't draw it without its CPU module.
     render::CompiledShader missing = shader;
     missing.cpu_light.clear();
     CHECK_FALSE(render::create_software_device()->create_shader(missing).ok());
@@ -1077,15 +1016,11 @@ TEST_CASE("light() lights a surface once a light, in place of the engine's light
         dark.lights.clear();
         render::Scene3D sun = scene;
         sun.lights.resize(1);
-        // A light() that adds nothing leaves only the ambient light: the scene's lights don't
-        // reach the surface as they would without one.
         const render::Image unlit = draw_lit(*software, scene, lit_by(""));
         CHECK(unlit.pixels == draw_lit(*software, dark, lit_by("")).pixels);
         render::ShaderSource plain = lit_by("");
         plain.code = "void fragment() {\n    ALBEDO = tint.rgb;\n    ROUGHNESS = 0.4;\n}\n";
         CHECK(unlit.pixels != draw_lit(*software, scene, plain).pixels);
-        // It runs once a light, adding to what the lights before it gave, and knows which are
-        // directional.
         const render::Image directional = draw_lit(
             *software, scene, lit_by("    DIFFUSE_LIGHT += LIGHT_IS_DIRECTIONAL ? 0.2 : 0.0;\n"));
         CHECK(directional.pixels ==
@@ -1099,10 +1034,7 @@ TEST_CASE("light() lights a surface once a light, in place of the engine's light
                                   .pixels);
     }
 
-    // It may discard pixels, and change ALPHA, which a blended surface lets the clear color
-    // through by.
     const render::Scene3D scene = lit_scene(render::RenderMethod::ForwardPlus);
-    // Points on the card's top and bottom halves, drawn alone.
     const std::array<std::uint32_t, 2> top = pixel_of(scene, {0.4F, 0.3F, 0.8F}, 64);
     const std::array<std::uint32_t, 2> bottom = pixel_of(scene, {0.4F, -0.1F, 0.8F}, 64);
     const auto card = [&](const render::ShaderSource& source, bool blended = false) {
@@ -1203,7 +1135,6 @@ TEST_CASE("a spatial material reads its render modes, and its textures take slot
           render::ShaderSource::Param{
               .name = "pattern", .components = 0, .slot = 1, .source_color = true});
 
-    // Colors are linear in the shader, as source_color makes them.
     auto instance = canvas::instantiate(material, {{"metal", json::Value(0.25)}}, 3.0);
     REQUIRE(instance.ok());
     CHECK(instance.value().shader_type == render::ShaderType::Spatial);
@@ -1216,7 +1147,6 @@ TEST_CASE("a spatial material reads its render modes, and its textures take slot
     CHECK(constants[1][1] == doctest::Approx(0.214041F).epsilon(1e-5));
     CHECK(constants[1][2] == 0.0F);
     CHECK(constants[render::kShaderTimeConstant][0] == 3.0F);
-    // material.eval colors sprites; meshes take the 3D lights.
     const std::array<std::array<float, 2>, 1> uv{{{0.5F, 0.5F}}};
     auto evaluated = canvas::evaluate(
         instance.value(), "", render::Filter::Linear, {}, uv,
@@ -1243,7 +1173,6 @@ TEST_CASE("spatial material mistakes point at the bad value") {
           "source_color": true}}, "shader": "shaders/a.hlsl"})") ==
           "/params/ramp/source_color: only a spatial material's texture params have "
           "source_color; its color params are linear always");
-    // The mesh shader's names are taken, as canvas.hlsl's are in canvas materials.
     CHECK(first_error(R"({"format": 1, "params": {"albedo_texture": {"type": "float"}}, )" +
                       spatial + "}")
               .starts_with("/params/albedo_texture: \"albedo_texture\" is taken"));
@@ -1254,7 +1183,6 @@ TEST_CASE("spatial material mistakes point at the bad value") {
     }
     CHECK(first_error(many + "}, " + spatial + "}") ==
           "/params/t5: a spatial material samples at most 5 textures");
-    // The constant after its params holds WIND, and the last the time.
     std::string numbers = R"({"format": 1, "params": {)";
     for (int i = 0; i < 31; ++i) {
         numbers += (i == 0 ? "" : ", ") + std::string("\"p") + (i < 10 ? "0" : "") +
@@ -1282,7 +1210,6 @@ TEST_CASE("a spatial shader reads the wind at its mesh's origin as WIND") {
         return std::array<int, 3>{image.pixels[at], image.pixels[at + 1], image.pixels[at + 2]};
     };
     CHECK(center() == std::array<int, 3>{0, 0, 0});
-    // A steady 5 m/s along +x: the source's -z turned a quarter turn about y.
     scene.create("breeze", R"({"Transform3D": {"rotation": [0, -1.5707964, 0]},
         "WindSource3D": {"strength": 5, "min_gust_amount": 0, "max_gust_amount": 0,
                          "turbulence": 0}})");
@@ -1327,7 +1254,6 @@ TEST_CASE("Model3D's material_override draws a spatial material or a Surface3D")
     CHECK(painted[1] > painted[0] + 60);
     CHECK(painted[1] > painted[2] + 60);
     CHECK(plain[0] == plain[1]);
-    // The entity's params override the material's.
     instance.material_params = {{"tint", json::Value(json::Array{0.9, 0.1, 0.1})},
                                 {"glow", json::Value(0.5)}};
     const std::array<int, 3> repainted = draw();
@@ -1338,7 +1264,6 @@ TEST_CASE("Model3D's material_override draws a spatial material or a Surface3D")
     CHECK(draw() == std::array<int, 3>{255, 0, 0});
     CHECK(scene3d::check_meshes(scene.world).empty());
 
-    // A canvas material and a missing file are problems scene validate reports.
     instance.material = "materials/flat.material.json";
     std::vector<scene3d::Problem> problems = scene3d::check_meshes(scene.world);
     REQUIRE(problems.size() == 1);
@@ -1377,7 +1302,6 @@ TEST_CASE("every device draws a mesh whose spatial shader was destroyed after it
             REQUIRE(device->draw_mesh(card.value(), placed(0, 0, 0, 0), material).ok());
             if (destroy) {
                 device->destroy_shader(shader.value());
-                // Nothing new draws with it, on any device.
                 CHECK_FALSE(device->draw_mesh(card.value(), placed(0, 0, 0, 0), material).ok());
             }
             const auto ended = device->end_frame();

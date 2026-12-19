@@ -102,16 +102,11 @@ bool valid_resolution(int resolution) {
     return resolution >= 65 && resolution <= 4097 && ((resolution - 1) & (resolution - 2)) == 0;
 }
 
-// One of an Terrain3D's map files: its path ("" for none) and what it held before the command,
-// nullopt when it doesn't exist yet.
 struct MapFile {
     std::string path;
     std::optional<std::string> before;
 };
 
-// An entity's Terrain3D and its maps as the command finds them, edits staged earlier in a batch
-// included: a heightmap that doesn't exist yet is flat at the bottom of height_range, a splat
-// map the first texture everywhere and a color map white with no holes.
 struct Target {
     std::string id;
     entt::entity entity = entt::null;
@@ -122,7 +117,6 @@ struct Target {
     MapFile colormap;
 };
 
-// Reads a map's file into bytes, keeping what it held for undo.
 std::optional<Reply> read_map(Session& session, MapFile& file, std::string& bytes) {
     if (file.path.empty()) {
         return std::nullopt;
@@ -231,7 +225,6 @@ std::optional<Reply> find_terrain(Session& session, const json::Value& params, T
     return std::nullopt;
 }
 
-// The map a command writes must be named, and be a file of its kind.
 std::optional<Reply> need_map(const Target& target, std::string_view name, const std::string& path,
                               std::string_view suffix, std::string_view example) {
     if (path.empty()) {
@@ -253,7 +246,6 @@ std::optional<Reply> need_heightmap(const Target& target) {
                     "terrain/land.height.png");
 }
 
-// The maps as the terrain's data, for sampling heights, normals and holes.
 scene3d::TerrainData data_of(const Target& target) {
     scene3d::TerrainData data;
     const auto r = static_cast<std::uint32_t>(target.maps.resolution);
@@ -273,15 +265,12 @@ scene3d::TerrainData data_of(const Target& target) {
     return data;
 }
 
-// Where the terrain's cells are in the space points are given in: its entity's, or the world's
-// with global.
 world::Affine3D cells_of(const world::World& world, const Target& target, bool global) {
     return scene3d::terrain_transform(target.terrain, target.maps.resolution,
                                       global ? world::Tree3D(world).global(target.entity)
                                              : world::Affine3D{});
 }
 
-// Stages a map's new bytes and the undo that puts the old ones back, unless they are the same.
 std::optional<Reply> write_map(Session& session, MapFile& file, std::string bytes,
                                json::Array& written) {
     if (file.before && *file.before == bytes) {
@@ -295,8 +284,6 @@ std::optional<Reply> write_map(Session& session, MapFile& file, std::string byte
     return std::nullopt;
 }
 
-// Writes the heights, widening height_range to whole meters that hold them when they leave it:
-// a heightmap's values only reach from its bottom to its top.
 std::optional<Reply> write_heights(Session& session, Target& target, json::Value& result,
                                    json::Array& written) {
     float low = std::numeric_limits<float>::max();
@@ -349,9 +336,6 @@ Reply finish(Session& session, json::Value result, json::Array written) {
     return Reply::success(std::move(result));
 }
 
-// An Terrain3D's bounds and holes, or what is at points over it: the height and normal there and
-// the nearest cell's texture weights, color and hole, as HTerrainData's get_interpolated_height_at
-// and the maps' pixels.
 Reply terrain_get(Session& session, const json::Value& params) {
     Target target;
     if (auto failed = find_terrain(session, params, target)) {
@@ -366,8 +350,6 @@ Reply terrain_get(Session& session, const json::Value& params) {
     json::Value result;
     if (const json::Value* points = params.find("points"); points != nullptr) {
         const world::Affine3D to_cells = cells.inverse();
-        // Normals turn by the inverse transpose of the entity's place; terrain_normal has
-        // map_scale in already.
         const world::Affine3D undo_place =
             global ? world::Tree3D(world).global(target.entity).inverse() : world::Affine3D{};
         const bool weights = target.terrain.textures.size() > 1 || target.splatmap.before;
@@ -452,7 +434,6 @@ Reply terrain_get(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// Makes heights from noise, as Terrain3D's generator dialog, and writes them.
 Reply terrain_generate(Session& session, const json::Value& params) {
     Target target;
     if (auto failed = find_terrain(session, params, target)) {
@@ -507,7 +488,6 @@ Reply terrain_generate(Session& session, const json::Value& params) {
     return finish(session, std::move(result), std::move(written));
 }
 
-// Paints dabs of a round brush at points, as Terrain3D's painter, and writes the maps they change.
 Reply terrain_brush(Session& session, const json::Value& params) {
     Target target;
     if (auto failed = find_terrain(session, params, target)) {
@@ -553,8 +533,6 @@ Reply terrain_brush(Session& session, const json::Value& params) {
     const bool global = flag(params, "global");
     const world::Affine3D cells = cells_of(session.world(), target, global);
     const world::Affine3D to_cells = cells.inverse();
-    // Lengths along the ground and up turn into cells and heightmap meters by the sizes of a
-    // cell's sides where the points are.
     const float across = length(cells.x);
     const float up = length(cells.y);
     dab.radius = number(params, "radius", 8.0F) / (across > 0.0F ? across : 1.0F);
@@ -567,7 +545,6 @@ Reply terrain_brush(Session& session, const json::Value& params) {
         dab.color = {static_cast<float>(rgb[0].as_double()), static_cast<float>(rgb[1].as_double()),
                      static_cast<float>(rgb[2].as_double()), 1.0F};
     }
-    // Slopes in degrees from flat, as Terrain3D's slope limit slider, as the normal's y.
     const Vec2 slope = pair(params, "slope", {0.0F, 90.0F});
     dab.slope_min = cos_sin(std::min<real_t>(slope.y, 90.0F) * kPi / 180.0F).x;
     dab.slope_max = cos_sin(std::max<real_t>(slope.x, 0.0F) * kPi / 180.0F).x + 0.001F;
@@ -601,8 +578,6 @@ Reply terrain_brush(Session& session, const json::Value& params) {
     return finish(session, std::move(result), std::move(written));
 }
 
-// A heightmap file as terrain.import reads it: its size and values a pixel, rows from the top,
-// from 0 to 1 or, when absolute, in meters.
 struct SourceHeights {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
@@ -610,8 +585,6 @@ struct SourceHeights {
     bool absolute = false;
 };
 
-// Terrain3D's _get_adjusted_map_size: each side's next power of two plus one, the smaller of the
-// two, from 65 to 4097.
 int adjusted_map_size(std::uint32_t width, std::uint32_t height) {
     const auto side = [](std::uint32_t size) {
         std::uint32_t power = 1;
@@ -629,9 +602,6 @@ std::optional<Reply> source_error(std::string_view at, const std::string& path,
     return param_error(code::kInvalidArgument, at, quoted(path) + " " + std::string(why));
 }
 
-// A RAW file's square of heights: 16-bit unsigned values (.raw and .r16) or 32-bit floats from 0
-// to 1 (.r32), little-endian unless big_endian, as World Machine, Gaea and World Creator write
-// them.
 std::optional<Reply> read_raw(const std::string& path, const std::string& bytes, bool big_endian,
                               SourceHeights& out) {
     const std::size_t size = path.ends_with(".r32") ? 4 : 2;
@@ -663,7 +633,6 @@ std::optional<Reply> read_raw(const std::string& path, const std::string& bytes,
     return std::nullopt;
 }
 
-// An OpenEXR file's first channel, in meters as it is, as Terrain3D imports EXR heightmaps.
 std::optional<Reply> read_exr(const std::string& path, const std::string& bytes,
                               SourceHeights& out) {
 #if SLASH_HAS_TINYEXR
@@ -698,7 +667,6 @@ std::optional<Reply> read_exr(const std::string& path, const std::string& bytes,
 #endif
 }
 
-// Reads a heightmap file of any kind terrain.import takes.
 std::optional<Reply> read_source_heights(Session& session, const std::string& path, bool big_endian,
                                          SourceHeights& out) {
     auto read = session.read_project_file(path);
@@ -745,8 +713,6 @@ std::optional<Reply> read_source_heights(Session& session, const std::string& pa
     return std::nullopt;
 }
 
-// A splat map or color map to import: a PNG of the terrain's resolution, as Terrain3D's
-// _import_map takes it.
 std::optional<Reply> read_source_map(Session& session, const json::Value& params,
                                      std::string_view key, int resolution,
                                      std::vector<std::uint8_t>& pixels) {
@@ -776,7 +742,6 @@ std::optional<Reply> read_source_map(Session& session, const json::Value& params
     return std::nullopt;
 }
 
-// Stretches a map to a new resolution, as Terrain3D's resize does when an import changes it.
 std::vector<std::uint8_t> stretch_map(const std::vector<std::uint8_t>& pixels, int from, int to) {
     render::Image image;
     image.width = static_cast<std::uint32_t>(from);
@@ -786,10 +751,6 @@ std::vector<std::uint8_t> stretch_map(const std::vector<std::uint8_t>& pixels, i
     return render::resize_image(image, size, size).pixels;
 }
 
-// Imports maps made by other tools into an Terrain3D, as its import dialog does: a heightmap sizes
-// the terrain to the smaller side's next power of two plus one (65 to 4097), cropping the file or
-// repeating its last row and column, and stretches the maps it keeps; PNG and RAW heights go from
-// min_height to max_height, EXR heights are meters as they are.
 Reply terrain_import(Session& session, const json::Value& params) {
     Target target;
     if (auto failed = find_terrain(session, params, target)) {
@@ -903,7 +864,7 @@ Reply terrain_import(Session& session, const json::Value& params) {
     return finish(session, std::move(result), std::move(written));
 }
 
-} // namespace
+}
 
 void register_terrain_commands(Registry& registry) {
     using enum Capability;
@@ -1061,4 +1022,4 @@ void register_terrain_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

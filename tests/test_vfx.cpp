@@ -1,6 +1,3 @@
-// Visual effects as .vfx.json recipes (slash/world/vfx.hpp): layers on a timeline played as
-// entities under a VisualEffect3D or VisualEffect2D, curves, expressions over parameters,
-// levels of detail, budgets, camera shakes, and the vfx.* commands.
 
 #include "slash/asset/assets.hpp"
 #include "slash/canvas/canvas.hpp"
@@ -52,8 +49,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// An explosion: a flash of light that fades, sparks, smoke only near, a scorch left where it
-// went off, and a shake.
 constexpr std::string_view kBoom = R"({"format": 1, "name": "Boom", "duration": 1.5,
     "parameters": {"intensity": 1, "color": [1, 0.6, 0.2, 1]},
     "layers": [
@@ -73,7 +68,6 @@ constexpr std::string_view kBoom = R"({"format": 1, "name": "Boom", "duration": 
     "lod": [{"distance": 30, "detail": 0.5}, {"distance": 80, "detail": 0.2}],
     "budget": {"particles": 60, "lights": 1}})";
 
-// A world with files in memory and every canvas system.
 struct Scene {
     std::map<std::string, std::string, std::less<>> files;
     asset::Assets assets{asset::FileSource{
@@ -135,7 +129,7 @@ std::vector<std::string> messages(const std::vector<json::ValidationError>& erro
     return out;
 }
 
-} // namespace
+}
 
 TEST_CASE("vfx: recipes parse, and validation finds expressions, names and keys out of order") {
     const json::Value doc = parse(kBoom);
@@ -154,7 +148,6 @@ TEST_CASE("vfx: recipes parse, and validation finds expressions, names and keys 
     CHECK(boom.layers[4].curves[0].ease == "smooth");
     CHECK(boom.lod.size() == 2);
     CHECK(boom.budget.particles == 60);
-    // A layer that lasts to the end lasts from its start.
     CHECK(world::vfx_layer_length(boom, boom.layers[2]) == doctest::Approx(1.3));
 
     const auto bad = messages(world::validate_vfx(parse(R"({"format": 1, "layers": [
@@ -179,7 +172,6 @@ TEST_CASE("vfx: values work out over parameters, and particles thin with detail"
     const json::Value params = world::vfx_parameters(boom, parse(R"({"intensity": 2})"));
     CHECK(params.find("intensity")->as_double() == doctest::Approx(2.0));
     CHECK(params.find("color")->as_array().size() == 4);
-    // Whole numbers come out as integers, so integer fields take them.
     auto sixteen = world::vfx_value(json::Value("=8 * intensity"), params, 1.0F);
     REQUIRE(sixteen.ok());
     CHECK(sixteen.value().is_integral());
@@ -191,7 +183,6 @@ TEST_CASE("vfx: values work out over parameters, and particles thin with detail"
     CHECK(mixed.value().as_array()[2].find("x")->as_double() == doctest::Approx(0.5));
     CHECK_FALSE(world::vfx_value(json::Value("=nope + 1"), params, 1.0F).ok());
 
-    // Particles' amount scales by detail, never below one.
     auto full = world::vfx_components(boom.layers[1], params, 1.0F);
     REQUIRE(full.ok());
     CHECK(full.value().find("Emitter3D")->find("amount")->as_int() == 80);
@@ -202,16 +193,14 @@ TEST_CASE("vfx: values work out over parameters, and particles thin with detail"
     REQUIRE(none.ok());
     CHECK(none.value().find("Emitter3D")->find("amount")->as_int() == 1);
 
-    // Curves: linear from 16 to 0 over 0.3 s; smooth eases at its ends.
     auto energy = world::vfx_curve_value(boom.layers[0].curves[0], 0.15F, 0.3F, params, 1.0F);
     REQUIRE(energy.ok());
     CHECK(energy.value().as_double() == doctest::Approx(8.0));
     auto shake = world::vfx_curve_value(boom.layers[4].curves[0], 0.1F, 0.4F, params, 1.0F);
     REQUIRE(shake.ok());
-    CHECK(shake.value().as_double() > 0.15); // smoothstep(0.25) is 0.156 of the way down
+    CHECK(shake.value().as_double() > 0.15);
     CHECK(shake.value().as_double() < 0.2);
 
-    // Levels of detail, nearest first.
     CHECK(world::vfx_detail(boom, 0.0F) == doctest::Approx(1.0));
     CHECK(world::vfx_detail(boom, 40.0F) == doctest::Approx(0.5));
     CHECK(world::vfx_detail(boom, 100.0F) == doctest::Approx(0.2));
@@ -221,7 +210,6 @@ TEST_CASE("vfx: cost is the busiest moment, and the budget says what goes past i
     auto recipe = world::parse_vfx(parse(kBoom));
     REQUIRE(recipe.ok());
     const world::VfxRecipe& boom = recipe.value();
-    // At 0.2 s the sparks and the smoke play together, with the flash, the scorch and the shake.
     auto cost = world::vfx_cost(boom, world::vfx_parameters(boom, json::Object{}), 1.0F);
     REQUIRE(cost.ok());
     CHECK(cost.value().particles == 70);
@@ -230,7 +218,6 @@ TEST_CASE("vfx: cost is the busiest moment, and the budget says what goes past i
     CHECK(cost.value().layers == 5);
     CHECK(world::vfx_over_budget(boom, cost.value()) ==
           std::vector<std::string>{"particles: 70 of 60"});
-    // Far off the smoke drops and the sparks thin.
     auto far = world::vfx_cost(boom, world::vfx_parameters(boom, json::Object{}), 0.5F);
     REQUIRE(far.ok());
     CHECK(far.value().particles == 20);
@@ -253,11 +240,9 @@ TEST_CASE("vfx: an effect plays its layers as entities under it on its timeline"
     REQUIRE((flash != entt::null));
     CHECK(scene.world.id_of(flash) == "boom_flash");
     CHECK(ecs.get<const world::VfxPart>(flash).effect == "boom");
-    // Under the effect, so it moves with it.
     const auto& children = ecs.get<const world::Transform3D>(boom).children;
     CHECK(std::ranges::find(children, flash) != children.end());
     CHECK(world::Tree3D(scene.world).global(flash).origin.x == doctest::Approx(2.0));
-    // Its curve sets the light's energy from the parameters: 16 fading to 0 over 0.3 s.
     CHECK(ecs.get<const world::PointLight3D>(flash).light_energy ==
           doctest::Approx(16.0F * (1.0F - (1.0F / 60.0F / 0.3F))).epsilon(0.01));
     CHECK(ecs.get<const world::PointLight3D>(flash).light_color.x == doctest::Approx(1.0));
@@ -266,38 +251,36 @@ TEST_CASE("vfx: an effect plays its layers as entities under it on its timeline"
     CHECK(ecs.get<const world::Emitter3D>(sparks).amount == 80);
     CHECK_FALSE(scene.has("boom_smoke"));
 
-    scene.step(12); // 0.22 s: the smoke and the scorch have come
+    scene.step(12);
     REQUIRE(scene.has("boom_smoke"));
     CHECK(world::Tree3D(scene.world).global(scene.world.find("boom_smoke")).origin.y ==
           doctest::Approx(0.5));
-    // The scorch stays where the effect went off: placed in the world, not under it.
     const entt::entity scorch = scene.world.find("boom_scorch");
     REQUIRE((scorch != entt::null));
     CHECK(ecs.get<const world::Transform3D>(scorch).top_level);
     CHECK(ecs.get<const world::Transform3D>(scorch).position.x == doctest::Approx(2.0));
 
-    scene.step(6); // 0.32 s: the flash has gone
+    scene.step(6);
     CHECK_FALSE(scene.has("boom_flash"));
     CHECK(std::ranges::find(ecs.get<const world::Transform3D>(boom).children, flash) ==
           ecs.get<const world::Transform3D>(boom).children.end());
-    // The sparks stop emitting at their end, and their particles finish before they go.
-    scene.step(12); // 0.52 s
+    scene.step(12);
     REQUIRE(scene.has("boom_sparks"));
     CHECK_FALSE(ecs.get<const world::Emitter3D>(sparks).emitting);
     CHECK(ecs.get<const world::VfxPart>(sparks).linger > 0.0F);
     CHECK((world::vfx_layer_entity(scene.world, boom, "sparks") == entt::null));
-    scene.step(42); // 1.22 s
+    scene.step(42);
     CHECK_FALSE(scene.has("boom_sparks"));
 
-    scene.step(18); // 1.52 s: done
+    scene.step(18);
     CHECK(scene.count("vfx_finished") == 1);
     CHECK_FALSE(ecs.get<const world::VisualEffect3D>(boom).playing);
     CHECK(ecs.get<const world::VisualEffect3D>(boom).time == doctest::Approx(1.5));
     CHECK_FALSE(scene.has("boom_scorch"));
-    CHECK(scene.has("boom_smoke")); // its smoke still drifts
+    CHECK(scene.has("boom_smoke"));
     scene.step(70);
     CHECK_FALSE(scene.has("boom_smoke"));
-    CHECK(scene.has("boom")); // not freed: free_on_finish is off
+    CHECK(scene.has("boom"));
     CHECK(scene.count("vfx_finished") == 1);
 }
 
@@ -310,19 +293,18 @@ TEST_CASE("vfx: far from the camera layers drop and particles thin; one-shots fr
                     "VisualEffect3D": {"recipe": "boom.vfx.json", "free_on_finish": true}})");
     scene.step(20);
     const auto& ecs = scene.world.ecs();
-    CHECK_FALSE(scene.has("boom_smoke")); // needs 0.75 detail, and 40 m gives 0.5
+    CHECK_FALSE(scene.has("boom_smoke"));
     const entt::entity sparks = world::vfx_layer_entity(scene.world, boom, "sparks");
     REQUIRE((sparks != entt::null));
     CHECK(ecs.get<const world::Emitter3D>(sparks).amount == 20);
-    // lod_bias reaches further: at 4, 40 m counts as 10.
     scene.world.ecs().get<world::VisualEffect3D>(boom).lod_bias = 4.0F;
     scene.step(1);
     CHECK(scene.has("boom_smoke"));
 
-    scene.step(100); // past its end: its smoke still drifts, so it waits
+    scene.step(100);
     CHECK(scene.count("vfx_finished") == 1);
     CHECK(scene.has("boom"));
-    scene.step(70); // past its particles' life
+    scene.step(70);
     CHECK_FALSE(scene.has("boom_smoke"));
     CHECK_FALSE(scene.has("boom"));
 }
@@ -339,7 +321,7 @@ TEST_CASE("vfx: a looping effect starts its layers again each cycle with new see
     const entt::entity first = world::vfx_layer_entity(scene.world, torch, "embers");
     REQUIRE((first != entt::null));
     CHECK(ecs.get<const world::Emitter3D>(first).seed == 13);
-    scene.step(30); // into the second cycle
+    scene.step(30);
     const entt::entity second = world::vfx_layer_entity(scene.world, torch, "embers");
     REQUIRE((second != entt::null));
     CHECK((second != first));
@@ -347,7 +329,6 @@ TEST_CASE("vfx: a looping effect starts its layers again each cycle with new see
     CHECK(ecs.get<const world::Emitter3D>(second).seed == 13 + 7919);
     CHECK(scene.count("vfx_finished") == 0);
     CHECK(ecs.get<const world::VisualEffect3D>(torch).playing);
-    // Stopped, it plays nothing more; its embers finish.
     scene.world.ecs().get<world::VisualEffect3D>(torch).playing = false;
     scene.step(30);
     CHECK((world::vfx_layer_entity(scene.world, torch, "embers") == entt::null));
@@ -381,12 +362,10 @@ TEST_CASE("vfx: a 2D effect plays in pixels, flashes the screen and shakes the c
     const entt::entity glow = world::vfx_layer_entity(scene.world, hit, "glow");
     REQUIRE((glow != entt::null));
     CHECK(ecs.get<const world::PointLight2D>(glow).energy == doctest::Approx(4.0 / 3.0));
-    // The flash is a control on the screen, not placed in the world.
     const entt::entity flash = world::vfx_layer_entity(scene.world, hit, "flash");
     REQUIRE((flash != entt::null));
     CHECK_FALSE(ecs.all_of<world::Transform2D>(flash));
     CHECK(ecs.get<const world::ColorFill>(flash).color.w == doctest::Approx(0.4));
-    // The shake moves the camera off its own offset, and puts it back after.
     const Vec2 shaken = ecs.get<const world::Camera2D>(camera).offset;
     CHECK((shaken.x != 5.0F || shaken.y != 0.0F));
     const world::CameraShakeOffsets offsets = world::camera_shake_offsets(scene.world);
@@ -433,7 +412,6 @@ TEST_CASE("vfx: damage profiles play an effect where hits land, as hard as they 
     const auto& ecs = scene.world.ecs();
     const entt::entity effect = scene.world.find("plate_vfx");
     REQUIRE((effect != entt::null));
-    // As hard as it hit, after the metal's resistance: under hit_scale, less than full.
     const double strength =
         ecs.get<const world::VisualEffect3D>(effect).parameters.find("strength")->as_double();
     CHECK(strength > 0.0);
@@ -448,7 +426,6 @@ TEST_CASE("vfx: damage profiles play an effect where hits land, as hard as they 
     REQUIRE(chipped.ok());
     CHECK(scene.has("crate_vfx"));
     CHECK(ecs.all_of<world::VisualEffect2D>(scene.world.find("crate_vfx")));
-    // Both free themselves once played and their particles have gone.
     scene.step(90);
     CHECK_FALSE(scene.has("plate_vfx"));
     CHECK_FALSE(scene.has("crate_vfx"));
@@ -531,17 +508,15 @@ struct Project {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("vfx commands: play an effect, read its state, check recipes and preview one") {
     Project project("command_vfx_project");
-    // Played at a point, named after its file.
     const json::Value played =
         project.ok("vfx.play", R"({"recipe": "fx/boom.vfx.json", "at": [0, 0, -2],
                                    "parameters": {"intensity": 0.5}})");
     CHECK(played.find("id")->as_string() == "boom");
     CHECK(played.find("layers")->as_int() == 5);
-    // Again under the hero, named apart.
     CHECK(project
               .ok("vfx.play", R"({"recipe": "fx/boom.vfx.json", "parent": "hero",
                                      "free_on_finish": false})")
@@ -555,7 +530,6 @@ TEST_CASE("vfx commands: play an effect, read its state, check recipes and previ
     CHECK_FALSE(project.call("vfx.play", R"({"recipe": "fx/boom.vfx.json", "bone": "hand"})").ok);
     CHECK_FALSE(project.call("vfx.play", R"({"recipe": "fx/boom.vfx.json", "parent": "heor"})").ok);
 
-    // One that frees itself under the hero leaves the hero's children as they were.
     project.ok("vfx.play", R"({"recipe": "fx/boom.vfx.json", "parent": "hero", "id": "burst"})");
     project.ok("step", R"({"ticks": 3})");
     const json::Value state = project.ok("vfx.state", R"({"ids": ["boom"]})");
@@ -568,7 +542,6 @@ TEST_CASE("vfx commands: play an effect, read its state, check recipes and previ
     CHECK(state.find("shake_3d") != nullptr);
     CHECK(project.ok("vfx.state").find("effects")->find("torch")->find("error") != nullptr);
 
-    // The one-shot played by the command frees itself; the one under the hero stays.
     project.ok("step", R"({"ticks": 200})");
     CHECK(project.ok("vfx.state").find("effects")->find("boom") == nullptr);
     CHECK(project.ok("vfx.state").find("effects")->find("burst") == nullptr);
@@ -576,7 +549,6 @@ TEST_CASE("vfx commands: play an effect, read its state, check recipes and previ
     CHECK(w.ecs().get<const world::Transform3D>(w.find("hero")).children.size() == 1);
     CHECK(project.ok("vfx.state").find("effects")->find("boom_2")->find("finished")->as_bool());
 
-    // Checks: the world's broken effect, the cost against the budget, and the broken recipe.
     const json::Value checked = project.ok("vfx.check");
     const json::Value* recipe = checked.find("recipes")->find("fx/boom.vfx.json");
     REQUIRE(recipe != nullptr);
@@ -595,7 +567,6 @@ TEST_CASE("vfx commands: play an effect, read its state, check recipes and previ
     CHECK(warnings.as_array()[2].as_string().find("more detail") != std::string::npos);
     CHECK(warnings.as_array()[3].as_string().find("SpotLight3D/light_energy") != std::string::npos);
 
-    // A preview plays it alone: its layers, particles, light and shake at each layer's start.
     const json::Value preview =
         project.ok("vfx.preview", R"({"recipe": "fx/boom.vfx.json", "times": [0.1, 0.35, 1.0],
                            "capture": {"at": 0.1, "size": [64, 48]}})");
@@ -610,7 +581,6 @@ TEST_CASE("vfx commands: play an effect, read its state, check recipes and previ
     CHECK(preview.find("events")->as_array().front().find("kind")->as_string() == "vfx_started");
     CHECK(preview.find("capture")->find("out")->as_string() == "previews/boom.png");
     CHECK(std::filesystem::exists(project.root + "/previews/boom.png"));
-    // Far off, the smoke never comes.
     const json::Value far = project.ok(
         "vfx.preview", R"({"recipe": "fx/boom.vfx.json", "times": [0.3], "distance": 50})");
     const json::Array& layers = far.find("samples")->as_array()[0].find("layers")->as_array();
@@ -637,20 +607,16 @@ TEST_CASE("vfx distortion: each mode moves the picture inside its radius and not
         const Vec2f outside = canvas::distortion_offset(d, {160.0F, 100.0F}, 0.3);
         CHECK(outside.x == 0.0F);
         CHECK(outside.y == 0.0F);
-        // The same point and time give the same bits.
         const Vec2f a = canvas::distortion_offset(d, {112.0F, 93.0F}, 1.25);
         const Vec2f b = canvas::distortion_offset(d, {112.0F, 93.0F}, 1.25);
         CHECK(a.x == b.x);
         CHECK(a.y == b.y);
     }
-    // A shockwave's ring at half the radius: just outside it the picture comes from nearer the
-    // middle (pushed out), just inside from farther (pulled in), and nothing far from the ring.
     const auto shock = one(DistortionMode::Shockwave);
     CHECK(canvas::distortion_offset(shock, {128.0F, 100.0F}, 0.0).x < -1.0F);
     CHECK(canvas::distortion_offset(shock, {122.0F, 100.0F}, 0.0).x > 1.0F);
     CHECK(canvas::distortion_offset(shock, {105.0F, 100.0F}, 0.0).x == 0.0F);
     CHECK(std::abs(canvas::distortion_offset(shock, {125.0F, 100.0F}, 0.0).x) < 1e-4F);
-    // At most strength pixels anywhere.
     float most = 0.0F;
     for (int i = 0; i < 500; ++i) {
         const float x = 100.0F + (static_cast<float>(i) * 0.1F);
@@ -658,26 +624,21 @@ TEST_CASE("vfx distortion: each mode moves the picture inside its radius and not
     }
     CHECK(most <= 8.0F + 1e-3F);
     CHECK(most > 7.5F);
-    // A lens draws each point from nearer its middle, so it bulges; its middle stays put.
     const auto lens = one(DistortionMode::Lens);
     CHECK(canvas::distortion_offset(lens, {120.0F, 100.0F}, 0.0).x < -1.0F);
     CHECK(canvas::distortion_offset(lens, {100.0F, 120.0F}, 0.0).y < -1.0F);
     CHECK(canvas::distortion_offset(lens, {100.0F, 100.0F}, 0.0).x == 0.0F);
-    // A ripple moves points along the way out, and changes with time.
     const auto ripple = one(DistortionMode::Ripple);
     const Vec2f r0 = canvas::distortion_offset(ripple, {120.0F, 100.0F}, 0.0);
     const Vec2f r1 = canvas::distortion_offset(ripple, {120.0F, 100.0F}, 0.1);
     CHECK(r0.y == doctest::Approx(0.0).epsilon(1e-6));
     CHECK(r0.x != r1.x);
-    // Heat shimmers in both directions and scrolls with time.
     const auto heat = one(DistortionMode::Heat);
     const Vec2f h0 = canvas::distortion_offset(heat, {110.0F, 110.0F}, 0.0);
     const Vec2f h1 = canvas::distortion_offset(heat, {110.0F, 110.0F}, 0.5);
     CHECK((h0.x != h1.x || h0.y != h1.y));
     CHECK(std::abs(h0.x) <= 8.0F);
 
-    // The grid: square cells over the view, six corners a cell, texture coordinates of a point
-    // out of reach left as they are.
     const std::vector<slash::render::Vertex2D> mesh =
         canvas::distortion_mesh(shock, {320.0F, 160.0F}, 0.0, 32);
     CHECK(mesh.size() == std::size_t{32} * 16 * 6);
@@ -688,7 +649,6 @@ TEST_CASE("vfx distortion: each mode moves the picture inside its radius and not
 
 TEST_CASE("vfx distortion: a 2D lens bends the world's picture but not the controls over it") {
     Scene scene;
-    // A red half and a blue half meeting at x 300, and a green panel at the top left.
     scene.create("red", R"({"Transform2D": {}, "Polygon2D": {
         "polygon": [[0, 0], [300, 0], [300, 600], [0, 600]], "color": [1, 0, 0, 1]}})");
     scene.create("blue", R"({"Transform2D": {}, "Polygon2D": {
@@ -705,7 +665,6 @@ TEST_CASE("vfx distortion: a 2D lens bends the world's picture but not the contr
     CHECK(pixel(plain.value().image, 310, 200)[2] > 200);
     CHECK(pixel(plain.value().image, 290, 200)[0] > 200);
 
-    // A lens a little left of the seam draws the blue from nearer its middle out over x 310..330.
     const entt::entity lens = scene.create("lens", R"({"Transform2D": {"position": [290, 200]},
         "ScreenDistortion2D": {"mode": "lens", "radius": 80, "strength": 30}})");
     const auto bent = canvas::capture(scene.world, scene.assets, {});
@@ -713,12 +672,10 @@ TEST_CASE("vfx distortion: a 2D lens bends the world's picture but not the contr
     const slash::render::Image& image = bent.value().image;
     CHECK(pixel(image, 315, 200)[0] > 200);
     CHECK(pixel(image, 315, 200)[2] < 50);
-    // Far from it, and the panel over it, are as they were.
     CHECK(pixel(image, 600, 200) == pixel(plain.value().image, 600, 200));
     CHECK(pixel(image, 20, 20)[1] > 200);
     CHECK(pixel(image, 20, 20) == pixel(plain.value().image, 20, 20));
 
-    // Turned off, nothing bends.
     scene.world.ecs().get<world::ScreenDistortion2D>(lens).enabled = false;
     const auto off = canvas::capture(scene.world, scene.assets, {});
     REQUIRE(off.ok());
@@ -736,11 +693,8 @@ TEST_CASE("vfx distortion: a 3D shockwave is placed and sized through the camera
     REQUIRE(found.size() == 1);
     CHECK(found[0].center.x == doctest::Approx(100.0));
     CHECK(found[0].center.y == doctest::Approx(50.0));
-    // Ten meters off with a field of view of 90 degrees, half the height is ten meters: five
-    // meters is a quarter of the view's 100 pixels.
     CHECK(found[0].radius == doctest::Approx(25.0).epsilon(0.001));
     CHECK(found[0].mode == canvas::DistortionMode::Shockwave);
-    // Behind the camera, or with 3D left out, there is none.
     CHECK(canvas::distortions(scene.world, {200.0F, 100.0F}, false).empty());
     scene.world.ecs().get<world::Transform3D>(scene.world.find("wave")).position = {0, 0, 20};
     CHECK(canvas::distortions(scene.world, {200.0F, 100.0F}, true).empty());
@@ -759,7 +713,6 @@ TEST_CASE("vfx hooks: creatures, characters and vehicles play their recipes' eff
         "Creature2D": {"recipe": "deer.creature.json", "enabled": false}})");
     REQUIRE(world::vfx_hooks_of(scene.world, deer).size() == 1);
 
-    // An event with a place plays there; one without plays where the creature is.
     scene.world.emit("fled", "deer", slash::json::parse(R"({"position": [5, 6]})").value());
     scene.world.emit("fled", "deer", json::Value());
     scene.world.emit("grazed", "deer", json::Value());
@@ -777,7 +730,6 @@ TEST_CASE("vfx hooks: creatures, characters and vehicles play their recipes' eff
     scene.step(120);
     CHECK_FALSE(scene.has("deer_fled"));
 
-    // A van's exhaust runs while its throttle is open and follows it, then winds down.
     const entt::entity van = scene.create("van", R"({"Transform2D": {"position": [200, 100]},
         "Vehicle2D": {"recipe": "van.vehicle.json", "controls": {"throttle": 1}}})");
     scene.step(3);
@@ -809,7 +761,6 @@ TEST_CASE("vfx hooks: foliage plays its type's effects where it parts and is har
         {"type": "tuft.foliage.json", "instances": [100, 100, 0, 1, 300, 100, 0, 1]}]}})");
     scene.create("kid", R"({"Transform2D": {"position": [90, 95]}, "CharacterMover2D": {}})");
     scene.step(3);
-    // Only the tuft beside the kid parts, once, and its rustle plays at its foot.
     CHECK(scene.count("foliage_parted") == 1);
     const entt::entity rustle = scene.world.find("meadow_foliage_parted");
     REQUIRE((rustle != entt::null));
@@ -818,7 +769,6 @@ TEST_CASE("vfx hooks: foliage plays its type's effects where it parts and is har
     scene.step(5);
     CHECK(scene.count("foliage_parted") == 1);
     CHECK_FALSE(scene.has("meadow_foliage_parted_2"));
-    // Harvesting (gameplay code's event here) plays at the place it names.
     scene.world.emit(
         "foliage_harvested", "meadow",
         slash::json::parse(R"({"type": "tuft.foliage.json", "position": [300, 100]})").value());

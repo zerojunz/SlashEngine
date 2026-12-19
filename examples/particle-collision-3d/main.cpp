@@ -1,10 +1,3 @@
-// Particle collision in 3D: in main.scene.json a fountain of sparks falls onto a floor (a collision
-// box) and bounces, as its process material's rigid collision_mode says, and rain falls round an
-// umbrella (a collision sphere) that hides each drop it touches, as hide_on_contact says, so the
-// ground under it stays dry.
-//
-// This program checks what the colliders did with particles.eval and by counting particles, as an
-// agent would, with no screenshot.
 
 #include "slash/canvas/gpu_particles.hpp"
 #include "slash/command/builtin.hpp"
@@ -28,7 +21,6 @@ namespace json = slash::json;
 namespace render = slash::render;
 namespace world = slash::world;
 
-// Prints the call as an agent would make it, then the reply.
 json::Value call(command::Session& session, std::string_view name, std::string_view params) {
     const json::Value value = json::parse(params).value();
     std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -39,7 +31,6 @@ json::Value call(command::Session& session, std::string_view name, std::string_v
     return reply.value;
 }
 
-// An emitter's live particles, as the devices that draw it hold them.
 std::vector<render::Particle3D> live(command::Session& session, std::string_view id) {
     const world::World& world = session.world();
     const entt::entity entity = world.find(id);
@@ -52,8 +43,6 @@ std::vector<render::Particle3D> live(command::Session& session, std::string_view
     return slash::scene3d::gpu_particles_3d(world, entity, process.value()->space);
 }
 
-// Where the sparks are against the floor, whose top is at y 0: none sinks through it, and
-// those that have stopped bouncing rest a collision_base_size above it.
 void count_sparks(command::Session& session) {
     int below = 0;
     int resting = 0;
@@ -66,7 +55,6 @@ void count_sparks(command::Session& session) {
                 resting);
 }
 
-// How many drops are under the umbrella (a meter round its middle, below it) and beside it.
 void count_rain(command::Session& session) {
     int under = 0;
     int beside = 0;
@@ -85,7 +73,7 @@ void count_rain(command::Session& session) {
     std::printf("rain below the umbrella's middle: %d under it, %d beside it\n", under, beside);
 }
 
-} // namespace
+}
 
 int main() {
     world::ComponentRegistry components;
@@ -98,16 +86,11 @@ int main() {
 
     call(session, "scene.open", R"({"path": "main.scene.json"})");
 
-    // Two seconds of ticks: each tick the gpu_particles_3d system pairs each emitter with the
-    // colliders whose bounds touch its visibility box. The sparks have risen, fallen onto the
-    // floor and bounced, losing 60% of their speed into it each time and 10% along it.
     call(session, "step", R"({"ticks": 120})");
     call(session, "particles.eval", R"({"id": "sparks"})");
     count_sparks(session);
     count_rain(session);
 
-    // A collider acts only on emitters whose layers share a bit with its layer_filter: with the
-    // umbrella on layer 2 only, the rain falls through it, and only the floor hides it.
     call(session, "component.set",
          R"({"id": "umbrella", "components": {"ParticleColliderSphere3D": {"cull_mask": 2}}})");
     call(session, "step", R"({"ticks": 60})");

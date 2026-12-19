@@ -105,7 +105,7 @@ Reply subtitles_get(Session& session, const json::Value& /*params*/) {
     return Reply::success(std::move(out));
 }
 
-} // namespace
+}
 
 void register_subtitle_commands(Registry& registry) {
     using enum Capability;
@@ -139,4 +139,4 @@ void register_subtitle_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

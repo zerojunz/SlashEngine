@@ -69,7 +69,6 @@ Float4 lerp4(const Float4& a, const Float4& b, float t) {
 float round_nearest(float x) {
     return std::floor(x + 0.5F);
 }
-// AMD's ffxPow for x of 0 or more: 0 to any power is 0.
 float power_of(float x, float y) {
     return x <= 0.0F ? 0.0F : slash::exp(y * slash::ln(x));
 }
@@ -98,11 +97,9 @@ Float3 max3(const Float3& a, const Float3& b) {
     return {std::max(a[0], b[0]), std::max(a[1], b[1]), std::max(a[2], b[2])};
 }
 Float3 clamp3(const Float3& v, const Float3& low, const Float3& high) {
-    // HLSL's clamp: min(max(v, low), high), which keeps a low above high at high.
     return min3(max3(v, low), high);
 }
 
-// A texel value as a GPU stores it in a texture of 8-bit unorms.
 float round_unorm8(float value) {
     return std::nearbyint(saturate(value) * 255.0F) / 255.0F;
 }
@@ -159,13 +156,11 @@ Float2 clamp_uv(const Float2& uv, const Int2& texture_size, const Int2& resource
 bool is_on_screen(const Int2& pos, const Int2& size) {
     return pos[0] >= 0 && pos[1] >= 0 && pos[0] < size[0] && pos[1] < size[1];
 }
-// ffx_fsr2_sample.h's ClampCoord, kept inside the texture.
 Int2 clamp_coord(const Int2& sample, const Int2& offset, const Int2& size) {
     const Int2 r = clamp_load(sample, offset, size);
     return {std::clamp(r[0], 0, size[0] - 1), std::clamp(r[1], 0, size[1] - 1)};
 }
 
-// A texture of the passes, rows top to bottom, its loads kept inside it.
 struct Plane {
     Int2 size{};
     std::size_t channels = 4;
@@ -195,7 +190,6 @@ struct Plane {
         const std::size_t i = at(p);
         return {data[i], data[i + 1], data[i + 2]};
     }
-    // Filtered linearly at uv with clamped edges, as the shaders' LinearWeights loads.
     [[nodiscard]] Float4 linear(const Float2& uv) const {
         const float px = (uv[0] * static_cast<float>(size[0])) - 0.5F;
         const float py = (uv[1] * static_cast<float>(size[1])) - 0.5F;
@@ -238,7 +232,6 @@ float lanczos2_approx_sq(float x2) {
     return (((25.0F / 16.0F) * a * a) - ((25.0F / 16.0F) - 1.0F)) * (b * b);
 }
 
-// The base texel and fraction of a custom sample at uv, as DeclareCustomTextureSample.
 Int2 custom_sample_base(const Float2& uv, const Int2& size, Float2& frac) {
     Float2 px{(uv[0] * static_cast<float>(size[0])) - 0.5F,
               (uv[1] * static_cast<float>(size[1])) - 0.5F};
@@ -249,7 +242,6 @@ Int2 custom_sample_base(const Float2& uv, const Int2& size, Float2& frac) {
     return {static_cast<int>(base[0]), static_cast<int>(base[1])};
 }
 
-// FSR2_LANCZOS2_SAMPLE in fsr2.hlsl.
 Float4 lanczos2_sample(const Plane& plane, const Float2& uv) {
     Float2 frac{};
     const Int2 base = custom_sample_base(uv, plane.size, frac);
@@ -282,7 +274,6 @@ Float4 lanczos2_sample(const Plane& plane, const Float2& uv) {
     return out;
 }
 
-// FSR2_BILINEAR_SAMPLE in fsr2.hlsl.
 Float4 bilinear_sample(const Plane& plane, const Float2& uv) {
     Float2 frac{};
     const Int2 base = custom_sample_base(uv, plane.size, frac);
@@ -317,7 +308,6 @@ float min_divided_by_max(float v0, float v1) {
     return m != 0.0F ? std::min(v0, v1) / m : 0.0F;
 }
 
-// The uniforms as the shaders read them, with fsr2.hlsl's accessors.
 struct Constants {
     Int2 render{};
     Int2 display{};
@@ -382,7 +372,6 @@ std::size_t pixels(const Int2& size) {
     return static_cast<std::size_t>(size[0]) * static_cast<std::size_t>(size[1]);
 }
 
-// fsr2_luma.hlsl: the shading change mip.
 std::vector<float> luma_pass(const Constants& k, const Plane& color) {
     std::vector<float> mip(pixels(k.luma_mip));
     const auto source_log_luma = [&](const Int2& p) {
@@ -413,7 +402,6 @@ std::vector<float> luma_pass(const Constants& k, const Plane& color) {
     return mip;
 }
 
-// fsr2_dilate.hlsl.
 struct Dilated {
     std::vector<float> depth;
     std::vector<float> motion;
@@ -458,7 +446,6 @@ Dilated dilate_pass(const Constants& k, const Plane& depth, const Plane& motion,
             const Float2 mv = motion.rg(nearest);
             out.motion[at * 2] = round_half(mv[0]);
             out.motion[(at * 2) + 1] = round_half(mv[1]);
-            // ComputeLockInputLuma
             Float3 rgb = max3({0.0F, 0.0F, 0.0F}, color.rgb({x, y}));
             rgb = mul3(rgb, k.exposure);
             rgb = tonemap(rgb);
@@ -468,8 +455,6 @@ Dilated dilate_pass(const Constants& k, const Plane& depth, const Plane& motion,
     return out;
 }
 
-// fsr2_reconstruct.hlsl: the dilated depths moved to where they were in the frame before, as
-// bits, the nearest kept.
 std::vector<std::uint32_t> reconstruct_pass(const Constants& k, const Plane& dilated_depth,
                                             const Plane& dilated_motion) {
     std::vector<std::uint32_t> reconstructed(pixels(k.render), 0U);
@@ -504,7 +489,6 @@ std::vector<std::uint32_t> reconstruct_pass(const Constants& k, const Plane& dil
     return reconstructed;
 }
 
-// fsr2_depth_clip.hlsl.
 struct Clipped {
     std::vector<float> prepared;
     std::vector<float> reactive;
@@ -653,7 +637,6 @@ Clipped depth_clip_pass(const Constants& k, const DepthClipInputs& in) {
             const float dilated_depth = in.dilated_depth->r(pos);
             const float depth_clip =
                 compute_depth_clip(dilated_uv, dilated_depth) * evaluate_surface(pos);
-            // ComputePreparedInputColor
             Float3 rgb = max3({0.0F, 0.0F, 0.0F}, in.color->rgb(pos));
             rgb = rgb_to_ycocg(prepare_rgb(rgb, k.exposure, 1.0F));
             const std::size_t at =
@@ -674,7 +657,6 @@ Clipped depth_clip_pass(const Constants& k, const DepthClipInputs& in) {
     return out;
 }
 
-// fsr2_lock.hlsl: the display pixels thin features lock.
 std::vector<float> lock_pass(const Constants& k, const Plane& lock_luma) {
     const auto thin_feature_confidence = [&](const Int2& pos) {
         const float nucleus = lock_luma.r(pos);
@@ -740,7 +722,6 @@ std::vector<float> lock_pass(const Constants& k, const Plane& lock_luma) {
     return locks;
 }
 
-// fsr2_accumulate.hlsl.
 struct AccumulateInputs {
     const Plane* dilated_motion = nullptr;
     const Plane* prepared = nullptr;
@@ -1148,7 +1129,6 @@ private:
     const AccumulateInputs& in_;
 };
 
-// ffxApproximateReciprocalMedium.
 float rcp_medium(float a) {
     const auto b = slash::bit_cast<float>(0x7ef19fffU - slash::bit_cast<std::uint32_t>(a));
     return b * ((-b * a) + 2.0F);
@@ -1166,7 +1146,6 @@ float rcas_lobe(float mn4, float mx4) {
     return std::max(-hit_min, (1.0F - mx4) / hit_max_den);
 }
 
-// fsr2_rcas.hlsl.
 Float3 rcas(const Constants& k, const Plane& color, const Int2& sp) {
     if (k.copy) {
         return color.rgb(sp);
@@ -1207,7 +1186,7 @@ Float3 rcas(const Constants& k, const Plane& color, const Int2& sp) {
     return unprepare_rgb(pix, k.exposure);
 }
 
-} // namespace
+}
 
 std::array<std::uint32_t, 2> fsr2_render_size(const Scene3D& scene, std::uint32_t width,
                                               std::uint32_t height) {
@@ -1241,21 +1220,16 @@ Fsr2Uniforms fsr2_uniforms(const Fsr2Frame& frame) {
                static_cast<std::int32_t>(frame.render_height),
                static_cast<std::int32_t>(frame.display_width),
                static_cast<std::int32_t>(frame.display_height)};
-    // The jitter in render pixels with y down, as AMD's jitterOffset: clip space's y is up.
     u.jitter_scale = {
         frame.jitter[0] * static_cast<float>(frame.render_width) * 0.5F,
         -frame.jitter[1] * static_cast<float>(frame.render_height) * 0.5F,
         static_cast<float>(frame.render_width) / static_cast<float>(frame.display_width),
         static_cast<float>(frame.render_height) / static_cast<float>(frame.display_height)};
-    // AMD's setupDeviceDepthToViewSpaceDepthParams, from the projection itself: its depth row
-    // maps view space depth z (negative ahead) to clip space as A z + B, over -z for a
-    // perspective camera.
     const Mat4& p = frame.projection;
     const bool ortho = p[11] == 0.0F;
     const float a = p[10];
     const float b = p[14];
     u.view_depth = {ortho ? b : -a, ortho ? -a : b, 1.0F / p[0], 1.0F / p[5]};
-    // FsrRcasCon on the sharpness, which turns sharpening off at 0.
     const float sharpness = std::clamp(1.0F - (frame.sharpness / 2.0F), 0.0F, 1.0F);
     const float con = sharpness > 1e-6F
                           ? slash::exp(-((-2.0F * sharpness) + 2.0F) * std::numbers::ln2_v<float>)
@@ -1269,8 +1243,6 @@ Fsr2Uniforms fsr2_uniforms(const Fsr2Frame& frame) {
 }
 
 std::array<Float4, 4> reprojection(const Mat4& view_projection, const Mat4& previous) {
-    // The reprojection: (correction * prev_proj) * prev_transform.affine_inverse() * cur_transform
-    // * (correction * cur_proj).inverse(), worked out in doubles.
     std::array<Float4, 4> out{};
     const std::array<double, 16> to_world = inverse_matrix(view_projection);
     for (std::size_t column = 0; column < 4; ++column) {
@@ -1288,7 +1260,6 @@ std::array<Float4, 4> reprojection(const Mat4& view_projection, const Mat4& prev
 
 std::array<float, 2> derive_motion_vector(const std::array<Float4, 4>& reprojection,
                                           const std::array<float, 2>& uv, float depth) {
-    // Clip space's y runs up and texture coordinates' down; depth is already clip space's.
     const float x = (uv[0] * 2.0F) - 1.0F;
     const float y = 1.0F - (uv[1] * 2.0F);
     Float4 previous{};
@@ -1339,8 +1310,6 @@ void Fsr2Clock::advance(std::uint32_t target_phases) {
 
 namespace {
 
-// LoadInputMotionVector with the invalid-motion-vector derivation: a pixel the prepass drew no
-// motion vector for (the sky) gets one from its depth.
 std::vector<float> load_motion(const Fsr2Uniforms& uniforms, const Constants& k,
                                const Fsr2Inputs& inputs) {
     const Plane depth{.size = k.render, .channels = 1, .data = inputs.depth};
@@ -1364,7 +1333,7 @@ std::vector<float> load_motion(const Fsr2Uniforms& uniforms, const Constants& k,
     return loaded;
 }
 
-} // namespace
+}
 
 std::vector<float> run_fsr2_dilate(const Fsr2Uniforms& uniforms, const Fsr2Inputs& inputs) {
     const Constants k(uniforms);
@@ -1449,4 +1418,4 @@ void run_fsr2(const Fsr2Uniforms& uniforms, const Fsr2Inputs& inputs, Fsr2Histor
     history.dilated_motion = dilated.motion;
 }
 
-} // namespace slash::render::detail
+}

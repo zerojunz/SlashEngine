@@ -1,6 +1,3 @@
-// Making a model game-ready (cleanup.hpp): turning, scaling and moving it by its root, then
-// taking the light out of its textures, simplifying and unwrapping its surfaces, and making what
-// it collides as.
 
 #include "slash/scene3d/cleanup.hpp"
 
@@ -26,23 +23,13 @@ namespace slash::scene3d {
 
 namespace {
 
-// sin and cos of 45 degrees: a quarter turn's quaternion.
 constexpr float kHalfTurn = 0.70710678F;
-// How many times the simplifier is asked again, aiming lower, when the surfaces' shares don't
-// add up to the budget.
 constexpr int kSimplifyTries = 4;
-// The paint stacks' texture size (R56): replace_uvs scales its atlas to about this many texels
-// square, so a painted texture of that size gets about one texel for each texel the atlas has.
 constexpr float kPaintTexels = 512.0F;
-// The share of an atlas its charts fill once xatlas has packed them with padding and block
-// alignment; the texel size is worked out so the atlas comes out near kPaintTexels square.
 constexpr float kPackingShare = 0.6F;
-// The texel sizes replace_uvs asks xatlas for, in meters: the lightmap's 0.2 m at the coarsest
-// (a very large model), and 0.5 mm at the finest (a tiny one).
 constexpr float kLargestTexel = 0.2F;
 constexpr float kSmallestTexel = 0.0005F;
 
-// The turn that takes an axis to +y.
 Result<Quat> up_turn(std::string_view up) {
     if (up.empty() || up == "y") {
         return Quat{};
@@ -67,8 +54,6 @@ Result<Quat> up_turn(std::string_view up) {
                           std::string(up) + "\"");
 }
 
-// Puts the whole model through a turn, then a uniform scale, then a move, by its root: the nodes
-// without a parent and the parts where they are.
 void transform_root(Model& model, const Quat& turn, float scale, Vec3 move) {
     const world::Affine3D basis = world::rotation_basis(turn);
     world::Affine3D whole = basis;
@@ -94,8 +79,6 @@ void transform_root(Model& model, const Quat& turn, float scale, Vec3 move) {
     }
 }
 
-// A surface's per-vertex lists (skin weights and blend shapes' offsets) taken from the vertices
-// sources names, one for each vertex it now has.
 void follow_vertices(ModelSurface& surface, const std::vector<std::uint32_t>& sources) {
     const auto pick = [&sources](auto& list) {
         if (list.empty()) {
@@ -116,7 +99,6 @@ void follow_vertices(ModelSurface& surface, const std::vector<std::uint32_t>& so
     }
 }
 
-// The surface with only the vertices its triangles use, in the order they first use them.
 void compact(ModelSurface& surface) {
     std::vector<std::uint32_t> remap(surface.vertices.size(), UINT32_MAX);
     std::vector<render::Vertex3D> kept;
@@ -133,7 +115,6 @@ void compact(ModelSurface& surface) {
     follow_vertices(surface, sources);
 }
 
-// Each mesh's triangles times the parts that draw it.
 std::size_t drawn_triangles(const Model& model) {
     std::size_t total = 0;
     for (const ModelPart& part : model.parts) {
@@ -147,7 +128,6 @@ std::size_t drawn_triangles(const Model& model) {
     return total;
 }
 
-// Simplifies every surface to its share of the budget, from the surfaces as they were.
 Result<void> simplify(Model& model, std::size_t budget) {
     const std::size_t before = drawn_triangles(model);
     if (before <= budget) {
@@ -203,21 +183,16 @@ bool has_uvs(const ModelSurface& surface) {
     });
 }
 
-// Gives every surface of every mesh new texture coordinates from one unwrap of the whole model,
-// so all of them share one atlas at one texel scale. Positions are read where the model's parts
-// put them (as mesh_map_mesh merges them), while the vertices stay in their mesh's space. A mesh
-// is unwrapped where its first part puts it, one drawn by no part in its own space; copies of a
-// mesh drawn by several parts share its texels, and are counted in report.shared.
 void unwrap_shared(Model& model, CleanupReport& report) {
     struct Placed {
         std::size_t mesh = 0;
         std::size_t surface = 0;
-        std::uint32_t first = 0; // its first vertex in the joint list
+        std::uint32_t first = 0;
     };
     std::vector<Placed> placed;
     std::vector<render::Vertex3D> vertices;
     std::vector<std::uint32_t> indices;
-    std::vector<std::uint32_t> owner; // each joint vertex's index into placed
+    std::vector<std::uint32_t> owner;
     for (std::size_t m = 0; m < model.meshes.size(); ++m) {
         const ModelPart* first_part = nullptr;
         std::size_t parts = 0;
@@ -263,8 +238,6 @@ void unwrap_shared(Model& model, CleanupReport& report) {
     if (placed.empty()) {
         return;
     }
-    // The texel size that makes the atlas about kPaintTexels square: the model's whole placed
-    // surface, over the texels a paint texture has to give it.
     double area = 0.0;
     for (std::size_t i = 0; i + 2 < indices.size(); i += 3) {
         const auto& a = vertices[indices[i]].position;
@@ -284,12 +257,9 @@ void unwrap_shared(Model& model, CleanupReport& report) {
     auto unwrap =
         unwrap_lightmap(vertices, indices, std::clamp(texel, kSmallestTexel, kLargestTexel));
     if (!unwrap) {
-        return; // nothing of any area to map
+        return;
     }
     const LightmapUnwrap& out = unwrap.value();
-    // Which surface each unwrapped triangle belongs to, by the source vertex of its first
-    // corner (no triangle mixes surfaces, whose vertices are apart), whatever order the
-    // triangles come in.
     struct Rebuilt {
         std::vector<render::Vertex3D> vertices;
         std::vector<std::uint32_t> sources;
@@ -317,13 +287,9 @@ void unwrap_shared(Model& model, CleanupReport& report) {
     }
     for (std::size_t i = 0; i < placed.size(); ++i) {
         if (rebuilt[i].indices.empty()) {
-            continue; // every triangle without area: left as it was
+            continue;
         }
         ModelSurface& surface = model.meshes[placed[i].mesh].surfaces[placed[i].surface];
-        // The tangents the vertices had were made for the old coordinates, which xatlas has
-        // turned and joined, so MikkTSpace makes them again from the new ones. It takes
-        // counter-clockwise triangles where the model's are clockwise, and may split vertices;
-        // origins says which of the rebuilt vertices each came from.
         Triangles triangles;
         triangles.vertices = std::move(rebuilt[i].vertices);
         triangles.indices = std::move(rebuilt[i].indices);
@@ -351,7 +317,7 @@ void unwrap_shared(Model& model, CleanupReport& report) {
     }
 }
 
-} // namespace
+}
 
 Result<CleanupReport> cleanup_model(Model& model, const CleanupOptions& options) {
     if (!model.skins.empty() || !model.animations.empty()) {
@@ -371,7 +337,6 @@ Result<CleanupReport> cleanup_model(Model& model, const CleanupOptions& options)
     if (turn.value() != Quat{}) {
         transform_root(model, turn.value(), 1.0F, {});
     }
-    // The light comes out of its textures while it has all its detail to shade them with.
     if (options.delight > 0.0F) {
         auto delit = delight_textures(model, options.read, options.delight);
         if (!delit) {
@@ -380,7 +345,6 @@ Result<CleanupReport> cleanup_model(Model& model, const CleanupOptions& options)
         report.delit = delit.value().textures;
         report.light = delit.value().light;
     }
-    // Simplified before it is measured, since simplifying moves its bounds a little.
     if (options.triangles > 0) {
         if (auto simplified = simplify(model, options.triangles); !simplified) {
             return simplified.error();
@@ -415,7 +379,7 @@ Result<CleanupReport> cleanup_model(Model& model, const CleanupOptions& options)
                 }
                 auto unwrap = unwrap_lightmap(surface.vertices, surface.indices);
                 if (!unwrap) {
-                    continue; // nothing of any area to map
+                    continue;
                 }
                 std::vector<render::Vertex3D> vertices;
                 vertices.reserve(unwrap.value().xref.size());
@@ -450,4 +414,4 @@ Result<CleanupReport> cleanup_model(Model& model, const CleanupOptions& options)
     return report;
 }
 
-} // namespace slash::scene3d
+}

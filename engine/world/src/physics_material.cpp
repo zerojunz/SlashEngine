@@ -61,7 +61,7 @@ json::Value make_schema() {
     return schema;
 }
 
-} // namespace
+}
 
 float computed_friction(const PhysicsMaterial& material) {
     return material.rough ? -material.friction : material.friction;
@@ -110,4 +110,4 @@ bool is_physics_material_path(std::string_view path) {
     return path.ends_with(".physics_material.json");
 }
 
-} // namespace slash::world
+}

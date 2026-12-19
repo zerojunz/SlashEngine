@@ -37,4 +37,4 @@ PhysicsDebug* physics_debug(World& world) {
     return record != nullptr ? record->get() : nullptr;
 }
 
-} // namespace slash::world
+}

@@ -1,7 +1,3 @@
-# Puts ccache on a Windows runner's PATH before the ccache action runs, so the action finds it and
-# installs none. The action unpacks its own Windows download with Git's unzip, which the
-# windows-2022 images from 20261207 on no longer have (hendrikmuhs/ccache-action#487). This is the
-# release the action installs, checked against the SHA-256 its release page gives.
 
 $ErrorActionPreference = 'Stop'
 

@@ -1,8 +1,3 @@
-// A stand-in for itch.io's butler, for the publish tests. "version" prints a version as butler
-// does. "push <folder> <user/game:channel> [flags]" checks the folder and BUTLER_API_KEY as butler
-// would, prints what it would upload and appends a line to the file FAKE_BUTLER_LOG names:
-// the arguments, then the number of files in the folder. FAKE_BUTLER_FAIL makes a push fail as
-// butler does when itch.io refuses it, with that text as the reason.
 
 #include <cstddef>
 #include <cstdio>
@@ -17,7 +12,6 @@ namespace {
 
 std::string environment(const char* name) {
 #if defined(_MSC_VER)
-    // MSVC deprecates getenv.
     char* value = nullptr;
     std::size_t size = 0;
     if (_dupenv_s(&value, &size, name) != 0 || value == nullptr) {
@@ -71,7 +65,7 @@ int push(const std::vector<std::string>& args) {
     return 0;
 }
 
-} // namespace
+}
 
 int main(int argc, char** argv) {
     const std::vector<std::string> args(argv, argv + argc);

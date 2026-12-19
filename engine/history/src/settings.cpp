@@ -18,7 +18,7 @@ Error setting_error(std::string_view pointer, std::string_view message) {
                       "project.json \"" + std::string(pointer) + "\" " + std::string(message));
 }
 
-} // namespace
+}
 
 Result<Settings> read_settings(std::string_view project_root) {
     Settings settings;
@@ -121,4 +121,4 @@ Result<Settings> read_settings(std::string_view project_root) {
     return settings;
 }
 
-} // namespace slash::history
+}

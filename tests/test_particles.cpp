@@ -35,7 +35,6 @@ json::Value parse(std::string_view text) {
     return std::move(value).value();
 }
 
-// A world with the particles system and the events it emits.
 struct Particles {
     world::ComponentRegistry components;
     world::World world{components};
@@ -47,7 +46,6 @@ struct Particles {
         world.set_event_listener([this](const world::Event& event) { events.push_back(event); });
     }
 
-    // An entity at a position with a Emitter2D whose fields the JSON sets.
     entt::entity add(std::string_view id, Vec2 position, std::string_view fields) {
         const entt::entity entity = world.create(id).value();
         world.ecs().emplace<world::Transform2D>(entity).position = position;
@@ -85,18 +83,16 @@ float distance(Vec2 a, Vec2 b) {
     return std::sqrt(((a.x - b.x) * (a.x - b.x)) + ((a.y - b.y) * (a.y - b.y)));
 }
 
-// A sparkler: particles straight along x at 100 pixels a second, with no gravity.
 constexpr std::string_view kSparkler =
     R"({"amount": 10, "lifetime": 1, "spread": 0, "gravity": [0, 0],
         "initial_velocity_min": 100, "initial_velocity_max": 100})";
 
-} // namespace
+}
 
 TEST_CASE("particles emit evenly over their lifetime, move and die at its end") {
     Particles scene;
     const entt::entity entity = scene.add("sparkler", {100.0F, 0.0F}, kSparkler);
     scene.step(45);
-    // Slots emit a tenth of a second apart, each moved on from the moment it was due.
     const std::vector<canvas::Particle> live = scene.live(entity);
     REQUIRE(live.size() == 8);
     for (std::size_t i = 0; i < live.size(); ++i) {
@@ -111,7 +107,6 @@ TEST_CASE("particles emit evenly over their lifetime, move and die at its end") 
         CHECK(p.color == Vec4{1.0F, 1.0F, 1.0F, 1.0F});
     }
 
-    // Once a cycle has passed, each dies as its slot emits again.
     scene.step(48);
     REQUIRE(scene.live(entity).size() == 10);
     for (const canvas::Particle& p : scene.live(entity)) {
@@ -119,20 +114,17 @@ TEST_CASE("particles emit evenly over their lifetime, move and die at its end") 
         CHECK(p.position.x < 200.0F);
     }
 
-    // The "lifetime" draw order puts the oldest first.
     scene.emitter(entity).draw_order = "lifetime";
     const std::vector<canvas::Particle> oldest_first = scene.live(entity);
     for (std::size_t i = 1; i < oldest_first.size(); ++i) {
         CHECK(oldest_first[i - 1].age >= oldest_first[i].age);
     }
 
-    // Not emitting, the last particles live out their lives.
     scene.emitter(entity).emitting = false;
     scene.step(30);
     CHECK(!scene.live(entity).empty());
     scene.step(30);
     CHECK(scene.live(entity).empty());
-    // Only a one_shot reports finished.
     CHECK(scene.count("finished") == 0);
 }
 
@@ -159,12 +151,10 @@ TEST_CASE("simulate runs settings apart from a world and gives what the system w
         CHECK(stepped[i].position == simulated[i].position);
         CHECK(stepped[i].color == simulated[i].color);
         CHECK(stepped[i].rotation == simulated[i].rotation);
-        // lifetime_randomness shortens lives by up to 30%.
         CHECK(stepped[i].lifetime <= 0.8F);
         CHECK(stepped[i].lifetime >= 0.8F * 0.7F);
     }
 
-    // Preprocess runs the emitter on before the first tick, and time 0 gives what it made.
     world::Emitter2D sparkler = scene.emitter(entity);
     sparkler.amount = 10;
     sparkler.lifetime = 1.0F;
@@ -183,7 +173,6 @@ TEST_CASE("a one_shot emits one cycle, stops emitting, says it finished and rest
         R"({"amount": 5, "lifetime": 0.5, "one_shot": true, "explosiveness": 1, "spread": 180,
             "initial_velocity_min": 50, "initial_velocity_max": 100, "gravity": [0, 0]})");
     scene.step();
-    // Explosiveness 1 emits them all at once, in every direction.
     std::vector<canvas::Particle> live = scene.live(entity);
     REQUIRE(live.size() == 5);
     std::set<float> directions;
@@ -210,7 +199,6 @@ TEST_CASE("a one_shot emits one cycle, stops emitting, says it finished and rest
     CHECK(scene.live(entity).empty());
     CHECK(scene.count("finished") == 1);
 
-    // Emitting again starts a new cycle, with new random values.
     scene.emitter(entity).emitting = true;
     scene.step();
     live = scene.live(entity);
@@ -284,7 +272,6 @@ TEST_CASE("gravity, damping and the emitter's transform move particles") {
                   R"({"amount": 1, "lifetime": 10, "gravity": [0, 0], "spread": 0,
             "initial_velocity_min": 100, "initial_velocity_max": 100, "damping_min": 50,
             "damping_max": 50})");
-    // Turned a quarter turn clockwise and doubled, so it emits down at twice the speed.
     const entt::entity turned =
         scene.add("turned", {10.0F, 20.0F},
                   R"({"amount": 1, "lifetime": 10, "gravity": [0, 0], "spread": 0,
@@ -292,7 +279,6 @@ TEST_CASE("gravity, damping and the emitter's transform move particles") {
     auto& transform = scene.world.ecs().get<world::Transform2D>(turned);
     transform.rotation = std::numbers::pi_v<float> / 2.0F;
     transform.scale = {2.0F, 2.0F};
-    // Its y axis along its velocity, which points along x: a quarter turn anticlockwise.
     const entt::entity aligned =
         scene.add("aligned", {0.0F, 0.0F},
                   R"({"amount": 1, "lifetime": 10, "gravity": [0, 0], "spread": 0,
@@ -300,13 +286,11 @@ TEST_CASE("gravity, damping and the emitter's transform move particles") {
             "particle_flag_align_y": true})");
     scene.step(60);
 
-    // Gravity speeds it up before it moves each tick: 100 * (1/60)^2 * (1 + 2 + ... + 60).
     const canvas::Particle fall = scene.live(falling).at(0);
     CHECK(fall.velocity.y == doctest::Approx(100.0F).epsilon(1e-4));
     CHECK(fall.position.y == doctest::Approx(50.8333F).epsilon(1e-4));
     CHECK(fall.position.x == 0.0F);
 
-    // Damping takes 50 pixels a second off its speed each second, down to a stop.
     const canvas::Particle slow = scene.live(slowing).at(0);
     CHECK(slow.velocity.x == doctest::Approx(50.0F).epsilon(1e-4));
     CHECK(slow.position.x == doctest::Approx(74.5833F).epsilon(1e-4));
@@ -337,7 +321,6 @@ TEST_CASE("particle_flag_align_y turns particles' y axis along their velocity") 
     scene.step();
     for (const auto& [entity, angle] : emitters) {
         CAPTURE(angle);
-        // Its x axis is a quarter turn anticlockwise from its velocity.
         const auto expected = static_cast<float>(std::atan2(-std::cos(static_cast<double>(angle)),
                                                             std::sin(static_cast<double>(angle))));
         CHECK(scene.live(entity).at(0).rotation == doctest::Approx(expected).epsilon(1e-5));
@@ -362,7 +345,6 @@ TEST_CASE("particles in local coordinates move with their emitter") {
     scene.world.ecs().get<world::Transform2D>(a).position = {200.0F, 50.0F};
     scene.world.ecs().get<world::Transform2D>(b).position = {200.0F, 50.0F};
     scene.step(30);
-    // One stays where the entity puts it; the other carries on where it was.
     CHECK(scene.live(a).at(0).position.x == doctest::Approx(100.0F).epsilon(1e-4));
     CHECK(scene.live(a).at(0).position.y == 0.0F);
     CHECK(scene.live(b).at(0).position.x == doctest::Approx(200.0F).epsilon(1e-4));
@@ -384,7 +366,6 @@ TEST_CASE("curves and gradients change particles over their lives") {
     scene.step(30);
     const canvas::Particle p = scene.live(entity).at(0);
     REQUIRE(p.age == doctest::Approx(0.5F));
-    // Halfway through its life: half its scale, halfway from red to blue, half a turn.
     CHECK(p.scale == doctest::Approx(1.0F).epsilon(1e-4));
     CHECK(p.color.x == doctest::Approx(0.5F).epsilon(1e-4));
     CHECK(p.color.y == 0.0F);
@@ -393,7 +374,6 @@ TEST_CASE("curves and gradients change particles over their lives") {
     CHECK(p.rotation == doctest::Approx(std::numbers::pi_v<float>).epsilon(1e-4));
     CHECK(p.frame == doctest::Approx(0.75F).epsilon(1e-4));
 
-    // A full turn of hue gives the color back.
     auto& emitter = scene.emitter(entity);
     emitter.color_ramp.clear();
     emitter.color = {0.8F, 0.4F, 0.2F, 1.0F};
@@ -401,7 +381,6 @@ TEST_CASE("curves and gradients change particles over their lives") {
     emitter.hue_variation_max = 1.0F;
     scene.step();
     const Vec4 color = scene.live(entity).at(0).color;
-    // The hue matrix is rounded to three places, so it comes back to within 0.002.
     CHECK(std::abs(color.x - 0.8F) <= 0.002F);
     CHECK(std::abs(color.y - 0.4F) <= 0.002F);
     CHECK(std::abs(color.z - 0.2F) <= 0.002F);

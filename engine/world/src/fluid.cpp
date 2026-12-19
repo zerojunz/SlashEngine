@@ -119,17 +119,13 @@ struct FluidCache {
 };
 using FluidCacheHolder = std::shared_ptr<FluidCache>;
 
-// What an emitter carries from tick to tick for a fluid: the particles it owes and where it
-// was, to pour with its own velocity.
 struct EmitterState {
     double owed = 0.0;
     Vec3f origin;
     bool placed = false;
-    bool seen = false; // poured this tick
+    bool seen = false;
 };
 
-// Each fluid entity's particles, by entity ID, its emitters' states by emitter and fluid ID,
-// and what it said once.
 struct FluidStore {
     std::map<std::string, FluidParticles, std::less<>> fluids;
     std::map<std::string, EmitterState, std::less<>> emitters;
@@ -165,13 +161,10 @@ std::uint32_t mix(std::uint32_t x) {
     return x;
 }
 
-// A value from 0 to 1 from a hash.
 float unit(std::uint32_t h) {
     return static_cast<float>(mix(h) >> 8U) * (1.0F / 16777216.0F);
 }
 
-// The kernels over a support of h: poly6 for densities, the spiky kernel's gradient for
-// pressure, in 3D or 2D.
 struct Kernels {
     float h = 0.2F;
     float h2 = 0.04F;
@@ -209,7 +202,6 @@ struct Kernels {
 
 constexpr std::size_t kMaxNeighbors = 48;
 
-// Each particle's neighbors within the support, the first kMaxNeighbors in the index's order.
 struct Neighbors {
     std::vector<std::uint32_t> list;
     std::vector<std::uint8_t> count;
@@ -259,7 +251,6 @@ void each(std::size_t n, jobs::Pool* pool, const Task& task) {
     Neighbors::run(n, pool, task);
 }
 
-// Keeps a point in the bounds' box, returning the contact when it was moved.
 std::optional<FluidContact> keep_in(const FluidStepInputs& inputs, Vec3f& p, float radius,
                                     bool flat) {
     if (!inputs.bounds) {
@@ -322,13 +313,11 @@ void substep(const FluidRecipe& recipe, FluidParticles& particles, const FluidSt
     const Vec3f up = g > 1e-6F ? inputs.gravity * (-1.0F / g) : Vec3f{0.0F, 1.0F, 0.0F};
     jobs::Pool* pool = inputs.pool;
 
-    // Forces, then where each particle would go.
     std::vector<Vec3f> predicted(n);
     each(n, pool, [&](std::size_t i) {
         Vec3f v = particles.velocity[i];
         Vec3f a = inputs.gravity * recipe.gravity_scale;
         if (recipe.gas) {
-            // Boussinesq: hot air is lighter by its rise over its absolute temperature.
             const float above = particles.temperature[i] - recipe.ambient_temperature;
             const float kelvin = std::max(particles.temperature[i] + 273.15F, 1.0F);
             a = a + (up * (recipe.buoyancy * (above / kelvin) * accel_scale));
@@ -354,12 +343,10 @@ void substep(const FluidRecipe& recipe, FluidParticles& particles, const FluidSt
         visits += neighbors.count[i];
     }
 
-    // The density constraint (gases only push apart when crowded, by spread).
     const float softness = recipe.relaxation / (h * h);
     const float strength = recipe.gas ? recipe.spread : 1.0F;
     std::vector<float> lambda(n, 0.0F);
     std::vector<Vec3f> delta(n);
-    // Particles the bounds held in while the constraint moved them.
     std::vector<std::uint8_t> walled(n, 0);
     for (int iteration = 0; iteration < recipe.iterations && strength > 0.0F; ++iteration) {
         each(n, pool, [&](std::size_t i) {
@@ -400,7 +387,6 @@ void substep(const FluidRecipe& recipe, FluidParticles& particles, const FluidSt
         });
     }
 
-    // What the particles touch: the bounds, then the host's colliders.
     std::vector<std::optional<FluidContact>> contacts(n);
     const FluidHost* host = inputs.host;
     if (host != nullptr && host->collide) {
@@ -417,7 +403,6 @@ void substep(const FluidRecipe& recipe, FluidParticles& particles, const FluidSt
                 predicted[i].z = 0.0F;
             }
             if (contact.body != entt::null && host != nullptr && host->push) {
-                // What pushing the particle out took, given back to the body.
                 host->push(contact.body, contact.normal * (-mass * contact.depth / dt),
                            predicted[i], mass);
             }
@@ -430,7 +415,6 @@ void substep(const FluidRecipe& recipe, FluidParticles& particles, const FluidSt
         }
     }
 
-    // Velocities from where they went, then off what they touch.
     each(n, pool, [&](std::size_t i) {
         Vec3f v = (predicted[i] - particles.position[i]) * (1.0F / dt);
         if (contacts[i]) {
@@ -447,8 +431,6 @@ void substep(const FluidRecipe& recipe, FluidParticles& particles, const FluidSt
         particles.velocity[i] = v;
     });
 
-    // Viscosity, surface tension and vorticity from the neighbors' new velocities; gases swirl
-    // round vortex particles and share heat and smoke.
     std::vector<Vec3f> curl(n);
     if (!recipe.gas && recipe.vorticity > 0.0F) {
         each(n, pool, [&](std::size_t i) {
@@ -491,7 +473,6 @@ void substep(const FluidRecipe& recipe, FluidParticles& particles, const FluidSt
             if (recipe.gas) {
                 heat += (particles.temperature[j] - particles.temperature[i]) * w;
                 soot += (particles.smoke[j] - particles.smoke[i]) * w;
-                // A vortex particle j swirls i round its axis.
                 if (unit(particles.id[j] * 0x9E3779B9U) < recipe.vortex_share) {
                     Vec3f axis = cross(particles.velocity[j], up);
                     if (flat) {
@@ -547,7 +528,6 @@ void substep(const FluidRecipe& recipe, FluidParticles& particles, const FluidSt
     particles.work += visits * static_cast<std::size_t>(1 + recipe.iterations);
 }
 
-// An entity's place in the world: 2D as a turn about z.
 Affine3D place_of(World& world, entt::entity entity, bool flat, std::optional<Tree3D>& tree3,
                   std::optional<Tree2D>& tree2) {
     if (flat) {
@@ -568,7 +548,6 @@ Affine3D place_of(World& world, entt::entity entity, bool flat, std::optional<Tr
     return orthonormalized(tree3->global(entity));
 }
 
-// Two directions perpendicular to dir and to each other.
 void frame_about(Vec3f dir, Vec3f& side, Vec3f& lift) {
     const Vec3f other = std::abs(dir.y) < 0.9F ? Vec3f{0.0F, 1.0F, 0.0F} : Vec3f{1.0F, 0.0F, 0.0F};
     side = cross(dir, other);
@@ -593,7 +572,6 @@ void warn_once(World& world, FluidStore& store, std::string_view id, const std::
     }
 }
 
-// A direction turned from dir by up to spread, from two hashed numbers.
 Vec3f spread_direction(Vec3f dir, float spread, std::uint32_t seed, bool flat) {
     const float d = length(dir);
     const Vec3f axis = d > 1e-6F ? dir * (1.0F / d) : Vec3f{0.0F, -1.0F, 0.0F};
@@ -664,7 +642,6 @@ void run_fluid(World& world, FluidStore& store, entt::entity entity, bool flat, 
     particles.work = 0;
     const std::size_t limit = std::min(recipe.max_particles, kMaxFluidParticles);
     const std::uint32_t seed = fnv1a_32(id);
-    // Fill once.
     if (!particles.filled) {
         particles.filled = true;
         const float spacing = 2.0F * recipe.radius;
@@ -696,7 +673,6 @@ void run_fluid(World& world, FluidStore& store, entt::entity entity, bool flat, 
             }
         }
     }
-    // Emitters that pour into it: those naming it, and those naming none on it or under it.
     const auto pours_here = [&](entt::entity emitter_entity, const FluidEmitter& emitter) {
         if (!emitter.enabled || emitter.rate <= 0.0F) {
             return false;
@@ -722,8 +698,6 @@ void run_fluid(World& world, FluidStore& store, entt::entity entity, bool flat, 
         const std::string emitter_id(world.id_of(emitter_entity));
         EmitterState& state = store.emitters[emitter_id + ">" + id];
         state.seen = true;
-        // The emitter's own velocity, from where it was the tick before, which its particles
-        // carry by inherit_velocity: a moving tap trails its water.
         Vec3f carried;
         if (state.placed && tick_seconds > 0.0) {
             carried = (origin - state.origin) *
@@ -738,7 +712,6 @@ void run_fluid(World& world, FluidStore& store, entt::entity entity, bool flat, 
         for (std::size_t k = 0; k < whole && particles.size() < limit; ++k) {
             const std::uint32_t h = mix(emitter_seed ^ (particles.next_id * 0x27D4EB2FU));
             const Vec3f way = spread_direction(world_dir, emitter.spread, h, flat);
-            // A point on the disc across the way it pours.
             Vec3f offset;
             if (emitter.radius > 0.0F) {
                 const float r = emitter.radius * std::sqrt(unit(h ^ 0x1234567U));
@@ -753,7 +726,6 @@ void run_fluid(World& world, FluidStore& store, entt::entity entity, bool flat, 
                     offset = (side * (r * round.x)) + (lift * (r * round.y));
                 }
             }
-            // Spread along the tick so a stream doesn't come out in clumps.
             const float along = unit(h ^ 0xABCDEFU) * static_cast<float>(tick_seconds);
             const Vec3f velocity = (way * emitter.speed) + carried;
             Vec3f p = origin + offset + (velocity * along);
@@ -777,9 +749,6 @@ void run_fluid(World& world, FluidStore& store, entt::entity entity, bool flat, 
             }
         }
     }
-    // Physics fields with particles on act on it as on CPU particles: their forces push each
-    // particle as a kilogram while it steps, velocity fields set its velocity, anchors hold it
-    // and kill fields take it away, so one field acts on bodies, particles and fluids alike.
     std::optional<PhysicsFields3D> fields3;
     std::optional<PhysicsFields2D> fields2;
     if (flat && !ecs.view<const PhysicsField2D>().empty()) {
@@ -807,7 +776,6 @@ void run_fluid(World& world, FluidStore& store, entt::entity entity, bool flat, 
             }
         }
     }
-    // Step.
     FluidStepInputs inputs;
     inputs.seconds = static_cast<float>(tick_seconds);
     inputs.pool = &world.pool();
@@ -826,7 +794,6 @@ void run_fluid(World& world, FluidStore& store, entt::entity entity, bool flat, 
     if (inputs.host != nullptr && inputs.host->gravity) {
         inputs.gravity = inputs.host->gravity();
     }
-    // A gas drifts with the wind; fields push liquids and gases.
     std::optional<WindField> wind3;
     std::optional<WindField2D> wind2;
     const double time = wind_time(world);
@@ -860,7 +827,6 @@ void run_fluid(World& world, FluidStore& store, entt::entity entity, bool flat, 
         particles.position[i] = held;
         particles.velocity[i] = {};
     }
-    // Sinks drain it; old particles go.
     std::vector<std::pair<Affine3D, Vec3f>> sinks;
     if (flat) {
         for (const auto [e, sink] : ecs.view<const FluidSink2D>().each()) {
@@ -940,13 +906,11 @@ void run(World& world, double tick_seconds) {
         }
         run_fluid(world, store, entity, true, tick_seconds, tree3, tree2);
     }
-    // Fluids that went take their particles with them.
     std::erase_if(store.fluids, [&](const auto& entry) { return !live.contains(entry.first); });
-    // An emitter that stopped pouring starts again from where it is.
     std::erase_if(store.emitters, [](const auto& entry) { return !entry.second.seen; });
 }
 
-} // namespace
+}
 
 bool is_fluid_path(std::string_view path) {
     return path.ends_with(kFluidSuffix);
@@ -1044,7 +1008,6 @@ Result<std::shared_ptr<const FluidRecipe>> load_fluid(const World& world, std::s
         }
         return make_error(ErrorCode::PlatformFailure, "the world has no files to read fluids from");
     };
-    // The chain of files, each over the one it extends.
     std::vector<std::pair<std::string, json::Value>> chain;
     std::string key;
     std::string file(path);
@@ -1178,7 +1141,6 @@ float fluid_particle_volume(const FluidRecipe& recipe) {
 }
 
 float fluid_particle_mass(const FluidRecipe& recipe) {
-    // 2D is in pixels at 100 a meter, a meter deep.
     const float scale = recipe.flat ? 0.0001F : 1.0F;
     return recipe.rest_density * fluid_particle_volume(recipe) * scale;
 }
@@ -1205,7 +1167,6 @@ Vec4 fluid_color(const FluidRecipe& recipe, const FluidParticles& particles, std
                     a.w + ((b.w - a.w) * t)};
     };
     if (!recipe.gas) {
-        // Foam from a speed of 40 particle radii a second, all foam at twice it.
         const Vec3f v = particles.velocity[i];
         const float speed = length(v);
         const float calm = 40.0F * recipe.radius;
@@ -1218,7 +1179,6 @@ Vec4 fluid_color(const FluidRecipe& recipe, const FluidParticles& particles, std
     smoke.x *= light;
     smoke.y *= light;
     smoke.z *= light;
-    // Glowing from four fifths of ignition up to half again past it.
     const float glow_from = recipe.ignition * 0.8F;
     const float span = std::max(recipe.ignition * 0.7F, 1.0F);
     const float glow = std::clamp((particles.temperature[i] - glow_from) / span, 0.0F, 1.0F);
@@ -1229,7 +1189,6 @@ bool fluid_is_spray(const FluidRecipe& recipe, const FluidParticles& particles, 
     if (recipe.gas || i >= particles.density.size()) {
         return false;
     }
-    // Few neighbors: a drop flying alone, or the thin edge of a splash.
     return particles.density[i] < 0.35F;
 }
 
@@ -1242,8 +1201,6 @@ std::vector<float> fluid_transmittance(const FluidRecipe& recipe, const FluidPar
         return out;
     }
     const Vec3f to_light = toward * (1.0F / l);
-    // Two axes square to the light: particles are found by where they fall on that plane, so
-    // those between one and the light are its neighbors there, with no grid.
     Vec3f side = std::abs(to_light.y) < 0.9F ? cross(to_light, Vec3f{0.0F, 1.0F, 0.0F})
                                              : cross(to_light, Vec3f{1.0F, 0.0F, 0.0F});
     side = side * (1.0F / length(side));
@@ -1253,7 +1210,6 @@ std::vector<float> fluid_transmittance(const FluidRecipe& recipe, const FluidPar
         const Vec3f p = particles.position[i];
         plane[i] = {dot(p, side), recipe.flat ? 0.0F : dot(p, other), 0.0F};
     }
-    // Each puff draws three spacings wide, so it shades what is within half that across.
     const float reach = fluid_draw_size(recipe) * 0.5F;
     NeighborIndex index;
     index.build(plane, reach, true);
@@ -1335,4 +1291,4 @@ void install_fluids(World& world) {
                       .priority = 958});
 }
 
-} // namespace slash::world
+}

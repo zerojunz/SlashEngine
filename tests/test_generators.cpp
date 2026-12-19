@@ -47,7 +47,6 @@ json::Value parse(std::string_view text) {
     return std::move(value).value();
 }
 
-// Answers each request with the next reply, and keeps the requests.
 class ScriptedTransport final : public slash::ai::Transport {
 public:
     struct Reply {
@@ -82,7 +81,6 @@ public:
         return {};
     }
 
-    // A task's polls wait no time here.
     void later(std::chrono::milliseconds delay, std::function<void()> then) override {
         waits.push_back(delay);
         then();
@@ -95,7 +93,6 @@ private:
     std::vector<Reply> replies_;
 };
 
-// An image of one color, with a transparent right half when half is set, as a PNG file.
 std::string png(std::uint32_t width, std::uint32_t height, std::array<std::uint8_t, 3> color,
                 bool half = false) {
     slash::render::Image image;
@@ -121,7 +118,6 @@ std::array<int, 4> first_pixel(const slash::render::Image& image) {
     return {image.pixels[0], image.pixels[1], image.pixels[2], image.pixels[3]};
 }
 
-// A generator of the providers.json entry, reaching the transport, with TEST_KEY set to "key".
 library::OpenedGenerator open(std::string_view entry,
                               const std::shared_ptr<ScriptedTransport>& transport,
                               std::string_view type = "image") {
@@ -151,7 +147,7 @@ std::string has_text(const std::string& body, std::string_view text) {
     return body.find(text) != std::string::npos ? std::string(text) : std::string("(missing)");
 }
 
-} // namespace
+}
 
 TEST_CASE("openai-image asks for the nearest size, fits the result and edits to refine") {
     const std::string made = png(64, 48, {200, 30, 40});
@@ -170,7 +166,6 @@ TEST_CASE("openai-image asks for the nearest size, fits the result and edits to 
     CHECK(transport->requests[0].url == "https://api.openai.com/v1/images/generations");
     CHECK(transport->requests[0].content_type == "application/json");
     CHECK(transport->header("Authorization") == "Bearer key");
-    // The options are merged in, but the library keeps PNG files.
     CHECK(json::write(transport->body(), json::Style::Compact) ==
           R"({"model":"gpt-image-1","n":1,"output_format":"png","prompt":"red slime",)"
           R"("quality":"low","size":"1024x1024"})");
@@ -181,17 +176,14 @@ TEST_CASE("openai-image asks for the nearest size, fits the result and edits to 
     CHECK(image.height == 16);
     CHECK(first_pixel(image) == std::array<int, 4>{200, 30, 40, 255});
 
-    // Wide and tall shapes ask for the sizes the model makes in that shape.
     (void)generator.generator->generate(request("image", "a banner", 64, 16));
     CHECK(transport->body(1)["size"].as_string() == "1536x1024");
     (void)generator.generator->generate(request("image", "a door", 16, 48));
     CHECK(transport->body(2)["size"].as_string() == "1024x1536");
-    // With no size, the model chooses, and the image stays as it came.
     auto native = generator.generator->generate(request("image", "anything"));
     CHECK(transport->body(3).find("size") == nullptr);
     CHECK(decode(native.value().data).width == 64);
 
-    // A refine sends the image to change as a file, with the prompt saying what to change.
     library::Record parent;
     parent.id = std::string(64, 'a');
     parent.format = "png";
@@ -212,10 +204,8 @@ TEST_CASE("openai-image asks for the nearest size, fits the result and edits to 
     CHECK(
         has_text(edit.body, "name=\"image\"; filename=\"image.png\"\r\nContent-Type: image/png") ==
         "name=\"image\"; filename=\"image.png\"\r\nContent-Type: image/png");
-    // Fitted to the parent's size when the refine asks for none.
     CHECK(decode(refined.value().data).width == 16);
 
-    // DALL-E 3 makes other sizes and must be asked for base64.
     auto dalle = std::make_shared<ScriptedTransport>(std::vector<ScriptedTransport::Reply>{
         {200, R"({"data": [{"b64_json": ")" + slash::base64_encode(made) + R"("}]})"}});
     (void)open(R"({"type": "openai-image", "model": "dall-e-3"})", dalle)
@@ -260,7 +250,6 @@ TEST_CASE("gemini-image picks the nearest aspect ratio and reads inline images")
     CHECK(generator.generator->generate(request("image", "something")).error().message ==
           "the gemini-image generator returned no image (blocked: SAFETY)");
 
-    // A refine sends the image along with the prompt.
     library::Record parent;
     parent.format = "png";
     parent.width = 32;
@@ -301,7 +290,6 @@ TEST_CASE("automatic1111 draws at a size Stable Diffusion likes and keeps the se
     CHECK(result.value().model == "dreamshaper");
     CHECK(decode(result.value().data).width == 16);
 
-    // A wide sprite keeps its shape; a named model is loaded for the request.
     auto wide =
         std::make_shared<ScriptedTransport>(std::vector<ScriptedTransport::Reply>{{200, reply}});
     const library::OpenedGenerator named =
@@ -333,8 +321,6 @@ TEST_CASE("automatic1111 draws at a size Stable Diffusion likes and keeps the se
 }
 
 TEST_CASE("images are fitted by cropping the middle and averaging, weighted by alpha") {
-    // 4 by 2: opaque red on the left, clear on the right. Fitted to 1 by 1, the middle 2 by 2
-    // is half each: half as opaque, and still fully red rather than darkened.
     auto transport = std::make_shared<ScriptedTransport>(std::vector<ScriptedTransport::Reply>{
         {200, R"({"images": [")" + slash::base64_encode(png(4, 2, {255, 0, 0}, true)) + R"("]})"}});
     auto result = open(R"({"type": "automatic1111"})", transport)
@@ -346,7 +332,6 @@ TEST_CASE("images are fitted by cropping the middle and averaging, weighted by a
 }
 
 TEST_CASE("openai-speech speaks the prompt and elevenlabs-sound makes effects") {
-    // 0.1 seconds of 24 kHz samples, as OpenAI sends raw speech.
     const std::string samples(4800, '\x01');
     auto speech =
         std::make_shared<ScriptedTransport>(std::vector<ScriptedTransport::Reply>{{200, samples}});
@@ -366,7 +351,6 @@ TEST_CASE("openai-speech speaks the prompt and elevenlabs-sound makes effects") 
     CHECK(record.sample_rate == 24000);
     CHECK(record.seconds == doctest::Approx(0.1));
 
-    // Raw samples at the rate output_format names, sent in the URL, not the body.
     auto effects = std::make_shared<ScriptedTransport>(
         std::vector<ScriptedTransport::Reply>{{200, std::string(3200, '\x02')}});
     const library::OpenedGenerator sounds = open(
@@ -387,7 +371,6 @@ TEST_CASE("openai-speech speaks the prompt and elevenlabs-sound makes effects") 
     CHECK(record.sample_rate == 16000);
     CHECK(record.seconds == doctest::Approx(0.1));
 
-    // By default MP3, known by its first bytes.
     auto mp3 = std::make_shared<ScriptedTransport>(
         std::vector<ScriptedTransport::Reply>{{200, std::string("ID3\x04\x00", 5)}});
     auto sniffed = open(R"({"type": "elevenlabs-sound"})", mp3, "sound")
@@ -409,7 +392,6 @@ TEST_CASE("elevenlabs-music and stability-audio make music, asked its tempo and 
                                 "3/4. Key: D minor. It loops seamlessly: its end leads straight "
                                 "back into its start.";
 
-    // ElevenLabs: JSON, instrumental, 30 seconds unless asked; output_format in the URL.
     auto eleven = std::make_shared<ScriptedTransport>(
         std::vector<ScriptedTransport::Reply>{{200, std::string(1600, '\x02')}});
     const library::OpenedGenerator composer =
@@ -428,18 +410,15 @@ TEST_CASE("elevenlabs-music and stability-audio make music, asked its tempo and 
     body.as_object().erase("prompt");
     CHECK(json::write(body, json::Style::Compact) ==
           R"({"force_instrumental":true,"model_id":"music_v1","music_length_ms":30000})");
-    // Raw samples are stereo.
     library::Record record;
     REQUIRE(library::describe_file(made.value().data, "boss.wav", record).ok());
     CHECK(record.channels == 2);
     CHECK(record.seconds == doctest::Approx(0.05));
 
-    // A length is kept to what the service makes: 3 seconds to 10 minutes.
     asked.seconds = 1.0;
     REQUIRE(composer.generator->generate(asked).ok());
     CHECK(eleven->body(1)["music_length_ms"].as_int() == 3000);
 
-    // Stable Audio: a form, the audio back as it is, the seed kept.
     auto stability = std::make_shared<ScriptedTransport>(
         std::vector<ScriptedTransport::Reply>{{200, std::string("ID3\x04\x00", 5)}});
     const library::OpenedGenerator stable =
@@ -468,7 +447,6 @@ TEST_CASE("elevenlabs-music and stability-audio make music, asked its tempo and 
     CHECK(field("steps", "6") != "(missing)");
     CHECK(field("output_format", "mp3") != "(missing)");
 
-    // Neither makes images or sounds, nor refines music.
     auto config =
         slash::ai::parse_config(parse(R"({"generators": {"g": {"type": "stability-audio"}}})"));
     REQUIRE(config.ok());
@@ -486,7 +464,6 @@ TEST_CASE("stability-3d makes a model from the concept image, sent as a form") {
     asked.seed = 3;
     const std::string glb = std::string("glTF\x02\x00\x00\x00", 8) + "...";
 
-    // Stable Fast 3D: the image as a file, the options as fields, no seed, a .glb back.
     auto fast = std::make_shared<ScriptedTransport>(
         std::vector<ScriptedTransport::Reply>{{200, glb}, {200, "{}"}});
     const library::OpenedGenerator sculptor =
@@ -513,7 +490,6 @@ TEST_CASE("stability-3d makes a model from the concept image, sent as a form") {
     CHECK(sent.body.find("name=\"seed\"") == std::string::npos);
     CHECK(sent.body.find("A red ball") == std::string::npos);
 
-    // A reply that isn't a .glb file is an error, and so is a request with no concept.
     auto wrong = sculptor.generator->generate(asked);
     REQUIRE_FALSE(wrong.ok());
     CHECK(wrong.error().message.find("returned something other than a .glb model") !=
@@ -523,7 +499,6 @@ TEST_CASE("stability-3d makes a model from the concept image, sent as a form") {
     REQUIRE_FALSE(none.ok());
     CHECK(none.error().message.find("makes a model from a concept image") != std::string::npos);
 
-    // Stable Point Aware 3D takes the seed.
     auto aware =
         std::make_shared<ScriptedTransport>(std::vector<ScriptedTransport::Reply>{{200, glb}});
     const library::OpenedGenerator pointed =
@@ -584,13 +559,11 @@ TEST_CASE("meshy-rig rigs a figure as a task: started, asked about, then fetched
         CHECK(transport->requests[i].method == "GET");
         CHECK(transport->header("Authorization", i) == "Bearer key");
     }
-    // The file comes from a signed URL, with no key.
     CHECK(transport->requests[4].url == "https://assets.meshy.ai/task-7/rigged.glb");
     CHECK(transport->requests[4].method == "GET");
     CHECK(transport->header("Authorization", 4).empty());
     CHECK(transport->waits == std::vector<std::chrono::milliseconds>(2, std::chrono::seconds(5)));
 
-    // A failed task says why; a task still running when the time is up says so.
     auto failing = std::make_shared<ScriptedTransport>(std::vector<ScriptedTransport::Reply>{
         {200, R"({"result": "task-8"})"},
         {200, R"({"status": "FAILED", "task_error": {"message": "Pose estimation failed"}})"}});
@@ -609,7 +582,6 @@ TEST_CASE("meshy-rig rigs a figure as a task: started, asked about, then fetched
           "the meshy-rig generator's task was still IN_PROGRESS after 20 seconds");
     CHECK(slow->requests.size() == 5);
 
-    // It rigs .glb figures as humanoids, with its key.
     asked.parent_data = "{}";
     auto json_model = rigger.generator->generate(asked);
     REQUIRE_FALSE(json_model.ok());
@@ -631,7 +603,6 @@ TEST_CASE("fal-trellis makes a model from the concept image through fal.ai's TRE
     asked.seed = 3;
     const std::string glb = std::string("glTF\x02\x00\x00\x00", 8) + "trellis";
 
-    // The image goes up as a data URI with the seed and options; the .glb is fetched with no key.
     auto transport = std::make_shared<ScriptedTransport>(std::vector<ScriptedTransport::Reply>{
         {200, R"({"model_mesh": {"url": "https://v3.fal.media/files/ball/model.glb",
                   "content_type": "model/gltf-binary"}, "timings": {"inference": 9.5}})"},
@@ -663,7 +634,6 @@ TEST_CASE("fal-trellis makes a model from the concept image through fal.ai's TRE
     CHECK(transport->requests[1].method == "GET");
     CHECK(transport->header("Authorization", 1).empty());
 
-    // In sync mode fal answers with the file itself, as a data URI.
     auto inline_reply = std::make_shared<ScriptedTransport>(std::vector<ScriptedTransport::Reply>{
         {200, R"({"model_mesh": {"url": "data:model/gltf-binary;base64,)" +
                   slash::base64_encode(glb) + R"("}})"}});
@@ -676,7 +646,6 @@ TEST_CASE("fal-trellis makes a model from the concept image through fal.ai's TRE
     CHECK(inline_reply->requests.size() == 1);
     CHECK(inline_reply->requests[0].url == "https://queue.example/fal-ai/trellis/multi");
 
-    // Replies with no model, or a file that isn't a .glb, are errors.
     auto empty = std::make_shared<ScriptedTransport>(
         std::vector<ScriptedTransport::Reply>{{200, R"({"timings": {}})"}});
     auto nothing = open(R"({"type": "fal-trellis", "api_key_env": "TEST_KEY"})", empty, "model")
@@ -691,7 +660,6 @@ TEST_CASE("fal-trellis makes a model from the concept image through fal.ai's TRE
     CHECK(wrong.error().message ==
           "the fal-trellis generator returned something other than a .glb model");
 
-    // It needs a concept image it can name, and its key.
     asked.image_data = "GIF89a";
     auto gif = sculptor.generator->generate(asked);
     REQUIRE_FALSE(gif.ok());
@@ -725,7 +693,6 @@ TEST_CASE("generators retry rate limits and report errors with the service's mes
     CHECK(refused.error().message ==
           "the openai-image generator answered HTTP 401: Incorrect API key provided");
 
-    // ElevenLabs puts its message under detail.
     auto quota = std::make_shared<ScriptedTransport>(std::vector<ScriptedTransport::Reply>{
         {400,
          R"({"detail": {"status": "quota_exceeded", "message": "You have no credits left."}})"}});
@@ -735,7 +702,6 @@ TEST_CASE("generators retry rate limits and report errors with the service's mes
               .message ==
           "the elevenlabs-sound generator answered HTTP 400: You have no credits left.");
 
-    // A key that isn't set fails before any request; listing generators needs none.
     auto unused = std::make_shared<ScriptedTransport>(std::vector<ScriptedTransport::Reply>{{}});
     const library::OpenedGenerator keyless =
         open(R"({"type": "gemini-image", "api_key_env": "UNSET_KEY"})", unused);
@@ -743,7 +709,6 @@ TEST_CASE("generators retry rate limits and report errors with the service's mes
           "the gemini-image generator reads its key from UNSET_KEY, which is not set");
     CHECK(unused->requests.empty());
 
-    // A sound generator can't make images, and the speech one can't refine.
     auto config =
         slash::ai::parse_config(parse(R"({"generators": {"voice": {"type": "openai-speech"}}})"));
     CHECK(library::open_generator(config.value(), "voice", "image").error().message ==
@@ -755,7 +720,6 @@ TEST_CASE("generators retry rate limits and report errors with the service's mes
 
 namespace {
 
-// A stand-in Stable Diffusion web UI on this machine.
 class FakeDiffusionServer {
 public:
     FakeDiffusionServer() {
@@ -773,7 +737,6 @@ public:
                                      R"("], "info": "{\"seed\": 99}"})",
                                  "application/json");
         });
-        // OpenAI's image edits, as multipart/form-data, to check the form parses.
         server_.Post("/v1/images/edits", [this](const httplib::Request& request,
                                                 httplib::Response& response) {
             if (!request.form.has_file("image") ||
@@ -833,7 +796,7 @@ private:
     int port_ = 0;
 };
 
-} // namespace
+}
 
 TEST_CASE("asset.generate calls the generator providers.json names, once per request") {
     FakeDiffusionServer server;
@@ -868,7 +831,6 @@ TEST_CASE("asset.generate calls the generator providers.json names, once per req
         return reply.value;
     };
 
-    // The result is fitted to the size asked for.
     json::Value made = call("asset.generate", R"({"prompt": "gold coin", "width": 16,
                                                   "generator": "sd", "path": "art/coin.png"})");
     CHECK(made["width"].as_int() == 16);
@@ -882,12 +844,10 @@ TEST_CASE("asset.generate calls the generator providers.json names, once per req
     CHECK(copied.width == 16);
     CHECK(first_pixel(copied) == std::array<int, 4>{240, 200, 40, 255});
 
-    // The same request again comes from the library, with no call to the server.
     made = call("asset.generate", R"({"prompt": "gold coin", "width": 16, "generator": "sd"})");
     CHECK(made["reused"].as_bool());
     CHECK(server.requests() == 1);
 
-    // Another generator refines it, through OpenAI's multipart image edits.
     json::Value refined =
         call("asset.refine", R"({"id": ")" + made["id"].as_string() +
                                  R"(", "prompt": "make it red", "generator": "edits"})");
@@ -897,13 +857,11 @@ TEST_CASE("asset.generate calls the generator providers.json names, once per req
               .find("parent")
               ->as_string() == made["id"].as_string());
 
-    // ai.providers lists the generator.
     const json::Value providers = call("ai.providers", "{}");
     CHECK(providers.find("generators")->find("sd")->find("type")->as_string() == "automatic1111");
 }
 
 TEST_CASE("openai-speech keeps raw samples that start like an MP3 frame as a wav file") {
-    // A first sample of -1 is the bytes FF FF, which an MP3 frame header also starts with.
     for (const std::string_view start :
          {std::string_view("\xFF\xFF", 2), std::string_view("\xFF\xE5", 2)}) {
         std::string samples(4800, '\x01');
@@ -921,7 +879,6 @@ TEST_CASE("openai-speech keeps raw samples that start like an MP3 frame as a wav
         CHECK(record.seconds == doctest::Approx(0.1));
     }
 
-    // A format asked for besides pcm is still known by its first bytes.
     auto mp3 = std::make_shared<ScriptedTransport>(
         std::vector<ScriptedTransport::Reply>{{200, std::string("ID3\x04\x00", 5)}});
     auto sniffed = open(R"({"type": "openai-speech", "api_key_env": "TEST_KEY",

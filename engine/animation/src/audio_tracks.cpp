@@ -21,15 +21,13 @@
 namespace slash::animation::detail {
 namespace {
 
-// A stream a key started.
 struct PlayingStream {
     std::int64_t id = 0;
-    double start = 0.0;             // the animation's time when it started
-    double length = 0.0;            // how long it may play, or 0 for to its end
-    std::optional<float> volume_db; // as last set
+    double start = 0.0;
+    double length = 0.0;
+    std::optional<float> volume_db;
 };
 
-// One audio track of one animation.
 struct TrackInfo {
     double length = 0.0;
     double time = 0.0;
@@ -37,11 +35,9 @@ struct TrackInfo {
     bool loop = false;
     bool backward = false;
     bool use_blend = true;
-    std::map<std::size_t, PlayingStream> streams; // by key
+    std::map<std::size_t, PlayingStream> streams;
 };
 
-// What each player and tree's audio tracks play: by the entity that plays them, then by
-// animation and track.
 using Owner = std::pair<entt::entity, Mixer>;
 using Owners = std::map<Owner, std::map<std::pair<std::string, std::size_t>, TrackInfo>>;
 
@@ -54,13 +50,12 @@ Owners& owners_of(world::World& world) {
 }
 
 float volume_db(float linear) {
-    // Linear gain to decibels: ln(linear) * 20 / ln(10).
     constexpr float kDbPerNeper = 8.6858896380650365530225783783321F;
     return linear > 0.0F ? slash::ln(linear) * kDbPerNeper
                          : -std::numeric_limits<float>::infinity();
 }
 
-} // namespace
+}
 
 void begin_audio(world::World& world, entt::entity owner, Mixer mixer) {
     Owners& owners = owners_of(world);
@@ -90,7 +85,6 @@ Result<void> audio_track_tick(world::World& world, const AudioTrackTick& tick) {
     }
     const auto index = static_cast<std::size_t>(std::distance(track.keys.data(), tick.key));
     if (tick.seeked) {
-        // Seeking starts the key's stream again, from the middle.
         if (const auto found = info.streams.find(index); found != info.streams.end()) {
             sound->stop(world, found->second.id);
             info.streams.erase(found);
@@ -112,7 +106,7 @@ Result<void> audio_track_tick(world::World& world, const AudioTrackTick& tick) {
     playing.start = tick.time;
     const double length = played.value().length;
     if (length != 0.0 && is_greater_approx(tick.key->end_offset, 0.0)) {
-        playing.length = length - start - tick.key->end_offset; // forces an end
+        playing.length = length - start - tick.key->end_offset;
     }
     info.streams[index] = playing;
     return {};
@@ -132,7 +126,6 @@ void end_audio(world::World& world, entt::entity owner, Mixer mixer) {
             PlayingStream& playing = stream->second;
             bool stop = sound == nullptr || !sound->playing(world, playing.id);
             if (!info.loop) {
-                // Playback went back before the key.
                 if (!info.backward ? is_less_approx(info.time, playing.start)
                                    : is_greater_approx(info.time, playing.start)) {
                     stop = true;
@@ -217,4 +210,4 @@ void reset_audio(world::World& world) {
     }
 }
 
-} // namespace slash::animation::detail
+}

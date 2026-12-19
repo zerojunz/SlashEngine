@@ -35,9 +35,6 @@
 #endif
 
 #if defined(__EMSCRIPTEN__)
-// POSTs with the browser's fetch(), handing the status, the body as it streams and the end back
-// to the slash_ai_fetch_* functions below, which say whether to go on reading. Bytes go through
-// a buffer the engine owns (slash_ai_fetch_buffer), so the game needs no malloc exported.
 // clang-format off
 EM_JS_DEPS(slash_ai_fetch, "$UTF8ToString");
 EM_JS(void, slash_ai_fetch,
@@ -163,7 +160,6 @@ std::vector<SseEvent> SseParser::feed(std::string_view data) {
         if (end == std::string::npos) {
             break;
         }
-        // A '\r' at the end may be the first half of "\r\n"; wait for the next piece.
         if (buffer_[end] == '\r' && end + 1 == buffer_.size()) {
             break;
         }
@@ -201,7 +197,7 @@ void SseParser::line(std::string_view text, std::vector<SseEvent>& events) {
         return;
     }
     if (text.front() == ':') {
-        return; // a comment, such as a keep-alive
+        return;
     }
     const std::size_t colon = text.find(':');
     const std::string_view field = text.substr(0, colon);
@@ -233,7 +229,6 @@ std::string lower(std::string_view text) {
     return out;
 }
 
-// A variable from the options' environment, or else the other one.
 std::string environment(const HttpOptions& options, const char* name, const char* other = nullptr) {
     const auto read = [&options](const char* key) {
         return options.environment ? options.environment(key) : platform::environment_variable(key);
@@ -250,7 +245,6 @@ bool is_loopback(const std::string& host) {
            lower(host).ends_with(".localhost");
 }
 
-// An IPv4 address as a number, if the text is one.
 std::optional<std::uint32_t> ipv4(std::string_view text) {
     std::uint32_t value = 0;
     for (int part = 0; part < 4; ++part) {
@@ -271,7 +265,6 @@ std::optional<std::uint32_t> ipv4(std::string_view text) {
     return text.empty() ? std::optional<std::uint32_t>(value) : std::nullopt;
 }
 
-// Whether a no_proxy entry in CIDR notation ("10.0.0.0/8") covers the host, an IPv4 address.
 bool in_network(std::string_view entry, const std::string& host) {
     const std::size_t slash = entry.find('/');
     const std::optional<std::uint32_t> network = ipv4(entry.substr(0, slash));
@@ -288,9 +281,6 @@ bool in_network(std::string_view entry, const std::string& host) {
     return (*network & mask) == (*address & mask);
 }
 
-// Whether no_proxy's comma-separated entries cover the host, as curl and Go read them: "*",
-// the host itself, a domain it is in ("example.com", ".example.com" and "*.example.com" all
-// cover api.example.com) or a network it is in ("10.0.0.0/8").
 bool bypasses_proxy(const std::string& host, std::string_view no_proxy) {
     const std::string name = lower(host);
     while (!no_proxy.empty()) {
@@ -312,7 +302,7 @@ bool bypasses_proxy(const std::string& host, std::string_view no_proxy) {
         }
         if (const std::size_t colon = entry.rfind(':');
             colon != std::string::npos && entry.find(':') == colon) {
-            entry.resize(colon); // a port: entries cover every port here
+            entry.resize(colon);
         }
         if (entry.starts_with("*.")) {
             entry.erase(0, 2);
@@ -328,15 +318,14 @@ bool bypasses_proxy(const std::string& host, std::string_view no_proxy) {
 
 #if defined(__EMSCRIPTEN__)
 
-// A fetch() under way, by the ID its JavaScript calls back with.
 struct Fetch {
     std::string url;
     BodySink sink;
     ResponseCallback done;
     const CancelFlag* cancel = nullptr;
     HttpResponse response;
-    bool stopped = false; // the sink stopped it
-    std::string buffer;   // the bytes JavaScript last handed over
+    bool stopped = false;
+    std::string buffer;
 };
 
 std::map<int, Fetch>& fetches() {
@@ -426,8 +415,6 @@ Result<Proxy> parse_proxy(const std::string& text) {
 }
 
 #if defined(__APPLE__)
-// Whether the platform trusts a certificate chain (leaf first) for the host, by its own trust
-// settings, as Safari would.
 bool apple_trusts(const mbedtls_x509_crt* leaf, const std::string& host) {
     std::vector<std::span<const std::uint8_t>> chain;
     for (const mbedtls_x509_crt* item = leaf; item != nullptr; item = item->next) {
@@ -437,8 +424,6 @@ bool apple_trusts(const mbedtls_x509_crt* leaf, const std::string& host) {
 }
 #endif
 
-// Where Android keeps its root certificates, one file each: the updatable module's since
-// Android 14, then the system's.
 std::string android_ca_dir() {
 #if defined(__ANDROID__)
     for (const char* dir :
@@ -501,8 +486,6 @@ public:
                 client.set_proxy_basic_auth(proxy.value().user, proxy.value().password);
             }
         }
-        // Set when the platform refuses the server's certificate, which mbedTLS reports only as a
-        // failed handshake.
         const auto untrusted = std::make_shared<bool>(false);
         if (secure) {
             std::string ca_file = options_.ca_file;
@@ -515,8 +498,6 @@ public:
                 client.set_ca_cert_path("", dir);
             } else {
 #if defined(__APPLE__)
-                // mbedTLS reads the chain; the platform decides whether to trust it. It is
-                // asked once, for the server's own certificate, with the chain the server sent.
                 client.set_server_certificate_verifier(
                     [host = target.host, untrusted](const httplib::tls::VerifyContext& context) {
                         if (context.depth > 0) {
@@ -576,7 +557,6 @@ public:
             return make_error(ErrorCode::PlatformFailure, "the reply was stopped");
         }
         if (result.error() == httplib::Error::ProxyConnection) {
-            // The proxy refused the tunnel to an https:// server; its reply is the result.
             const int status = result ? result->status : 0;
             return make_error(ErrorCode::PlatformFailure,
                               "can't reach " + request.url + ": the proxy answered HTTP " +
@@ -590,7 +570,6 @@ public:
                               reach_error(request.url, result.error(), *untrusted));
         }
         if (out.status == 0) {
-            // A reply with no body, such as 204, skips the handler.
             out.status = result->status;
         }
         return out;
@@ -602,7 +581,7 @@ private:
 
 #endif
 
-} // namespace
+}
 
 bool retryable(int status) noexcept {
     return status == 408 || status == 409 || status == 429 || status >= 500;
@@ -631,7 +610,6 @@ bool wait_for(std::chrono::milliseconds delay, const CancelFlag* cancel) {
 }
 
 Error http_error(std::string_view who, const HttpResponse& reply) {
-    // {"error": "..."}, {"error": {"message": "..."}} or {"detail": ...} in the same shapes.
     const auto message_in = [](const json::Value& value) -> std::string {
         if (value.is_string()) {
             return value.as_string();
@@ -727,8 +705,6 @@ void post_in_background(std::shared_ptr<Transport> transport, HttpRequest reques
 #else
 namespace {
 
-// One thread that sends requests in the order they came, stopped and joined when the program
-// ends, cancelling what it is sending.
 class BackgroundPoster {
 public:
     BackgroundPoster() = default;
@@ -790,7 +766,7 @@ private:
     bool stopping_ = false;
 };
 
-} // namespace
+}
 
 void post_in_background(std::shared_ptr<Transport> transport, HttpRequest request,
                         ResponseCallback done) {
@@ -815,12 +791,11 @@ std::shared_ptr<Transport> refusing_transport(std::string message) {
     return std::make_shared<Refusing>(std::move(message));
 }
 
-} // namespace slash::ai
+}
 
 #if defined(__EMSCRIPTEN__)
 extern "C" {
 
-// Room for size bytes that JavaScript is about to hand over, or null once the request is gone.
 EMSCRIPTEN_KEEPALIVE char* slash_ai_fetch_buffer(int id, int size) {
     const auto found = slash::ai::fetches().find(id);
     if (found == slash::ai::fetches().end()) {
@@ -830,8 +805,6 @@ EMSCRIPTEN_KEEPALIVE char* slash_ai_fetch_buffer(int id, int size) {
     return found->second.buffer.data();
 }
 
-// fetch() has the response's status, and its Retry-After header in the buffer: 1 to read its
-// body, 0 to stop.
 EMSCRIPTEN_KEEPALIVE int slash_ai_fetch_status(int id, int status, int after_size) {
     const auto found = slash::ai::fetches().find(id);
     if (found == slash::ai::fetches().end()) {
@@ -843,7 +816,6 @@ EMSCRIPTEN_KEEPALIVE int slash_ai_fetch_status(int id, int status, int after_siz
     return slash::ai::cancelled(fetch) ? 0 : 1;
 }
 
-// A piece of the body, in the buffer: 1 to go on, 0 to stop.
 EMSCRIPTEN_KEEPALIVE int slash_ai_fetch_data(int id, int size) {
     const auto found = slash::ai::fetches().find(id);
     if (found == slash::ai::fetches().end()) {
@@ -865,7 +837,6 @@ EMSCRIPTEN_KEEPALIVE int slash_ai_fetch_data(int id, int size) {
     return 1;
 }
 
-// The request is over; if it failed, the buffer says why.
 EMSCRIPTEN_KEEPALIVE void slash_ai_fetch_end(int id, int failed, int message_size) {
     auto node = slash::ai::fetches().extract(id);
     if (node.empty()) {
@@ -886,6 +857,5 @@ EMSCRIPTEN_KEEPALIVE void slash_ai_fetch_end(int id, int failed, int message_siz
         fetch.done(std::move(fetch.response));
     }
 }
-
-} // extern "C"
+}
 #endif

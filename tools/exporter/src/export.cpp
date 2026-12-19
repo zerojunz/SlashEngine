@@ -106,7 +106,6 @@ using detail::step;
 
 constexpr std::string_view kMacosDeploymentTarget = "11.0";
 
-// What a Mac app signed with the hardened runtime needs to record the microphone.
 constexpr std::string_view kMicrophoneEntitlements =
     R"(<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -126,8 +125,6 @@ constexpr std::string_view kHostArch = kLinuxArm64;
 constexpr std::string_view kHostArch = "";
 #endif
 
-// Web and Android exports build anywhere. Macs and Linux PCs also cross-build Windows and Linux
-// with downloaded toolchains (toolchains.hpp); Windows PCs build only Windows, with MSVC.
 bool host_builds(std::string_view platform) {
     if (platform == "web" || platform == "android") {
         return true;
@@ -155,8 +152,6 @@ std::string host_name() {
 #endif
 }
 
-// Where exports from an engine with no dependency cache of its own fetch its dependencies, once
-// per machine: ~/.slash/cpm-cache.
 fs::path dependencies_dir() {
 #ifdef _WIN32
     const std::string home = environment("USERPROFILE");
@@ -171,7 +166,6 @@ bool is_engine_dir(const fs::path& path) {
     return !path.empty() && fs::exists(path / "export" / "CMakeLists.txt", error);
 }
 
-// The Emscripten CMake toolchain file from an activated emsdk.
 std::optional<fs::path> find_emscripten_toolchain() {
     const fs::path relative = fs::path("cmake") / "Modules" / "Platform" / "Emscripten.cmake";
     std::vector<fs::path> roots;
@@ -190,9 +184,6 @@ std::optional<fs::path> find_emscripten_toolchain() {
     return std::nullopt;
 }
 
-// The files a game reads at run time: scenes, prefabs, the assets sprites draw, animations and
-// animation trees, tile sets, particle process materials, fonts, sounds, navigation meshes,
-// NPC brains, models, mesh libraries, terrains' heightmaps and baked lightmaps.
 enum class DataFile : std::uint8_t {
     None,
     Scene,
@@ -266,12 +257,9 @@ DataFile data_file(std::string_view name) {
     if (name.ends_with(canvas::kTileSetSuffix)) {
         return DataFile::TileSet;
     }
-    // A 16-bit heightmap, or an SDF collider's distances, is data, not a texture: it never ships
-    // in a texture's forms.
     if (name.ends_with(scene3d::kHeightmapSuffix) || name.ends_with(scene3d::kParticleSdfSuffix)) {
         return DataFile::Heightmap;
     }
-    // A procedural texture ships as its file and is made as the game loads it.
     if (name.ends_with(procedural::kTextureSuffix)) {
         return DataFile::ProceduralTexture;
     }
@@ -281,7 +269,6 @@ DataFile data_file(std::string_view name) {
     if (scene3d::is_model_path(name)) {
         return DataFile::Model;
     }
-    // A .gltf model's buffers and an .obj model's material libraries, checked with the model.
     if (name.ends_with(".bin") || name.ends_with(".mtl")) {
         return DataFile::Buffer;
     }
@@ -366,7 +353,6 @@ DataFile data_file(std::string_view name) {
     if (name.ends_with(scene3d::kIesSuffix)) {
         return DataFile::Ies;
     }
-    // A lightmap's texels, light past 1 kept as a Radiance HDR file.
     if (name.ends_with(".hdr")) {
         return DataFile::LightmapTexels;
     }
@@ -376,14 +362,12 @@ DataFile data_file(std::string_view name) {
     if (text::is_font_path(name)) {
         return DataFile::Font;
     }
-    // gettext files; CSV ones are translations when project.json lists them.
     if (name.ends_with(".po") || name.ends_with(".mo")) {
         return DataFile::Translation;
     }
     return DataFile::None;
 }
 
-// Every problem in a translation file, each as the line it is on.
 std::vector<json::ValidationError> check_translation_file(std::string_view file,
                                                           std::string_view text) {
     auto read = l10n::read_translation_file(file, text);
@@ -399,7 +383,6 @@ std::vector<json::ValidationError> check_translation_file(std::string_view file,
     return errors;
 }
 
-// Every problem in one of a game's files; none for a file it can use.
 std::vector<json::ValidationError> check_data_file(DataFile kind, std::string_view file,
                                                    std::string_view text,
                                                    const world::ComponentRegistry& components,
@@ -554,11 +537,6 @@ std::vector<json::ValidationError> check_data_file(DataFile kind, std::string_vi
         errors = world::validate_scene(components, parsed.value(), reader);
         break;
     }
-    // Each tile map layer's cells must name tiles in its tile set, each Animator's
-    // animation and track targets must be in its library and targets, each AnimationGraph's tree
-    // must play from its libraries, controls must lay out, each sub-emitter must take part in a
-    // chain, each 3D mesh must draw, each path follower must have its path and each navigation
-    // region's file and each NPC's brain must load.
     if (errors.empty()) {
         errors = canvas::check_tile_layers(parsed.value(), reader);
     }
@@ -589,9 +567,6 @@ std::vector<json::ValidationError> check_data_file(DataFile kind, std::string_vi
     return errors;
 }
 
-// The backends a platform's games draw with (render::create_device): Metal on Apple's, Vulkan or
-// Direct3D 12 on Windows, Vulkan elsewhere, OpenGL ES where a game can ask for it, and on the web
-// WebGPU, or WebGL 2 where a browser has no WebGPU.
 canvas::ShaderTargets shader_targets(std::string_view platform) {
     if (platform == "macos" || platform == "ios") {
         return {.spirv = false, .msl = true, .glsl = false, .wgsl = false, .hlsl = false};
@@ -603,9 +578,6 @@ canvas::ShaderTargets shader_targets(std::string_view platform) {
         .spirv = true, .msl = false, .glsl = true, .wgsl = false, .hlsl = platform == "windows"};
 }
 
-// A material file with its shader compiled in as "compiled", for a game, which can't compile
-// shaders; nullopt for a graph material, or a shader that doesn't compile (check_data_file says
-// why).
 std::optional<std::string> with_compiled_shader(std::string_view text,
                                                 const world::FileReader& reader,
                                                 std::string_view target) {
@@ -626,8 +598,6 @@ std::optional<std::string> with_compiled_shader(std::string_view text,
     return json::write(doc.value());
 }
 
-// How many texture forms an export made, read from the library's cache and left out.
-// What a dedicated server's data leaves out: the files only drawing reads.
 struct Stripped {
     std::int64_t files = 0;
     std::int64_t bytes = 0;
@@ -650,12 +620,9 @@ bool server_strips(DataFile kind) {
 struct FormCounts {
     std::int64_t made = 0;
     std::int64_t cached = 0;
-    std::int64_t as_is = 0; // textures their mode would compress, shipped as they are
+    std::int64_t as_is = 0;
 };
 
-// Writes a texture's forms for the platform in place of its file, beside where it would be
-// (render::texture_form_path), as project.json's rendering.textures says. False when the texture
-// ships as it is: a lossless one, or one whose sides don't fit the platform's blocks.
 Result<bool> stage_texture_forms(std::string_view file, std::string_view bytes,
                                  const runtime::TextureImport& import, std::string_view platform,
                                  const fs::path& data, const std::string& library_dir,
@@ -690,14 +657,10 @@ Result<bool> stage_texture_forms(std::string_view file, std::string_view bytes,
     return true;
 }
 
-} // namespace
+}
 
 namespace detail {
 
-// The splat and color maps the HTerrains in a project's scenes and prefabs name, and the textures
-// of their vector field attractors. They ship as they are, as the Terrain3D plugin keeps its maps:
-// terrains read their pixels for holes, collision and navigation and particles move by a field's,
-// which a texture's compressed forms don't keep the same on every GPU.
 std::set<std::string, std::less<>> exact_textures(const fs::path& project_dir) {
     std::set<std::string, std::less<>> maps;
     std::function<void(const json::Value&)> walk = [&](const json::Value& value) {
@@ -750,13 +713,10 @@ std::set<std::string, std::less<>> exact_textures(const fs::path& project_dir) {
     return maps;
 }
 
-} // namespace detail
+}
 
 namespace {
 
-// A model recipe as a preset's quality tier makes it (scene3d::recipe_form), without its tiers,
-// and the errors of what that makes, with its variants; nullopt for a recipe without the tier.
-// tiers gathers every tier the project's recipes have.
 std::optional<std::string> with_quality(std::string_view text, const std::string& tier,
                                         const world::FileReader& reader,
                                         std::set<std::string, std::less<>>& tiers,
@@ -791,7 +751,6 @@ std::optional<std::string> with_quality(std::string_view text, const std::string
     return json::write(applied.value(), json::Style::Pretty) + "\n";
 }
 
-// Validation errors for one file, as {"file", "path", "message"} items.
 json::Array file_errors(std::string_view file, const std::vector<json::ValidationError>& errors) {
     json::Array items;
     for (const json::ValidationError& problem : errors) {
@@ -804,7 +763,6 @@ json::Array file_errors(std::string_view file, const std::vector<json::Validatio
     return items;
 }
 
-// The failure of a project that has problems: each is a {"file", "path", "message"} item.
 Failure validation_failure(json::Array problems) {
     Failure failure{"validate",
                     std::to_string(problems.size()) + " problem" +
@@ -814,14 +772,6 @@ Failure validation_failure(json::Array problems) {
     return failure;
 }
 
-// Copies project.json, providers.json and every scene, prefab, texture, .frames.json,
-// .material.json, .anim.json, .animtree.json, .tileset.json, font, .theme.json, sound, .audio.json,
-// .bus_layout.json, .navmesh.json, .navmesh2d.json, .npc.json, .blocks.json, .lightmap.json and
-// .voxellight.json file, translation file (.po, .mo and the CSV files project.json lists),
-// heightmap, lightmap's .hdr texels, Gaussian splats' .ply file and model into data, checking each
-// on the way. Materials take their shaders compiled for the platform, and textures ship in the
-// forms project.json's rendering.textures asks for, kept in library_dir's cache. Model recipes ship
-// as the preset's model_quality tier makes them.
 bool stage_data(const fs::path& project_dir, const runtime::Project& project, const fs::path& data,
                 std::string_view target, const Preset& preset, const std::string& library_dir,
                 Stripped& stripped, Failure& failure) {
@@ -840,11 +790,7 @@ bool stage_data(const fs::path& project_dir, const runtime::Project& project, co
 
     world::ComponentRegistry components;
     world::register_builtin_components(components);
-    // The game's own components, checked by the names and fields its sources declare.
     (void)runtime::add_gameplay_types(components, project_dir.string(), project, false);
-    // The plugins' components, from their libraries for this machine. A plugin with none for it
-    // (one exported from another machine, or with only sources), or with sources and no library
-    // built here, leaves its components unchecked.
     plugin::Plugins plugins(components);
     std::vector<PluginProblem> unchecked;
     const std::vector<std::string> checked = plugins_to_check(project_dir, project, unchecked);
@@ -856,8 +802,6 @@ bool stage_data(const fs::path& project_dir, const runtime::Project& project, co
     for (auto& [file, message] : plugins.load_project(project_dir.string(), checked)) {
         plugin_errors.emplace_back(file, std::move(message));
     }
-    // .blend, USD and Alembic files are checked and shipped as the glTF the artist's Blender makes
-    // of them, so games never need Blender.
     const scene3d::BlendOptions blend_options{.project_root = project_dir.string(),
                                               .run_blender = true,
                                               .why_not = {},
@@ -917,7 +861,6 @@ bool stage_data(const fs::path& project_dir, const runtime::Project& project, co
         for (json::Value& item : file_errors(file, errors)) {
             problems.push_back(std::move(item));
         }
-        // Checked, but left out of a server, which draws nothing.
         if (preset.dedicated_server && server_strips(kind)) {
             ++stripped.files;
             stripped.bytes += text ? static_cast<std::int64_t>(text.value().size()) : 0;
@@ -965,8 +908,6 @@ bool stage_data(const fs::path& project_dir, const runtime::Project& project, co
         log::info("texture forms",
                   {{"made", forms.made}, {"cached", forms.cached}, {"as_is", forms.as_is}});
     }
-    // providers.json, for a game that calls language models, without its replay settings: a
-    // game calls the models it names, as the project asked when it was made.
     if (const fs::path providers = project_dir / ai::kConfigFile; fs::exists(providers, error)) {
         auto text = platform::read_file(providers.string());
         auto document = text ? json::parse(text.value()) : Result<json::Value>(text.error());
@@ -987,7 +928,6 @@ bool stage_data(const fs::path& project_dir, const runtime::Project& project, co
             }
         }
     }
-    // Plugin files, and their libraries where Windows and Linux games load them, in the data.
     std::vector<PluginProblem> plugin_problems;
     for (const ShippedPlugin& shipped : plan_plugins(project_dir, project, preset.platform,
                                                      sdk_archs(preset).front(), plugin_problems)) {
@@ -1012,7 +952,6 @@ bool stage_data(const fs::path& project_dir, const runtime::Project& project, co
         item["message"] = std::move(problem.message);
         problems.push_back(std::move(item));
     }
-    // A tier no recipe has is most likely misspelled.
     if (!preset.model_quality.empty() && !quality_used) {
         json::Value item;
         item["file"] = std::string(kPresetsFile);
@@ -1041,8 +980,6 @@ bool stage_data(const fs::path& project_dir, const runtime::Project& project, co
     return true;
 }
 
-// An existing output folder is replaced only if a previous export made it, so a mistyped --out
-// can't delete someone's files. Checked before building, so the refusal comes right away.
 bool output_writable(const fs::path& output, const fs::path& record, Failure& failure) {
     std::error_code error;
     if (!fs::exists(output, error) || fs::is_empty(output, error)) {
@@ -1064,7 +1001,6 @@ bool output_writable(const fs::path& output, const fs::path& record, Failure& fa
     return false;
 }
 
-// Replaces the output folder with the freshly installed package.
 bool publish(const fs::path& package, const fs::path& output, const fs::path& record,
              Failure& failure) {
     std::error_code error;
@@ -1085,7 +1021,6 @@ bool publish(const fs::path& package, const fs::path& output, const fs::path& re
     return true;
 }
 
-// node is the Node.js web games run on: the downloaded one, or empty for node on PATH.
 json::Value run_test(const std::string& platform, const std::string& arch, const fs::path& output,
                      const fs::path& program, const fs::path& log_path, const fs::path& node) {
     json::Value test;
@@ -1111,7 +1046,7 @@ json::Value run_test(const std::string& platform, const std::string& arch, const
     process.working_directory = output.string();
     process.log_path = log_path.string();
     process.tail_lines = 20;
-    process.max_line_length = 0; // the summary is read as JSON, whatever its length
+    process.max_line_length = 0;
     auto result = platform::run_process(args, process);
     if (!result) {
         test["passed"] = false;
@@ -1146,7 +1081,6 @@ ExportResult fail(const Failure& failure, const fs::path& log_path) {
     return result;
 }
 
-// Re-reads a file that failed to load, to report every error instead of the first.
 template <typename Validate>
 json::Value describe_errors(const fs::path& project_dir, std::string_view file, Validate validate) {
     json::Value details;
@@ -1161,7 +1095,6 @@ json::Value describe_errors(const fs::path& project_dir, std::string_view file, 
     return details;
 }
 
-// signtool from PATH, or from the newest Windows 10 or 11 SDK.
 std::string find_signtool() {
     if (std::string found = find_on_path("signtool"); !found.empty()) {
         return found;
@@ -1180,7 +1113,6 @@ std::string find_signtool() {
     return best.string();
 }
 
-// What signing needs, found before building so a missing tool or secret fails right away.
 struct Signing {
     std::string signtool;
     std::string certificate;
@@ -1263,8 +1195,6 @@ bool prepare_signing(const Preset& preset, const fs::path& project_dir, Signing&
     return true;
 }
 
-// A failure naming the first problem with the game's SDK packages, with all of them in
-// "problems".
 Failure sdk_failure(std::string step, const std::vector<SdkProblem>& problems) {
     const SdkProblem& first = problems.front();
     Failure failure{std::move(step),
@@ -1285,7 +1215,6 @@ Failure sdk_failure(std::string step, const std::vector<SdkProblem>& problems) {
     return failure;
 }
 
-// The keys an Info.plist template sets itself, which SDK packages can't set again.
 std::set<std::string, std::less<>> template_plist_keys(const fs::path& path) {
     std::set<std::string, std::less<>> keys;
     auto text = platform::read_file(path.string());
@@ -1307,9 +1236,6 @@ std::set<std::string, std::less<>> template_plist_keys(const fs::path& path) {
     return keys;
 }
 
-// Writes the entitlements at existing (if any) with entries added to out, for codesign. With
-// granted, existing is a provisioning profile's entitlements, which are what the app ID may
-// use: each entry's key must be there already, and nothing is written.
 bool merge_entitlements(const fs::path& existing, const json::Value& entries, bool granted,
                         const fs::path& out, Failure& failure) {
     json::Value merged = json::Object{};
@@ -1350,9 +1276,6 @@ bool merge_entitlements(const fs::path& existing, const json::Value& entries, bo
     return true;
 }
 
-// Gives each dylib an SDK package put in a Mac app's Frameworks folder an @rpath install name and
-// points the game at it, so libraries made to sit beside the executable (@loader_path) or at a
-// vendor's install path load from Frameworks.
 bool fix_install_names(const fs::path& frameworks, const fs::path& executable,
                        const platform::ProcessOptions& process, Failure& failure) {
     std::error_code error;
@@ -1365,7 +1288,6 @@ bool fix_install_names(const fs::path& frameworks, const fs::path& executable,
         if (entry.path().extension() != ".dylib" || !entry.is_regular_file(error)) {
             continue;
         }
-        // "<file>:" then the install name, once per architecture in a universal library.
         auto shown = platform::run_process({"otool", "-D", entry.path().string()}, quiet);
         if (!shown || shown.value().exit_code != 0) {
             failure = {"sign", "otool could not read " + display(entry.path()), {}};
@@ -1390,22 +1312,17 @@ bool fix_install_names(const fs::path& frameworks, const fs::path& executable,
     return true;
 }
 
-// Signs the packaged game in place, before it is published, and records what it signed with in
-// signed_with. Leaves signed_with null when the preset doesn't sign.
 bool sign(const Preset& preset, const Signing& signing, const fs::path& package,
           const std::string& binary, const fs::path& work, const platform::ProcessOptions& process,
           json::Value& signed_with, Failure& failure) {
     std::error_code error;
     if (preset.platform == "macos") {
-        // Every macOS export is signed, ad hoc by default, so the bundle and its data are
-        // sealed and Apple silicon Macs will run it.
         const MacosOptions& macos = preset.macos;
         const std::string app = fs::absolute(package / (binary + ".app"), error).string();
         std::vector<std::string> args{"codesign", "--force", "--sign", macos.codesign_identity};
         if (macos.codesign_identity != kAdHocIdentity) {
             args.insert(args.end(), {"--options", "runtime", "--timestamp"});
         }
-        // What SDK packages put in Contents/Frameworks is signed first, without entitlements.
         const fs::path contents = fs::path(app) / "Contents";
         if (!fix_install_names(contents / "Frameworks", contents / "MacOS" / binary, process,
                                failure) ||
@@ -1454,7 +1371,7 @@ bool sign(const Preset& preset, const Signing& signing, const fs::path& package,
     return true;
 }
 
-} // namespace
+}
 
 std::optional<std::string> find_engine(const std::string& engine) {
     std::error_code error;
@@ -1517,7 +1434,6 @@ ExportResult export_game(const ExportOptions& options) {
             {});
     }
 
-    // The SDK packages this export links, with their keys from the environment.
     std::vector<SdkProblem> sdk_problems;
     const std::vector<Sdk> sdks =
         load_project_sdks(project_dir, project.value().sdks, sdk_problems);
@@ -1541,7 +1457,6 @@ ExportResult export_game(const ExportOptions& options) {
                      {}},
                     {});
     }
-    // An activated emsdk's Emscripten; without one, web exports download their own below.
     std::optional<fs::path> toolchain;
     if (platform == "web") {
         toolchain = find_emscripten_toolchain();
@@ -1556,7 +1471,6 @@ ExportResult export_game(const ExportOptions& options) {
     }
     if (platform == "macos" && project.value().audio.enable_input &&
         preset.macos.codesign_identity != kAdHocIdentity && signing.entitlements.empty()) {
-        // The hardened runtime keeps the microphone from apps not entitled to it.
         std::error_code error;
         signing.entitlements = fs::absolute(work / "entitlements.plist", error);
         fs::create_directories(work, error);
@@ -1642,7 +1556,7 @@ ExportResult export_game(const ExportOptions& options) {
     }
     log::info("export step", {{"step", "validate"}});
     if (!render::has_shader_compiler()) {
-        shader_compiler::install(); // games get their materials' shaders compiled
+        shader_compiler::install();
     }
     const fs::path data = fs::absolute(work / "data", error);
     const std::string library_dir =
@@ -1656,7 +1570,6 @@ ExportResult export_game(const ExportOptions& options) {
         log::info("dedicated server data",
                   {{"stripped_files", stripped.files}, {"stripped_bytes", stripped.bytes}});
     }
-    // The platform's icons, made from the preset's icon, the project's or the engine's.
     if (const std::vector<IconProblem> problems =
             check_icons(project_dir, project.value(), {&preset});
         !problems.empty()) {
@@ -1690,7 +1603,6 @@ ExportResult export_game(const ExportOptions& options) {
                     log_path);
     }
     if (!linked.empty()) {
-        // Each download once, kept in sdks_dir() for every project and export after this one.
         log::info("export step", {{"step", "sdks"}});
         const fs::path dir = sdks_dir();
         for (const Sdk* sdk : linked) {
@@ -1708,8 +1620,6 @@ ExportResult export_game(const ExportOptions& options) {
             }
         }
     }
-    // Android libraries from the packages: their own .aar files and folders first, then their
-    // Maven dependencies as their sdk.lock.json files pin them, joined into one graph.
     std::vector<AndroidLibrary> android_libraries;
     if (android) {
         std::vector<std::vector<MavenArtifact>> graphs;
@@ -1731,7 +1641,6 @@ ExportResult export_game(const ExportOptions& options) {
         }
         std::vector<SdkProblem> problems;
         for (const Sdk* sdk : linked) {
-            // No {arch} or {build} in aars, so any ABI resolves them.
             const ResolvedSdk resolved = resolve_sdk(*sdk, "android", preset.android.abis.front(),
                                                      sdk_places[sdk->name], true, problems);
             for (const std::string& path : resolved.aars) {
@@ -1764,8 +1673,6 @@ ExportResult export_game(const ExportOptions& options) {
                                        "-DSLASH_GAME_ID=" + project.value().bundle_id(),
                                        "-DSLASH_GAME_VERSION=" + project.value().version,
                                        "-DSLASH_GAME_DATA=" + data.generic_string()};
-    // The game's own C++ code, linked in. Always passed, so a project that drops its code
-    // doesn't keep the last export's.
     std::string sources;
     for (const std::string& source : project.value().gameplay_sources) {
         if (!sources.empty()) {
@@ -1775,39 +1682,29 @@ ExportResult export_game(const ExportOptions& options) {
     }
     configure.push_back("-DSLASH_GAME_SOURCES=" + sources);
     configure.push_back("-DSLASH_GAME_ICONS=" + icons.generic_string());
-    // Arguments that pick the compilers and targets, shared with SDK packages' CMake projects.
     std::vector<std::string> toolchain_args;
-    // Games with a providers.json call language models: main() installs engine/ai, and Android
-    // games get the INTERNET permission.
     if (fs::exists(project_dir / ai::kConfigFile, error)) {
         configure.emplace_back("-DSLASH_GAME_AI=ON");
     } else {
         configure.emplace_back("-DSLASH_GAME_AI=OFF");
     }
-    // Apple's tracking prompt shows the game's reason, which iOS and macOS need before it asks.
     if (const std::string& usage = project.value().services.tracking_usage; !usage.empty()) {
         configure.push_back("-DSLASH_GAME_TRACKING_USAGE=" + usage);
     }
-    // Games that send analytics to their own server POST them with engine/ai's HTTP client.
     configure.emplace_back(project.value().services.analytics_endpoint
                                ? "-DSLASH_GAME_ANALYTICS=ON"
                                : "-DSLASH_GAME_ANALYTICS=OFF");
     if (const audio::Settings& sound = project.value().audio; sound.enable_input) {
-        // Games that record ask for the microphone: Info.plist's reason on macOS and iOS, the
-        // RECORD_AUDIO permission on Android.
         configure.emplace_back("-DSLASH_GAME_MICROPHONE=ON");
         configure.push_back("-DSLASH_GAME_MICROPHONE_USAGE=" + sound.input_usage_description);
     }
-    // A dedicated server runs as one, with no window; Windows makes it a console program.
     configure.emplace_back(preset.dedicated_server ? "-DSLASH_GAME_SERVER=ON"
                                                    : "-DSLASH_GAME_SERVER=OFF");
-    // Games that enable XR ask Android for the OpenXR runtime in their manifest.
     configure.emplace_back(project.value().xr.enabled ? "-DSLASH_GAME_XR=ON"
                                                       : "-DSLASH_GAME_XR=OFF");
     if (platform == "macos") {
         toolchain_args.push_back("-DCMAKE_OSX_DEPLOYMENT_TARGET=" +
                                  std::string(kMacosDeploymentTarget));
-        // Release builds run on Apple silicon and Intel Macs; debug builds only on this one.
         if (!debug) {
             toolchain_args.emplace_back("-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64");
         }
@@ -1820,19 +1717,14 @@ ExportResult export_game(const ExportOptions& options) {
     platform::ProcessOptions process;
     process.log_path = log_path.string();
     if (environment("CPM_SOURCE_CACHE").empty()) {
-        // A checkout's own cache, else one per machine, so an installed engine fetches its
-        // dependencies once for every game.
         const fs::path engine_cache = engine_dir / ".cpm-cache";
         process.environment.emplace_back("CPM_SOURCE_CACHE", fs::exists(engine_cache, error)
                                                                  ? engine_cache.string()
                                                                  : dependencies_dir().string());
     }
 
-    // Windows and Linux builds on other hosts, every Linux build and web builds with no emsdk use
-    // downloaded toolchains.
     detail::CrossBuild cross;
     if (platform == "web" && !toolchain) {
-        // Linux runs Emscripten's tools with its own Python, which must be 3.10 or newer.
         const std::vector<std::string> web = toolchains_for("web");
         if (std::ranges::find(web, std::string(kPython)) == web.end()) {
             auto python = platform::run_process(
@@ -1853,7 +1745,6 @@ ExportResult export_game(const ExportOptions& options) {
     process.environment.insert(process.environment.end(), cross.environment.begin(),
                                cross.environment.end());
 
-    // Ninja for a build folder configured for the first time, where there is one.
     const auto add_generator = [&](std::vector<std::string>& args, const fs::path& build) {
         if (!fs::exists(build / "CMakeCache.txt", error) && !ninja.empty()) {
             args.insert(args.begin() + 1, {"-G", "Ninja"});
@@ -1863,9 +1754,6 @@ ExportResult export_game(const ExportOptions& options) {
         }
     };
 
-    // For one build of the game: builds the SDK packages' own CMake projects with its compilers,
-    // fills in their paths for its {arch}, copies their licenses into the data and writes the
-    // slash_game_sdk() calls export/CMakeLists.txt includes. Returns that file.
     json::Value sdk_entitlements = json::Object{};
     const auto link_sdks = [&](const fs::path& build, const std::vector<std::string>& extra,
                                std::string_view build_arch) -> std::optional<std::string> {
@@ -1910,7 +1798,6 @@ ExportResult export_game(const ExportOptions& options) {
         }
         const json::Value plist = merge_sdk_entries(resolved, "plist", problems);
         const json::Value entitlements = merge_sdk_entries(resolved, "entitlements", problems);
-        // The packages' services backends, registered when the game starts.
         const std::string register_source = sdk_register_source(resolved, problems);
         if (platform == "macos" || platform == "ios") {
             std::set<std::string, std::less<>> reserved =
@@ -1939,7 +1826,6 @@ ExportResult export_game(const ExportOptions& options) {
             failure = sdk_failure("sdks", problems);
             return std::nullopt;
         }
-        // License files ship with the game's data, in licenses/<package>/.
         for (const ResolvedSdk& sdk : resolved) {
             if (sdk.license_file.empty()) {
                 continue;
@@ -1975,8 +1861,6 @@ ExportResult export_game(const ExportOptions& options) {
         return file.generic_string();
     };
 
-    // For one build of the game: the plugins it compiles in, links or installs, as the
-    // slash_game_plugin() calls export/CMakeLists.txt includes. Returns that file.
     const auto link_plugins = [&](const fs::path& build,
                                   std::string_view build_arch) -> std::optional<std::string> {
         std::vector<PluginProblem> problems;
@@ -2007,15 +1891,12 @@ ExportResult export_game(const ExportOptions& options) {
         return file.generic_string();
     };
 
-    // Configures, builds and installs export/CMakeLists.txt in build, into prefix. build_arch is
-    // what {arch} means in SDK packages' paths for this build.
     const auto build_into = [&](const fs::path& build, const std::vector<std::string>& extra,
                                 const fs::path& prefix, bool strip, std::string_view build_arch) {
         std::vector<std::string> args = configure;
         args.insert(args.begin() + 1, {"-B", build.string()});
         args.insert(args.end(), extra.begin(), extra.end());
         add_generator(args, build);
-        // Always passed, so a game that stops linking packages doesn't keep the last build's.
         std::string sdk_file;
         if (!linked.empty()) {
             std::optional<std::string> written = link_sdks(build, extra, build_arch);
@@ -2052,7 +1933,6 @@ ExportResult export_game(const ExportOptions& options) {
     json::Value signed_with;
     fs::remove_all(package, error);
     if (android) {
-        // One build per ABI, installed into one tree that becomes the APK.
         const fs::path tree = work / "android";
         fs::remove_all(tree, error);
         for (const std::string& abi : preset.android.abis) {
@@ -2063,7 +1943,6 @@ ExportResult export_game(const ExportOptions& options) {
                 return fail(failure, log_path);
             }
         }
-        // The game's own resources: its adaptive icon.
         fs::copy(icons / "res", tree / "res",
                  fs::copy_options::recursive | fs::copy_options::overwrite_existing, error);
         if (error) {
@@ -2098,7 +1977,6 @@ ExportResult export_game(const ExportOptions& options) {
                                        process, failure)) {
             return fail(failure, log_path);
         }
-        // A device build's entitlements are its profile's, which must grant what SDKs need.
         if (!sdk_entitlements.as_object().empty() && !ios_signing.profile.empty() &&
             !merge_entitlements(ios_signing.entitlements, sdk_entitlements, true, {}, failure)) {
             return fail(failure, log_path);
@@ -2106,7 +1984,6 @@ ExportResult export_game(const ExportOptions& options) {
         if (!detail::sign_ios_app(ios_signing, app, process, failure)) {
             return fail(failure, log_path);
         }
-        // Devices install .ipa files; the Simulator installs the app itself.
         if (ios_signing.device) {
             if (!detail::package_ipa(app, package / (binary + ".ipa"), work, process, failure)) {
                 return fail(failure, log_path);
@@ -2181,7 +2058,6 @@ ExportResult export_game(const ExportOptions& options) {
         server["stripped_files"] = stripped.files;
         server["stripped_bytes"] = stripped.bytes;
     }
-    // The image the icons were made from: the project's file, or the engine's icon.
     out["icon"] =
         icon_images.value().source.empty() ? std::string("default") : icon_images.value().source;
     if (!signed_with.is_null()) {
@@ -2234,7 +2110,6 @@ ExportResult export_game(const ExportOptions& options) {
         if (const json::Value* passed = test.find("passed");
             passed != nullptr && !passed->as_bool()) {
             result.ok = false;
-            // Say why on stderr too, for scripts that keep only stdout's result.
             const json::Value* message = test.find("message");
             const json::Value* tail = test.find("tail");
             log::error(
@@ -2252,4 +2127,4 @@ ExportResult export_game(const ExportOptions& options) {
     return result;
 }
 
-} // namespace slash::exporter
+}

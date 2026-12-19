@@ -1,7 +1,3 @@
-// WebSocket on one machine: a server that speaks the "chat" subprotocol, a plain connection that is
-// given its ID, trades text and bytes and closes with a code, one refused for speaking no protocol
-// the server does, then three worlds whose multiplayer runs over WebSocket and relays a remote call
-// between two clients. IDs and ports change every run, so the output names peers by role.
 #include "slash/net/multiplayer.hpp"
 #include "slash/net/websocket.hpp"
 #include "slash/world/component_registry.hpp"
@@ -22,7 +18,6 @@ using namespace slash;
 
 namespace {
 
-// Polls until done says so, for up to five seconds.
 bool poll_until(const std::function<void()>& poll, const std::function<bool()>& done) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (std::chrono::steady_clock::now() < deadline) {
@@ -62,7 +57,7 @@ int fail(const char* what) {
     return 1;
 }
 
-} // namespace
+}
 
 int main() {
     net::WebSocketMultiplayerPeer server;
@@ -166,8 +161,6 @@ int main() {
                                 (sender == 1 ? "the server" : "a client"));
             });
     }
-    // The game's server speaks wss://, with a certificate it makes for itself, which the
-    // players are given to trust.
     const auto certificate = net::generate_self_signed_certificate("CN=localhost");
     if (!certificate) {
         return fail(certificate.error().message.c_str());

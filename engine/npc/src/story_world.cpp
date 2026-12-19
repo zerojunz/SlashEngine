@@ -1,5 +1,3 @@
-// Quests and conversations in a world: QuestLog components move their quests on as the story's
-// facts change, and Conversation components keep where a conversation is.
 
 #include "facts.hpp"
 
@@ -17,8 +15,6 @@ namespace slash::npc {
 
 namespace {
 
-// The most stages a quest moves through in one update, so a loop of stages that all go on at
-// once ends.
 constexpr int kMaxSteps = 64;
 
 int value_in(const std::map<std::string, int>& facts, std::string_view name) {
@@ -71,7 +67,6 @@ void finish(world::World& world, std::string_view id, const std::string& path,
     world.emit("quest_finished", id, std::move(data));
 }
 
-// Puts a quest at a stage, finishing it if the stage is an end.
 void enter_stage(world::World& world, std::string_view id, const std::string& path,
                  const Stage& stage, world::QuestProgress& progress) {
     json::Value data = quest_data(path);
@@ -86,12 +81,10 @@ void enter_stage(world::World& world, std::string_view id, const std::string& pa
     }
 }
 
-// One move of an active quest; true when anything changed.
 bool step_quest(world::World& world, std::string_view id, const std::string& path,
                 const Quest& quest, world::QuestLog& log, world::QuestProgress& progress) {
     const Stage* stage = quest.stage(progress.stage);
     if (stage == nullptr) {
-        // The file changed under it: start again from the first stage.
         enter_stage(world, id, path, quest.stages.front(), progress);
         return true;
     }
@@ -117,7 +110,6 @@ bool step_quest(world::World& world, std::string_view id, const std::string& pat
     if (!all) {
         return changed;
     }
-    // Where it goes, with the rewards given: they apply only when it moves on.
     std::map<std::string, int> after = log.facts;
     apply_in(stage->rewards, after);
     const Stage* next = nullptr;
@@ -137,7 +129,7 @@ bool step_quest(world::World& world, std::string_view id, const std::string& pat
             }
         }
         if (next == nullptr) {
-            return changed; // waits for a branch to hold
+            return changed;
         }
     }
     log.facts = std::move(after);
@@ -153,7 +145,6 @@ world::Conversation* conversation_of(world::World& world, entt::entity listener)
     return conversation != nullptr && !conversation->dialogue.empty() ? conversation : nullptr;
 }
 
-// A dialogue fact: the speaker's own for self.<name>, else the listener's story fact.
 int dialogue_fact(world::World& world, entt::entity listener, entt::entity speaker,
                   std::string_view name) {
     if (name.starts_with(kSelfPrefix)) {
@@ -204,7 +195,6 @@ const Branch* first_holding(world::World& world, entt::entity listener, entt::en
     return nullptr;
 }
 
-// Says a line: its effects, the quest it starts and its event.
 void say(world::World& world, entt::entity listener, world::Conversation& conversation,
          const Line& line) {
     conversation.line = line.id;
@@ -231,7 +221,7 @@ void end_conversation(world::World& world, entt::entity listener) {
     world.emit("dialogue_ended", world.id_of(listener), std::move(data));
 }
 
-} // namespace
+}
 
 int story_fact(const world::World& world, entt::entity log, std::string_view fact) {
     if (!world.valid(log)) {
@@ -262,7 +252,6 @@ entt::entity story_log(const world::World& world, entt::entity npc) {
             return agent->story;
         }
     }
-    // Views run from the newest entity to the oldest; the last seen was made first.
     entt::entity first = entt::null;
     for (const entt::entity entity : world.ecs().view<world::QuestLog>()) {
         first = entity;
@@ -475,4 +464,4 @@ Result<LineView> current_line(world::World& world, entt::entity listener) {
     return view;
 }
 
-} // namespace slash::npc
+}

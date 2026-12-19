@@ -24,7 +24,6 @@
 
 #include "fsr2.hlsl"
 
-// The frame's 3D world at the render size, drawn with the jitter.
 Texture2D<float4> input_color : register(t0, space2);
 SamplerState input_color_sampler : register(s0, space2);
 
@@ -32,7 +31,6 @@ float3 LoadInputColor(int2 iPxPos) {
     return input_color.Load(int3(Inside(iPxPos, RenderSize()), 0)).rgb;
 }
 
-// SampleInputColor: the world filtered linearly at uv, clamped to its edges.
 float3 SampleInputColor(float2 fUv) {
     int2 iBase;
     float2 fFrac = LinearWeights(fUv, RenderSize(), iBase);
@@ -42,7 +40,6 @@ float3 SampleInputColor(float2 fUv) {
     return ffxLerp(fTop, fBottom, fFrac.yyy);
 }
 
-// SpdLoadSourceImage: a render pixel's log luma, 0 outside the render size.
 float SourceLogLuma(int2 iPx) {
     if (any(iPx >= RenderSize())) {
         return 0.0;

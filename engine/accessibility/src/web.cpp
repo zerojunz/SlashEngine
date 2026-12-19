@@ -1,8 +1,3 @@
-// The web's screen reader backend (slash/accessibility/web.hpp): the controls' tree as hidden
-// WAI-ARIA elements over the game's canvas, kept up to date by dom_changes, with the clicks and
-// focus a screen reader gives them queued for the next update. Web builds have no AccessKit.
-// Only web builds compile it (engine/accessibility/CMakeLists.txt); the guard keeps tools that
-// read every source, such as clang-tidy, from compiling it elsewhere.
 #ifdef __EMSCRIPTEN__
 
 #include "slash/accessibility/web.hpp"
@@ -21,8 +16,6 @@ namespace {
 
 // clang-format off
 
-// Makes the elements' root after the canvas: as large as the canvas and over it, but taking no
-// pointer events and showing nothing, so the game looks and plays as before. 0 without a page.
 EM_JS(int, slash_a11y_start, (), {
     if (typeof document === "undefined" || !Module["canvas"]) {
         return 0;
@@ -57,8 +50,6 @@ EM_JS(int, slash_a11y_start, (), {
 
 EM_JS_DEPS(slash_a11y, "$UTF8ToString,$stringToNewUTF8");
 
-// Applies dom_changes' JSON, with the viewport the bounds are in, and places the elements over
-// the canvas as it is now laid out on the page.
 EM_JS(void, slash_a11y_apply, (const char* text, double width, double height), {
     const state = Module["slashAccessibility"];
     if (!state) {
@@ -121,11 +112,9 @@ EM_JS(void, slash_a11y_apply, (const char* text, double width, double height), {
     if (top && top.parentNode !== state.root) {
         state.root.appendChild(top);
     }
-    // The window's element is the canvas, as large as the viewport.
     if (top) {
         top.slashBounds = [0, 0, width, height];
     }
-    // Over the canvas, each element placed in its parent's box.
     const canvas = state.canvas;
     state.root.style.left = canvas.offsetLeft + "px";
     state.root.style.top = canvas.offsetTop + "px";
@@ -142,7 +131,6 @@ EM_JS(void, slash_a11y_apply, (const char* text, double width, double height), {
         element.style.width = Math.max(0, x1 - x0) * sx + "px";
         element.style.height = Math.max(0, y1 - y0) * sy + "px";
     }
-    // Focus follows the game's, unless the page's focus is somewhere else than the game.
     if ("focus" in changes) {
         const element = state.elements.get(changes.focus);
         const active = document.activeElement;
@@ -156,7 +144,6 @@ EM_JS(void, slash_a11y_apply, (const char* text, double width, double height), {
     }
 });
 
-// The requests queued since the last call, as JSON the caller frees; null when there are none.
 EM_JS(char*, slash_a11y_take, (), {
     const state = Module["slashAccessibility"];
     if (!state || state.queue.length === 0) {
@@ -177,7 +164,7 @@ EM_JS(void, slash_a11y_stop, (), {
 
 // clang-format on
 
-} // namespace
+}
 
 namespace slash::accessibility {
 namespace {
@@ -197,7 +184,6 @@ public:
             std::free(queued); // NOLINT(cppcoreguidelines-no-malloc)
             if (parsed) {
                 for (const Request& request : dom_requests(parsed.value())) {
-                    // Only a screen reader clicks or focuses the hidden elements.
                     active_ = true;
                     if (const Result<void> done = perform(world, request); !done) {
                         log::warn("a screen reader's request failed",
@@ -223,7 +209,6 @@ public:
     }
 
     void handle_event(const SDL_Event& event) override {
-        // The canvas moves or changes size on the page; the elements follow it.
         if (event.type == SDL_EVENT_WINDOW_RESIZED ||
             event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
             event.type == SDL_EVENT_WINDOW_MOVED) {
@@ -241,7 +226,7 @@ private:
     bool active_ = false;
 };
 
-} // namespace
+}
 
 bool available() {
     return false;
@@ -254,6 +239,6 @@ std::unique_ptr<Backend> Backend::attach(SDL_Window* /*window*/, std::string nam
     return std::make_unique<WebBackend>(std::move(name));
 }
 
-} // namespace slash::accessibility
+}
 
 #endif

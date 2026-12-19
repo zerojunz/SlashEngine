@@ -14,23 +14,18 @@
 namespace slash::l10n {
 namespace {
 
-// The tables that reading locales needs.
-
-// Windows' locale codes that don't follow ISO 639-1, and "C", an unset locale.
 constexpr std::array<std::pair<std::string_view, std::string_view>, 4> kLocaleRenames{{
-    {"in", "id"}, // Indonesian
-    {"iw", "he"}, // Hebrew
-    {"no", "nb"}, // Norwegian Bokmål
-    {"C", "en"},  // Locale is not set, fallback to English.
+    {"in", "id"},
+    {"iw", "he"},
+    {"no", "nb"},
+    {"C", "en"},
 }};
 
-// A language's script, the country it is mostly used in with that script, and the countries
-// that use that script.
 struct LocaleScript {
     std::string_view language;
     std::string_view script;
     std::string_view default_country;
-    std::string_view countries; // separated by ","
+    std::string_view countries;
 };
 constexpr std::array<LocaleScript, 18> kLocaleScripts{{
     {"az", "Latn", "", "AZ"},
@@ -53,15 +48,13 @@ constexpr std::array<LocaleScript, 18> kLocaleScripts{{
     {"zh", "Hant", "TW", "HK,MO,TW"},
 }};
 
-// Outdated, temporary or exceptionally reserved country codes.
 constexpr std::array<std::pair<std::string_view, std::string_view>, 4> kCountryRenames{{
-    {"BU", "MM"}, // Burma, name changed to Myanmar.
-    {"KV", "XK"}, // Kosovo (temporary FIPS code to European Commission code).
-    {"TP", "TL"}, // East Timor, name changed to Timor-Leste.
-    {"UK", "GB"}, // United Kingdom, exceptionally reserved code.
+    {"BU", "MM"},
+    {"KV", "XK"},
+    {"TP", "TL"},
+    {"UK", "GB"},
 }};
 
-// Regional variants and the language each belongs to.
 constexpr std::array<std::pair<std::string_view, std::string_view>, 4> kLocaleVariants{{
     {"valencia", "ca"},
     {"iqtelif", "tt"},
@@ -69,7 +62,6 @@ constexpr std::array<std::pair<std::string_view, std::string_view>, 4> kLocaleVa
     {"tradnl", "es"},
 }};
 
-// ISO 15924 script codes (their names left out).
 constexpr std::string_view kScripts =
     "Adlm Afak Aghb Ahom Arab Armi Armn Avst Bali Bamu Bass Batk Beng Bhks Blis Bopo Brah Brai "
     "Bugi Buhd Cakm Cans Cari Cham Cher Chrs Cirt Copt Cpmn Cprt Cyrl Deva Diak Dogr Dsrt Dupl "
@@ -83,7 +75,6 @@ constexpr std::string_view kScripts =
     "Tagb Takr Tale Talu Taml Tang Tavt Telu Teng Tfng Tglg Thaa Thai Tibt Tirh Tnsa Toto Ugar "
     "Vaii Visp Vith Wara Wcho Wole Xpeo Xsux Yezi Yiii Zanb";
 
-// Gettext plural rules by locale, from gettext's plural-table.c and CLDR 47's plurals.xml.
 constexpr std::array<std::pair<std::string_view, std::string_view>, 30> kPluralRules{{
     {"bm bo dz hnj id ig ii in ja jbo jv jw kde kea km ko lkt lo ms my nqo osa root sah ses sg su "
      "th to tpi vi wo yo yue zh",
@@ -146,7 +137,6 @@ constexpr std::array<std::pair<std::string_view, std::string_view>, 30> kPluralR
     {"cy", "nplurals=6; plural=(n==0 ? 0 : n==1 ? 1 : n==2 ? 2 : n==3 ? 3 : n==6 ? 4 : 5);"},
 }};
 
-// Parts of text between separators, empty ones included.
 std::vector<std::string_view> split(std::string_view text, char separator) {
     std::vector<std::string_view> parts;
     std::size_t start = 0;
@@ -196,17 +186,15 @@ bool known_script(std::string_view script) {
                                [&](std::string_view code) { return code == script; });
 }
 
-// The variant a part names, if it is one of the language's.
 std::string variant_of(std::string_view part, std::string_view language) {
     const std::string name = to_lower(part);
     const std::string_view of = find(kLocaleVariants, name);
     return !of.empty() && of == language ? name : std::string();
 }
 
-} // namespace
+}
 
 Locale Locale::parse(std::string_view text, bool add_defaults) {
-    // Replaces '-' with '_' for macOS style locales.
     std::string universal(text);
     std::ranges::replace(universal, '-', '_');
     const std::string_view whole = universal;
@@ -240,7 +228,6 @@ Locale Locale::parse(std::string_view text, bool add_defaults) {
         }
     }
 
-    // Try extract script and variant from the extra part.
     if (at != std::string_view::npos) {
         std::string_view extra = whole.substr(at + 1);
         extra = extra.substr(0, extra.find('@'));
@@ -264,19 +251,16 @@ Locale Locale::parse(std::string_view text, bool add_defaults) {
         }
     }
 
-    // Handles known non-ISO language names used e.g. on Windows.
     if (const std::string_view renamed = find(kLocaleRenames, out.language); !renamed.empty()) {
         out.language = renamed;
     }
     if (const std::string_view renamed = find(kCountryRenames, out.country); !renamed.empty()) {
         out.country = renamed;
     }
-    // Remove unsupported script codes.
     if (!known_script(out.script)) {
         out.script.clear();
     }
 
-    // Add script code base on language and country codes for some ambiguous cases.
     if (add_defaults) {
         if (out.script.empty()) {
             for (const LocaleScript& info : kLocaleScripts) {
@@ -292,7 +276,6 @@ Locale Locale::parse(std::string_view text, bool add_defaults) {
             }
         }
         if (!out.script.empty() && out.country.empty()) {
-            // Add country code based on script for some ambiguous cases.
             for (const LocaleScript& info : kLocaleScripts) {
                 if (info.language == out.language && info.script == out.script) {
                     out.country = info.default_country;
@@ -327,9 +310,8 @@ bool is_locale(std::string_view locale) {
 
 int compare_locales(std::string_view a, std::string_view b) {
     if (a == b) {
-        return 10; // Exact match.
+        return 10;
     }
-    // A lookup reads at most a few locales, so there is no cache of them.
     const Locale locale_a = Locale::parse(a, true);
     const Locale locale_b = Locale::parse(b, true);
     if (locale_a == locale_b) {
@@ -338,7 +320,6 @@ int compare_locales(std::string_view a, std::string_view b) {
     if (locale_a.language != locale_b.language) {
         return 0;
     }
-    // Matching language: each part both locales have makes the score one better or one worse.
     int score = 5;
     const auto weigh = [&score](const std::string& x, const std::string& y) {
         if (!x.empty() && !y.empty()) {
@@ -383,4 +364,4 @@ bool is_locale_right_to_left(std::string_view locale) {
            language == "ff" || language == "ku" || language == "ur";
 }
 
-} // namespace slash::l10n
+}

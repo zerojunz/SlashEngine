@@ -1,7 +1,3 @@
-// Fluids and smoke as particles with no grid (slash/world/fluid.hpp): recipes, the
-// position-based liquid solver, gases that rise, burn and cool, emitters and sinks, collision
-// with 3D and 2D bodies, soft bodies and cloth, physics fields, emitters on any body and effects
-// that pour, and steps that repeat on any number of threads.
 
 #include "slash/asset/assets.hpp"
 #include "slash/canvas/canvas.hpp"
@@ -61,7 +57,6 @@ constexpr std::string_view kSmoke = R"({"format": 1, "name": "Smoke", "kind": "g
 constexpr std::string_view kWater2D = R"({"format": 1, "name": "Water", "space": "2d",
     "particle_radius": 4, "max_particles": 2000})";
 
-// A world with files in memory and every canvas system, with physics or not.
 struct Scene {
     std::map<std::string, std::string, std::less<>> files;
     asset::Assets assets{asset::FileSource{
@@ -136,7 +131,7 @@ float mean(const std::vector<float>& values) {
     return values.empty() ? 0.0F : sum / static_cast<float>(values.size());
 }
 
-} // namespace
+}
 
 TEST_CASE("fluid: recipes take their kind's defaults, and validation finds bad fields") {
     const auto water = world::parse_fluid(parse(kWater));
@@ -179,7 +174,7 @@ TEST_CASE("fluid: a recipe extends another and takes overrides over both") {
                                          parse(R"({"look": {"color": [0.4, 0.3, 0.2, 1]}})"));
     REQUIRE(muddy.ok());
     CHECK(muddy.value()->viscosity == doctest::Approx(0.2F));
-    CHECK(muddy.value()->iterations == 4); // from water
+    CHECK(muddy.value()->iterations == 4);
     CHECK(muddy.value()->color.x == doctest::Approx(0.4F));
     CHECK_FALSE(world::load_fluid(scene.world, "missing.fluid.json").ok());
 }
@@ -195,14 +190,12 @@ TEST_CASE("fluid: water in a tank settles at rest density, keeping every particl
     scene.step(180);
     const auto& water = scene.particles("tank");
     CHECK(water.size() == count);
-    // Fallen to the tank's floor, which is a meter below its middle.
     CHECK(lowest(water, 1) == doctest::Approx(0.05F).epsilon(0.02));
     for (const Vec3f& p : water.position) {
         CHECK(std::abs(p.x) <= 0.4F);
         CHECK(std::abs(p.z) <= 0.4F);
         CHECK(p.y >= 0.0F);
     }
-    // Settled: slow, and not squashed far past rest density.
     float fastest = 0.0F;
     for (const Vec3f& v : water.velocity) {
         fastest = std::max(fastest, std::sqrt((v.x * v.x) + (v.y * v.y) + (v.z * v.z)));
@@ -242,9 +235,8 @@ TEST_CASE("fluid: hot smoke rises and cools; fuel above ignition burns into heat
     for (const Vec3f& p : smoke.position) {
         top = std::max(top, p.y);
     }
-    CHECK(top > 1.0F); // risen far past what half a meter a second pours
+    CHECK(top > 1.0F);
     CHECK(mean(smoke.smoke) > 0.05F);
-    // The oldest have burned their fuel and cooled below where they started burning hotter.
     const std::size_t oldest = 0;
     CHECK(smoke.fuel[oldest] < 0.5F);
     CHECK(smoke.temperature[oldest] < smoke.temperature[smoke.size() - 1] + 400.0F);
@@ -280,7 +272,6 @@ TEST_CASE("fluid: 2D water falls down the screen, stays at z 0 and fills its box
         CHECK(p.z == 0.0F);
         bottom = std::max(bottom, p.y);
     }
-    // The box's bottom is 100 px below its middle, at y 200.
     CHECK(bottom == doctest::Approx(196.0F).epsilon(0.01));
 }
 
@@ -295,10 +286,8 @@ TEST_CASE("fluid: water lands on 3D bodies and pushes a box in it") {
     scene.step(90);
     const auto& water = scene.particles("splash");
     REQUIRE(water.size() == 4 * 4 * 4);
-    // Nothing fell through the floor.
     CHECK(lowest(water, 1) > -0.01F);
     CHECK(water.contacts > 0);
-    // The crate was pushed away from the splash.
     const auto& crate = scene.world.ecs().get<world::Transform3D>(scene.world.find("crate"));
     CHECK(crate.position.x > 0.32F);
 }
@@ -324,32 +313,27 @@ TEST_CASE("fluid: smoke shades the smoke behind it from the light") {
     const auto recipe = world::parse_fluid(parse(kSmoke));
     REQUIRE(recipe.ok());
     world::FluidParticles column;
-    // A column of puffs, the light straight above it.
     for (int k = 0; k < 8; ++k) {
         column.add({0.0F, static_cast<float>(k) * 0.1F, 0.0F}, {}, 20.0F, 0.8F, 0.0F);
     }
-    // And one alone to the side.
     column.add({3.0F, 0.0F, 0.0F}, {}, 20.0F, 0.8F, 0.0F);
     const std::vector<float> seen =
         world::fluid_transmittance(recipe.value(), column, Vec3f{0.0F, 1.0F, 0.0F});
     REQUIRE(seen.size() == 9);
-    CHECK(seen[7] == doctest::Approx(1.0F)); // the top sees the light
+    CHECK(seen[7] == doctest::Approx(1.0F));
     for (std::size_t k = 1; k < 8; ++k) {
-        CHECK(seen[k - 1] < seen[k]); // the lower, the darker
+        CHECK(seen[k - 1] < seen[k]);
     }
     CHECK(seen[0] < 0.2F);
-    CHECK(seen[8] == doctest::Approx(1.0F)); // nothing over it
-    // Lit from below, the column turns over.
+    CHECK(seen[8] == doctest::Approx(1.0F));
     const std::vector<float> under =
         world::fluid_transmittance(recipe.value(), column, Vec3f{0.0F, -1.0F, 0.0F});
     CHECK(under[0] == doctest::Approx(1.0F));
     CHECK(under[7] < 0.2F);
-    // A darker puff is the smoke's color times the light; fire glows regardless.
     const Vec4 lit = world::fluid_color(recipe.value(), column, 7, 1.0F);
     const Vec4 dim = world::fluid_color(recipe.value(), column, 0, seen[0]);
     CHECK(dim.x < lit.x);
     CHECK(dim.w == doctest::Approx(lit.w));
-    // Liquids are lit by the scene as surfaces are, so nothing shades them here.
     const auto water = world::parse_fluid(parse(kWater));
     REQUIRE(water.ok());
     const std::vector<float> wet =
@@ -372,7 +356,6 @@ TEST_CASE("fluid: a liquid draws as one smooth surface facing the camera, spray 
         }
     }
     block.density.assign(block.size(), 1.0F);
-    // One drop flying alone, which the surface leaves out.
     block.add({2.0F, 1.0F, 0.0F}, {3.0F, 0.0F, 0.0F}, 20.0F, 0.0F, 0.0F);
     block.density.back() = 0.1F;
     CHECK(world::fluid_is_spray(recipe, block, block.size() - 1));
@@ -393,17 +376,14 @@ TEST_CASE("fluid: a liquid draws as one smooth surface facing the camera, spray 
     float nearest = 1e30F;
     float right_most = -1e30F;
     for (const slash::render::Vertex3D& v : vertices) {
-        // On the block, at most a sphere's radius or so out from it.
         CHECK(v.position[2] > -0.35F);
         CHECK(v.position[2] < 0.42F);
         nearest = std::min(nearest, 3.0F - v.position[2]);
         right_most = std::max(right_most, v.position[0]);
-        // Normals face the camera, nearly along +z in the middle.
         const float facing = (v.normal[2]);
         CHECK(facing > 0.0F);
     }
-    CHECK(right_most < 0.5F); // the drop at x 2 isn't in it
-    // Smoothed: the middle's normals point nearly straight at the camera.
+    CHECK(right_most < 0.5F);
     std::size_t square = 0;
     for (const slash::render::Vertex3D& v : vertices) {
         if (std::abs(v.position[0]) < 0.1F && std::abs(v.position[1] - 0.15F) < 0.08F &&
@@ -412,16 +392,13 @@ TEST_CASE("fluid: a liquid draws as one smooth surface facing the camera, spray 
         }
     }
     CHECK(square > 4);
-    // Every index names a vertex.
     CHECK(std::ranges::all_of(indices, [&](std::uint32_t k) { return k < vertices.size(); }));
-    // The same particles make the same surface.
     std::vector<slash::render::Vertex3D> again;
     std::vector<std::uint32_t> again_indices;
     scene3d::fluid_surface(recipe, block,
                            scene3d::FluidEye{.eye = view.eye, .projection = view.projection}, {},
                            again, again_indices);
     CHECK(again_indices == indices);
-    // The drop draws as a disc.
     scene3d::fluid_quads(recipe, block, {1.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F}, {}, vertices,
                          indices,
                          [&](std::size_t i) { return world::fluid_is_spray(recipe, block, i); });
@@ -454,11 +431,9 @@ TEST_CASE("fluid: a 2D liquid's surface covers its particles as one body") {
         area += std::abs(((b.x - a.x) * (c.y - a.y)) - ((c.x - a.x) * (b.y - a.y))) * 0.5;
         top = std::min({top, a.y, b.y, c.y});
     }
-    // About the block's own area: 20 by 6 spacings.
     const double block = 20.0 * 6.0 * spacing * spacing;
     CHECK(area > block * 0.85);
     CHECK(area < block * 1.3);
-    // Its top is near the top row's edge.
     CHECK(top < 0.0F);
     CHECK(top > -recipe.radius * 2.0F);
 }
@@ -493,7 +468,6 @@ TEST_CASE("fluid: a moving emitter throws its particles along by inherit_velocit
                                "direction": [0, 1, 0]}})");
         scene.world.ecs().get<world::FluidEmitter3D>(nozzle).inherit_velocity = inherit;
         for (int tick = 0; tick < 20; ++tick) {
-            // Three meters a second along x.
             scene.world.ecs().get<world::Transform3D>(nozzle).position.x += 0.05F;
             scene.step(1);
         }
@@ -523,7 +497,6 @@ TEST_CASE("fluid: physics fields push, set, hold and kill fluid particles") {
     place("held", 20.0F);
     place("gone", 30.0F);
     place("deaf", 40.0F);
-    // Fields as big as each puff, so each acts on one.
     scene.create("wind",
                  R"({"Transform3D": {"position": [10, 0, 0], "rotation": [0, -1.5707964, 0]},
         "PhysicsField3D": {"type": "directional_velocity", "magnitude": 4, "radius": 2}})");
@@ -536,7 +509,6 @@ TEST_CASE("fluid: physics fields push, set, hold and kill fluid particles") {
     scene.step(1);
     const std::vector<Vec3f> start = scene.particles("held").position;
     scene.step(20);
-    // Turned a quarter about y, the field's -z is +x: the puff moves that way at 4 m/s.
     std::vector<float> along;
     for (const Vec3f& v : scene.particles("blown").velocity) {
         along.push_back(v.x);
@@ -569,7 +541,6 @@ TEST_CASE("fluid: water lands on a soft body's sheet and weighs it down") {
         if (water) {
             const auto& drops = scene.particles("splash");
             CHECK(drops.contacts > 0);
-            // Held by the sheet, not fallen through it.
             CHECK(lowest(drops, 1) > sag - 0.15F);
         }
         return sag;
@@ -586,7 +557,6 @@ TEST_CASE("fluid: 2D water rests on a held cloth and bends a loose one") {
             "Fluid2D": {"recipe": "water2d.fluid.json", "fill_size": [48, 48]}})");
         scene.step(120);
         const auto& water = scene.particles("splash");
-        // Over the ledge (a splash may throw a drop past its ends), nothing went through.
         float bottom = -1e30F;
         for (const Vec3f& p : water.position) {
             if (std::abs(p.x) < 490.0F) {
@@ -628,12 +598,12 @@ TEST_CASE("fluid: an effect's fluid layer pours, then stays until its particles 
     const entt::entity mist = world::vfx_layer_entity(scene.world, spout, "mist");
     REQUIRE((mist != entt::null));
     CHECK(scene.particles("spout_mist").size() > 0);
-    scene.step(15); // past the layer: it stops pouring, its mist lingers
+    scene.step(15);
     REQUIRE((scene.world.find("spout_mist") != entt::null));
     CHECK_FALSE(scene.world.ecs().get<const world::FluidEmitter3D>(mist).enabled);
     const std::size_t left = scene.particles("spout_mist").size();
     CHECK(left > 0);
-    scene.step(40); // past the mist's life
+    scene.step(40);
     CHECK((scene.world.find("spout_mist") == entt::null));
     CHECK((scene.world.find("spout") == entt::null));
 }

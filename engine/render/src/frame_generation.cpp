@@ -32,9 +32,6 @@
 #include <cstddef>
 #include <limits>
 
-// Each function follows the one of the same name in AMD's code, line for line where it can, and
-// libm's functions are slash's, so every machine makes the same pixels. Keep the shaders and these
-// in step.
 namespace slash::render::detail {
 
 namespace {
@@ -55,18 +52,15 @@ constexpr std::uint32_t kHistogramBins = 256;
 constexpr std::uint32_t kHistogramsPerDim = 3;
 constexpr std::uint32_t kHistograms = kHistogramsPerDim * kHistogramsPerDim;
 constexpr std::uint32_t kHistogramShifts = 3;
-// The inpainting pyramid's levels the interpolation reads.
 constexpr int kGameFieldLevels = 11;
 constexpr int kInpaintingLevels = 10;
 
-// HLSL's saturate: NaN is 0.
 float saturate(float x) {
     if (!(x > 0.0F)) {
         return 0.0F;
     }
     return x < 1.0F ? x : 1.0F;
 }
-// HLSL's max(0, x): NaN is 0.
 float max0(float x) {
     return x > 0.0F ? x : 0.0F;
 }
@@ -104,18 +98,15 @@ Float2 normalize2(const Float2& v) {
 Float2 to_float(const Int2& v) {
     return {static_cast<float>(v[0]), static_cast<float>(v[1])};
 }
-// AMD's ffxPow for x of 0 or more: 0 to any power is 0; NaN below 0, as pow.
 float power_of(float x, float y) {
     if (x < 0.0F || std::isnan(x)) {
         return std::numeric_limits<float>::quiet_NaN();
     }
     return x == 0.0F ? 0.0F : slash::exp(y * slash::ln(x));
 }
-// HLSL's round: halves to even.
 float round_even(float x) {
     return std::nearbyint(x);
 }
-// A float's value as the uint HLSL converts it to: 0 for NaN and below.
 std::uint32_t to_uint(float x) {
     if (!(x > 0.0F)) {
         return 0;
@@ -125,7 +116,6 @@ std::uint32_t to_uint(float x) {
     }
     return static_cast<std::uint32_t>(x);
 }
-// HLSL's int(x): toward 0.
 int to_int(float x) {
     if (std::isnan(x)) {
         return 0;
@@ -133,7 +123,6 @@ int to_int(float x) {
     return static_cast<int>(std::clamp(x, -2147483648.0F, 2147483520.0F));
 }
 
-// f32tof16: the half float's bits, rounded to nearest even.
 std::uint32_t half_bits(float value) {
     const float rounded = round_half(value);
     const auto bits = slash::bit_cast<std::uint32_t>(rounded);
@@ -150,10 +139,8 @@ std::uint32_t half_bits(float value) {
         return sign | (static_cast<std::uint32_t>(exponent + 15) << 10U) |
                ((magnitude & 0x7FFFFFU) >> 13U);
     }
-    // Below 2^-14 halves step by 2^-24.
     return sign | static_cast<std::uint32_t>(std::fabs(rounded) * 16777216.0F);
 }
-// f16tof32 of the low 16 bits.
 float half_value(std::uint32_t bits) {
     const std::uint32_t sign = (bits & 0x8000U) << 16U;
     const std::uint32_t exponent = (bits >> 10U) & 0x1FU;
@@ -186,13 +173,10 @@ std::size_t index_of(const Int2& pos, const Int2& size) {
     return (static_cast<std::size_t>(pos[1]) * static_cast<std::size_t>(size[0])) +
            static_cast<std::size_t>(pos[0]);
 }
-// Thread groups of 8 x 8 over a size, as AMD dispatches its passes: the threads past the size run
-// too, and may write inside it.
 Int2 dispatched(const Int2& size) {
     return {((size[0] + 7) / 8) * 8, ((size[1] + 7) / 8) * 8};
 }
 
-// GetBilinearSamplingData.
 struct Bilinear {
     Int2 base{};
     std::array<float, 4> weights{};
@@ -210,8 +194,6 @@ Int2 tap(const Bilinear& b, std::size_t i) {
     return {b.base[0] + kBilinearOffsets.at(i)[0], b.base[1] + kBilinearOffsets.at(i)[1]};
 }
 
-// A linear sample with clamped addressing, as AMD's s_LinearClamp, filtered in code: two lerps
-// across, then one down.
 template <std::size_t N, typename Load>
 std::array<float, N> sample_linear(const Float2& uv, const Int2& size, Load load) {
     const float px = (uv[0] * static_cast<float>(size[0])) - 0.5F;
@@ -235,7 +217,6 @@ std::array<float, N> sample_linear(const Float2& uv, const Int2& size, Load load
     return out;
 }
 
-// ffxLinearFromSrgb, which the backbuffer's colors go through (transfer function 0).
 float linear_from_srgb(float value) {
     constexpr auto kLinearScale = static_cast<float>(1.0 / 12.92);
     constexpr auto kScale = static_cast<float>(1.0 / 1.055);
@@ -248,7 +229,6 @@ float linear_from_srgb(float value) {
 Float3 raw_to_linear(const Float3& raw) {
     return {linear_from_srgb(raw[0]), linear_from_srgb(raw[1]), linear_from_srgb(raw[2])};
 }
-// RawRGBToLuminance.
 float raw_to_luminance(const Float3& raw) {
     return dot3(raw_to_linear(raw), {0.2126F, 0.7152F, 0.0722F});
 }
@@ -266,15 +246,11 @@ float normalized_dot3(const Float3& v0, const Float3& v1) {
     return dot3(a, b);
 }
 
-// --- Optical flow ---------------------------------------------------------------------------
-
-// A level of a luma pyramid.
 struct LumaLevel {
     const std::uint8_t* pixels = nullptr;
     int width = 0;
     int height = 0;
 
-    // r_optical_flow_input[pos]: 0 outside.
     [[nodiscard]] std::uint32_t raw(int x, int y) const {
         if (x < 0 || y < 0 || x >= width || y >= height) {
             return 0;
@@ -282,10 +258,7 @@ struct LumaLevel {
         return pixels[(static_cast<std::size_t>(y) * static_cast<std::size_t>(width)) +
                       static_cast<std::size_t>(x)];
     }
-    // LoadOpticalFlowInput: at least 1, so msad4 never masks a byte.
     [[nodiscard]] std::uint32_t load(int x, int y) const { return std::max(1U, raw(x, y)); }
-    // LoadFirstImagePackedLuma and LoadSecondImagePackedLuma: four pixels from x, a byte each,
-    // the pixels past the edges repeating those at them (GetPackedLuma).
     [[nodiscard]] std::uint32_t packed(int x, int y) const {
         const int ax = std::max(0, std::min(width - 4, x));
         const int ay = std::max(0, std::min(height - 1, y));
@@ -310,7 +283,6 @@ struct LumaLevel {
     }
 };
 
-// Sad: the sum of the four bytes' differences.
 std::uint32_t sad(std::uint32_t a, std::uint32_t b) {
     std::uint32_t sum = 0;
     for (std::uint32_t shift = 0; shift < 32; shift += 8) {
@@ -321,8 +293,6 @@ std::uint32_t sad(std::uint32_t a, std::uint32_t b) {
     return sum;
 }
 
-// PrepareLuma (transfer function 0), then the input pyramid: each level's pixel the average of
-// the level 0 pixels under it, which SPD's float sums make exactly, rounded down.
 std::array<std::vector<std::uint8_t>, kOpticalFlowLevels>
 luma_pyramid(std::span<const std::uint8_t> rgba, std::uint32_t width, std::uint32_t height) {
     std::array<std::vector<std::uint8_t>, kOpticalFlowLevels> pyramid;
@@ -355,8 +325,6 @@ luma_pyramid(std::span<const std::uint8_t> rgba, std::uint32_t width, std::uint3
     return pyramid;
 }
 
-// GenerateSceneChangeDetectionHistogram: a histogram of the lumas in each of 3 x 3 regions, read
-// four pixels at a time across, so the last four of a region's row may reach past it.
 std::vector<std::uint32_t> scene_histograms(const LumaLevel& luma) {
     std::vector<std::uint32_t> histograms(std::size_t{kHistograms} * kHistogramBins, 0);
     const auto width = static_cast<std::uint32_t>(luma.width);
@@ -387,7 +355,6 @@ std::vector<std::uint32_t> scene_histograms(const LumaLevel& luma) {
     return histograms;
 }
 
-// The reductions in ComputeSCDHistogramsDivergence: halves added in until one is left.
 float tree_sum(std::array<float, kHistogramBins> values) {
     for (std::uint32_t stride = kHistogramBins / 2; stride >= 1; stride /= 2) {
         for (std::uint32_t i = 0; i < stride; ++i) {
@@ -397,11 +364,6 @@ float tree_sum(std::array<float, kHistogramBins> values) {
     return values[0];
 }
 
-// ComputeSCDHistogramsDivergence: each region's histogram smoothed by a Gaussian, shifted a bin
-// each way and not, and compared with the frame before's by their Kullback-Leibler divergences
-// both ways; the least of the three shifts' sums over the regions is how much the scene changed.
-// The unshifted histograms are kept for the next frame. Every group reads the histograms before
-// any changes them.
 std::uint32_t scene_change(const std::vector<std::uint32_t>& histograms,
                            OpticalFlowHistory& history) {
     constexpr std::array<float, 6> kKernel{0.0088122291F, 0.027143577F, 0.065114059F,
@@ -458,7 +420,6 @@ std::uint32_t scene_change(const std::vector<std::uint32_t>& histograms,
     return history.scene_history;
 }
 
-// EncodeSearchCoord with the fix for the top left's bias: ties go to the smallest move.
 std::uint32_t encode_search(std::uint32_t x, std::uint32_t y) {
     const auto distance = [](std::uint32_t c) {
         return static_cast<std::uint32_t>(std::abs(static_cast<int>(c) - 8));
@@ -468,11 +429,6 @@ std::uint32_t encode_search(std::uint32_t x, std::uint32_t y) {
 
 using Vectors = std::vector<Int2>;
 
-// ComputeOpticalFlowAdvanced at a level: each block of 8 x 8 pixels of the frame's luma looked
-// for within 8 pixels of where the level before put it in the frame before's, the closest match by
-// the sum of differences; at the finest level, a block that matches as well where it is stays.
-// It searches every block of the level, where AMD's dispatch can stop a block short of an odd
-// size.
 Vectors search(const LumaLevel& first, const LumaLevel& second, const Vectors& prediction,
                const std::array<std::uint32_t, 2>& size, bool predicted, bool finest) {
     Vectors out(std::size_t{size[0]} * size[1], Int2{0, 0});
@@ -548,7 +504,6 @@ Int2 load_vector(const Vectors& vectors, const std::array<std::uint32_t, 2>& siz
     return vectors[(static_cast<std::size_t>(y) * size[0]) + static_cast<std::size_t>(x)];
 }
 
-// FilterOpticalFlow: each vector replaced by the one of its 3 x 3 neighbors closest to the rest.
 Vectors filter(const Vectors& vectors, const std::array<std::uint32_t, 2>& size) {
     Vectors out(vectors.size());
     for (std::uint32_t y = 0; y < size[1]; ++y) {
@@ -577,8 +532,6 @@ Vectors filter(const Vectors& vectors, const std::array<std::uint32_t, 2>& size)
     return out;
 }
 
-// ScaleOpticalFlowAdvanced: each block of the next finer level takes, of the four coarser
-// vectors nearest it, the one that matches its pixels best, doubled.
 Vectors scale(const Vectors& vectors, const std::array<std::uint32_t, 2>& size,
               const std::array<std::uint32_t, 2>& next, const LumaLevel& first,
               const LumaLevel& second) {
@@ -610,17 +563,14 @@ Vectors scale(const Vectors& vectors, const std::array<std::uint32_t, 2>& size,
     return out;
 }
 
-// --- Frame interpolation --------------------------------------------------------------------
-
-// The frame's constants (cbFI) that the passes read.
 struct Constants {
     Int2 render{};
     Int2 display{};
-    Int2 flow{};         // GetOpticalFlowSize2
-    Int2 flow_texture{}; // the optical flow's vectors at level 0
-    Float2 flow_scale{}; // opticalFlowScale: 1 over the display size
+    Int2 flow{};
+    Int2 flow_texture{};
+    Float2 flow_scale{};
     FrameGenerationCamera camera;
-    std::uint32_t frames = 0; // FrameIndexSinceLastReset
+    std::uint32_t frames = 0;
 
     [[nodiscard]] float view_space_depth(float device_depth) const {
         if (camera.ortho) {
@@ -628,7 +578,6 @@ struct Constants {
         }
         return camera.view_depth[1] / (device_depth - camera.view_depth[0]);
     }
-    // GetViewSpacePosition.
     [[nodiscard]] Float3 view_space_position(const Int2& pos, const Int2& size,
                                              float device_depth) const {
         const float z = view_space_depth(device_depth);
@@ -641,7 +590,6 @@ struct Constants {
     }
 };
 
-// A vector field entry (VectorFieldEntry).
 struct Entry {
     Float2 motion{};
     float high = 0.0F;
@@ -676,7 +624,6 @@ Entry unpack_entry(const UInt2& packed) {
     return e;
 }
 
-// A vector field: two uints a pixel, written by atomic max.
 struct Field {
     Int2 size{};
     std::vector<UInt2> values;
@@ -687,7 +634,6 @@ struct Field {
     [[nodiscard]] UInt2 load(const Int2& pos) const {
         return on_screen(pos, size) ? values[index_of(pos, size)] : UInt2{0, 0};
     }
-    // UpdateGameMotionVectorFieldEx: returns the larger of what the two held.
     std::uint32_t update(const Int2& pos, const UInt2& packed) {
         UInt2& value = values[index_of(pos, size)];
         const std::uint32_t before = std::max(value[0], value[1]);
@@ -696,15 +642,12 @@ struct Field {
     }
 };
 
-// A pyramid of RGBA half floats, level k at the size over 2^(k + 1).
 using Pyramid = std::vector<std::vector<Float4>>;
 
 Int2 level_size(const Int2& size, int level) {
     return {size[0] >> (level + 1), size[1] >> (level + 1)};
 }
 
-// The inpainting pyramids, a level a pass: each texel reduced from the 2 x 2 under it, the first
-// level's from the source, each rounded to half floats as stored.
 template <typename Source, typename Reduce>
 Pyramid make_pyramid(const Int2& size, int levels, Source source, Reduce reduce) {
     Pyramid pyramid;
@@ -739,7 +682,6 @@ Pyramid make_pyramid(const Int2& size, int levels, Source source, Reduce reduce)
     return pyramid;
 }
 
-// Everything the interpolation passes share.
 class Interpolation {
 public:
     Interpolation(const Constants& k, std::span<const std::uint8_t> previous,
@@ -750,7 +692,6 @@ public:
           interpolated_depth_(pixel_count(k.render), 0U),
           disocclusion_(pixel_count(k.render) * 2, 0.0F) {}
 
-    // The passes that prepare the vector fields, when the frame isn't a reset.
     void prepare() {
         reconstruct_previous_depth();
         game_vector_field();
@@ -780,7 +721,6 @@ public:
         disocclusion_mask();
     }
 
-    // computeFrameinterpolation, then the inpainting pyramid and computeInpainting, into out.
     void interpolate(std::span<std::uint8_t> out) {
         const Int2 display = k_.display;
         std::vector<std::uint8_t> mask(pixel_count(display), 0);
@@ -854,7 +794,6 @@ private:
         return {from_byte(image[at]), from_byte(image[at + 1]), from_byte(image[at + 2])};
     }
     [[nodiscard]] Float3 current_color(const Int2& pos) const { return color_of(current_, pos); }
-    // SamplePreviousBackbuffer and SampleCurrentBackbuffer.
     [[nodiscard]] Float3 sample(std::span<const std::uint8_t> image, const Float2& uv) const {
         const std::array<float, 3> c =
             sample_linear<3>(uv, k_.display, [&](const Int2& at) { return color_of(image, at); });
@@ -872,8 +811,6 @@ private:
         return {prepared_.dilated_motion[at], prepared_.dilated_motion[at + 1]};
     }
 
-    // ReconstructPrevDepth of reconstructPreviousDepth: each pixel's depth pushed halfway back
-    // along its motion, the nearest kept.
     void reconstruct_previous_depth() {
         const Int2 range = dispatched(k_.render);
         const Float2 size = to_float(k_.render);
@@ -895,7 +832,6 @@ private:
         }
     }
 
-    // getPriorityFactorFromViewSpaceDepth.
     static std::uint32_t depth_priority(float view_depth) {
         const float scaled = power_of(view_depth, 0.33F);
         const std::uint32_t priority = to_uint((1.0F - (scaled * (1.0F / (1.0F + scaled)))) *
@@ -903,9 +839,6 @@ private:
         return std::max(1U, priority);
     }
 
-    // computeGameFieldMvs: each pixel's vector laid at where it is halfway back, its priority by
-    // its depth and how alike it looks in the two frames; then a line of secondary vectors behind
-    // it, which fill what it uncovers. Every primary vector goes in before any secondary.
     void game_vector_field() {
         const Int2 range = dispatched(k_.render);
         const Float2 size = to_float(k_.render);
@@ -972,7 +905,6 @@ private:
         }
     }
 
-    // ComputeMvInpaintingLevel.
     [[nodiscard]] Float4 game_pyramid_level(const Float2& uv, int level, const Int2& size) const {
         const Bilinear b = bilinear(uv, size);
         float sum = 0.0F;
@@ -996,7 +928,6 @@ private:
         return color;
     }
 
-    // LoadInpaintedGameFieldMv: the game's vector here, or one filled in from the pyramid.
     [[nodiscard]] Entry game_vector(const Float2& uv) const {
         const Int2 pos{to_int(uv[0] * static_cast<float>(k_.render[0])),
                        to_int(uv[1] * static_cast<float>(k_.render[1]))};
@@ -1031,8 +962,6 @@ private:
             k_.flow_scale);
     }
 
-    // computeOpticalFlowVectorField and computeOpticalFlowFieldMvs: the optical flow's vectors
-    // smoothed and laid halfway back, their priority by how fast they move.
     void optical_flow_vector_field() {
         const Int2 range = dispatched(k_.flow);
         const Float2 rect = to_float(k_.display);
@@ -1097,7 +1026,6 @@ private:
         }
     }
 
-    // SampleOpticalFlowMotionVectorField.
     [[nodiscard]] Entry flow_entry(const Float2& uv) const {
         const Bilinear b = bilinear(uv, k_.flow);
         Entry e;
@@ -1124,8 +1052,6 @@ private:
         return e;
     }
 
-    // ComputeDepthClip: how much of what is at a depth halfway the frame before (which 0) or
-    // this frame (which 1) shows at uv, by AMD's minimum separation.
     [[nodiscard]] float depth_clip(int which, const Float2& uv, float depth) const {
         const float current_view = k_.view_space_depth(depth);
         const Bilinear b = bilinear(uv, k_.render);
@@ -1164,8 +1090,6 @@ private:
         return weights > 0.0F ? saturate(1.0F - (covered / weights)) : 0.0F;
     }
 
-    // computeDisocclusionMask: whether what is halfway can be seen in the frame before (x) and
-    // in this frame (y).
     void disocclusion_mask() {
         const Int2 range = dispatched(k_.render);
         const Float2 size = to_float(k_.render);
@@ -1199,8 +1123,6 @@ private:
         }
     }
 
-    // SampleTextureBilinear: the frame before's or this frame's colors at uv moved by motion,
-    // from the pixels inside the frame.
     struct Source {
         Float3 raw{};
         float weights = 0.0F;
@@ -1228,12 +1150,8 @@ private:
         return {.raw = color, .weights = weights};
     }
 
-    // computeInterpolatedColor: the two frames blended halfway along the game's vectors and
-    // along the optical flow's, the one whose two colors agree better kept; and how much of it
-    // the inpainting fills.
     void interpolated_color(const Int2& pos, Float3& color, float& in_painting) const {
-        const Float2 uv =
-            div2(add2(to_float(pos), {0.5F, 0.5F}), to_float(k_.display)); // the rect is the frame
+        const Float2 uv = div2(add2(to_float(pos), {0.5F, 0.5F}), to_float(k_.display));
         const Entry game = game_vector(uv);
         const Entry flow = flow_entry(uv);
         const std::array<float, 2> mask = sample_linear<2>(uv, k_.render, [&](const Int2& at) {
@@ -1282,7 +1200,6 @@ private:
         color = lerp3(flow_color, color, saturate(bias));
     }
 
-    // ComputeInpainting: what the pyramid's levels hold around a pixel, the finer weighing more.
     [[nodiscard]] Float3 inpainting(const Pyramid& pyramid, const Int2& pos) const {
         const Float2 uv = div2(add2(to_float(pos), {0.5F, 0.5F}), to_float(k_.display));
         Float4 color{};
@@ -1306,7 +1223,6 @@ private:
                 }
             }
             if (mip[3] > 0.0F) {
-                // pow(1 - level / 10, 3), multiplied out.
                 const float base = 1.0F - (static_cast<float>(level) / 10.0F);
                 const float level_weight = ((base * base) * base) * mip[3];
                 for (std::size_t c = 0; c < 3; ++c) {
@@ -1330,7 +1246,7 @@ private:
     Pyramid game_pyramid_;
 };
 
-} // namespace
+}
 
 std::array<std::uint32_t, 2> optical_flow_size(std::uint32_t width, std::uint32_t height,
                                                std::uint32_t level) {
@@ -1396,12 +1312,10 @@ OpticalFlow run_optical_flow(std::span<const std::uint8_t> rgba, std::uint32_t w
 }
 
 FrameGenerationCamera frame_generation_camera(const Mat4& projection) {
-    // AMD's setupDeviceDepthToViewSpaceDepthParams from the projection itself, as FSR 2's.
     const Mat4& p = projection;
     const bool ortho = p[11] == 0.0F;
     const float a = p[10];
     const float b = p[14];
-    // The horizontal field of view's tangent, which AMD works out through atan and tan.
     return {.view_depth = {ortho ? b : -a, ortho ? -a : b, 1.0F / p[0], 1.0F / p[5]},
             .ortho = ortho,
             .tan_half_fov = 1.0F / p[0]};
@@ -1422,7 +1336,6 @@ FramePrepared prepare_frame_generation(const FrameGenerationInputs& inputs,
     const auto depth_at = [&](const Int2& pos) {
         return on_screen(pos, size) ? inputs.depth[index_of(pos, size)] : 0.0F;
     };
-    // LoadInputMotionVector, a pixel where nothing drew worked out from the camera.
     const auto motion_at = [&](const Int2& pos) -> Float2 {
         if (!on_screen(pos, size)) {
             return {0.0F, 0.0F};
@@ -1441,7 +1354,6 @@ FramePrepared prepare_frame_generation(const FrameGenerationInputs& inputs,
     const Int2 range = dispatched(size);
     for (int y = 0; y < range[1]; ++y) {
         for (int x = 0; x < range[0]; ++x) {
-            // FindNearestDepth, depth reversed.
             const Int2 pos{x, y};
             Int2 nearest_at = pos;
             float nearest = depth_at(pos);
@@ -1459,7 +1371,6 @@ FramePrepared prepare_frame_generation(const FrameGenerationInputs& inputs,
                 out.dilated_motion[at * 2] = round_half(motion[0]);
                 out.dilated_motion[(at * 2) + 1] = round_half(motion[1]);
             }
-            // ReconstructPrevDepth.
             motion = mul2(motion, length2(mul2(motion, display)) > 0.1F ? 1.0F : 0.0F);
             const Float2 uv{(static_cast<float>(x) + 0.5F) / static_cast<float>(size[0]),
                             (static_cast<float>(y) + 0.5F) / static_cast<float>(size[1])};
@@ -1482,7 +1393,6 @@ void run_frame_generation(std::span<const std::uint8_t> current, std::uint32_t w
     reset = reset || history.width != width || history.height != height ||
             history.previous.size() != current.size();
     const OpticalFlow flow = run_optical_flow(current, width, height, reset, history.flow);
-    // setupFrameinterpolationResources.
     if (reset || (flow.scene_history & 0xFU) != 0) {
         history.frames = 0;
     } else {
@@ -1495,7 +1405,6 @@ void run_frame_generation(std::span<const std::uint8_t> current, std::uint32_t w
     k.render = {static_cast<int>(prepared.width), static_cast<int>(prepared.height)};
     k.display = {static_cast<int>(width), static_cast<int>(height)};
     k.flow_scale = {1.0F / static_cast<float>(width), 1.0F / static_cast<float>(height)};
-    // GetOpticalFlowSize, from the scale as AMD's shader works it out.
     k.flow = {to_int((1.0F / k.flow_scale[0]) / static_cast<float>(kOpticalFlowBlock)),
               to_int((1.0F / k.flow_scale[1]) / static_cast<float>(kOpticalFlowBlock))};
     k.flow_texture = {static_cast<int>(flow.width), static_cast<int>(flow.height)};
@@ -1535,27 +1444,27 @@ FrameGenerationLayout frame_generation_layout(std::uint32_t render_width,
         return texels * 4;
     };
     const std::array<std::uint32_t, static_cast<std::size_t>(Section::Count)> sizes{
-        display,                      // PrevRgba
-        display,                      // CurRgba
-        luma,                         // PrevLuma
-        luma,                         // CurLuma
-        kHistograms * kHistogramBins, // SceneKept
-        16,                           // State
-        flow[0] * flow[1] * 2,        // Searched
-        flow[0] * flow[1] * 2,        // Vectors
-        flow[0] * flow[1] * 2,        // Prediction
+        display,
+        display,
+        luma,
+        luma,
+        kHistograms * kHistogramBins,
+        16,
+        flow[0] * flow[1] * 2,
+        flow[0] * flow[1] * 2,
+        flow[0] * flow[1] * 2,
         pyramid(render_width, render_height, kGameFieldLevels),
-        render * 2, // Disocclusion
-        display,    // OutRgba
-        display,    // Mask
+        render * 2,
+        display,
+        display,
         pyramid(display_width, display_height, kInpaintingLevels),
-        render,                       // DilatedDepth
-        render * 2,                   // DilatedMotion
-        render,                       // PreviousDepth
-        render,                       // InterpolatedDepth
-        render * 2,                   // GameField
-        flow[0] * flow[1] * 2,        // FlowField
-        kHistograms * kHistogramBins, // Histograms
+        render,
+        render * 2,
+        render,
+        render,
+        render * 2,
+        flow[0] * flow[1] * 2,
+        kHistograms * kHistogramBins,
     };
     std::uint32_t words = 0;
     std::uint32_t atoms = 0;
@@ -1604,7 +1513,6 @@ void add(std::vector<FrameGenerationDispatch>& plan, const FrameGenerationUnifor
     plan.push_back(d);
 }
 
-// A run of count uints: 64 a group, 1024 groups a row.
 std::array<std::uint32_t, 3> linear_groups(std::uint32_t count) {
     const std::uint32_t groups = (count + 63) / 64;
     return {std::min(groups, 1024U), (groups + 1023) / 1024, 1};
@@ -1630,7 +1538,7 @@ std::uint32_t section_size(const FrameGenerationLayout& layout, FrameGenerationS
     return layout.sections.at(i + 1) - layout.sections.at(i);
 }
 
-} // namespace
+}
 
 std::vector<FrameGenerationDispatch>
 frame_generation_prepare_plan(const FrameGenerationLayout& layout,
@@ -1659,7 +1567,6 @@ std::vector<FrameGenerationDispatch> frame_generation_plan(const FrameGeneration
     const std::array<std::uint32_t, 3> render{groups_of(layout.render[0]),
                                               groups_of(layout.render[1]), 1};
     const auto section = [&](Section s) { return layout.sections.at(static_cast<std::size_t>(s)); };
-    // The optical flow.
     add(plan, base, Pass::Pack, 0, display);
     for (std::uint32_t level = 1; level < kOpticalFlowLevels; ++level) {
         add(plan, base, Pass::Luma, level,
@@ -1688,7 +1595,6 @@ std::vector<FrameGenerationDispatch> frame_generation_plan(const FrameGeneration
     const std::uint32_t luma = section_size(layout, Section::CurLuma);
     add(plan, base, Pass::CopyWords, luma, linear_groups(luma), section(Section::CurLuma),
         section(Section::PrevLuma));
-    // The interpolation.
     add(plan, base, Pass::Setup, 0, {1, 1, 1}, reset ? 1U : 0U);
     if (reset) {
         add(plan, base, Pass::CopyWords, width * height, linear_groups(width * height),
@@ -1730,4 +1636,4 @@ std::vector<FrameGenerationDispatch> frame_generation_plan(const FrameGeneration
     return plan;
 }
 
-} // namespace slash::render::detail
+}

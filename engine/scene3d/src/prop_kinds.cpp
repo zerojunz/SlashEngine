@@ -2,11 +2,6 @@
 
 #include <array>
 
-// The 16 built-in prop kinds (prop.hpp), each a model recipe with a "prop" block, in the canonical
-// form `slash-cli scene format` writes. They stand on y = 0 with their origin at the middle of
-// their footprint, have the points "top" and "ground", and a part ending in "-convcolonly"
-// that is their collision. Their materials hold placeholder colors for the word each slot starts
-// as; props written from them get material files of their own.
 namespace slash::scene3d::detail {
 
 namespace {
@@ -1913,10 +1908,10 @@ constexpr std::array<PropKindText, 16> kKinds{{
     {"stump", kStump},
 }};
 
-} // namespace
+}
 
 std::span<const PropKindText> prop_kind_texts() {
     return kKinds;
 }
 
-} // namespace slash::scene3d::detail
+}

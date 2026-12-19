@@ -39,7 +39,6 @@ std::array<int, 4> pixel(const Image& image, std::uint32_t x, std::uint32_t y) {
             image.pixels.at(at + 3)};
 }
 
-// A square facing the camera, half as wide as size, its corners clockwise from the front.
 std::vector<Vertex3D> square(float half) {
     const auto corner = [&](float x, float y) {
         return Vertex3D{.position = {x * half, y * half, 0.0F},
@@ -51,8 +50,6 @@ std::vector<Vertex3D> square(float half) {
             corner(-1, 1), corner(1, -1), corner(-1, -1)};
 }
 
-// An orthogonal camera on +Z looking at the origin, seeing from -1 to 1 both ways, drawn as
-// Compatibility (test_forward_post.cpp has the clustered renderer's post-processing).
 render::Scene3D facing(const PostProcess& post) {
     render::Scene3D scene;
     scene.method = render::RenderMethod::Compatibility;
@@ -62,7 +59,6 @@ render::Scene3D facing(const PostProcess& post) {
     return scene;
 }
 
-// An unshaded square of color, half as wide as the view, over clear, size pixels across.
 Image draw_post(RenderDevice& device, const PostProcess& post, const std::array<float, 4>& color,
                 render::Color clear = {0.0F, 0.0F, 0.0F, 1.0F}, std::uint32_t size = 32) {
     auto target = device.create_texture({.width = size, .height = size, .render_target = true});
@@ -81,7 +77,6 @@ Image draw_post(RenderDevice& device, const PostProcess& post, const std::array<
     return image.value();
 }
 
-// A frame with no meshes, so the post pass draws over the clear color alone.
 Image draw_clear(RenderDevice& device, const PostProcess& post, render::Color clear) {
     auto target = device.create_texture({.width = 8, .height = 8, .render_target = true});
     REQUIRE(target.ok());
@@ -102,11 +97,10 @@ int difference(const Image& a, const Image& b) {
     return worst;
 }
 
-// The middle of the square, and a pixel just outside its right edge.
 constexpr std::uint32_t kInside = 16;
 constexpr std::uint32_t kBeside = 26;
 
-} // namespace
+}
 
 TEST_CASE("tonemappers map colors") {
     namespace detail = render::detail;
@@ -151,8 +145,6 @@ TEST_CASE("every device tonemaps and exposes meshes as they draw") {
         const std::array<float, 4> gray{0.6F, 0.6F, 0.6F, 1.0F};
         const Image linear = draw_post(*device, {}, gray);
         CHECK(std::abs(pixel(linear, kInside, kInside)[1] - 153) <= 1);
-        // Twice the light is brighter; ACES maps 0.6 in sRGB (0.31 linear) up, Reinhard at a
-        // white of 1 not at all.
         const Image exposed = draw_post(*device, {.exposure = 2.0F}, gray);
         CHECK(pixel(exposed, kInside, kInside)[1] > 190);
         const Image aces = draw_post(*device, {.tonemapper = Tonemapper::Aces}, gray);
@@ -162,7 +154,6 @@ TEST_CASE("every device tonemaps and exposes meshes as they draw") {
                        static_cast<int>(std::lround(expected[1] * 255.0F))) <= 1);
         const Image reinhard = draw_post(*device, {.tonemapper = Tonemapper::Reinhard}, gray);
         CHECK(difference(reinhard, linear) <= 1);
-        // The clear color isn't tonemapped.
         CHECK(pixel(exposed, 1, 1) == std::array<int, 4>{0, 0, 0, 255});
     }
 }
@@ -171,14 +162,12 @@ TEST_CASE("every device blurs glow around what is bright") {
     for (auto& device : slash::test::drawing_devices()) {
         CAPTURE(render::backend_name(device->backend()));
         const std::array<float, 4> white{1.0F, 1.0F, 1.0F, 1.0F};
-        // Adjustments that change nothing go through the post pass and match drawing without it.
         const PostProcess neutral{.adjustments = true};
         const Image plain = draw_post(*device, {}, white);
         const Image passed = draw_post(*device, neutral, white);
         CHECK(difference(plain, passed) <= 2);
         CHECK(pixel(passed, kBeside, kInside)[0] == 0);
 
-        // Glow from colors above a threshold under 1 spills past the square's edge.
         PostProcess glowing{.glow = true,
                             .glow_intensity = 1.0F,
                             .glow_hdr_threshold = 0.5F,
@@ -187,7 +176,6 @@ TEST_CASE("every device blurs glow around what is bright") {
         CAPTURE(pixel(glow, kBeside, kInside)[0]);
         CHECK(pixel(glow, kBeside, kInside)[0] > 20);
         CHECK(pixel(glow, kInside, kInside)[0] == 255);
-        // Nothing reaches the threshold of 1, so nothing glows; bloom makes everything glow.
         glowing.glow_hdr_threshold = 1.0F;
         CHECK(pixel(draw_post(*device, glowing, white), kBeside, kInside)[0] == 0);
         glowing.glow_bloom = 1.0F;
@@ -200,7 +188,6 @@ TEST_CASE("every device adjusts and corrects colors after tonemapping") {
         CAPTURE(render::backend_name(device->backend()));
         const render::Color color{0.75F, 0.25F, 0.5F, 1.0F};
         const auto middle = [](const Image& image) { return pixel(image, 4, 4); };
-        // Brightness scales, saturation 0 is gray and contrast 0 is middle gray.
         const std::array<int, 4> half =
             middle(draw_clear(*device, {.adjustments = true, .brightness = 0.5F}, color));
         CHECK(std::abs(half[0] - 96) <= 2);
@@ -215,8 +202,6 @@ TEST_CASE("every device adjusts and corrects colors after tonemapping") {
         CHECK(std::abs(flat[0] - 128) <= 1);
         CHECK(std::abs(flat[2] - 128) <= 1);
 
-        // A 1D lookup texture reads each channel at its own value: red rises, green falls and
-        // blue is 0.
         auto lut_1d =
             device->create_texture({.width = 2, .height = 1, .filter = render::Filter::Linear},
                                    std::vector<std::uint8_t>{0, 255, 0, 255, 255, 0, 0, 255});
@@ -226,12 +211,9 @@ TEST_CASE("every device adjusts and corrects colors after tonemapping") {
         CHECK(mapped[0] >= 253);
         CHECK(mapped[1] >= 253);
         CHECK(mapped[2] == 0);
-        // Without adjustments, the texture is left alone.
         CHECK(middle(draw_clear(*device, {.glow = true, .color_correction = lut_1d.value()},
                                 color))[1] < 70);
 
-        // A 3D lookup texture of size 2 whose texels are their own coordinates: red along x,
-        // green along y and blue across the slices.
         std::vector<std::uint8_t> texels;
         for (int y = 0; y < 2; ++y) {
             for (int slice = 0; slice < 2; ++slice) {
@@ -247,7 +229,6 @@ TEST_CASE("every device adjusts and corrects colors after tonemapping") {
         REQUIRE(lut_3d.ok());
         const std::array<int, 4> looked = middle(
             draw_clear(*device, {.adjustments = true, .color_correction = lut_3d.value()}, color));
-        // Each channel c is read at texel 2c - 0.5: 0.75 at the last, 0.25 at the first.
         CHECK(looked[0] >= 252);
         CHECK(looked[1] <= 3);
         CHECK(std::abs(looked[2] - 128) <= 3);
@@ -319,17 +300,13 @@ TEST_CASE("the GPU device glows as a frame graph whose textures the pool keeps")
         .glow = true, .glow_intensity = 1.0F, .glow_hdr_threshold = 0.5F, .glow_hdr_scale = 0.1F};
     const std::array<float, 4> white{1.0F, 1.0F, 1.0F, 1.0F};
     static_cast<void>(draw_post(*gpu, glowing, white));
-    // Glow's filter, three downsamples and three upsamples, then the post pass.
     const render::Stats stats = gpu->stats();
     CHECK(stats.graph_passes == 8);
     CHECK(stats.graph_culled == 0);
     CHECK(stats.transient_bytes > 0);
-    // Levels whose uses don't overlap share a texture.
     CHECK(stats.transient_allocated_bytes < stats.transient_bytes);
-    // A second frame takes the same textures from the pool.
     static_cast<void>(draw_post(*gpu, glowing, white));
     CHECK(gpu->stats().transient_allocated_bytes == stats.transient_allocated_bytes);
-    // Without glow only the post pass runs.
     static_cast<void>(draw_post(*gpu, {.adjustments = true}, white));
     CHECK(gpu->stats().graph_passes == 1);
 }

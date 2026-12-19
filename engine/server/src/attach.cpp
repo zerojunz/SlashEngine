@@ -9,8 +9,6 @@
 namespace slash::server {
 namespace {
 
-// Commands that only look at the world run on the mirror, with no round trip; the panels read
-// it every frame. The rest (edits, undo, play, input and builds) are the session's.
 bool reads_only(const command::Command* command) {
     return command != nullptr && command->effect == command::Effect::Read &&
            std::ranges::all_of(command->capabilities, [](command::Capability capability) {
@@ -18,14 +16,13 @@ bool reads_only(const command::Command* command) {
            });
 }
 
-} // namespace
+}
 
 Attached::Attached(std::string project_root, command::work::SessionEntry entry, Endpoint editor)
     : project_root_(std::move(project_root)), entry_(std::move(entry)), editor_(std::move(editor)),
       follower_(project_root_, entry_.id) {}
 
 Attached::~Attached() {
-    // The session stops sending its commands here.
     if (local_ != nullptr) {
         local_->set_forward({});
     }
@@ -33,7 +30,6 @@ Attached::~Attached() {
 
 Result<std::unique_ptr<Attached>> Attached::find(std::string project_root, const std::string& id) {
     std::vector<command::work::SessionEntry> live = command::work::live_sessions(project_root);
-    // Never this program's own session unless named: an editor serves itself to watchers too.
     if (id.empty()) {
         std::erase_if(live, [](const command::work::SessionEntry& entry) {
             return entry.pid == platform::process_id();
@@ -41,7 +37,6 @@ Result<std::unique_ptr<Attached>> Attached::find(std::string project_root, const
     }
     const command::work::SessionEntry* found = nullptr;
     for (const command::work::SessionEntry& entry : live) {
-        // Listed in the order they started: the last match is the newest.
         if (id.empty() ? !entry.edit_token.empty() : entry.id == id) {
             found = &entry;
         }
@@ -72,7 +67,6 @@ void Attached::install(command::Session& local) {
         if (name.starts_with("editor.") || reads_only(local.commands().find(name))) {
             return std::nullopt;
         }
-        // A dry run of the editor's own command (editor.place) would edit the session for real.
         if (local.dry_running()) {
             return command::Reply::failure(command::code::kInvalidArgument,
                                            "dry runs aren't sent to the session the editor is "
@@ -94,7 +88,6 @@ Attached::Update Attached::poll(command::Session& local, std::chrono::millisecon
     Update update;
     update.ended = followed.ended;
     for (const json::Value& line : followed.lines) {
-        // The agent playing or pausing the game.
         const json::Value* name = line.find("command");
         if (name != nullptr && name->is_string() && line.find("error") == nullptr &&
             (name->as_string() == "play" || name->as_string() == "pause")) {
@@ -112,12 +105,11 @@ Attached::Update Attached::poll(command::Session& local, std::chrono::millisecon
     return update;
 }
 
-} // namespace slash::server
+}
 
 namespace slash::server {
 namespace {
 
-// slash-cli, which opens the editor: SLASH_CLI, else the engine's own.
 std::string find_cli() {
     if (std::string named = platform::environment_variable("SLASH_CLI"); !named.empty()) {
         return named;
@@ -125,7 +117,7 @@ std::string find_cli() {
     return platform::engine_program("slash-cli");
 }
 
-} // namespace
+}
 
 void Work::add_editor_command(command::Registry& registry) {
     json::Value params;
@@ -173,4 +165,4 @@ void Work::add_editor_command(command::Registry& registry) {
     });
 }
 
-} // namespace slash::server
+}

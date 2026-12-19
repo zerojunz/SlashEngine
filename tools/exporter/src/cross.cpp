@@ -13,7 +13,6 @@ namespace {
 
 namespace fs = std::filesystem;
 
-// A path as a quoted CMake string.
 std::string cmake_path(const fs::path& path) {
     return "\"" + path.generic_string() + "\"";
 }
@@ -22,8 +21,6 @@ std::string set(std::string_view variable, const std::string& value) {
     return "set(" + std::string(variable) + " " + value + ")\n";
 }
 
-// Search only the target's files for libraries, headers and packages, and only the host's for
-// programs.
 constexpr std::string_view kFindModes = "set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)\n"
                                         "set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)\n"
                                         "set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)\n"
@@ -42,8 +39,6 @@ std::string windows_toolchain(const fs::path& llvm) {
            set("CMAKE_FIND_ROOT_PATH", cmake_path(llvm / triple)) + std::string(kFindModes);
 }
 
-// Clang from llvm-mingw targeting Linux, with GCC's runtime and libstdc++ from the sysroot,
-// linked by LLD.
 std::string linux_toolchain(const fs::path& llvm, const fs::path& sysroot,
                             const std::string& triple, const std::string& processor) {
     const fs::path bin = llvm / "bin";
@@ -61,7 +56,6 @@ std::string linux_toolchain(const fs::path& llvm, const fs::path& sysroot,
            std::string(kFindModes);
 }
 
-// A script that runs this program as wayland-scanner, or empty where it has none.
 fs::path wayland_scanner_script(const fs::path& work) {
     const std::string program = platform::executable_path();
     if (!has_wayland_scanner() || program.empty()) {
@@ -89,8 +83,6 @@ std::string no_toolchain(const std::string& platform, const std::string& name) {
            " toolchain for it";
 }
 
-// xkbcommon's pkg-config file as it is on Ubuntu 20.04, the oldest Linux games support, naming the
-// sysroot's files.
 std::string old_xkbcommon(const std::string& triple) {
     return "prefix=/usr\n"
            "libdir=${prefix}/lib/" +
@@ -104,7 +96,7 @@ std::string old_xkbcommon(const std::string& triple) {
            "Cflags: -I${includedir}\n";
 }
 
-} // namespace
+}
 
 bool prepare_cross(const std::string& platform, const std::string& arch, const fs::path& work,
                    const std::string& log_path, CrossBuild& cross, Failure& failure) {
@@ -140,7 +132,6 @@ bool prepare_cross(const std::string& platform, const std::string& arch, const f
 
     std::error_code error;
     if (platform == "web") {
-        // Emscripten's own CMake toolchain file, and a config naming its tools.
         const WebTools tools = web_tools(folders);
         cross.toolchain_file = tools.toolchain_file;
         cross.build_name = "emscripten-" + cross.build_name;
@@ -167,9 +158,6 @@ bool prepare_cross(const std::string& platform, const std::string& arch, const f
         const fs::path& sysroot = folders.at(1);
         text = linux_toolchain(folders.at(0), sysroot, triple, arm64 ? "aarch64" : "x86_64");
         cross.build_name = "linux-" + arch + "-" + cross.build_name;
-        // SDL's Wayland code is written by the scanner built into this program, Wayland 1.18's
-        // like the sysroot's headers. Without it, or without pkg-config to find the sysroot's
-        // Wayland, games get X11 only.
         const fs::path scanner = wayland_scanner_script(work);
         if (!scanner.empty()) {
             text += "set(WAYLAND_SCANNER " + cmake_path(scanner) +
@@ -183,9 +171,6 @@ bool prepare_cross(const std::string& platform, const std::string& arch, const f
             log::warn("Linux games built without pkg-config run on X11 only, with no Wayland, "
                       "PulseAudio or PipeWire: install it (brew install pkgconf on macOS)");
         }
-        // SDL's Wayland code calls what the xkbcommon it is built against has, and the sysroot's
-        // 1.0 has more than Ubuntu 20.04's 0.10, so pkg-config finds one saying 0.10 first: the
-        // sysroot's headers and library, used as that version.
         const fs::path packages = fs::absolute(work / "pkgconfig", error);
         fs::create_directories(packages, error);
         if (auto written =
@@ -194,8 +179,6 @@ bool prepare_cross(const std::string& platform, const std::string& arch, const f
             failure = {"toolchain", written.error().message, {}};
             return false;
         }
-        // pkg-config must read the sysroot's packages, never the host's. Chromium's sysroots
-        // keep most of them in usr/lib/pkgconfig.
         const std::string separator = ":";
         cross.environment = {
             {"PKG_CONFIG_LIBDIR",
@@ -214,4 +197,4 @@ bool prepare_cross(const std::string& platform, const std::string& arch, const f
     return true;
 }
 
-} // namespace slash::exporter::detail
+}

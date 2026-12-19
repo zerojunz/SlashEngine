@@ -24,7 +24,6 @@ Float4 splat(float value) {
     return {value, value, value, value};
 }
 
-// Applies f to each component.
 template <typename F>
 Float4 each(const Float4& a, F f) {
     return {f(a[0]), f(a[1]), f(a[2]), f(a[3])};
@@ -40,7 +39,6 @@ Float4 each(const Float4& a, const Float4& b, const Float4& c, F f) {
     return {f(a[0], b[0], c[0]), f(a[1], b[1], c[1]), f(a[2], b[2], c[2]), f(a[3], b[3], c[3])};
 }
 
-// The GPU's saturate, which turns NaN into 0.
 float saturate(float x) {
     if (x > 0.0F) {
         return x < 1.0F ? x : 1.0F;
@@ -76,8 +74,6 @@ Float4 hsv_to_rgb(const Float4& c) {
     return rgb;
 }
 
-// a to the power b, a below 0 counting as 0, as the shader's pow(max(a, 0), b); portable gives
-// the same bits everywhere, with 0 to the power 0 as 1.
 float power(float a, float b, bool portable) {
     const float x = std::max(a, 0.0F);
     if (!portable) {
@@ -92,7 +88,6 @@ float power(float a, float b, bool portable) {
     return slash::exp(b * slash::ln(x));
 }
 
-// asin and acos as the angle of (x, y), NaN where x is outside -1 to 1.
 float arc(float y, float x, float of) {
     if (!(std::abs(of) <= 1.0F)) {
         return std::numeric_limits<float>::quiet_NaN();
@@ -100,7 +95,7 @@ float arc(float y, float x, float of) {
     return slash::atan2(y, x);
 }
 
-} // namespace
+}
 
 std::string_view blend_mode_name(BlendMode mode) {
     return kBlendModes.at(static_cast<std::size_t>(mode));
@@ -390,4 +385,4 @@ void run_instructions(const MaterialProgram& program, Registers& registers,
     }
 }
 
-} // namespace slash::render
+}

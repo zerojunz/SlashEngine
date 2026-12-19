@@ -33,9 +33,6 @@ using Mat4 = std::array<float, 16>;
 
 namespace {
 
-// The devices that draw with the clustered renderer: the software device and the GPU device.
-// The OpenGL devices always draw with the compatibility renderer, which has no subsurface
-// scattering.
 std::vector<std::unique_ptr<RenderDevice>> forward_devices() {
     std::vector<std::unique_ptr<RenderDevice>> devices;
     devices.push_back(render::create_software_device());
@@ -51,7 +48,6 @@ std::array<int, 4> pixel(const Image& image, std::uint32_t x, std::uint32_t y) {
             image.pixels.at(at + 3)};
 }
 
-// How many pixels of a and b differ by more than by in a channel, and the most any does.
 std::pair<int, int> differing(const Image& a, const Image& b, int by) {
     int count = 0;
     int worst = 0;
@@ -70,7 +66,6 @@ std::pair<int, int> differing(const Image& a, const Image& b, int by) {
     return {count, worst};
 }
 
-// A sphere of radius around the origin.
 std::vector<Vertex3D> sphere(float radius) {
     constexpr int kRings = 16;
     constexpr int kSegments = 24;
@@ -100,7 +95,6 @@ std::vector<Vertex3D> sphere(float radius) {
     return out;
 }
 
-// A cube of side 1 around the origin.
 std::vector<Vertex3D> cube() {
     struct Face {
         Float3 n;
@@ -134,8 +128,6 @@ std::vector<Vertex3D> cube() {
     return out;
 }
 
-// The blur's uniforms for an orthogonal camera over a width x height frame, its step along the
-// pass's axis scale * strength / 3 of the frame at each kernel offset.
 detail::SubsurfaceUniforms uniforms(std::uint32_t width, std::uint32_t height, bool down,
                                     float scale, std::uint32_t samples = 6) {
     detail::SubsurfaceUniforms out;
@@ -145,7 +137,6 @@ detail::SubsurfaceUniforms uniforms(std::uint32_t width, std::uint32_t height, b
     return out;
 }
 
-// A row of width pixels, all of color and strength, and its depth.
 std::vector<float> row(std::size_t width, const std::array<float, 4>& color) {
     std::vector<float> out;
     for (std::size_t i = 0; i < width; ++i) {
@@ -154,7 +145,6 @@ std::vector<float> row(std::size_t width, const std::array<float, 4>& color) {
     return out;
 }
 
-// What draw_ball draws.
 struct Ball {
     render::RenderMethod method = render::RenderMethod::ForwardPlus;
     render::SubsurfaceQuality quality = render::SubsurfaceQuality::Medium;
@@ -163,8 +153,6 @@ struct Ball {
     std::uint32_t size = 48;
 };
 
-// A pale ball lit from the side, so its lit half meets its dark half down the middle, before a
-// box behind it that takes no part in the scattering.
 Image draw_ball(RenderDevice& device, const Ball& ball) {
     auto target =
         device.create_texture({.width = ball.size, .height = ball.size, .render_target = true});
@@ -203,9 +191,6 @@ Image draw_ball(RenderDevice& device, const Ball& ball) {
     return image.value();
 }
 
-// A white slab, thickness meters deep, facing the camera, lit only from behind by a directional
-// light, with the transmittance on or off: the middle pixel of its front face. The light is
-// turned a little so that no pixel looks straight into it, where the half vector is 0.
 std::array<int, 4> through_slab(RenderDevice& device, float thickness, bool transmittance,
                                 bool shadow) {
     auto target = device.create_texture({.width = 15, .height = 15, .render_target = true});
@@ -238,7 +223,7 @@ std::array<int, 4> through_slab(RenderDevice& device, float thickness, bool tran
     return pixel(image.value(), 7, 7);
 }
 
-} // namespace
+}
 
 TEST_CASE("subsurface scattering settings read project.json's") {
     const render::SubsurfaceSettings defaults;
@@ -251,7 +236,6 @@ TEST_CASE("subsurface scattering settings read project.json's") {
     CHECK(read.quality == render::SubsurfaceQuality::High);
     CHECK(read.scale == 0.2F);
     CHECK(read.depth_scale == 0.5F);
-    // Values out of range or of the wrong kind keep their defaults.
     auto bad = json::parse(R"({"quality": "ultra", "scale": 3, "depth_scale": "x"})");
     REQUIRE(bad.ok());
     CHECK(render::subsurface_settings_from_json(bad.value()) == defaults);
@@ -288,21 +272,18 @@ TEST_CASE("the subsurface blur spreads light by Jimenez's kernels") {
     constexpr std::uint32_t kWidth = 32;
     const std::vector<float> depth(kWidth, 0.5F);
 
-    // Light that is the same everywhere stays as it is: the weights are divided out.
     const std::vector<float> even = row(kWidth, {0.4F, 0.3F, 0.2F, 0.6F});
     const std::vector<float> across =
         detail::run_subsurface_pass(uniforms(kWidth, 1, false, 0.4F), even, depth, even);
     for (std::size_t i = 0; i < across.size(); ++i) {
         CHECK(across[i] == doctest::Approx(even[i]).epsilon(1e-5));
     }
-    // The pass down gives the change, none here, with alpha 0.
     const std::vector<float> change =
         detail::run_subsurface_pass(uniforms(1, kWidth, true, 0.4F), even, depth, even);
     for (const float value : change) {
         CHECK(value == doctest::Approx(0.0F).epsilon(1e-5));
     }
 
-    // A bright pixel in a dark row spreads to its neighbors and loses some of its own light.
     std::vector<float> spot = row(kWidth, {0.0F, 0.0F, 0.0F, 1.0F});
     std::ranges::fill(std::span(spot).subspan(16 * 4, 3), 1.0F);
     const std::vector<float> spread =
@@ -313,7 +294,6 @@ TEST_CASE("the subsurface blur spreads light by Jimenez's kernels") {
     CHECK(spread[17 * 4] == doctest::Approx(spread[15 * 4]));
     CHECK(spread[17 * 4 + 3] == 1.0F);
 
-    // Skin's profile keeps less of red at the center than of blue, so red spreads further.
     std::vector<float> skin = spot;
     for (std::size_t i = 0; i < kWidth; ++i) {
         skin[(i * 4) + 3] = -1.0F;
@@ -323,20 +303,16 @@ TEST_CASE("the subsurface blur spreads light by Jimenez's kernels") {
     CHECK(skinned[17 * 4] > skinned[(17 * 4) + 2] * 1.2F);
     CHECK(skinned[16 * 4] < skinned[(16 * 4) + 2]);
 
-    // A pixel of no strength keeps its light, and the pass down changes nothing there.
     std::vector<float> walled = spot;
     walled[(18 * 4) + 3] = 0.0F;
     walled[(18 * 4)] = 5.0F;
     const std::vector<float> stopped =
         detail::run_subsurface_pass(uniforms(kWidth, 1, false, 0.4F), walled, depth, walled);
     CHECK(stopped[18 * 4] == 5.0F);
-    // The pass down gives no change where there is no strength.
     const std::vector<float> nothing =
         detail::run_subsurface_pass(uniforms(1, kWidth, true, 0.4F), walled, depth, walled);
     CHECK(nothing[18 * 4] == 0.0F);
 
-    // More samples reach further: high quality's kernel spans 3 steps, low's 2. A step is
-    // 0.4 / 3 of the row here, 4.3 pixels.
     const std::vector<float> wide =
         detail::run_subsurface_pass(uniforms(kWidth, 1, false, 0.4F, 13), spot, depth, spot);
     CHECK(wide[(16 + 11) * 4] > 0.0F);
@@ -348,7 +324,6 @@ TEST_CASE("every clustered-renderer device scatters light under a material's sur
         CAPTURE(render::backend_name(device->backend()));
         const Image plain = draw_ball(*device, {.subsurface = 0.0F});
         const Image scattered = draw_ball(*device, {});
-        // The dark half takes light from the lit half where they meet, and nothing else changes.
         const auto [count, worst] = differing(plain, scattered, 2);
         CAPTURE(worst);
         CHECK(count > 10);
@@ -358,12 +333,10 @@ TEST_CASE("every clustered-renderer device scatters light under a material's sur
         CAPTURE(after);
         CHECK(after[0] > before[0]);
         CHECK(pixel(scattered, 2, 2) == pixel(plain, 2, 2));
-        // Skin's profile spreads red as the plain kernel does, and blue less.
         const std::array<int, 4> skin = pixel(draw_ball(*device, {.skin = true}), 22, 24);
         CAPTURE(skin);
         CHECK(std::abs(skin[0] - after[0]) <= 1);
         CHECK(skin[2] - before[2] < after[2] - before[2]);
-        // Disabled, it draws as if no material scattered; in Compatibility, the same.
         CHECK(differing(draw_ball(*device, {.quality = render::SubsurfaceQuality::Disabled}), plain,
                         0)
                   .first == 0);
@@ -378,8 +351,6 @@ TEST_CASE("every clustered-renderer device scatters light under a material's sur
 TEST_CASE("light passes through thin meshes by their transmittance, measured in shadow maps") {
     for (auto& device : forward_devices()) {
         CAPTURE(render::backend_name(device->backend()));
-        // A tenth of the transmittance depth through: about half the light (e^-(8.25 * 0.1)^2,
-        // the light's pi over pi), 188 in sRGB.
         const std::array<int, 4> thin = through_slab(*device, 0.1F, true, true);
         const std::array<int, 4> thick = through_slab(*device, 1.0F, true, true);
         const std::array<int, 4> off = through_slab(*device, 0.1F, false, true);
@@ -390,7 +361,6 @@ TEST_CASE("light passes through thin meshes by their transmittance, measured in 
         CHECK(thin[0] < 225);
         CHECK(thick[0] < 10);
         CHECK(off[0] == 0);
-        // Without a shadow map, the light is taken to go through the whole depth.
         CHECK(unshadowed[0] < 2);
     }
 }
@@ -423,12 +393,10 @@ TEST_CASE("the GPU device scatters light as a frame graph whose textures the poo
     }
     CAPTURE(render::backend_name(gpu->backend()));
     draw_ball(*gpu, {.quality = render::SubsurfaceQuality::High});
-    // The scattering meshes' light, the blur across and down, then the tonemap pass.
     const render::Stats stats = gpu->stats();
     CHECK(stats.graph_passes == 4);
     CHECK(stats.graph_culled == 0);
     CHECK(stats.transient_bytes > 0);
-    // A second frame takes the same textures from the pool.
     draw_ball(*gpu, {.quality = render::SubsurfaceQuality::High});
     CHECK(gpu->stats().transient_allocated_bytes == stats.transient_allocated_bytes);
 }

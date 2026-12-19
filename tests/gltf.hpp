@@ -14,7 +14,6 @@
 #include <utility>
 #include <vector>
 
-// glTF files written in tests, so tests make the models they read rather than commit them.
 namespace slash::test {
 
 inline json::Value gltf_json(std::string_view text) {
@@ -23,12 +22,10 @@ inline json::Value gltf_json(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// A glTF file a test writes: its JSON and the one buffer its accessors read.
 struct Gltf {
     json::Value document = gltf_json(R"({"asset": {"version": "2.0"}})");
     std::string bin;
 
-    // Appends bytes to the buffer, at a multiple of four, as a buffer view; returns its index.
     std::int64_t view(std::string_view bytes) {
         while (bin.size() % 4 != 0) {
             bin.push_back('\0');
@@ -47,8 +44,6 @@ struct Gltf {
         return static_cast<std::int64_t>(document["accessors"].size()) - 1;
     }
 
-    // An accessor of floats, as many to an element as type says ("SCALAR", "VEC2", "VEC3",
-    // "VEC4" or "MAT4").
     std::int64_t floats(const std::vector<float>& values, std::string_view type) {
         std::string bytes(values.size() * sizeof(float), '\0');
         std::memcpy(bytes.data(), values.data(), bytes.size());
@@ -63,7 +58,6 @@ struct Gltf {
         out["count"] = values.size() / size;
         out["type"] = type;
         if (type == "VEC3") {
-            // POSITION accessors give their bounds.
             json::Array low(3, json::Value(1e9));
             json::Array high(3, json::Value(-1e9));
             for (std::size_t i = 0; i < values.size(); ++i) {
@@ -77,7 +71,6 @@ struct Gltf {
         return accessor(std::move(out));
     }
 
-    // A skinned vertex's four joints, as JOINTS_0 gives them.
     std::int64_t joints(const std::vector<std::uint16_t>& values) {
         std::string bytes(values.size() * sizeof(std::uint16_t), '\0');
         std::memcpy(bytes.data(), values.data(), bytes.size());
@@ -100,7 +93,6 @@ struct Gltf {
         return accessor(std::move(out));
     }
 
-    // An image inside the buffer.
     std::int64_t image(std::string_view bytes, std::string_view mime) {
         json::Value out;
         out["bufferView"] = view(bytes);
@@ -109,7 +101,6 @@ struct Gltf {
         return static_cast<std::int64_t>(document["images"].size()) - 1;
     }
 
-    // As a .gltf file: its buffer named by uri, or in a base64 data URI.
     [[nodiscard]] std::string gltf(std::string_view uri = "") const {
         json::Value out = document;
         json::Value buffer;
@@ -120,7 +111,6 @@ struct Gltf {
         return json::write(out);
     }
 
-    // As a .glb file: a JSON chunk, then the buffer in a binary chunk.
     [[nodiscard]] std::string glb() const {
         json::Value out = document;
         json::Value buffer;
@@ -149,8 +139,6 @@ struct Gltf {
     }
 };
 
-// A quad from -1 to 1 in x and y, facing +z with its texture's top at +y, as glTF writes one:
-// counter-clockwise front faces. Its one primitive has the material given, or none for -1.
 inline Gltf quad(std::int64_t material = -1, bool normals = true, bool uvs = true) {
     Gltf out;
     json::Value attributes;
@@ -180,9 +168,6 @@ inline Gltf quad(std::int64_t material = -1, bool normals = true, bool uvs = tru
     return out;
 }
 
-// quad() with two morph targets, as Blender exports shape keys: "smile" raises its top corners
-// by 1 and "wide" moves its right corners 1 to the right, both at weight 0. Its animation "Talk"
-// takes them from 0 to 1 and 0.5 over a second.
 inline Gltf face() {
     Gltf out = quad();
     json::Value smile;
@@ -207,10 +192,6 @@ inline Gltf face() {
     return out;
 }
 
-// An arm of two bones, as a skinned glTF model: a strip from y 0 to 2, half a unit either side of
-// x 0, whose bottom row follows the bone "Upper" (at the origin), its top row the bone "Lower" (at
-// y 1) and its middle row both, half each. Its animations are "Bend", which turns Lower a quarter
-// turn about z over a second, and "Idle-loop", which raises Upper by 0.25 and back.
 inline Gltf arm() {
     Gltf out;
     json::Value attributes;
@@ -233,7 +214,6 @@ inline Gltf arm() {
     mesh["name"] = "Arm";
     mesh["primitives"].push_back(std::move(primitive));
     out.document["meshes"].push_back(std::move(mesh));
-    // Upper is at the origin and Lower one up, so their inverse bind matrices undo that.
     json::Value skin;
     skin["name"] = "ArmSkin";
     skin["joints"] = gltf_json("[1, 2]");
@@ -273,4 +253,4 @@ inline Gltf arm() {
     return out;
 }
 
-} // namespace slash::test
+}

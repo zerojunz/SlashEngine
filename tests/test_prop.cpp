@@ -61,7 +61,6 @@ std::string errors_text(const std::vector<json::ValidationError>& errors) {
     return out;
 }
 
-// A recipe's model as load_model builds it: the collision hints applied.
 scene3d::Model load(const json::Value& recipe) {
     const auto none = [](std::string_view) -> slash::Result<std::string> {
         return slash::make_error(slash::ErrorCode::NotFound, "no files");
@@ -75,7 +74,7 @@ bool contains(const std::vector<std::string>& words, std::string_view word) {
     return std::ranges::find(words, word) != words.end();
 }
 
-} // namespace
+}
 
 TEST_CASE("the built-in kinds are the sixteen of the design, in their groups") {
     const std::vector<std::pair<std::string, std::string>> expected{
@@ -105,7 +104,6 @@ TEST_CASE("every kind validates, builds within its triangle budget and collides"
             static_cast<std::size_t>(kind.recipe.find("checks")->find("max_triangles")->as_int());
         CHECK(summary.triangles > 0);
         CHECK(summary.triangles <= budget);
-        // It stands on the ground and has the two places every kind has.
         CHECK(summary.bounds.min.y >= doctest::Approx(-0.001));
         std::vector<std::string> points;
         for (const auto& node : built.value().nodes) {
@@ -164,7 +162,6 @@ TEST_CASE("a brief for a crate reads sizes, ages, materials and the kind's own w
     CHECK(*wish.age == doctest::Approx(0.6F));
     CHECK(wish.condition == "weathered");
     CHECK(wish.add == std::vector<std::string>{"bands"});
-    // "iron" is part of the kind's phrase, not a material: the oak is the body's.
     CHECK(wish.slot_materials.size() == 1);
     CHECK(wish.slot_materials.at("body") == "oak");
 }
@@ -179,7 +176,6 @@ TEST_CASE("count words take the number before them, in words or digits") {
     CHECK(digit.counts.at("shelves") == doctest::Approx(5.0F));
     CHECK(digit.understood == std::vector<std::string>{"5 shelves"});
     CHECK(digit.ignored == std::vector<std::string>{"bookcase"});
-    // Past the range, it is the range's end; with no number, the word sets nothing.
     CHECK(scene3d::read_prop_brief("twelve shelves", shelf).counts.at("shelves") ==
           doctest::Approx(6.0F));
     const scene3d::PropWish bare = scene3d::read_prop_brief("shelves", shelf);
@@ -209,7 +205,6 @@ TEST_CASE("capitals and punctuation are read as words, and colors set the slot's
     CHECK(wish.ignored.empty());
     CHECK(wish.slot_materials.at("body") == "red");
     CHECK(wish.leans.at("height") == doctest::Approx(1.0F));
-    // A material word applies to the slot named right after it.
     const scene3d::PropWish trim = scene3d::read_prop_brief("brass trim crate", crate);
     CHECK(trim.understood == std::vector<std::string>{"brass trim"});
     CHECK(trim.slot_materials.size() == 1);
@@ -263,7 +258,6 @@ TEST_CASE("an empty brief, and words in no table, still read") {
 
 TEST_CASE("a size the kind has no parameter for is ignored, and the kind's name is not") {
     const scene3d::PropKind& rock = kind_named("rock");
-    // A rock has a radius and a height but no width or depth.
     const scene3d::PropWish wish = scene3d::read_prop_brief("a wide rock", rock);
     CHECK(wish.understood.empty());
     CHECK(wish.ignored == std::vector<std::string>{"wide"});
@@ -271,11 +265,9 @@ TEST_CASE("a size the kind has no parameter for is ignored, and the kind's name 
     const scene3d::PropWish posts = scene3d::read_prop_brief("lamp posts", lamp);
     CHECK(posts.understood.empty());
     CHECK(posts.ignored.empty());
-    // A fence has a length rather than a depth, so "long" is along it.
     const scene3d::PropWish fence =
         scene3d::read_prop_brief("long fence segment", kind_named("fence_segment"));
     CHECK(fence.leans.at("length") == doctest::Approx(1.0F));
-    // The kind's own phrase wins over the shared "round" (a table has no radius).
     const scene3d::PropWish table = scene3d::read_prop_brief("round table", kind_named("table"));
     CHECK(table.understood == std::vector<std::string>{"round"});
     CHECK(table.add == std::vector<std::string>{"round_top"});
@@ -306,16 +298,13 @@ TEST_CASE("a recipe a kind makes keeps the kind and seed and drops the words") {
     CHECK(prop->as_object().size() == 2);
     CHECK(prop->find("kind")->as_string() == "crate");
     CHECK(prop->find("seed")->as_int() == 7);
-    // A lean sits at the top of its range, and the bands are in.
     CHECK(recipe.find("parameters")->find("height")->as_double() == doctest::Approx(1.1));
     const auto& parts = recipe.find("parts")->as_array();
     CHECK(std::ranges::any_of(
         parts, [](const json::Value& part) { return part.find("name")->as_string() == "bands"; }));
-    // The written recipe builds and is canonical for scene format.
     CHECK(scene3d::validate_model_recipe(recipe).empty());
     const json::Value again = parse(json::write(recipe));
     CHECK(json::write(again) == json::write(recipe));
-    // The other parameters are drawn in their ranges, to a thousandth.
     const double width = recipe.find("parameters")->find("width")->as_double();
     CHECK(width >= 0.5);
     CHECK(width <= 1.2);
@@ -378,7 +367,6 @@ TEST_CASE("parse_prop_kind refuses a kind whose words or slots name what the rec
               recipe.as_object().erase("checks");
           }).starts_with("/checks/max_triangles:"));
     CHECK(refused([](json::Value& recipe) {
-              // "no lid" names the collision part too, so it goes with it.
               recipe["prop"]["words"].as_object().erase("no lid");
               auto& parts = recipe["parts"].as_array();
               parts.pop_back();
@@ -409,7 +397,6 @@ TEST_CASE("make_prop_recipe names the part a wish removes or adds that the kind 
 }
 
 TEST_CASE("a recipe with a prop block loads, and its schema documents the block") {
-    // Building ignores the block, so a kind's recipe is a model as it is.
     const scene3d::PropKind& barrel = kind_named("barrel");
     CHECK(scene3d::build_model_recipe(barrel.recipe).ok());
     const json::Value schema = scene3d::model_recipe_schema();
@@ -420,7 +407,6 @@ TEST_CASE("a recipe with a prop block loads, and its schema documents the block"
         CAPTURE(entry.first);
         CHECK(entry.second.find("description") != nullptr);
     }
-    // A stray field of the block is an error, at its path.
     json::Value stray = barrel.recipe;
     stray["prop"]["colour"] = "red";
     const auto errors = scene3d::validate_model_recipe(stray);
@@ -430,15 +416,10 @@ TEST_CASE("a recipe with a prop block loads, and its schema documents the block"
 
 namespace {
 
-// How far a collision may fall short of what is drawn on an axis: 2 cm, which is the bevels and
-// the small overhangs (a crate's bands stand 1.5 cm out), or 5% of the drawn size on that axis,
-// whichever is larger.
 double margin_for(double drawn_size) {
     return std::max(0.02, 0.05 * drawn_size);
 }
 
-// Checks that the collision of the model a recipe loads as spans what it draws, and reaches no
-// further than that by more than the margin.
 void check_collision_fits(const json::Value& recipe) {
     const scene3d::Model model = load(recipe);
     REQUIRE_FALSE(model.collision.empty());
@@ -467,7 +448,6 @@ void check_collision_fits(const json::Value& recipe) {
         const double margin = margin_for(drawn_high[axis] - drawn_low[axis]);
         CHECK(low[axis] <= drawn_low[axis] + margin);
         CHECK(high[axis] >= drawn_high[axis] - margin);
-        // And it is not solid where nothing is drawn: no more than the same margin beyond it.
         CHECK(low[axis] >= drawn_low[axis] - margin);
         CHECK(high[axis] <= drawn_high[axis] + margin);
     }
@@ -481,7 +461,7 @@ std::vector<std::string> words_of_kind(const scene3d::PropKind& kind) {
     return words;
 }
 
-} // namespace
+}
 
 TEST_CASE("every kind's collision spans what it draws, whatever words and seed made it") {
     for (const scene3d::PropKind& kind : scene3d::builtin_prop_kinds()) {
@@ -489,7 +469,6 @@ TEST_CASE("every kind's collision spans what it draws, whatever words and seed m
         check_collision_fits(kind.recipe);
         const std::vector<std::string> words = words_of_kind(kind);
         std::vector<std::string> briefs = words;
-        // Two words together, and all of them.
         for (std::size_t i = 0; i < words.size(); ++i) {
             for (std::size_t j = i + 1; j < words.size(); ++j) {
                 briefs.push_back(words[i] + ", " + words[j]);
@@ -515,7 +494,6 @@ TEST_CASE("every kind's collision spans what it draws, whatever words and seed m
 
 namespace {
 
-// The names of a kind's ranged parameters.
 std::vector<std::string> ranged_parameters(const scene3d::PropKind& kind) {
     std::vector<std::string> names;
     for (const auto& entry : kind.recipe.find("prop")->find("ranges")->as_object()) {
@@ -524,13 +502,10 @@ std::vector<std::string> ranged_parameters(const scene3d::PropKind& kind) {
     return names;
 }
 
-} // namespace
+}
 
 TEST_CASE(
     "every kind's collision fits and builds with its parameters at the ends of their ranges") {
-    // Each brief is the bare kind or one word alone. A kind with at most 6 ranged parameters is
-    // built at every corner of its ranges (a lean of 0 or 1 for each); a kind with more, with each
-    // parameter at each end and the rest at their defaults, and 32 seeded draws.
     for (const scene3d::PropKind& kind : scene3d::builtin_prop_kinds()) {
         CAPTURE(kind.name);
         const std::vector<std::string> names = ranged_parameters(kind);
@@ -590,13 +565,11 @@ TEST_CASE("a word that takes the lid or the handle off leaves collision that fit
         }
         return std::pair{top, scene3d::bounds(load(recipe.value())).max.y};
     };
-    // Open, the chest's collision is no taller than what is left of it.
     const auto [closed_top, closed_drawn] = collision_top("chest", "");
     const auto [open_top, open_drawn] = collision_top("chest", "no lid");
     CHECK(closed_top == doctest::Approx(static_cast<double>(closed_drawn)).epsilon(0.05));
     CHECK(open_top < closed_top);
     CHECK(open_top == doctest::Approx(static_cast<double>(open_drawn)).epsilon(0.05));
-    // The point "top" stays where the closed shape's top is.
     auto open = scene3d::make_prop_recipe(
         kind_named("chest"), scene3d::read_prop_brief("no lid", kind_named("chest")), 1);
     REQUIRE(open.ok());
@@ -607,8 +580,6 @@ TEST_CASE("a word that takes the lid or the handle off leaves collision that fit
 }
 
 TEST_CASE("a combined brief keeps one collision or several that cover the drawing") {
-    // A kind with every one of its words still has at least one collision part, and the model
-    // loads with collision (how well it fits is the test above's).
     for (const scene3d::PropKind& kind : scene3d::builtin_prop_kinds()) {
         CAPTURE(kind.name);
         std::string all;
@@ -630,7 +601,6 @@ TEST_CASE("every kind stands centred on the origin at its defaults") {
     for (const scene3d::PropKind& kind : scene3d::builtin_prop_kinds()) {
         CAPTURE(kind.name);
         const scene3d::Bounds drawn = scene3d::bounds(load(kind.recipe));
-        // Every kind is centred; one that is meant to sit off-centre would be named here.
         CHECK(std::abs(static_cast<double>(drawn.min.x + drawn.max.x) / 2) <= 0.01);
         CHECK(std::abs(static_cast<double>(drawn.min.z + drawn.max.z) / 2) <= 0.01);
     }
@@ -643,7 +613,6 @@ TEST_CASE("a whole-number parameter needs whole ends too, and counts stay in the
         REQUIRE(recipe.ok());
         return *recipe.value().find("parameters")->find(parameter);
     };
-    // "height": 1 over [0.6, 1.4] is a real number in its range, not 0 or 1.
     json::Value tall = kind_named("crate").recipe;
     tall["parameters"]["height"] = 1;
     tall["prop"]["ranges"]["height"] = json::Array{0.6, 1.4};
@@ -657,7 +626,6 @@ TEST_CASE("a whole-number parameter needs whole ends too, and counts stay in the
         fractional = fractional || std::floor(height.as_double()) != height.as_double();
     }
     CHECK(fractional);
-    // "shelves": 3 over [1, 6] is whole, in its range, and all of the range comes up.
     json::Value shelved = kind_named("shelf").recipe;
     shelved["parameters"]["shelves"] = 3;
     auto shelf = scene3d::parse_prop_kind("shelf", shelved);
@@ -671,7 +639,6 @@ TEST_CASE("a whole-number parameter needs whole ends too, and counts stay in the
         seen.insert(shelves.as_int());
     }
     CHECK(seen.size() == 6);
-    // A count held at a fractional end stays inside it: 3 would be above 2.5.
     json::Value tight = kind_named("shelf").recipe;
     tight["parameters"]["shelves"] = 2;
     tight["prop"]["ranges"]["shelves"] = json::Array{1, 2.5};
@@ -689,7 +656,6 @@ TEST_CASE("a whole-number parameter needs whole ends too, and counts stay in the
     auto high_shelf = scene3d::parse_prop_kind("shelf", lifted);
     REQUIRE(high_shelf.ok());
     CHECK(drawn(high_shelf.value(), "1 shelves", 1, "shelves").as_double() >= 1.5);
-    // The reader holds the count in its range too.
     CHECK(scene3d::read_prop_brief("ten shelves", short_shelf.value()).counts.at("shelves") <=
           2.5F);
 }
@@ -749,7 +715,6 @@ double channel(const json::Value& doc, std::size_t i) {
     return albedo->as_array().at(i).as_double();
 }
 
-// A material's metallic, which is left out when it is 0.
 double metallic_of(const json::Value& doc) {
     const json::Value* value = doc.find("metallic");
     return value == nullptr ? 0.0 : value->as_double();
@@ -760,7 +725,7 @@ Color albedo_of(const json::Value& doc) {
             static_cast<float>(channel(doc, 2)), 1.0F};
 }
 
-} // namespace
+}
 
 TEST_CASE("prop_material makes a valid material file, metal for iron and brass") {
     const json::Value iron = scene3d::prop_material("iron", {}, 0);
@@ -788,7 +753,6 @@ TEST_CASE("prop_material is the same for a word and seed, and moves a little wit
     for (std::size_t i = 0; i < 3; ++i) {
         CHECK(std::abs(channel(a, i) - channel(b, i)) < 0.1);
     }
-    // A thousandth is the finest it writes.
     for (std::size_t i = 0; i < 3; ++i) {
         CHECK(std::round(channel(a, i) * 1000.0) == doctest::Approx(channel(a, i) * 1000.0));
     }
@@ -840,7 +804,6 @@ TEST_CASE("prop_paint is a valid stack with a weather layer over a base layer pe
     CHECK(weathered->find("model")->as_string() == "props/crate.glb");
     const json::Array& layers = weathered->find("layers")->as_array();
     REQUIRE(layers.size() == 3);
-    // A base layer for each slot, in the map's order, the first covering everything.
     CHECK(layers[0].find("name")->as_string() == "body");
     CHECK(layers[0].find("mask") == nullptr);
     CHECK(layers[1].find("name")->as_string() == "trim");
@@ -888,15 +851,12 @@ TEST_CASE("a model's material names are the recipe's slots, which prop_paint's m
         REQUIRE(recipe.ok());
         const scene3d::MeshMapMesh mesh = scene3d::mesh_map_mesh(load(recipe.value()));
         const json::Value& prop = *kind.recipe.find("prop");
-        // The builder keeps one material for slots of equal values (a table's legs and top), under
-        // the first one's name, so a model may name fewer slots than its kind has, never others.
         CHECK_MESSAGE(!mesh.material_names.empty(), kind.name);
         for (const std::string& name : mesh.material_names) {
             CHECK_MESSAGE((name == "default" || prop.find("slots")->find(name) != nullptr),
                           kind.name << " names the material " << name << ", which is no slot");
         }
     }
-    // A word that adds a part of the other slot brings that slot's name too.
     const scene3d::PropKind& crate = kind_named("crate");
     const auto banded = scene3d::make_prop_recipe(
         crate, scene3d::read_prop_brief("a crate with iron bands", crate), 1);
@@ -906,14 +866,11 @@ TEST_CASE("a model's material names are the recipe's slots, which prop_paint's m
     CHECK(contains(mesh.material_names, "trim"));
 }
 
-// ---- prop.generate ----
-
 namespace {
 
 namespace command = slash::command;
 namespace world = slash::world;
 
-// A project folder with a session over it, as the commands see one.
 struct Project {
     std::string root;
     world::ComponentRegistry components;
@@ -961,7 +918,6 @@ struct Project {
         return session->call(name, parse(params));
     }
 
-    // A file's text, or nothing when there is none.
     std::optional<std::string> text(std::string_view path) {
         auto read = session->read_project_file(path);
         REQUIRE(read.ok());
@@ -975,7 +931,6 @@ struct Project {
     }
 };
 
-// The paths a reply lists, in order.
 std::vector<std::string> paths_of(json::Value& reply) {
     std::vector<std::string> out;
     for (json::Value& file : reply["files"].as_array()) {
@@ -984,7 +939,6 @@ std::vector<std::string> paths_of(json::Value& reply) {
     return out;
 }
 
-// Each listed file's hash.
 std::map<std::string, std::string> hashes_of(json::Value& reply) {
     std::map<std::string, std::string> out;
     for (json::Value& file : reply["files"].as_array()) {
@@ -1011,7 +965,7 @@ constexpr std::string_view kBarrow = R"json({"name": "Barrow",
          "material": "frame"}],
     "points": [{"name": "grip", "position": [0.75, 0.45, 0]}]})json";
 
-} // namespace
+}
 
 TEST_CASE("prop.generate makes a crate's recipe and materials, the same bytes twice, and undoes") {
     Project project("prop_generate_crate");
@@ -1038,16 +992,13 @@ TEST_CASE("prop.generate makes a crate's recipe and materials, the same bytes tw
     CHECK(words("ignored").empty());
 
     const std::string recipe_bytes = *project.text("props/crate.model.json");
-    // The recipe names its material files and the brief it was read from.
     json::Value recipe = project.file("props/crate.model.json");
     CHECK(recipe["materials"]["body"].as_string() == "props/crate_body.standard_material.json");
     CHECK(recipe["prop"]["kind"].as_string() == "crate");
     CHECK(recipe["prop"]["seed"].as_int() == 1);
     CHECK(recipe["prop"]["brief"].as_string() == "a tall weathered oak crate with iron bands");
-    // The oak the brief asks for, in the primary slot.
     json::Value body = project.file("props/crate_body.standard_material.json");
     CHECK(body["albedo_color"].as_array().size() == 4);
-    // It loads as a model, its materials read from the files.
     auto loaded =
         scene3d::load_model(*project.text("props/crate.model.json"), "props/crate.model.json",
                             [&](std::string_view path) -> slash::Result<std::string> {
@@ -1060,7 +1011,6 @@ TEST_CASE("prop.generate makes a crate's recipe and materials, the same bytes tw
     REQUIRE_MESSAGE(loaded.ok(), (loaded.ok() ? "" : loaded.error().message));
     CHECK_FALSE(loaded.value().collision.empty());
 
-    // One undo removes every file; the same call again makes the same bytes.
     project.ok("undo");
     for (const std::string& path : paths) {
         CHECK_MESSAGE(project.text(path) == std::nullopt, path);
@@ -1149,7 +1099,6 @@ TEST_CASE("prop.generate builds a wheelbarrow from parts, with collision, and sa
     CHECK(std::ranges::find(paths, "props/kinds/wheelbarrow.model.json") != paths.end());
     CHECK_FALSE(reply.value.find("kind") != nullptr);
 
-    // A collision box fits the built parts, and the model collides.
     json::Value recipe = project.file("props/barrow.model.json");
     json::Value& parts = recipe["parts"];
     REQUIRE(parts.as_array().size() == 4);
@@ -1159,14 +1108,12 @@ TEST_CASE("prop.generate builds a wheelbarrow from parts, with collision, and sa
     json::Array& size = reply.value["size"].as_array();
     CHECK(collision["size"].as_array()[0].as_double() == doctest::Approx(size[0].as_double()));
     CHECK(collision["size"].as_array()[1].as_double() == doctest::Approx(size[1].as_double()));
-    // The material files are the given materials, read as files.
     json::Value tray = project.file("props/barrow_tray.standard_material.json");
     CHECK(tray["format"].as_int() == 1);
     CHECK(tray["albedo_color"].as_array()[2].as_double() == doctest::Approx(0.6));
     CHECK(recipe["materials"]["tray"].as_string() == "props/barrow_tray.standard_material.json");
     CHECK(recipe.find("prop") == nullptr);
 
-    // The saved kind parses, and a later call finds it.
     json::Value saved = project.file("props/kinds/wheelbarrow.model.json");
     CHECK(saved["prop"]["group"].as_string() == "project");
     CHECK(saved["prop"]["ranges"]["length"].as_array()[0].as_double() ==
@@ -1256,7 +1203,6 @@ TEST_CASE("prop.generate: recipe makes the other files again, byte for byte") {
     json::Value made = project.ok("prop.generate", kCrate);
     const std::string recipe_bytes = *project.text("props/crate.model.json");
     const std::string body = *project.text("props/crate_body.standard_material.json");
-    // The material files are gone; the recipe stays and makes them again.
     REQUIRE(std::filesystem::remove(project.root + "/props/crate_body.standard_material.json"));
     REQUIRE(std::filesystem::remove(project.root + "/props/crate_trim.standard_material.json"));
     json::Value again = project.ok("prop.generate",
@@ -1299,7 +1245,6 @@ TEST_CASE("prop.generate: recipe's name and out must match the file") {
     reply = project.call("prop.generate", R"({"recipe": "props/crate.json"})");
     REQUIRE_FALSE(reply.ok);
     CHECK(reply.data["path"].as_string() == "/recipe");
-    // The matching name and folder are fine.
     CHECK(project
               .call("prop.generate", R"({"recipe": "props/crate.model.json", "name": "Crate",
                   "out": "props/", "export": ["recipe"]})")
@@ -1312,12 +1257,10 @@ TEST_CASE("prop.generate: a brief with parts reads colors and conditions, and si
     request["brief"] = "a red barrow, tall";
     request["export"] = json::Array{"recipe"};
     json::Value made = project.session->call("prop.generate", request).value;
-    // The first slot by name (frame) is the primary one: red, painted in it.
     json::Value frame = project.file("props/barrow_frame.standard_material.json");
     json::Value red = scene3d::prop_material("red", {}, 0);
     CHECK(frame["albedo_color"].as_array()[0].as_double() ==
           doctest::Approx(red["albedo_color"].as_array()[0].as_double()));
-    // The other slot is as given.
     json::Value tray = project.file("props/barrow_tray.standard_material.json");
     CHECK(tray["albedo_color"].as_array()[2].as_double() == doctest::Approx(0.6));
     json::Value recipe = project.file("props/barrow.model.json");
@@ -1327,7 +1270,6 @@ TEST_CASE("prop.generate: a brief with parts reads colors and conditions, and si
         tall_ignored = tall_ignored || word.as_string() == "tall";
     }
     CHECK(tall_ignored);
-    // Read back, the files are the same.
     json::Value again = project.ok(
         "prop.generate", R"({"recipe": "props/barrow.model.json", "export": ["recipe"]})");
     CHECK(hashes_of(again) == hashes_of(made));
@@ -1390,10 +1332,8 @@ TEST_CASE("prop.generate: save_kind writes a kind parse_prop_kind accepts, and a
     CHECK(saved["prop"]["primary"].as_string() == "body");
     CHECK(saved["materials"]["body"].is_object());
     CHECK(saved["checks"]["max_triangles"].as_int() == 700);
-    // A word the brief used comes along.
     CHECK(saved["prop"]["words"].find("iron bands") != nullptr);
     CHECK(saved["prop"]["extras"].find("bands") != nullptr);
-    // The saved kind makes crates in the narrowed ranges.
     json::Value other = project.ok("prop.generate",
                                    R"({"name": "Mine", "kind": "my_crate", "export": ["recipe"]})");
     CHECK(other["kind"].as_string() == "my_crate");
@@ -1453,7 +1393,6 @@ TEST_CASE("prop.generate: a brief overrides one slot of a saved kind and keeps t
     REQUIRE(tray.has_value());
     REQUIRE(frame.has_value());
 
-    // Override a named non-primary slot; the other keeps its saved material.
     json::Value overridden =
         project.ok("prop.generate", R"({"name": "Iron Barrow", "kind": "wheelbarrow", "seed": 2,
             "brief": "an iron tray", "export": ["recipe"]})");
@@ -1462,7 +1401,6 @@ TEST_CASE("prop.generate: a brief overrides one slot of a saved kind and keeps t
           json::write(scene3d::prop_material("iron", {}, 2)));
     CHECK(project.text("props/iron_barrow_frame.standard_material.json") == frame);
 
-    // Override the primary slot ("frame", first by name); the other keeps its saved material.
     json::Value primary =
         project.ok("prop.generate", R"({"name": "Wood Barrow", "kind": "wheelbarrow", "seed": 3,
             "brief": "a wood wheelbarrow", "export": ["recipe"]})");
@@ -1533,8 +1471,6 @@ TEST_CASE("prop.generate: a project kind on disk is offered for a misspelt one")
 
 TEST_CASE("prop.generate: the shape limit reached at a later part is pointed at /parts") {
     Project project("prop_generate_shape_limit_deep");
-    // Five parts of a thousand copies: the recipe's own error is at the part that crosses 4096
-    // (/parts/4), and the command points it at /parts as it does the one for 4097 parts.
     json::Array parts;
     for (int i = 0; i < 5; ++i) {
         parts.push_back(parse(R"({"shape": "box", "size": [0.1, 0.1, 0.1],
@@ -1553,7 +1489,6 @@ TEST_CASE("prop.generate: the shape limit reached at a later part is pointed at 
 TEST_CASE("prop.generate: a save_kind that parse_prop_kind refuses fails at /save_kind and "
           "stages nothing") {
     Project project("prop_generate_save_kind_refused");
-    // The kind's range rounds to 0.001 either way of 0.0001, so it is [0, 0] and misses the value.
     command::Reply reply = project.call("prop.generate", R"({"name": "Odd", "save_kind": "odd",
         "export": ["recipe"], "parameters": {"w": 0.0001},
         "parts": [{"name": "plank", "shape": "box", "size": ["=w + 1", 0.1, 0.2]}]})");
@@ -1574,12 +1509,8 @@ TEST_CASE("prop.generate: a project kind wins over a built-in one of the same na
     CHECK(made["triangles"].as_int() == 12);
 }
 
-// ---- prop.generate: variants, painted .glb files and the prefab ----
-
 namespace {
 
-// A model file of the project, or a recipe's form ("props/crate.model.json::small"), built as the
-// project's files say.
 scene3d::Model load_in(Project& project, const std::string& path) {
     const std::string file = path.substr(0, path.find("::"));
     const std::optional<std::string> bytes = project.text(file);
@@ -1596,8 +1527,6 @@ scene3d::Model load_in(Project& project, const std::string& path) {
     return std::move(model).value();
 }
 
-// The total area the model's triangles take in texture space: more than 1 where charts overlap,
-// as the box faces of a recipe do (each is a whole 0..1 square).
 double uv_area(const scene3d::Model& model) {
     double area = 0.0;
     for (const scene3d::ModelMesh& mesh : model.meshes) {
@@ -1615,8 +1544,6 @@ double uv_area(const scene3d::Model& model) {
     return area;
 }
 
-// How an albedo texture looks: its mean colour and the share of texels with nearly equal red,
-// green and blue (iron, where wood is brown).
 struct Tones {
     std::array<double, 3> mean{};
     double greyish = 0.0;
@@ -1648,8 +1575,6 @@ Tones tones_of(Project& project, const std::string& path) {
     return tones;
 }
 
-// How many texels of a 512 by 512 atlas are covered by two triangles of the model: charts that
-// overlap. Texel centres on a shared edge count for neither.
 std::size_t overlapping_texels(const scene3d::Model& model) {
     constexpr std::size_t kSize = 512;
     std::vector<std::uint8_t> covered(kSize * kSize, 0);
@@ -1723,7 +1648,7 @@ std::vector<std::string> names_in(const json::Value& list, std::string_view fiel
     return out;
 }
 
-} // namespace
+}
 
 TEST_CASE("prop.generate: variants are forms of the recipe, and the unpainted files follow") {
     Project project("prop_generate_variants");
@@ -1735,14 +1660,12 @@ TEST_CASE("prop.generate: variants are forms of the recipe, and the unpainted fi
     CHECK(lists(paths, "props/crate.model.json"));
     CHECK(lists(paths, "props/crate.glb"));
     CHECK(lists(paths, "props/crate.prefab.json"));
-    // Unpainted: no texture, no paint stack, no .glb of a variant.
     for (const std::string& path : paths) {
         CHECK_MESSAGE(!path.ends_with(".png"), path);
     }
     CHECK_FALSE(lists(paths, "props/crate.paint.json"));
     CHECK_FALSE(lists(paths, "props/crate.small.glb"));
 
-    // Each variant is a form of the recipe, listed in the order given.
     const json::Value recipe = project.file("props/crate.model.json");
     CHECK(recipe.find("variants")->find("broken") != nullptr);
     CHECK(recipe.find("variants")->find("small") != nullptr);
@@ -1751,14 +1674,11 @@ TEST_CASE("prop.generate: variants are forms of the recipe, and the unpainted fi
     CHECK(listed[0].find("name")->as_string() == "broken");
     CHECK(listed[1].find("name")->as_string() == "small");
     CHECK(contains(names_in(listed[1], "understood"), "small"));
-    // "small" leans the size down, so its form builds smaller than the base.
     const scene3d::Model base = load_in(project, "props/crate.model.json");
     const scene3d::Model small = load_in(project, "props/crate.model.json::small");
     CHECK(height_of(small) < height_of(base));
-    // "broken" leans nothing, so it is the base drawn again with another seed: a form that builds.
     (void)load_in(project, "props/crate.model.json::broken");
 
-    // The .glb holds the recipe's model, and the prefab names the recipe (no paint).
     const scene3d::Model glb = load_in(project, "props/crate.glb");
     CHECK(height_of(glb) == doctest::Approx(height_of(base)).epsilon(0.01));
     const json::Value prefab = project.file("props/crate.prefab.json");
@@ -1805,14 +1725,11 @@ TEST_CASE("prop.generate: a variant's add word is ignored, and two that slug ali
         "export": ["recipe"]})");
     const json::Array& listed = made["variants"].as_array();
     REQUIRE(listed.size() == 3);
-    // An add word and a condition word are ignored: a form can't add parts, and a variant shares
-    // the base's paint.
     CHECK(contains(names_in(listed[0], "ignored"), "iron bands"));
     CHECK_FALSE(contains(names_in(listed[0], "understood"), "iron bands"));
     CHECK(contains(names_in(listed[1], "understood"), "tall"));
     CHECK(contains(names_in(listed[1], "ignored"), "weathered"));
     CHECK(contains(names_in(listed[2], "understood"), "wide"));
-    // The base recipe keeps its parts; the variant adds none.
     const json::Value recipe = project.file("props/crate.model.json");
     CHECK(recipe.find("variants")->find("iron_bands")->find("parts") == nullptr);
 
@@ -1837,11 +1754,8 @@ TEST_CASE("prop.generate: a weathered crate is painted, with a baked .glb for ea
         CHECK_MESSAGE(lists(paths, path), path);
         CHECK_MESSAGE(project.text(path).has_value(), path);
     }
-    // The prefab draws the painted .glb.
     CHECK(project.file("props/crate.prefab.json")["components"]["Model3D"]["mesh"].as_string() ==
           "props/crate.glb");
-    // The .glb holds its textures and unwrapped texture coordinates that overlap nowhere; the
-    // recipe's own overlap.
     const scene3d::Model glb = load_in(project, "props/crate.glb");
     REQUIRE_FALSE(glb.materials.empty());
     CHECK(glb.materials.front().albedo_image >= 0);
@@ -1850,19 +1764,15 @@ TEST_CASE("prop.generate: a weathered crate is painted, with a baked .glb for ea
     CHECK(overlapping_texels(glb) == 0);
     CHECK(uv_area(load_in(project, "props/crate.model.json")) > 1.5);
     CHECK(overlapping_texels(load_in(project, "props/crate.model.json")) > 0);
-    // The baked material is named after the file, not the folder it is in.
     CHECK(glb.materials.front().name == "crate");
-    // The variant's .glb is its own model, painted too.
     const scene3d::Model broken = load_in(project, "props/crate.broken.glb");
     CHECK_FALSE(broken.images.empty());
     CHECK(broken.materials.front().name == "crate.broken");
     CHECK(overlapping_texels(broken) == 0);
-    // The stack names the recipe it was made for, and layers the slots' paint under the weather.
     json::Value stack = project.file("props/crate.paint.json");
     CHECK(stack["model"].as_string() == "props/crate.model.json");
     CHECK(stack["layers"].as_array().back()["name"].as_string() == "weather");
 
-    // One undo removes the lot.
     project.ok("undo");
     for (const std::string& path : paths) {
         CHECK_MESSAGE(project.text(path) == std::nullopt, path);
@@ -1876,7 +1786,6 @@ TEST_CASE("prop.generate: recipe bakes again byte for byte and keeps an edited p
     REQUIRE(made["painted"].as_bool());
     const std::string glb = *project.text("props/crate.glb");
     const std::string iron = *project.text("props/crate.iron.glb");
-    // The files are gone; the recipe stays and makes them again, the same bytes.
     for (const char* gone : {"props/crate.glb", "props/crate_albedo.png", "props/crate.iron.glb",
                              "props/crate.iron_albedo.png"}) {
         REQUIRE(std::filesystem::remove(project.root + "/" + gone));
@@ -1890,13 +1799,11 @@ TEST_CASE("prop.generate: recipe bakes again byte for byte and keeps an edited p
     REQUIRE(again["variants"].as_array().size() == 1);
     CHECK(again["variants"].as_array().front()["name"].as_string() == "iron");
 
-    // Variants are the recipe's own to edit.
     command::Reply refused = project.call("prop.generate", R"({"recipe": "props/crate.model.json",
         "variants": ["wide"]})");
     REQUIRE_FALSE(refused.ok);
     CHECK(refused.data["path"].as_string() == "/variants");
 
-    // An agent tunes the paint file; the bake uses it as it is and leaves it alone.
     json::Value stack = project.file("props/crate.paint.json");
     REQUIRE(stack["layers"].as_array().back().find("weather")->find("rust") != nullptr);
     stack["layers"].as_array().back()["weather"]["rust"] = 0;
@@ -1931,11 +1838,8 @@ TEST_CASE("prop.generate: slots that merge into one material still bake") {
     for (const scene3d::ModelMaterial& material : model.materials) {
         names.push_back(material.name);
     }
-    // The legs and the top are both wood, so the recipe has one surface of them; the stack that
-    // was baked masks no material the model lacks.
     CHECK(names.size() == 1);
     json::Value stack = project.file("props/table.paint.json");
-    // One base layer for the one material that survives, then the weather.
     std::size_t base_layers = 0;
     for (const json::Value& layer : stack["layers"].as_array()) {
         if (layer.find("weather") == nullptr) {
@@ -1992,8 +1896,6 @@ TEST_CASE("prop.generate: a variant's material word is a form that changes the b
     project.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1,
         "brief": "an oak crate", "variants": ["red"], "export": ["recipe"]})");
     const json::Value recipe = project.file("props/crate.model.json");
-    // The base's material is a path; the form's is written over it with what the new material
-    // leaves at its default, so the base's roughness doesn't show through.
     CHECK(recipe.find("materials")->find("body")->is_string());
     const json::Value* form = recipe.find("variants")->find("red")->find("materials")->find("body");
     REQUIRE(form != nullptr);
@@ -2021,7 +1923,6 @@ TEST_CASE("prop.generate: recipe rebuilds a painted prop whose variant merges a 
     json::Value made = project.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1,
         "brief": "a weathered oak crate with iron bands", "variants": ["iron"]})");
     REQUIRE(made["painted"].as_bool());
-    // The iron form makes the body the trim's material, so the variant has one material.
     CHECK(load_in(project, "props/crate.model.json").materials.size() == 2);
     CHECK(load_in(project, "props/crate.model.json::iron").materials.size() == 1);
     std::map<std::string, std::string> files;
@@ -2039,8 +1940,6 @@ TEST_CASE("prop.generate: a painted variant is painted from its own materials") 
     Project project("prop_generate_variant_paint");
     project.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1,
         "brief": "a weathered oak crate with iron bands", "variants": ["iron"]})");
-    // The base keeps its wood and its iron bands; the variant is iron all over, and its stack is
-    // not a file: only the base's is.
     const Tones base = tones_of(project, "props/crate_albedo.png");
     const Tones iron = tones_of(project, "props/crate.iron_albedo.png");
     CHECK(base.greyish > 0.1);
@@ -2052,7 +1951,6 @@ TEST_CASE("prop.generate: a painted variant is painted from its own materials") 
     CAPTURE(apart);
     CHECK(apart > 3.0);
     CHECK(project.text("props/crate.iron.paint.json") == std::nullopt);
-    // The variant shares the base's condition: the stack's weather is the base's.
     CHECK(project.file("props/crate.paint.json")["layers"].as_array().back()["name"].as_string() ==
           "weather");
 }
@@ -2183,14 +2081,12 @@ TEST_CASE("prop.generate: saved kinds from counted kinds have whole ranges and k
     REQUIRE_MESSAGE(counted_fence.ok, counted_fence.message);
     CHECK(counted_fence.value["understood"].as_array()[0].as_string() == "twelve pickets");
 
-    // Ranges intersect with the source kind's own range (fence_segment pickets max is 16).
     project.ok("prop.generate",
                R"({"name": "Wide Fence", "kind": "fence_segment", "brief": "15 pickets", "seed": 1,
                    "save_kind": "wide_fence", "export": ["recipe"]})");
     json::Value wide_fence = project.file("props/kinds/wide_fence.model.json");
     CHECK(wide_fence["prop"]["ranges"]["pickets"].as_array()[0].as_int() == 11);
     CHECK(wide_fence["prop"]["ranges"]["pickets"].as_array()[1].as_int() == 16);
-    // Fractional parameters keep fractional ends.
     json::Value& width = shelf["prop"]["ranges"]["width"];
     CHECK_FALSE(width.as_array()[0].is_int());
     CHECK_FALSE(width.as_array()[1].is_int());

@@ -1,5 +1,3 @@
-/* stb_image_write's JPEG encoder, so tests make the JPEG files they read rather than commit
-   them. */
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #define STB_IMAGE_WRITE_STATIC
 #define STBI_WRITE_NO_STDIO

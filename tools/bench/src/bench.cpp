@@ -21,8 +21,6 @@ namespace fs = std::filesystem;
 
 constexpr std::int64_t kTaskFormat = 1;
 
-// How many characters of each kind a token holds, on average, in a tokenizer like the ones models
-// use: measured on the engine's tool definitions, replies and AGENTS.md.
 constexpr std::int64_t kLettersPerToken = 10;
 constexpr std::int64_t kDigitsPerToken = 3;
 constexpr std::int64_t kPunctuationPerToken = 3;
@@ -39,7 +37,6 @@ bool line_space(unsigned char c) {
     return c == '\n' || c == '\r' || c == '\t';
 }
 
-// Characters that are none of the above, nor spaces nor beyond ASCII.
 bool punctuation(unsigned char c) {
     return c < 0x80U && !letter(c) && !digit(c) && c != ' ' && !line_space(c);
 }
@@ -50,7 +47,6 @@ std::int64_t round_up(std::size_t count, std::int64_t per) {
 
 using json::property;
 
-// What a tool call came back with, for the model and for checks: its text, and the reply as data.
 struct Answer {
     std::string text;
     json::Value value;
@@ -86,7 +82,6 @@ json::Value failure(std::string task, std::string path, std::string message) {
     return out;
 }
 
-// A fresh copy of a task's project at <work>/<task>.
 Result<std::string> copy_project(const Task& task, const std::string& work) {
     const fs::path to = fs::path(work) / task.name;
     std::error_code error;
@@ -120,8 +115,6 @@ json::Value regression(std::string what, const json::Value* baseline, std::int64
     return out;
 }
 
-// Runs a task's checks once it has been done. Without the solution's replies (a live run), checks
-// on its steps are skipped.
 void run_checks(const Task& task, command::Session& session,
                 const std::vector<json::Value>* replies, json::Array& failed) {
     const json::Value* checks = task.spec.find("checks");
@@ -155,7 +148,6 @@ void run_checks(const Task& task, command::Session& session,
     }
 }
 
-// The server's instructions and tools, as an agent reads them when it connects.
 struct Setup {
     std::string instructions;
     json::Value tools;
@@ -169,7 +161,7 @@ Setup setup_of(command::mcp::Server& server) {
     return {hello.value.find("instructions")->as_string(), *tools.value.find("tools")};
 }
 
-} // namespace
+}
 
 std::int64_t estimate_tokens(std::string_view text) {
     std::int64_t tokens = 0;
@@ -189,12 +181,12 @@ std::int64_t estimate_tokens(std::string_view text) {
         } else if (digit(c)) {
             tokens += round_up(run(digit), kDigitsPerToken);
         } else if (c == ' ') {
-            ++i; // spaces go with the word after them
+            ++i;
         } else if (line_space(c)) {
             run([](unsigned char next) { return line_space(next) || next == ' '; });
-            ++tokens; // a line break and the indent after it
+            ++tokens;
         } else if (c >= 0x80U) {
-            ++i; // one token for each character beyond ASCII
+            ++i;
             while (i < text.size() && (at(i) & 0xC0U) == 0x80U) {
                 ++i;
             }
@@ -431,7 +423,6 @@ Result<json::Value> run_live(const Options& options, const Live& live) {
             request.messages.push_back({.role = ai::Role::System, .text = setup.instructions});
             request.messages.push_back(
                 {.role = ai::Role::User, .text = task.spec.find("prompt")->as_string()});
-            // As a client does, the tools are listed again when tools_load changes them.
             const auto offer = [&request](const json::Value& tools) {
                 request.tools.clear();
                 for (const json::Value& tool : tools.as_array()) {
@@ -495,7 +486,6 @@ Result<json::Value> run_live(const Options& options, const Live& live) {
             if (finished) {
                 run_checks(task, session, nullptr, failed);
                 if (const json::Value* expected = task.spec.find("answer"); expected != nullptr) {
-                    // An answer, or the answers a question takes any of.
                     std::vector<std::string> answers;
                     if (expected->is_array()) {
                         for (const json::Value& one : expected->as_array()) {
@@ -582,4 +572,4 @@ json::Value baseline_of(const json::Value& report) {
     return out;
 }
 
-} // namespace slash::bench
+}

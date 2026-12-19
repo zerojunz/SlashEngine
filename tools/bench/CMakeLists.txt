@@ -1,5 +1,3 @@
-# The benchmark of standard agent tasks (bench/), which counts the calls and tokens each costs
-# over MCP. Used by slash-cli; games never link it.
 add_library(slash_bench src/bench.cpp)
 add_library(slash::bench ALIAS slash_bench)
 

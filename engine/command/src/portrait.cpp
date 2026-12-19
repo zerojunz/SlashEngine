@@ -36,7 +36,6 @@ json::Value expressions_of(const std::vector<std::pair<std::string, float>>& exp
     return out;
 }
 
-// Euler angles (YXZ, radians) that turn a camera or light at from to look at to.
 Vec3 looking(Vec3 from, Vec3 to) {
     const Vec3f d = to_float(to - from);
     const float across = std::sqrt((d.x * d.x) + (d.z * d.z));
@@ -50,8 +49,6 @@ Result<void> create(Session& stage, std::string_view id, json::Value components)
     return called(stage.call("entity.create", params), "making the portrait's stage");
 }
 
-// The recipe's measures, read as the stage's assets read files, so a recipe the host staged (in
-// SessionOptions::files) is found.
 Result<world::CharacterMeasures> measures_of(Session& stage, const std::string& recipe) {
     const world::FileReader read = [&stage](std::string_view path) -> Result<std::string> {
         auto text = stage.assets().read(path, "character");
@@ -76,8 +73,6 @@ Result<world::CharacterMeasures> measures_of(Session& stage, const std::string& 
     return world::character_measures(parsed.value());
 }
 
-// How far from the vertical axis the character's model reaches in any direction (zero when it
-// can't be loaded), so that a body fits a frame whatever way it is turned.
 float body_radius(Session& stage, const std::string& recipe) {
     auto loaded = stage.assets().load<scene3d::Model>(recipe);
     if (!loaded) {
@@ -89,20 +84,14 @@ float body_radius(Session& stage, const std::string& recipe) {
     return std::sqrt((across_x * across_x) + (across_z * across_z));
 }
 
-// Where a stage's lights shine from and toward.
 struct Lighting {
     Vec3 center;
     Vec3 key_from;
     Vec3 fill_from;
 };
 
-// A whole body's lights for a camera turned by `round` (the turn's cosine and sine): the key from
-// the camera's side and above, the fill from the other side.
 Lighting body_lighting(real_t height, Vec2f round) {
     const Vec3 c{0.0F, height * 0.5F, 0.0F};
-    // Sun lights shine by their direction alone. A whole body takes its key light from further
-    // round toward the camera's side than a head does (the turn's whole share, not 0.6 of it), so
-    // a turned figure stays lit down its front.
     const real_t scale = height * 0.5F;
     return {.center = c,
             .key_from = {c.x + (round.y * scale) + (0.5F * scale), c.y + (0.7F * scale),
@@ -110,7 +99,6 @@ Lighting body_lighting(real_t height, Vec2f round) {
             .fill_from = {c.x - (0.7F * scale), c.y + (0.1F * scale), c.z + (0.5F * scale)}};
 }
 
-// The stage's key and fill lights and its environment, over the background's color.
 Result<void> add_lights(Session& stage, const Lighting& lights, Vec4 background) {
     const Vec3 c = lights.center;
     if (auto made =
@@ -138,13 +126,10 @@ Result<void> add_lights(Session& stage, const Lighting& lights, Vec4 background)
                                    {"ambient_light_color", json::Array{0.35, 0.35, 0.38, 1.0}}}}});
 }
 
-// The margin a body's reach is fitted with, which perspective needs: what is nearer the camera
-// looks bigger.
 constexpr float kReachMargin = 1.08F;
-// The tangent of half the 30 degree lens.
 constexpr float kHalfLens = 0.2679F;
 
-} // namespace
+}
 
 Result<void> stage_3d(Session& stage, const View3D& view, Vec2 viewport) {
     auto measures = measures_of(stage, view.recipe);
@@ -153,8 +138,6 @@ Result<void> stage_3d(Session& stage, const View3D& view, Vec2 viewport) {
     }
     const float turn = view.turn;
     const Vec2f round = cos_sin(turn);
-    // A 30 degree lens. A head and neck fill about four fifths of the frame; a body its whole
-    // height less 6% of it at each end.
     Vec3 c{};
     real_t reach = 0;
     Vec3 target{};
@@ -170,8 +153,6 @@ Result<void> stage_3d(Session& stage, const View3D& view, Vec2 viewport) {
         const real_t height = measures.value().top;
         c = {0.0F, height * 0.5F, 0.0F};
         reach = (height * 0.5F * kBodyView) / kHalfLens;
-        // A frame narrower than the model's reach (a cape or a sword turned to the camera's
-        // side) backs the camera off until the reach fits, with a margin.
         if (viewport.x > 0.0F && viewport.y > 0.0F) {
             const float aspect = viewport.x / viewport.y;
             reach = std::max<real_t>(reach, (body_radius(stage, view.recipe) * kReachMargin) /
@@ -220,8 +201,6 @@ Result<void> stage_sprite_3d(Session& stage, const SpriteView3D& view, Vec2 view
     const Vec3 c{0.0F, height * 0.5F, 0.0F};
     const Vec2f round = cos_sin(view.turn);
     const Vec2f down = cos_sin(view.pitch);
-    // An orthographic camera sees as much at any distance: this one stands well clear of the
-    // figure and what it holds, looking at the middle of its height.
     constexpr real_t kDistance = 10.0F;
     const Vec3 eye{c.x + (down.x * round.y * kDistance), c.y + (down.y * kDistance),
                    c.z + (down.x * round.x * kDistance)};
@@ -258,7 +237,6 @@ float body_aspect(const Session& host, const std::string& recipe, const Files& f
     if (!measures || measures.value().top <= 0.0F) {
         return 0.0F;
     }
-    // The body view shows kBodyView times the height, half of it either side of the middle.
     return (body_radius(session, recipe) * kReachMargin) /
            (measures.value().top * kBodyView * 0.5F);
 }
@@ -290,7 +268,6 @@ Result<void> stage_2d(Session& stage, const std::string& recipe, float pixels_pe
             return made;
         }
     } else {
-        // Nothing behind the cut-out: the frame is cleared to nothing.
         canvas::Settings frame = canvas::settings(stage.world());
         frame.clear_color = {.r = 0.0F, .g = 0.0F, .b = 0.0F, .a = 0.0F};
         canvas::set_settings(stage.world(), frame);
@@ -387,4 +364,4 @@ Result<void> draw_frames(Session& host, const Files& files, const FrameRun& run,
     return {};
 }
 
-} // namespace slash::command::portrait
+}

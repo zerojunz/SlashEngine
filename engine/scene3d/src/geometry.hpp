@@ -14,7 +14,6 @@
 
 namespace slash::scene3d::detail {
 
-// The epsilon for approximate comparisons.
 inline constexpr float kEpsilon = 0.00001F;
 
 inline float component(Vec3 v, int axis) {
@@ -46,7 +45,6 @@ inline float length(Vec3 v) {
     return std::sqrt(dot(v, v));
 }
 
-// Normalizes; zero stays zero.
 inline Vec3 normalized(Vec3 v) {
     const float squared = dot(v, v);
     if (squared == 0.0F) {
@@ -64,7 +62,6 @@ inline Vec3 multiply(Vec3 a, Vec3 b) {
     return {a.x * b.x, a.y * b.y, a.z * b.z};
 }
 
-// Approximate equality.
 inline bool equal_approx(float a, float b) {
     if (a == b) {
         return true;
@@ -80,12 +77,10 @@ inline bool equal_approx(Vec3 a, Vec3 b) {
     return equal_approx(a.x, b.x) && equal_approx(a.y, b.y) && equal_approx(a.z, b.z);
 }
 
-// A plane: the points p with normal·p = d.
 struct Plane {
     Vec3 normal;
     float d = 0.0F;
 
-    // Plane(p1, p2, p3), clockwise.
     static Plane through(Vec3 a, Vec3 b, Vec3 c) {
         Plane out;
         out.normal = normalized(cross(a - c, a - b));
@@ -104,7 +99,6 @@ struct Plane {
     }
     [[nodiscard]] bool empty() const { return normal == Vec3{} && d == 0.0F; }
     [[nodiscard]] Vec3 project(Vec3 p) const { return p - (normal * distance_to(p)); }
-    // Plane::intersects_segment: where the segment from begin to end crosses it, if it does.
     [[nodiscard]] bool intersects_segment(Vec3 begin, Vec3 end, Vec3& intersection) const {
         const Vec3 segment = begin - end;
         const float den = dot(normal, segment);
@@ -121,7 +115,6 @@ struct Plane {
     }
 };
 
-// An axis-aligned bounding box.
 struct Box {
     Vec3 position;
     Vec3 size;
@@ -161,7 +154,6 @@ struct Box {
                p.x <= position.x + size.x && p.y <= position.y + size.y &&
                p.z <= position.z + size.z;
     }
-    // AABB::intersects: whether they overlap by more than touching.
     [[nodiscard]] bool intersects(const Box& o) const {
         for (int axis = 0; axis < 3; ++axis) {
             if (component(position, axis) >=
@@ -174,7 +166,6 @@ struct Box {
     }
 };
 
-// Geometry3D::planeBoxOverlap.
 inline bool plane_box_overlap(Vec3 normal, float d, Vec3 max_box) {
     Vec3 vmin;
     Vec3 vmax;
@@ -194,7 +185,6 @@ inline bool plane_box_overlap(Vec3 normal, float d, Vec3 max_box) {
     return dot(normal, vmax) + d >= 0.0F;
 }
 
-// Geometry3D::triangle_box_overlap: Tomas Akenine-Möller's separating axis test.
 inline bool triangle_box_overlap(Vec3 center, Vec3 half, const std::array<Vec3, 3>& triangle) {
     const Vec3 v0 = triangle[0] - center;
     const Vec3 v1 = triangle[1] - center;
@@ -202,8 +192,6 @@ inline bool triangle_box_overlap(Vec3 center, Vec3 half, const std::array<Vec3, 
     const Vec3 e0 = v1 - v0;
     const Vec3 e1 = v2 - v1;
     const Vec3 e2 = v0 - v2;
-    // A test along one edge's cross product with an axis: pa and pb are the two vertices'
-    // projections, r the box's.
     const auto separated = [](float pa, float pb, float r) {
         const float lo = std::min(pa, pb);
         const float hi = std::max(pa, pb);
@@ -249,7 +237,6 @@ inline bool triangle_box_overlap(Vec3 center, Vec3 half, const std::array<Vec3, 
     return plane_box_overlap(normal, -dot(normal, v0), half);
 }
 
-// Face3::get_closest_point_to: the point of the triangle nearest p.
 inline Vec3 closest_point_on_triangle(const std::array<Vec3, 3>& triangle, Vec3 p) {
     const Vec3 edge0 = triangle[1] - triangle[0];
     const Vec3 edge1 = triangle[2] - triangle[0];
@@ -318,4 +305,4 @@ inline Vec3 closest_point_on_triangle(const std::array<Vec3, 3>& triangle, Vec3 
     return triangle[0] + (edge0 * s) + (edge1 * t);
 }
 
-} // namespace slash::scene3d::detail
+}

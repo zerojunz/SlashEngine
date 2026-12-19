@@ -73,7 +73,6 @@ bool ends_with_lower(std::string_view path, std::string_view suffix) {
     return true;
 }
 
-// path with its extension, the part after its last '.' (or the given suffix), replaced.
 std::string with_suffix(std::string_view path, std::string_view old_suffix,
                         std::string_view suffix) {
     std::string_view base = path;
@@ -178,7 +177,6 @@ Reply score_import(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// Reads, parses and validates a project's score file; a failure is the reply to send.
 std::optional<Reply> load_score(Session& session, const std::string& path, Score& score) {
     auto read = session.read_project_file(path);
     if (!read) {
@@ -242,7 +240,6 @@ Reply score_export(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// A number as JSON, whole numbers without a fraction.
 json::Value number(double value) {
     if (value == std::floor(value) && std::abs(value) < 1e15) {
         return static_cast<std::int64_t>(value);
@@ -257,7 +254,6 @@ json::Value decibels(double db) {
     return number(std::round(db * 10.0) / 10.0);
 }
 
-// A track's name as a file name: letters, digits, '-' and '_', the rest as '_'.
 std::string file_name(std::string_view name) {
     std::string out;
     for (const char c : name) {
@@ -268,7 +264,6 @@ std::string file_name(std::string_view name) {
     return out.empty() ? "track" : out;
 }
 
-// The stems' file names, one per track in order, made unique.
 std::vector<std::string> stem_names(const Score& score) {
     std::vector<std::string> names;
     std::set<std::string> taken;
@@ -283,7 +278,6 @@ std::vector<std::string> stem_names(const Score& score) {
     return names;
 }
 
-// A stem's .audio.json file: its sound, timed by the score's beats, looping if it loops.
 json::Value stem_audio(const std::string& source, const Score& score, bool loop, bool ogg) {
     json::Value doc;
     doc["format"] = 1;
@@ -303,7 +297,6 @@ json::Value stem_audio(const std::string& source, const Score& score, bool loop,
     return doc;
 }
 
-// A stem's file in the out folder.
 std::string stem_file(const std::string& out, const std::string& name, std::string_view extension) {
     std::string file = out;
     file += '/';
@@ -447,7 +440,6 @@ Reply soundtrack_render(Session& session, const json::Value& params) {
         }
     }
 
-    // The music: every stem rendered so far, played together.
     const std::string music = out + ".audio.json";
     json::Array layers;
     for (std::size_t t = 0; t < score.tracks.size(); ++t) {
@@ -495,8 +487,6 @@ Reply soundtrack_render(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// The storyboard's entries, or the reply saying why they don't load.
-// Why id names no cue, or "" if it does.
 std::string cue_error(const json::Object& entries, const std::string& id) {
     if (!id.starts_with("cue/")) {
         return R"(expected a cue's ID, such as "cue/harbor"; got ")" + id + "\"";
@@ -552,7 +542,6 @@ Reply soundtrack_arrange(Session& session, const json::Value& params) {
                               "no cue has music yet; name each cue's files in its music field",
                               std::move(data));
     }
-    // The layers first, then the music that plays them.
     arranged.files.emplace_back(options.out, std::move(arranged.music));
     json::Array files;
     for (const auto& [path, document] : arranged.files) {
@@ -585,7 +574,6 @@ Reply soundtrack_plan(Session& session, const json::Value& params) {
         return std::move(*failed);
     }
 
-    // Every scene in the project except exports in build/, the open one as it is now.
     auto files = platform::list_files(session.options().project_root,
                                       [](std::string_view folder) { return folder != "build/"; });
     if (!files) {
@@ -609,7 +597,6 @@ Reply soundtrack_plan(Session& session, const json::Value& params) {
         if (!contents) {
             continue;
         }
-        // A scene that doesn't parse is scene validate's to report.
         if (auto document = json::parse(*contents); document) {
             add_scene(path, document.value());
         }
@@ -638,7 +625,7 @@ Reply soundtrack_plan(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-} // namespace
+}
 
 std::optional<command::Reply> load_storyboard(command::Session& session, json::Object& entries) {
     auto loaded = storyboard::load(
@@ -796,4 +783,4 @@ void register_commands(command::Registry& registry) {
     });
 }
 
-} // namespace slash::soundtrack
+}

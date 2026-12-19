@@ -1,10 +1,3 @@
-// Sprites and flipbook animation: Sprite2D draws a texture, or one frame of a sprite sheet, and
-// Flipbook2D plays the animations in a .frames.json file on it.
-//
-// main.scene.json has three sprites and hero.frames.json two animations of the same sheet. This
-// program writes the sheet, plays the hero's animations with the commands an agent sends, then
-// draws the scene into a texture. Sessions and games set the canvas up themselves; a world of your
-// own needs slash::canvas::install(world, assets).
 
 #include "slash/canvas/canvas.hpp"
 #include "slash/command/builtin.hpp"
@@ -31,7 +24,6 @@ namespace json = slash::json;
 namespace render = slash::render;
 namespace world = slash::world;
 
-// Stops with the error if a call fails, so the output never hides one.
 void check(const slash::Result<void>& result) {
     if (!result) {
         std::fprintf(stderr, "%s\n", result.error().message.c_str());
@@ -39,8 +31,6 @@ void check(const slash::Result<void>& result) {
     }
 }
 
-// A sheet of four 16x16 frames in a row: red, green, blue and white. Games ship PNG files made in
-// an image editor or by a generator; this one is made here so the example has no binary file.
 void write_sheet(const char* path) {
     constexpr std::uint32_t kFrame = 16;
     constexpr std::array<std::array<std::uint8_t, 4>, 4> kColors{{
@@ -63,7 +53,6 @@ void write_sheet(const char* path) {
     std::printf("wrote %s: %ux%u, 4 frames\n", path, sheet.width, sheet.height);
 }
 
-// Prints the call as an agent would make it, then the reply.
 void call(command::Session& session, std::string_view name, std::string_view params) {
     const json::Value value = json::parse(params).value();
     std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -73,7 +62,7 @@ void call(command::Session& session, std::string_view name, std::string_view par
                   .c_str());
 }
 
-} // namespace
+}
 
 int main() {
     write_sheet("hero.png");
@@ -88,13 +77,9 @@ int main() {
 
     call(session, "scene.open", R"({"path": "main.scene.json"})");
     call(session, "events.subscribe", R"({"kinds": ["animation_finished"]})");
-    // "walk" plays at 8 frames a second. Ticks here are 1/16 s, so it moves a frame every two
-    // ticks. The animated_sprite_2d system sets the hero's Sprite2D to the frame to draw; the
-    // hero had no Sprite2D, so it gave it one.
     call(session, "step", R"({"ticks": 3, "tick_seconds": 0.0625})");
     call(session, "entity.get", R"({"id": "hero", "components": ["Flipbook2D", "Sprite2D"],
         "omit_defaults": true})");
-    // "jump" doesn't loop: it stops on its last frame and emits animation_finished.
     call(session, "component.set", R"({"id": "hero", "components": {"Flipbook2D":
         {"animation": "jump", "frame": 0, "frame_progress": 0}}})");
     call(session, "run.until", R"({"with": ["Flipbook2D"], "tick_seconds": 0.0625,
@@ -102,8 +87,6 @@ int main() {
         "include": ["Flipbook2D"]})");
     call(session, "events.read", R"({"subscription": "events_1"})");
 
-    // The two triangles the sign draws: frame 3 of the 64x16 sheet, centered on its position,
-    // scaled by 2 and mirrored by flip_h (u runs from 1 back to 0.75).
     const world::World& game = session.world();
     const entt::entity sign = game.find("sign");
     const auto quad = canvas::sprite_quad(game.ecs().get<world::Sprite2D>(sign),
@@ -115,9 +98,6 @@ int main() {
         std::printf("  %g, %g, %g, %g\n", vertex.x, vertex.y, vertex.u, vertex.v);
     }
 
-    // Between ticks, a frame draws each sprite part of the way from where it was before the last
-    // tick to where it is now, so motion looks smooth at any frame rate. Rotation turns the short
-    // way round: from 3 to -3 radians passes pi, not 0.
     world::Transform2D before;
     before.rotation = 3.0F;
     world::Transform2D now;
@@ -127,8 +107,6 @@ int main() {
     std::printf("halfway: position %g, %g, rotation %.4f\n", halfway.position.x, halfway.position.y,
                 halfway.rotation);
 
-    // Draw into a 128x96 texture. The sign has z_index -1, so it goes under the hero, and the
-    // ghost is hidden. "nearest" keeps pixel art sharp for sprites that don't pick a filter.
     const auto device =
         render::create_device_or_null({.window = nullptr, .driver = "auto", .debug = false});
     canvas::CanvasRenderer renderer(*device, session.assets());

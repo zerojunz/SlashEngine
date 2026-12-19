@@ -1,17 +1,3 @@
-// A game's own temporal upscaler, as DLSS, XeSS or FSR 4 come in from a vendor's SDK.
-//
-// render::add_upscaler takes one marked temporal with a make_temporal function. Where the project
-// names it and FSR 2 would run (the clustered renderer, a scale under 1), the device runs it in FSR
-// 2's place and hands it each frame's color, depth and motion vectors at the render size, the
-// output at the window's size, the camera's jitter and whether its history starts over. On a GPU
-// those are the native API's objects (a VkImage, an ID3D12Resource, an MTLTexture) and the command
-// buffer, which a vendor's library takes; on the software device, which frame.capture draws with,
-// they are float pixels, so a game sees what its upscaler gets on any machine.
-//
-// This one splats: each frame it moves its history by the motion vectors, then writes each render
-// pixel's color into the window pixel its jittered sample fell in. Over a few frames the jitter
-// visits every window pixel, so edges come out at the window's resolution from frames drawn at a
-// quarter of its pixels. Everything draws on the CPU, so the output is the same on every machine.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -40,7 +26,6 @@ namespace command = slash::command;
 namespace json = slash::json;
 namespace render = slash::render;
 
-// Calls a command and prints its result or error, as an agent would see it.
 void call(command::Session& session, std::string_view name, std::string_view params) {
     const command::Reply reply = session.call(name, json::parse(params).value());
     const std::string shown =
@@ -49,18 +34,14 @@ void call(command::Session& session, std::string_view name, std::string_view par
                 static_cast<int>(params.size()), params.data(), shown.c_str());
 }
 
-// Where pixel (x, y)'s first channel is in an image width pixels wide of four channels.
 std::ptrdiff_t offset(std::uint32_t x, std::uint32_t y, std::uint32_t width) {
     return static_cast<std::ptrdiff_t>(((std::size_t{y} * width) + x) * 4);
 }
 
-// Moves its history along the motion vectors, then splats the frame's samples into it.
 class Splat final : public render::TemporalUpscaler {
 public:
     slash::Result<void> upscale(const render::TemporalFrame& frame) override {
         if (frame.device.backend != render::Backend::Software) {
-            // A vendor's library would take frame.device, frame.commands and the textures'
-            // images here; this example only runs on the CPU.
             return slash::make_error(slash::ErrorCode::InvalidArgument, "splat runs on the CPU");
         }
         const render::NativeTexture& color = frame.color;
@@ -74,7 +55,6 @@ public:
             return (std::size_t{y} * color.width) + x;
         };
 
-        // A first frame, or a new size, starts from the render pixels stretched.
         if (frame.reset || history_.size() != pixels * 4) {
             history_.assign(pixels * 4, 0.0F);
             for (std::uint32_t y = 0; y < out.height; ++y) {
@@ -88,8 +68,6 @@ public:
             }
         }
 
-        // Each window pixel was at its place plus its motion a frame before (in texture
-        // coordinates), so it takes the history from there.
         std::vector<float> moved(history_.size());
         for (std::uint32_t y = 0; y < out.height; ++y) {
             for (std::uint32_t x = 0; x < out.width; ++x) {
@@ -110,8 +88,6 @@ public:
         }
         history_ = std::move(moved);
 
-        // The jitter moved the picture by jitter render pixels, so a render pixel's center saw
-        // the point jitter to its left and above: that window pixel takes its color.
         const float scale_x = static_cast<float>(out.width) / static_cast<float>(color.width);
         const float scale_y = static_cast<float>(out.height) / static_cast<float>(color.height);
         for (std::uint32_t y = 0; y < color.height; ++y) {
@@ -130,8 +106,6 @@ public:
         }
         std::copy(history_.begin(), history_.end(), out.pixels.begin());
 
-        // What the device handed over, for the example to print: the farthest anything moved
-        // is in window pixels.
         float moved_most = 0.0F;
         for (std::size_t i = 0; i + 1 < frame.motion.pixels.size(); i += 2) {
             moved_most =
@@ -151,12 +125,9 @@ private:
     int frames_ = 0;
 };
 
-} // namespace
+}
 
 int main() {
-    // A game adds its upscalers before it draws, for project.json and display.set to name. An
-    // SDK package's register function would add the vendor's, and its supports function would
-    // check the GPU and driver.
     if (auto added = render::add_upscaler({.name = "splat",
                                            .temporal = true,
                                            .supports = {},
@@ -187,28 +158,20 @@ int main() {
     command::Session session(components, commands, options);
     call(session, "scene.open", R"({"path": "main.scene.json"})");
 
-    // Pixels across the card's left edge, which steps two window pixels at a time while each
-    // render pixel covers four of them.
     const std::string_view points =
         R"({"points": [[59, 45], [60, 45], [61, 45], [62, 45], [63, 45], [64, 45]]})";
     const std::string_view settle =
         R"({"points": [[59, 45], [60, 45], [61, 45], [62, 45], [63, 45], [64, 45]], "frames": 7})";
 
-    // The first frame starts the history over: the card at 80x45, stretched.
     call(session, "frame.capture", points);
-    // Seven more frames splat samples between the render pixels' centers.
     call(session, "frame.capture", settle);
-    // At full size nothing upscales, so the splat isn't called: the edge is where it settled.
     call(session, "display.set", R"({"scaling": {"scale": 1.0}})");
     call(session, "frame.capture", points);
 
-    // Back at half size, a new splat starts its history over, then settles again.
     call(session, "display.set", R"({"scaling": {"scale": 0.5}})");
     call(session, "frame.capture", points);
     call(session, "frame.capture", settle);
 
-    // The card turns: motion vectors carry the history to where the card went, and the frame's
-    // samples land on the new edge.
     call(session, "component.set",
          R"({"id": "card", "components": {"Transform3D": {"rotation": [0.0, 0.0, 0.6]}}})");
     call(session, "frame.capture", points);

@@ -148,20 +148,15 @@ using detail::Condition;
 using detail::Selection;
 using world::ComponentType;
 
-// run.until gives up after this many ticks unless told otherwise: ten seconds at 60 ticks a second.
 constexpr std::int64_t kDefaultUntilTicks = 600;
 constexpr std::int64_t kDefaultLogLines = 50;
 constexpr double kDefaultTickSeconds = 1.0 / 60.0;
 constexpr std::string_view kDefaultSnapshot = "default";
 constexpr std::int64_t kDefaultEventLimit = 100;
-// Light masks have 20 bits, and z indexes run from -4096 to 4096.
 constexpr std::int64_t kMaxLightMask = (std::int64_t{1} << 20) - 1;
 constexpr std::int64_t kMinZIndex = -4096;
 constexpr std::int64_t kMaxZIndex = 4096;
 
-// ---- Params schemas ----
-
-// An entity ID: up to 64 characters, or 255 for one an instanced scene brings ("hero/sprite").
 json::Value id_property(std::string_view description) {
     json::Value schema = property("string", description);
     schema["minLength"] = 1;
@@ -178,7 +173,6 @@ json::Value integer_property(std::string_view description, std::int64_t minimum,
     return schema;
 }
 
-// The params schema of a command that takes none.
 json::Value no_params() {
     json::Value schema;
     schema["type"] = "object";
@@ -186,15 +180,11 @@ json::Value no_params() {
     return schema;
 }
 
-// ---- Params access ----
-
 std::int64_t integer(const json::Value& params, std::string_view key, std::int64_t fallback) {
     const json::Value* value = params.find(key);
     return value != nullptr && value->is_number() ? static_cast<std::int64_t>(value->as_double())
                                                   : fallback;
 }
-
-// ---- Errors ----
 
 template <typename Range>
 void add_hint(std::string& message, std::string_view name, const Range& candidates) {
@@ -232,9 +222,6 @@ std::string member_path(std::string_view base, std::string_view key) {
     return std::string(base) + "/" + json::pointer_escape(key);
 }
 
-// ---- Components ----
-
-// A standalone JSON Schema for one component's fields.
 json::Value component_schema(const ComponentType& type) {
     world::SchemaBuilder builder;
     json::Value schema = type.schema(builder);
@@ -242,8 +229,6 @@ json::Value component_schema(const ComponentType& type) {
     return schema;
 }
 
-// Validates fields against the component's schema, then assigns them, adding the component if
-// the entity lacks it. path is the JSON Pointer of fields inside the params.
 std::optional<Reply> apply_component(world::World& world, entt::entity entity,
                                      const ComponentType& type, const json::Value& fields,
                                      const std::string& path) {
@@ -261,7 +246,6 @@ std::optional<Reply> apply_component(world::World& world, entt::entity entity,
     return std::nullopt;
 }
 
-// Looks up the component names in a params array; reports the first unknown one.
 std::optional<Reply> lookup_components(const world::ComponentRegistry& components,
                                        const json::Value* names, std::string_view path,
                                        std::vector<const ComponentType*>& out) {
@@ -279,8 +263,6 @@ std::optional<Reply> lookup_components(const world::ComponentRegistry& component
     return std::nullopt;
 }
 
-// The entity's components as {"Type": {fields}}: only the listed types if any are given, every
-// registered type otherwise.
 json::Value components_json(const world::World& world, entt::entity entity,
                             const std::vector<const ComponentType*>& only, bool omit_defaults) {
     json::Value out = json::Object{};
@@ -301,9 +283,6 @@ json::Value components_json(const world::World& world, entt::entity entity,
     return out;
 }
 
-// ---- Scene files ----
-
-// Checks that a params path names a scene file inside the project and returns the full path.
 Result<std::string> scene_file(const Session& session, std::string_view path) {
     if (!path.ends_with(world::kSceneSuffix) || path.size() == world::kSceneSuffix.size()) {
         return make_error(ErrorCode::InvalidArgument,
@@ -324,8 +303,6 @@ json::Value errors_json(const std::vector<json::ValidationError>& errors) {
     return items;
 }
 
-// ---- Describe ----
-
 Reply engine_describe(Session& session, const json::Value& params) {
     const bool full = flag(params, "full");
     json::Value result;
@@ -338,7 +315,6 @@ Reply engine_describe(Session& session, const json::Value& params) {
     }
     result["capabilities"] = std::move(granted);
 
-    // Names only by default: MCP clients already have the descriptions as tool definitions.
     json::Array commands;
     for (const Command& command : session.commands().commands()) {
         if (!full) {
@@ -373,7 +349,6 @@ Reply engine_describe(Session& session, const json::Value& params) {
     }
     result["components"] = std::move(components);
 
-    // In the order they run.
     json::Array systems;
     for (const world::SystemInfo& system : session.world().systems()) {
         if (!full) {
@@ -386,7 +361,6 @@ Reply engine_describe(Session& session, const json::Value& params) {
             item["doc"] = system.doc;
         }
         item["priority"] = system.priority;
-        // Threaded systems with the same stage run at the same time.
         if (system.threaded) {
             item["threaded"] = true;
             item["stage"] = static_cast<std::int64_t>(system.stage);
@@ -400,14 +374,12 @@ Reply engine_describe(Session& session, const json::Value& params) {
         systems.push_back(std::move(item));
     }
     result["systems"] = std::move(systems);
-    // The game's own code, when it has some loaded or failing.
     if (const gameplay::Host* code = session.options().gameplay; code != nullptr) {
         json::Value status = code->status();
         if (code->loaded() || status.find("error") != nullptr) {
             result["gameplay"] = std::move(status);
         }
     }
-    // The plugins the project loaded, with what each added.
     if (const plugin::Plugins* plugins = session.options().plugins;
         plugins != nullptr && plugins->size() > 0) {
         result["plugins"] = plugins->status();
@@ -416,7 +388,6 @@ Reply engine_describe(Session& session, const json::Value& params) {
     result["scene"]["path"] = session.scene_path();
     result["scene"]["entities"] = session.world().size();
     result["scene"]["tick"] = session.world().tick();
-    // Only hosts that tick the world on their own clock can play.
     if (session.commands().find("play") != nullptr) {
         result["scene"]["playing"] = session.playing();
     }
@@ -585,8 +556,6 @@ Reply schema_get(Session& session, const json::Value& params) {
     return Reply::success(command->params);
 }
 
-// ---- Scenes ----
-
 Reply scene_get(Session& session, const json::Value& /*params*/) {
     json::Value result;
     result["path"] = session.scene_path();
@@ -697,8 +666,6 @@ Reply scene_save(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- Entities ----
-
 Reply entity_create(Session& session, const json::Value& params) {
     world::World& world = session.world();
     entt::entity entity = entt::null;
@@ -743,8 +710,6 @@ Reply entity_destroy(Session& session, const json::Value& params) {
         return unknown_entity(world, id, "/id");
     }
     auto& ecs = world.ecs();
-    // An entity's children go with it: the entities in its Transform2D, Widget and ScreenLayer
-    // children go too, and theirs, and those its instanced scene brought.
     std::vector<entt::entity> doomed{entity};
     std::unordered_set<entt::entity> seen{entity};
     const std::vector<std::string_view> ids = world.ids();
@@ -776,7 +741,6 @@ Reply entity_destroy(Session& session, const json::Value& params) {
             }
         }
     }
-    // They leave the lists of the parents that stay.
     const auto gone = [&](entt::entity child) { return seen.contains(child); };
     for (const auto [other, transform] : ecs.view<world::Transform2D>().each()) {
         if (!seen.contains(other) && std::ranges::any_of(transform.children, gone)) {
@@ -826,7 +790,6 @@ Reply entity_get(Session& session, const json::Value& params) {
         result["extends"] = link->path;
     }
     result["components"] = components_json(world, entity, only, flag(params, "omit_defaults"));
-    // An entity inside another's space: its parent and where it is in the world.
     if (const world::Tree2D tree(world); tree.parent(entity) != entt::null) {
         const world::Transform2D placed = tree.global(entity);
         json::Value global;
@@ -841,8 +804,6 @@ Reply entity_get(Session& session, const json::Value& params) {
     }
     return Reply::success(std::move(result));
 }
-
-// ---- Prefabs ----
 
 Reply prefab_save(Session& session, const json::Value& params) {
     const std::string id = string_at(params, "id");
@@ -873,7 +834,6 @@ Reply prefab_save(Session& session, const json::Value& params) {
     }
     const json::Value prefab = world::save_prefab(session.world(), entity);
     const std::string contents = json::write(prefab) + "\n";
-    // Load it as it would be read back, which catches a prefab that would extend itself.
     const world::FileReader& files = session.world().file_reader();
     const world::FileReader read_back = [&](std::string_view name) -> Result<std::string> {
         return name == path ? Result<std::string>(contents) : files(name);
@@ -892,7 +852,6 @@ Reply prefab_save(Session& session, const json::Value& params) {
             return Reply::failure(written.error());
         }
     }
-    // The rest of this command, such as a batch making instances, sees the new prefab.
     session.world().forget_prefabs();
     session.world().cache_prefab(path, std::move(base).value());
     json::Value result;
@@ -910,11 +869,8 @@ Reply prefab_save(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- Assets ----
-
 Reply asset_list(Session& session, const json::Value& params) {
     const std::string type = string_at(params, "type");
-    // A prefab's references are the entities that extend it.
     std::map<std::string, std::size_t, std::less<>> instances;
     for (const auto [entity, link] : session.world().ecs().view<const world::PrefabLink>().each()) {
         ++instances[link.path];
@@ -943,8 +899,6 @@ Reply asset_list(Session& session, const json::Value& params) {
     result["assets"] = std::move(assets);
     return Reply::success(std::move(result));
 }
-
-// ---- Materials ----
 
 template <std::size_t N>
 std::array<float, N> floats(const json::Value& array) {
@@ -1000,7 +954,7 @@ Reply material_eval(Session& session, const json::Value& params) {
     }
     const json::Value* time = params.find("time");
 
-    const canvas::CanvasMaterial plain; // no graph: the texture times the color
+    const canvas::CanvasMaterial plain;
     asset::Handle<canvas::CanvasMaterial> loaded;
     if (!path.empty()) {
         auto handle = session.assets().load<canvas::CanvasMaterial>(path);
@@ -1013,7 +967,6 @@ Reply material_eval(Session& session, const json::Value& params) {
     auto instance = canvas::instantiate(loaded ? *loaded : plain, overrides,
                                         time != nullptr ? time->as_double() : 0.0, &failed);
     if (!instance) {
-        // A param given here, or one of the entity's material_params.
         const json::Value* given = params.find("params");
         if (given != nullptr && given->find(failed) != nullptr) {
             return param_error(instance.error(), "/params/" + json::pointer_escape(failed));
@@ -1061,7 +1014,6 @@ Reply material_eval(Session& session, const json::Value& params) {
     for (const std::array<float, 4>& color : colors.value()) {
         json::Array channels;
         for (const float channel : color) {
-            // Three decimals are finer than 8-bit color.
             channels.emplace_back(std::round(static_cast<double>(channel) * 1000.0) / 1000.0);
         }
         out.emplace_back(std::move(channels));
@@ -1071,9 +1023,6 @@ Reply material_eval(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- Animations ----
-
-// A number as JSON, with no ".0" on whole ones.
 json::Value short_number(double value) {
     constexpr double kWhole = 1.0e15;
     if (value == std::floor(value) && std::abs(value) < kWhole) {
@@ -1082,7 +1031,6 @@ json::Value short_number(double value) {
     return value;
 }
 
-// Numbers rounded to four decimals, finer than a pixel or a degree, so replies stay short.
 json::Value rounded(const json::Value& value) {
     constexpr double kScale = 10000.0;
     if (value.is_number() && !value.is_int()) {
@@ -1170,12 +1118,10 @@ Reply animation_eval(Session& session, const json::Value& params) {
         }
         times.push_back(time);
     }
-    // A track's name in the result: its path, after its target's name and ':' if it has one, as in
-    // "Entity:property".
     const auto track_name = [](const animation::Track& track) {
         return track.target.empty() ? track.path : track.target + ":" + track.path;
     };
-    std::vector<std::string> paths; // and node tracks' nodes
+    std::vector<std::string> paths;
     for (const animation::Track& track : animation.tracks) {
         if (!track.path.empty()) {
             paths.push_back(track_name(track));
@@ -1265,7 +1211,6 @@ Reply animation_seek(Session& session, const json::Value& params) {
     double time = time_param != nullptr ? time_param->as_double() : 0.0;
     double length = 0.0;
     if (path.ends_with(animation::kAnimationSuffix)) {
-        // Checked here, so each error points at the param that is wrong.
         auto library = session.assets().load<animation::AnimationLibrary>(path);
         if (!library) {
             return param_error(library.error(), "/id");
@@ -1320,7 +1265,6 @@ Reply animation_seek(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// An entity's AnimationGraph and the tree its tree_root loads.
 struct TreeTarget {
     entt::entity entity = entt::null;
     asset::Handle<animation::AnimationTreeResource> tree;
@@ -1383,7 +1327,6 @@ Reply animation_tree(Session& session, const json::Value& params) {
             }
         }
         if (!parameter.input) {
-            // Each node's timings are left out: playing has the animations' times.
             if (component != nullptr && !parameter.name.starts_with("current_")) {
                 state[parameter.key] = rounded(*value);
             }
@@ -1431,7 +1374,6 @@ Reply animation_set_parameters(Session& session, const json::Value& params) {
             keys.emplace_back(parameter.key);
         }
     }
-    // Checked first, so a bad value changes nothing.
     const json::Object& given = params.find("parameters")->as_object();
     for (const auto& [key, value] : given) {
         const std::string at = member_path("/parameters", key);
@@ -1473,12 +1415,8 @@ Reply animation_set_parameters(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- Tile maps ----
-
-// The most cells one tilemap command takes.
 constexpr std::int64_t kMaxTileCells = 65536;
 
-// An entity's TileLayer2D, the tile set it draws from and its cells.
 struct LayerTarget {
     entt::entity entity = entt::null;
     asset::Handle<canvas::TileSet> set;
@@ -1511,7 +1449,6 @@ std::optional<Reply> find_layer(Session& session, const std::string& id, LayerTa
     return std::nullopt;
 }
 
-// The cells a tilemap command names, as "cells" or "rect".
 std::optional<Reply> target_cells(const json::Value& params, std::vector<Vec2i>& out) {
     const json::Value* cells = params.find("cells");
     const json::Value* rect = params.find("rect");
@@ -1549,7 +1486,6 @@ std::optional<Reply> target_cells(const json::Value& params, std::vector<Vec2i>&
     return std::nullopt;
 }
 
-// Writes cells back into the entity's layer after a change.
 void store_cells(Session& session, const LayerTarget& target) {
     auto& layer = session.world().ecs().get<world::TileLayer2D>(target.entity);
     canvas::encode_cells(target.cells, *target.set, layer);
@@ -1562,7 +1498,6 @@ json::Value changed_json(const std::string& id, std::size_t changed) {
     return result;
 }
 
-// Sets a cell to a tile, or erases it when there is none, and says how many cells changed.
 std::size_t put_cell(canvas::Cells& cells, Vec2i cell, const std::optional<canvas::TileRef>& tile) {
     if (!tile) {
         return cells.erase(cell);
@@ -1604,7 +1539,6 @@ Reply tilemap_set(Session& session, const json::Value& params) {
     return Reply::success(changed_json(id, changed));
 }
 
-// The terrain a band of tilemap.generate paints, by name, or the reply to fail with.
 std::optional<Reply> band_terrain(const canvas::TileSet& set, const json::Value& name,
                                   const std::string& at, int& out) {
     out = -1;
@@ -1655,9 +1589,6 @@ Reply tilemap_paint(Session& session, const json::Value& params) {
     return Reply::success(changed_json(id, changed.value()));
 }
 
-// Fills a rect of a TileLayer2D by noise: each cell takes the first band whose "below" its
-// noise value, 0 to 1, is under, and each band's terrain is painted on its cells in turn, as
-// tilemap.paint paints, or its tile set.
 Reply tilemap_generate(Session& session, const json::Value& params) {
     const std::string id = string_at(params, "id");
     LayerTarget target;
@@ -1772,7 +1703,6 @@ Reply tilemap_get(Session& session, const json::Value& params) {
             return param_error(code::kInvalidParams, "/rect",
                                "give cells, for their tiles and custom data, or rect, for rows");
         }
-        // Each cell's tile and its value in every custom data layer.
         const canvas::TileSet& set = *target.set;
         json::Array out;
         for (const json::Value& cell : asked->as_array()) {
@@ -1817,7 +1747,6 @@ Reply tilemap_get(Session& session, const json::Value& params) {
     if (auto failed = target_cells(params, cells)) {
         return std::move(*failed);
     }
-    // The layer's own keys, the first for each tile.
     const canvas::TileSet& set = *target.set;
     std::map<std::string, std::string, std::less<>> key_of;
     std::size_t length = 1;
@@ -1856,8 +1785,6 @@ Reply tilemap_get(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// Cells to the points at their centers, or points to the cells they are in, through the layer's
-// transform.
 Reply tilemap_convert(Session& session, const json::Value& params) {
     const std::string id = string_at(params, "id");
     LayerTarget target;
@@ -1895,8 +1822,6 @@ Reply tilemap_convert(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- Physics ----
-
 json::Value point_value(Vec2 point) {
     return rounded(json::Array{point.x, point.y});
 }
@@ -1923,7 +1848,6 @@ json::Value id_array(const world::World& world, const std::vector<entt::entity>&
     return ids;
 }
 
-// The filter a physics query's params describe, or the error for an unknown excluded ID.
 template <typename Filter>
 std::optional<Reply> query_filter(const world::World& world, const json::Value& params,
                                   Filter& filter) {
@@ -1949,8 +1873,6 @@ std::optional<Reply> query_filter(const world::World& world, const json::Value& 
     return std::nullopt;
 }
 
-// physics.raycast with [x, y, z] points, in 3D physics.
-// The "hit" of a raycast reply with the fields both dimensions give.
 template <typename Hit>
 json::Value& hit_json(const world::World& world, json::Value& result, const Hit& hit) {
     json::Value& found = result["hit"];
@@ -1978,11 +1900,9 @@ Reply physics_raycast_3d(Session& session, const json::Value& params) {
         return Reply::success(std::move(result));
     }
     json::Value& found = hit_json(world, result, *hit);
-    // A Foliage3D's instance hit, as its group and index.
     if (hit->cell && world.ecs().all_of<world::Foliage3D>(hit->entity)) {
         found["instance"] = json::Array{hit->cell->x, hit->cell->y};
     } else if (hit->cell) {
-        // A BlockMap3D's cell hit and the item in it.
         found["cell"] = json::Array{hit->cell->x, hit->cell->y, hit->cell->z};
         const auto* map = world.ecs().try_get<const world::BlockMap3D>(hit->entity);
         auto cells = map != nullptr ? scene3d::decode_grid_cells(*map)
@@ -2017,7 +1937,6 @@ Reply physics_raycast(Session& session, const json::Value& params) {
         return Reply::success(std::move(result));
     }
     json::Value& found = hit_json(world, result, *hit);
-    // A Foliage2D's instance hit, as its group and index, or a TileLayer2D's cell.
     if (hit->cell && world.ecs().all_of<world::Foliage2D>(hit->entity) &&
         !world.ecs().all_of<world::TileLayer2D>(hit->entity)) {
         found["instance"] = json::Array{hit->cell->x, hit->cell->y};
@@ -2030,8 +1949,6 @@ Reply physics_raycast(Session& session, const json::Value& params) {
 constexpr std::array<std::string_view, 7> kShapes3D{
     "box", "sphere", "capsule", "cylinder", "convex_polygon", "concave_polygon", "world_boundary"};
 
-// Whether physics.overlap's params ask about 3D physics: a point or position of three
-// coordinates, a rotation of three angles or a shape only 3D physics has.
 bool overlap_in_3d(const json::Value& params) {
     if (const json::Value* point = params.find("point"); point != nullptr) {
         return point->size() == 3;
@@ -2047,7 +1964,6 @@ bool overlap_in_3d(const json::Value& params) {
     return name != "capsule" && std::ranges::find(kShapes3D, name) != kShapes3D.end();
 }
 
-// physics.overlap in 3D physics.
 Reply physics_overlap_3d(Session& session, const json::Value& params) {
     world::World& world = session.world();
     physics3d::QueryFilter filter;
@@ -2166,7 +2082,6 @@ Reply physics_contacts(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// physics.soft_body: where a soft body's mesh is.
 Reply streaming_state(Session& session, const json::Value& /*params*/) {
     const world::World& world = session.world();
     json::Array cells;
@@ -2188,8 +2103,6 @@ Reply streaming_state(Session& session, const json::Value& /*params*/) {
     return Reply::success(std::move(result));
 }
 
-// wind.sample: the wind WindSource3Ds (or, at [x, y] points, WindSource2Ds) blow, as soft bodies,
-// particles and WIND feel it.
 Reply wind_sample(Session& session, const json::Value& params) {
     const world::World& world = session.world();
     const json::Array& points = params.find("points")->as_array();
@@ -2231,7 +2144,6 @@ Reply wind_sample(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// physics.soft_body's reply for points in 2D or 3D.
 template <typename Point>
 Reply soft_body_reply(std::string_view id, const std::vector<Point>& points, bool sleeping,
                       const json::Value& params) {
@@ -2286,7 +2198,6 @@ Reply physics_soft_body(Session& session, const json::Value& params) {
         return unknown_entity(world, id, "/id");
     }
     if (world.ecs().all_of<world::Cloth2D>(entity)) {
-        // A sheet physics hasn't stepped yet hangs where its transform puts it.
         const world::ClothPoints2D* stepped = world::cloth_points_2d(world, entity);
         const std::vector<Vec2> points =
             stepped != nullptr ? stepped->current
@@ -2351,7 +2262,6 @@ Reply physics_break(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// A body's gravity as physics.gravity reports it.
 template <typename G>
 json::Value gravity_json(const world::World& world, const G& found) {
     json::Value body;
@@ -2395,19 +2305,15 @@ Reply physics_gravity(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- Particles ----
-
-// A particle as particles.eval reports it.
 struct EvalParticle {
-    Vec2 position; // in the world
+    Vec2 position;
     float rotation = 0.0F;
     float scale = 1.0F;
     Vec4 color;
-    float age = 0.0F;        // seconds
-    std::vector<Vec2> trail; // its trail's live copies, newest first, in the world
+    float age = 0.0F;
+    std::vector<Vec2> trail;
 };
 
-// The [x, y, w, h] around points, or null for none.
 json::Value bounds_value(std::span<const Vec2> points) {
     if (points.empty()) {
         return nullptr;
@@ -2421,8 +2327,6 @@ json::Value bounds_value(std::span<const Vec2> points) {
     return rounded(json::Array{low.x, low.y, high.x - low.x, high.y - low.y});
 }
 
-// A GpuEmitter3D's particles as particles.eval lists them: CUSTOM's age is a share of the
-// system's lifetime.
 std::vector<scene3d::Particle3D> eval_particles(std::span<const render::Particle3D> from,
                                                 float lifetime) {
     std::vector<scene3d::Particle3D> out;
@@ -2444,14 +2348,11 @@ std::vector<scene3d::Particle3D> eval_particles(std::span<const render::Particle
     return out;
 }
 
-// The simulation stages a GpuEmitter3D's steps run, from a ParticleSimulation3D beside it.
 render::ParticleStages3D gpu_stages_of(const world::World& world, entt::entity entity) {
     const auto* simulation = world.ecs().try_get<world::ParticleSimulation3D>(entity);
     return simulation != nullptr ? scene3d::gpu_stages(*simulation) : render::ParticleStages3D{};
 }
 
-// particles.eval for a Emitter3D or GpuEmitter3D: its live particles in the world, in
-// meters.
 Reply particles_eval_3d(Session& session, entt::entity entity, const json::Value& params) {
     const world::World& world = session.world();
     const std::string id = string_at(params, "id");
@@ -2549,13 +2450,12 @@ Reply particles_eval(Session& session, const json::Value& params) {
                            quoted(id) + " has no Emitter2D, GpuEmitter2D, Emitter3D or "
                                         "GpuEmitter3D");
     }
-    // Where it is after its parents.
     const world::Transform2D transform = world::Tree2D(world).global(entity);
     const json::Value* time = params.find("time");
     const json::Value* seconds = params.find("tick_seconds");
     const double tick_seconds = seconds != nullptr ? seconds->as_double() : kDefaultTickSeconds;
     std::vector<EvalParticle> live;
-    std::vector<Vec2> trail_points; // every point a trail draws through
+    std::vector<Vec2> trail_points;
     std::size_t trail_count = 0;
     if (emitter != nullptr) {
         const std::vector<canvas::Particle> particles =
@@ -2606,7 +2506,6 @@ Reply particles_eval(Session& session, const json::Value& params) {
                  .age = particle.custom.y * gpu->lifetime,
                  .trail = {}});
         }
-        // Trails come in the same order, those of live particles among them.
         std::size_t next = 0;
         for (const canvas::ParticleTrail& trail : trails) {
             std::vector<Vec2> points;
@@ -2649,7 +2548,6 @@ Reply particles_eval(Session& session, const json::Value& params) {
                                                 particle.color.z, particle.color.w});
             item["age"] = rounded(particle.age);
             if (gpu != nullptr && gpu->trail_enabled) {
-                // How far its trail reaches back through its copies, and where it ends.
                 float length = 0.0F;
                 Vec2 from = particle.position;
                 for (const Vec2 point : particle.trail) {
@@ -2670,9 +2568,6 @@ Reply particles_eval(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- UI and text ----
-
-// The lines of laid-out text, without trailing spaces, those cut ending with the ellipsis.
 json::Array line_texts(const text::TextLayout& layout, std::string_view source, std::size_t first,
                        std::size_t last, const std::vector<std::size_t>& trimmed = {},
                        std::string_view ellipsis = {}) {
@@ -2692,8 +2587,6 @@ json::Array line_texts(const text::TextLayout& layout, std::string_view source, 
     return lines;
 }
 
-// Which of lines [first, last) go right to left: true when all do, a bool per line when some
-// do, null when none do.
 json::Value rtl_lines(const text::TextLayout& layout, std::size_t first, std::size_t last) {
     last = std::min(last, layout.lines.size());
     json::Array lines;
@@ -2710,9 +2603,6 @@ json::Value rtl_lines(const text::TextLayout& layout, std::size_t first, std::si
     return count == lines.size() ? json::Value(true) : json::Value(std::move(lines));
 }
 
-// A TextField as ui.layout reports it: whether it is being edited, its caret and selection in
-// characters, what an input method is composing, whether it shows its placeholder, and the
-// characters drawn (of the text with the composition at the caret) when they aren't all of them.
 json::Value line_edit_json(const world::World& world, entt::entity entity,
                            const ui::LineEditView& view) {
     const auto& edit = world.ecs().get<world::TextField>(entity);
@@ -2742,8 +2632,6 @@ json::Value line_edit_json(const world::World& world, entt::entity entity,
     return out;
 }
 
-// A rect of a control's on screen: the bounds of its corners, turned and scaled as it draws, as
-// [x, y, w, h].
 std::pair<Vec2, Vec2> screen_bounds(const ui::Transform& transform, Vec2 position, Vec2 size) {
     const std::array<Vec2, 4> corners{
         transform.apply(position),
@@ -2765,10 +2653,6 @@ json::Value screen_rect(const ui::Transform& transform, Vec2 position, Vec2 size
     return rounded(json::Array{low.x, low.y, high.x - low.x, high.y - low.y});
 }
 
-// A TextArea as ui.layout reports it: its caret and selection as [line, column], what an input
-// method is composing, whether it shows its placeholder, the first and last lines in view when
-// they aren't all of them, its rows when wrapping makes more of them than lines, the scroll
-// bars shown, where search_text shows and its gutters.
 json::Value text_edit_json(const world::World& world, const ui::Placed& placed,
                            const ui::TextEditView& view) {
     const auto& edit = world.ecs().get<world::TextArea>(placed.entity);
@@ -2792,7 +2676,6 @@ json::Value text_edit_json(const world::World& world, const ui::Placed& placed,
     if (view.total_rows != lines) {
         out["rows"] = view.total_rows;
     }
-    // Each scroll bar shown, with its grabber's rect on screen, where a drag takes it.
     const auto bar_json = [&placed](const ui::ScrollBarView& bar) {
         const auto offset = bar.begin + bar.decrement + static_cast<float>(bar.grabber_offset);
         const auto length = static_cast<float>(bar.grabber_size);
@@ -2813,8 +2696,6 @@ json::Value text_edit_json(const world::World& world, const ui::Placed& placed,
         }
         out["search_results"] = std::move(found);
     }
-    // Each gutter drawn, its column's rect on screen, from the first row's top: rows are
-    // line_height high from there.
     json::Array gutters;
     for (const ui::TextEditGutterView& gutter : view.gutters) {
         if (gutter.draw && gutter.width > 0) {
@@ -2870,7 +2751,6 @@ Reply ui_layout(Session& session, const json::Value& params) {
         if (id.empty() || (!wanted.empty() && !wanted.contains(placed.entity))) {
             continue;
         }
-        // The rect's bounds on screen, turned and scaled as it draws.
         const auto [low, high] = screen_bounds(placed.transform, {0.0F, 0.0F}, placed.size);
         json::Value item;
         item["id"] = id;
@@ -2887,7 +2767,6 @@ Reply ui_layout(Session& session, const json::Value& params) {
             item["draw_mode"] = ui::draw_mode_name(button->second.mode);
         }
         if (placed.clip) {
-            // The part a clip leaves: none, or less than the whole rect.
             const Vec4& clip = *placed.clip;
             const Vec2 from{std::max<real_t>(low.x, clip.x), std::max<real_t>(low.y, clip.y)};
             const Vec2 to{std::min<real_t>(high.x, clip.z), std::min<real_t>(high.y, clip.w)};
@@ -2959,7 +2838,6 @@ Reply ui_layout(Session& session, const json::Value& params) {
             }
         } else if (const auto percent = layout.percentages.find(placed.entity);
                    percent != layout.percentages.end()) {
-            // A ProgressBar's percentage.
             item["lines"] = json::Array{percent->second.source};
         }
         controls.push_back(std::move(item));
@@ -2967,7 +2845,6 @@ Reply ui_layout(Session& session, const json::Value& params) {
     json::Value result;
     result["viewport"] = point_value(viewport);
     result["controls"] = std::move(controls);
-    // The popup menus open, over the controls: each item's row in the viewport, scrolled.
     json::Array popups;
     for (const ui::PopupView& view : layout.popups) {
         if (!wanted.empty() && !wanted.contains(view.owner)) {
@@ -3002,7 +2879,6 @@ Reply ui_layout(Session& session, const json::Value& params) {
     if (!popups.empty()) {
         result["popups"] = std::move(popups);
     }
-    // The tooltip shown, over everything, and the drag going on.
     if (const std::optional<ui::TooltipView>& tip = layout.tooltip;
         tip && (wanted.empty() || wanted.contains(tip->owner))) {
         json::Value tooltip;
@@ -3028,8 +2904,6 @@ Reply ui_layout(Session& session, const json::Value& params) {
         }
         result["drag"] = std::move(drag);
     }
-    // Children that can't be laid out, theme overrides with names their type doesn't have and
-    // fonts that don't load, for the controls asked about.
     json::Array problems;
     for (const ui::Problem& problem : ui::check(world, *fonts)) {
         if (!wanted.empty() && !wanted.contains(world.find(problem.id))) {
@@ -3061,7 +2935,6 @@ Reply ui_theme(Session& session, const json::Value& params) {
                            quoted(id) + " isn't a control: it has no Widget or UI component");
     }
     const std::vector<ui::ThemeItem> items = ui::theme_items(world, *fonts, entity);
-    // What it has, as "kind" and "kind/name", for the filter and its suggestions.
     std::vector<std::string> names;
     for (const ui::ThemeItem& item : items) {
         if (std::ranges::find(names, item.kind) == names.end()) {
@@ -3148,8 +3021,6 @@ Reply text_measure(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// A model in a few numbers and names: its size, where its origin is in it, its triangles, and
-// each part's and attachment point's place.
 json::Value brief_model(const scene3d::ModelSummary& summary) {
     const auto xyz = [](Vec3 v) { return rounded(json::Array{v.x, v.y, v.z}); };
     const auto size_of = [&](const scene3d::Bounds& box) { return xyz(box.max - box.min); };
@@ -3207,8 +3078,6 @@ json::Value brief_model(const scene3d::ModelSummary& summary) {
     return out;
 }
 
-// How a SplineMesh3D bends its model along its path: where on the curve, in how many copies, and
-// the bounds it takes in the path's space.
 Reply spline_mesh_get(Session& session, const json::Value& params) {
     const std::string id = string_at(params, "id");
     const world::World& world = session.world();
@@ -3264,7 +3133,6 @@ Reply spline_mesh_get(Session& session, const json::Value& params) {
     return Reply::success(rounded(out));
 }
 
-// A MotionMatcher3D's database and what its search finds now, or for another velocity or facing.
 Reply motion_matching_get(Session& session, const json::Value& params) {
     const std::string id = string_at(params, "id");
     const world::World& world = session.world();
@@ -3348,8 +3216,6 @@ Reply motion_matching_get(Session& session, const json::Value& params) {
     return Reply::success(rounded(out));
 }
 
-// A glTF model's meshes, materials, images and parts, as a Model3D draws them.
-// The fields of a Surface3D that differ from the defaults, rounded.
 json::Value changed_surface_fields(const world::World& world, const world::Surface3D& surface,
                                    const json::Value& defaults) {
     json::Value standard = world::to_json(world, surface);
@@ -3413,7 +3279,6 @@ Reply model_inspect(Session& session, const json::Value& params) {
         out["materials"] = std::move(materials);
         out["vertices"] = vertices;
         out["triangles"] = triangles;
-        // The triangles at each coarser LOD, a surface with fewer LODs counted at its coarsest.
         std::size_t lod_count = 0;
         for (const scene3d::ModelSurface& surface : mesh.surfaces) {
             lod_count = std::max(lod_count, surface.lods.size());
@@ -3429,15 +3294,12 @@ Reply model_inspect(Session& session, const json::Value& params) {
             }
             out["lods"].push_back(lod_triangles);
         }
-        // Its blend shapes, by name with their weights, for a mesh that has them.
         for (std::size_t k = 0; k < mesh.blend_shapes.size(); ++k) {
             out["blend_shapes"][mesh.blend_shapes[k]] =
                 rounded(json::Value(k < mesh.blend_weights.size() ? mesh.blend_weights[k] : 0.0F));
         }
         result["meshes"].push_back(std::move(out));
     }
-    // Each material's Surface3D fields that differ from the defaults, and the images
-    // its textures sample.
     const json::Value defaults = world::to_json(world, world::Surface3D{});
     result["materials"] = json::Array{};
     for (const scene3d::ModelMaterial& material : model.materials) {
@@ -3476,7 +3338,6 @@ Reply model_inspect(Session& session, const json::Value& params) {
         }
         result["parts"].push_back(std::move(out));
     }
-    // Skins and animations only for a model that has them; skeleton.get lists the bones.
     for (const scene3d::ModelSkin& skin : model.skins) {
         json::Value out;
         out["name"] = skin.name;
@@ -3493,7 +3354,6 @@ Reply model_inspect(Session& session, const json::Value& params) {
         out["tracks"] = animation.tracks.size() + animation.blend_tracks.size();
         result["animations"].push_back(std::move(out));
     }
-    // Collision only for a model that has it.
     for (const scene3d::ModelCollision& shape : model.collision) {
         json::Value out;
         out["name"] = shape.node;
@@ -3508,8 +3368,6 @@ Reply model_inspect(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// The bones of the model an entity's Model3D draws, posed as it draws them: by the
-// animation its Animator plays from a model, then its Skeleton3D.
 Reply skeleton_get(Session& session, const json::Value& params) {
     const world::World& world = session.world();
     const std::string id = string_at(params, "id");
@@ -3565,7 +3423,6 @@ Reply skeleton_get(Session& session, const json::Value& params) {
             out["model"] = clip.model;
         }
         out["time"] = rounded(json::Value(clip.time));
-        // An AnimationGraph blends several.
         if (clip.weight != 1.0F) {
             out["weight"] = rounded(json::Value(static_cast<double>(clip.weight)));
         }
@@ -3573,7 +3430,6 @@ Reply skeleton_get(Session& session, const json::Value& params) {
     }
     result["bones"] = json::Array{};
     if (wanted.empty()) {
-        // The tree, parents first.
         for (const scene3d::ModelNode& node : model.nodes) {
             json::Value out;
             out["name"] = node.name;
@@ -3596,7 +3452,6 @@ Reply skeleton_get(Session& session, const json::Value& params) {
     std::vector<scene3d::NodePose> pose = scene3d::pose_of(model, clips, skeleton, load);
     const world::Tree3D tree(world);
     const world::Affine3D place = tree.global(entity);
-    // After the IK modifiers, as drawn.
     scene3d::apply_modifiers(
         world, entity, model, place, [&tree](entt::entity e) { return tree.global(e); }, pose);
     const std::vector<world::Affine3D> globals = scene3d::node_globals(model, pose);
@@ -3616,7 +3471,6 @@ Reply skeleton_get(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// What a solid root shape makes: its size, its surfaces by material and what couldn't be made.
 Reply solid_get(Session& session, const json::Value& params) {
     const world::World& world = session.world();
     const std::string id = string_at(params, "id");
@@ -3647,7 +3501,6 @@ Reply solid_get(Session& session, const json::Value& params) {
     result["vertices"] = vertices;
     result["aabb"]["min"] = rounded(json::Array{mesh->min.x, mesh->min.y, mesh->min.z});
     result["aabb"]["max"] = rounded(json::Array{mesh->max.x, mesh->max.y, mesh->max.z});
-    // The volume its faces enclose, from the triangles use_collision would collide with.
     double volume = 0.0;
     const std::vector<Vec3>& faces = *mesh->collision;
     for (std::size_t i = 0; i + 2 < faces.size(); i += 3) {
@@ -3663,8 +3516,6 @@ Reply solid_get(Session& session, const json::Value& params) {
                   6.0;
     }
     result["volume"] = rounded(json::Value(volume));
-    // Each surface's material: the Surface3D fields that differ from the defaults, a SolidMesh3D
-    // model's material, or none for the default material.
     const json::Value defaults = world::to_json(world, world::Surface3D{});
     result["surfaces"] = json::Array{};
     for (const scene3d::MeshSurface& surface : mesh->surfaces) {
@@ -3693,8 +3544,6 @@ Reply solid_get(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// A Spline2D's or Spline3D's curve, baked: its length, the points at offsets along it with the way
-// it goes there, and the point of it nearest to another.
 Reply path_get(Session& session, const json::Value& params) {
     const world::World& world = session.world();
     const std::string id = string_at(params, "id");
@@ -3705,7 +3554,6 @@ Reply path_get(Session& session, const json::Value& params) {
     const bool cubic = flag(params, "cubic");
     const bool global = flag(params, "global");
     const json::Value* closest_to = params.find("closest_to");
-    // Offsets along the curve, then ratios of its length.
     const auto offsets = [&](float length) {
         std::vector<float> out;
         if (const json::Value* given = params.find("offsets"); given != nullptr) {
@@ -3788,12 +3636,8 @@ Reply path_get(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- Grid maps ----
-
-// The most cells one gridmap command takes.
 constexpr std::int64_t kMaxGridCells = 65536;
 
-// An entity's BlockMap3D, its mesh library (if it names one) and its cells.
 struct GridTarget {
     entt::entity entity = entt::null;
     asset::Handle<scene3d::MeshLibrary> library;
@@ -3832,7 +3676,6 @@ Vec3i grid_cell(const json::Value& value) {
             static_cast<int>(xyz[2].as_int())};
 }
 
-// The cells a gridmap command names, as "cells" or "box".
 std::optional<Reply> target_grid_cells(const json::Value& params, std::vector<Vec3i>& out) {
     const json::Value* cells = params.find("cells");
     const json::Value* box = params.find("box");
@@ -3873,7 +3716,6 @@ std::optional<Reply> target_grid_cells(const json::Value& params, std::vector<Ve
     return std::nullopt;
 }
 
-// Sets cells to one item, or erases them.
 Reply blockmap_set(Session& session, const json::Value& params) {
     const std::string id = string_at(params, "id");
     GridTarget target;
@@ -3926,8 +3768,6 @@ Reply blockmap_set(Session& session, const json::Value& params) {
     return Reply::success(changed_json(id, changed));
 }
 
-// A BlockMap3D's cells as its legend and floors, with its library's items and the problems making
-// them; or given cells' items and centers; or the cells points are in.
 Reply blockmap_get(Session& session, const json::Value& params) {
     const std::string id = string_at(params, "id");
     GridTarget target;
@@ -4082,7 +3922,6 @@ Reply ui_focus(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// IDs of entities, for related controls; those without one are left out.
 json::Array ids_of(const world::World& world, const std::vector<entt::entity>& entities) {
     json::Array out;
     for (const entt::entity entity : entities) {
@@ -4093,7 +3932,6 @@ json::Array ids_of(const world::World& world, const std::vector<entt::entity>& e
     return out;
 }
 
-// An accessibility tree element as JSON, with its children, leaving out what is as by default.
 json::Value access_element(const world::World& world, const ui::AccessTree& tree,
                            std::size_t index) {
     const ui::AccessElement& element = tree.elements[index];
@@ -4216,7 +4054,6 @@ Reply ui_accessibility(Session& session, const json::Value& params) {
             }
         }
     }
-    // Problems of the controls returned.
     std::set<std::string, std::less<>> shown;
     const auto collect = [&](const auto& self, const json::Value& element) -> void {
         if (const json::Value* id = element.find("id"); id != nullptr) {
@@ -4272,8 +4109,6 @@ Reply ui_accessibility_action(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// The entity an "id" param names, if it has a popup menu: a PopupList, Dropdown or
-// MenuButton.
 Result<entt::entity> popup_owner(const world::World& world, const std::string& id) {
     const entt::entity entity = world.find(id);
     if (entity == entt::null) {
@@ -4388,7 +4223,6 @@ Reply ui_select(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// The control an "id" param names, as a param error if it names none.
 Result<entt::entity> control_named(const world::World& world, const std::string& id) {
     const entt::entity entity = world.find(id);
     if (entity == entt::null) {
@@ -4440,7 +4274,6 @@ Reply ui_tooltip(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ui.search: TextEdit::search, or every place the text occurs.
 Reply ui_search(Session& session, const json::Value& params) {
     const world::World& world = session.world();
     const std::string id = string_at(params, "id");
@@ -4484,7 +4317,6 @@ Reply ui_search(Session& session, const json::Value& params) {
         result["count"] = static_cast<std::int64_t>(found.size());
         return Reply::success(std::move(result));
     }
-    // From the caret unless told where, kept in the text as the caret is.
     const std::vector<std::u32string> lines = [&] {
         std::vector<std::u32string> split{{}};
         for (const char32_t c : to_utf32(edit->text)) {
@@ -4528,15 +4360,12 @@ Reply ui_clipboard(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- Input ----
-
 const input::Map& input_map(const Session& session) {
     const input::Map* map = input::map(session.world());
     SLASH_ASSERT(map != nullptr, "sessions install input");
     return *map;
 }
 
-// An error for an action the map doesn't have, with the closest name.
 json::ValidationError unknown_action(const input::Map& map, std::string_view name,
                                      std::string path) {
     std::string message = "no action " + quoted(name);
@@ -4627,7 +4456,6 @@ Reply input_actions(Session& session, const json::Value& params) {
             }
         }
     }
-    // The binding a prompt shows for each action, for the input the player last used or one named.
     if (const json::Value* prompt = params.find("prompt"); prompt != nullptr) {
         const std::string& wanted = prompt->as_string();
         const std::optional<input::GamepadType> type = input::parse_gamepad_type(wanted);
@@ -4659,8 +4487,6 @@ Reply input_actions(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- Audio ----
-
 constexpr double kMaxCaptureSeconds = 10.0;
 constexpr std::int64_t kDefaultCaptureSlices = 10;
 
@@ -4670,13 +4496,10 @@ audio::Server& audio_server(Session& session) {
     return *server;
 }
 
-// Decibels to a tenth, which is finer than an ear can tell and the same on every machine.
 json::Value decibels(double db) {
     return short_number(std::round(db * 10.0) / 10.0);
 }
 
-// A level in dB, or null for silence: a floor of -200 dB, give or take the tiny offset added to a
-// peak.
 json::Value level(float db) {
     constexpr float kSilent = -199.0F;
     return db > kSilent ? decibels(db) : json::Value(nullptr);
@@ -4687,7 +4510,6 @@ json::Value bus_json(const world::World& world, audio::Server& server, int index
     json::Value item;
     item["name"] = bus.name;
     item["volume_db"] = decibels(bus.volume_db);
-    // The loudest of its speakers.
     float peak_db = -200.0F;
     for (int channel = 0; channel < server.channel_count(); ++channel) {
         const audio::Frame peak = server.bus_peak_db(index, channel);
@@ -4725,7 +4547,6 @@ json::Value bus_json(const world::World& world, audio::Server& server, int index
             }
             if (const audio::RecordInstance* record =
                     audio::record_effect(server, index, slot_index)) {
-                // As it will be at the next tick, when audio.record's asks apply.
                 const audio::RecordingAsks asks = audio::recording_asks(world, index, slot_index);
                 if (asks.active.value_or(record->is_recording_active())) {
                     effect["recording"] = true;
@@ -4742,7 +4563,6 @@ json::Value bus_json(const world::World& world, audio::Server& server, int index
     return item;
 }
 
-// The index of a bus, or an error naming the closest one.
 Result<int> find_bus(const audio::Server& server, std::string_view name) {
     const int index = server.bus_index(name);
     if (index >= 0) {
@@ -4757,8 +4577,6 @@ Result<int> find_bus(const audio::Server& server, std::string_view name) {
     return make_error(ErrorCode::NotFound, std::move(message));
 }
 
-// A player's gains on the speakers past the front pair, in surround: {"center", "lfe", "rear",
-// "side"}, those the speaker mode has; null in stereo.
 json::Value speakers_json(const audio::Volumes& volume, int channels) {
     if (channels < 2) {
         return {};
@@ -4907,7 +4725,6 @@ Reply audio_capture(Session& session, const json::Value& params) {
     }
     result["slices"] = std::move(slices);
     if (!capture.speaker_rms_db.empty()) {
-        // Each speaker's RMS level, to check where surround sound comes from.
         constexpr std::array<std::string_view, 8> kSpeakers{
             "front_left", "front_right", "center",    "lfe",
             "rear_left",  "rear_right",  "side_left", "side_right"};
@@ -4962,7 +4779,7 @@ json::Value analysis_json(const audio::Analysis& analysis) {
                               (analysis.clips == 1 ? " time" : " times") + ", first at " +
                               json::write(thousandths(analysis.first_clip)) + " s");
     }
-    constexpr double kMostTruePeak = -1.0; // EBU R 128's ceiling
+    constexpr double kMostTruePeak = -1.0;
     if (analysis.true_peak_db && *analysis.true_peak_db > kMostTruePeak) {
         problems.emplace_back("true peak " + json::write(decibels(*analysis.true_peak_db)) +
                               " dBTP is above -1, so it may clip once encoded or resampled");
@@ -5022,7 +4839,6 @@ json::Value analysis_json(const audio::Analysis& analysis) {
     return out;
 }
 
-// The tempos audio.analyze looks between, from its "tempo" param.
 Result<audio::TempoRange> tempo_range(const json::Value& params) {
     audio::TempoRange tempo;
     if (const json::Value* range = params.find("tempo"); range != nullptr) {
@@ -5042,7 +4858,6 @@ Result<audio::TempoRange> tempo_range(const json::Value& params) {
     return tempo;
 }
 
-// audio.analyze of a sound graph: played on its own for its length, or seconds, with parameters.
 Reply analyze_graph(Session& session, const json::Value& params, const std::string& path,
                     const audio::SoundGraph& graph) {
     if (params.find("loop") != nullptr) {
@@ -5147,7 +4962,6 @@ Reply audio_analyze(Session& session, const json::Value& params) {
         if (!captured) {
             return param_error(captured.error(), "/bus");
         }
-        // Surround is measured folded to stereo.
         frames = captured.value().channels > 1
                      ? audio::downmix_stereo(captured.value().frames, captured.value().channels)
                      : std::move(captured).value().frames;
@@ -5160,7 +4974,6 @@ Reply audio_analyze(Session& session, const json::Value& params) {
     return Reply::success(analysis_json(audio::analyze(frames, mix_rate, loop, tempo.value())));
 }
 
-// The index of the effect of a type on a bus: the "effect" asked for, or the first such.
 Result<int> find_effect(const audio::Server& server, int bus, const json::Value& params,
                         std::string_view type) {
     const audio::BusSettings& settings = server.layout().buses[static_cast<std::size_t>(bus)];
@@ -5190,7 +5003,6 @@ Result<int> find_effect(const audio::Server& server, int bus, const json::Value&
                       "/bus: " + quoted(settings.name) + " has no " + quoted(type) + " effect");
 }
 
-// A failure for find_bus or find_effect, at the pointer its message starts with.
 Reply effect_error(const Error& error) {
     const std::string_view message = error.message;
     const std::size_t colon = message.find(": ");
@@ -5238,7 +5050,6 @@ Reply audio_spectrum(Session& session, const json::Value& params) {
         }
         result["ranges"] = std::move(bands);
     }
-    // Below 16-bit sound's floor, only the FFT's rounding is left.
     constexpr float kQuietest = -100.0F;
     json::Array levels;
     for (const auto& [from, to] : ranges) {
@@ -5286,8 +5097,6 @@ Reply audio_record(Session& session, const json::Value& params) {
     }
     const json::Value* recording = params.find("recording");
     const bool starting = recording != nullptr && recording->as_bool();
-    // Starts and stops wait for the next tick, as audio.play does; a start waiting will drop what
-    // was recorded.
     const audio::RecordingAsks asks =
         audio::recording_asks(session.world(), bus.value(), effect.value());
     const std::span<const audio::Frame> recorded =
@@ -5322,13 +5131,11 @@ Reply audio_record(Session& session, const json::Value& params) {
     }
     result["recording"] =
         recording != nullptr ? starting : asks.active.value_or(record->is_recording_active());
-    // A new recording starts empty.
     const std::size_t frames = starting ? 0 : recorded.size();
     result["seconds"] = rounded(static_cast<double>(frames) / server.mix_rate());
     return Reply::success(std::move(result));
 }
 
-// The entity a player command names, or why it can't play.
 Result<entt::entity> audio_player(const world::World& world, std::string_view id) {
     const entt::entity entity = world.find(id);
     if (entity == entt::null) {
@@ -5364,7 +5171,6 @@ Reply audio_play_or_stop(Session& session, const json::Value& params, bool play)
     const json::Value* from = params.find("from");
     const double from_seconds = from != nullptr ? from->as_double() : 0.0;
     if (stream != nullptr) {
-        // The stream is checked first, so what play_stream finds wrong is the player.
         const auto loaded = audio::load_stream(session.assets(), stream->as_string());
         if (!loaded) {
             return param_error(loaded.error(), "/stream");
@@ -5453,9 +5259,6 @@ Reply audio_set_bus(Session& session, const json::Value& params) {
     return Reply::success(bus_json(session.world(), server, bus));
 }
 
-// ---- Lights ----
-
-// Three decimals are finer than 8-bit color.
 json::Value color_value(double channel) {
     constexpr double kScale = 1000.0;
     return short_number(std::round(channel * kScale) / kScale);
@@ -5474,7 +5277,6 @@ Reply light_sample(Session& session, const json::Value& params) {
     std::vector<std::array<float, 2>> positions;
     const world::Tree2D tree(world);
     const world::Canvases canvases = world::canvases(world, tree, ui::settings(world).viewport);
-    // The canvas sampled: the world's for points, an entity's own.
     std::size_t sampled = canvases.world_canvas();
     if (points != nullptr) {
         for (const json::Value& point : points->as_array()) {
@@ -5489,7 +5291,6 @@ Reply light_sample(Session& session, const json::Value& params) {
         if (!ecs.all_of<world::Transform2D>(entity)) {
             return param_error(code::kInvalidParams, "/id", quoted(id) + " has no Transform2D");
         }
-        // Where it is, and its z_index, after its parents.
         sampled = canvases.of(entity);
         const Vec2 at = tree.global(entity).position;
         positions.push_back({static_cast<float>(at.x), static_cast<float>(at.y)});
@@ -5536,7 +5337,6 @@ Reply light_sample(Session& session, const json::Value& params) {
         return sets.back().get();
     };
     std::vector<canvas::LightProblem> problems;
-    // Lights roll their textures by the time the frame at this tick shows, as frame.capture.
     const double time =
         canvas::material_time(world.tick(), canvas::settings(world).tick_seconds, 1.0);
     canvas::SceneLighting scene =
@@ -5544,7 +5344,6 @@ Reply light_sample(Session& session, const json::Value& params) {
     const canvas::CanvasLighting& lit = scene.canvases.at(sampled);
     item.layer = lit.layer;
     if (lit.to_lights) {
-        // An entity in a ScreenLayer: where its canvas puts it among the lights.
         const auto& m = *lit.to_lights;
         for (std::array<float, 2>& position : positions) {
             position = {(m[0] * position[0]) + (m[1] * position[1]) + m[2],
@@ -5599,7 +5398,6 @@ Reply light_sample(Session& session, const json::Value& params) {
                                                   static_cast<double>(hit.color[3])));
                 dark = dark && light_color.back().as_double() == 0.0;
             }
-            // A light whose texture is clear here only touches the point.
             if (dark && !(hit.shadow > 0.0F)) {
                 continue;
             }
@@ -5635,12 +5433,9 @@ Reply light_sample(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- Frames ----
-
 constexpr double kMinCaptureScale = 0.05;
 constexpr double kMaxCaptureScale = 4.0;
 
-// Part of an image: x, y, width and height in its pixels, inside it.
 render::Image crop(const render::Image& image, std::uint32_t x, std::uint32_t y,
                    std::uint32_t width, std::uint32_t height) {
     render::Image out{.width = width, .height = height, .pixels = {}};
@@ -5676,8 +5471,6 @@ Reply frame_capture(Session& session, const json::Value& params) {
     const json::Value* time = params.find("time");
     world::World& world = session.world();
     Vec2 viewport = ui::settings(world).viewport;
-    // A headset's view, as an XRCamera3D draws it: the view's place and field of view, the
-    // current camera's near and far, at the view's render target size.
     std::optional<scene3d::CameraView> view3d;
     if (const json::Value* given = params.find("xr_view"); given != nullptr) {
         const std::vector<xr::View> views = xr::views(world);
@@ -5702,7 +5495,6 @@ Reply frame_capture(Session& session, const json::Value& params) {
     const std::string size_text = std::to_string(static_cast<int>(viewport.x)) + "x" +
                                   std::to_string(static_cast<int>(viewport.y));
 
-    // Points and the region are window pixels, checked before drawing.
     std::vector<std::array<float, 2>> points;
     if (const json::Value* given = params.find("points"); given != nullptr) {
         for (std::size_t i = 0; i < given->as_array().size(); ++i) {
@@ -5752,7 +5544,6 @@ Reply frame_capture(Session& session, const json::Value& params) {
     }
     const canvas::Capture& capture = captured.value();
     const render::Image& full = capture.image;
-    // A window pixel's place in the image, kept inside it.
     const auto pixel = [&](float at, std::uint32_t size) {
         const auto scaled = static_cast<std::int64_t>(std::floor(static_cast<double>(at) * scale));
         return static_cast<std::uint32_t>(std::clamp<std::int64_t>(scaled, 0, size - 1));
@@ -5792,7 +5583,6 @@ Reply frame_capture(Session& session, const json::Value& params) {
     if (path_trace) {
         result["path_samples"] = capture.path_samples;
     }
-    // The world drawn smaller or larger and scaled, by project.json's rendering.scaling.
     if (!capture.scaled.upscaler.empty()) {
         result["upscaler"] = capture.scaled.upscaler;
         result["render_size"] =
@@ -5837,10 +5627,6 @@ Reply frame_capture(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- Canvases ----
-
-// Points turned from the screen into a canvas's pixels or back: the world's through the current
-// camera, or the canvas an entity draws in.
 Reply canvas_convert(Session& session, const json::Value& params) {
     const world::World& world = session.world();
     entt::entity in = entt::null;
@@ -5868,26 +5654,17 @@ Reply canvas_convert(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- Frame summaries ----
-
 constexpr std::int64_t kDefaultSummaryLimit = 100;
-// A map is at most this many cells across and down.
 constexpr std::int64_t kMaxMapCells = 160;
 
-// Window pixels to a tenth, fine enough to place things and short in replies.
 json::Value tenths(float value) {
     constexpr double kScale = 10.0;
     return short_number(std::round(static_cast<double>(value) * kScale) / kScale);
 }
 
-// Legend keys for a frame summary's map: letters, digits and punctuation, never "." (nothing
-// shows) or characters JSON strings escape.
 constexpr std::string_view kMapKeys =
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#$%&*+-=@^~!?:;,<>/|()[]{}_'`";
 
-// A key for each name, in order: the start of the name where that is free, then the same in the
-// other case, else the first free key. Keys are one character while there are enough of them,
-// then two.
 std::vector<std::string> map_keys(const std::vector<std::string>& names) {
     const std::size_t length = names.size() <= kMapKeys.size() ? 1 : 2;
     std::set<std::string, std::less<>> taken;
@@ -5929,8 +5706,6 @@ std::vector<std::string> map_keys(const std::vector<std::string>& names) {
     return keys;
 }
 
-// What a control shows as text: its lines as laid out, those cut short ending with the
-// ellipsis, as far as visible_characters lets them show.
 std::string shown_text(const ui::LabelText& label) {
     std::string out;
     const std::size_t last = std::min(label.last, label.gutters_from);
@@ -6034,8 +5809,6 @@ Reply frame_summary(Session& session, const json::Value& params) {
 
     json::Value result;
     result["viewport"] = point_value(viewport);
-    // The camera, and the part of the world the window shows through it: the bounds of its
-    // corners in the world.
     if (const world::CameraView& view = summary.contents.camera; view.camera != entt::null) {
         const world::Affine2D to_world = view.canvas.inverse();
         Vec2 low{std::numeric_limits<float>::max(), std::numeric_limits<float>::max()};
@@ -6186,7 +5959,6 @@ Reply frame_summary(Session& session, const json::Value& params) {
         }
     }
 
-    // What can't draw as written: the world's sprites, layers and particles, then controls.
     json::Array problems;
     const auto add_problem = [&](entt::entity entity, std::string id, std::string path,
                                  std::string message) {
@@ -6212,7 +5984,6 @@ Reply frame_summary(Session& session, const json::Value& params) {
     }
 
     if (!summary.map.empty()) {
-        // Keys for what shows on the map, in the order it first shows, reading across.
         std::vector<std::ptrdiff_t> order;
         for (const std::vector<std::ptrdiff_t>& row : summary.map) {
             for (const std::ptrdiff_t cell : row) {
@@ -6254,9 +6025,6 @@ Reply frame_summary(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- Storyboard ----
-
-// The storyboard's entries, or a failure listing every problem in its files.
 std::optional<Reply> load_storyboard(Session& session, json::Object& entries) {
     auto loaded = storyboard::load(
         [&session](std::string_view path) { return session.read_project_file(path); });
@@ -6288,7 +6056,6 @@ std::optional<Reply> load_storyboard(Session& session, json::Object& entries) {
     return std::nullopt;
 }
 
-// How many lines the journal has: a later brief can ask what changed since.
 Result<std::size_t> journal_seq(Session& session) {
     auto journal = session.read_project_file(storyboard::kJournalPath);
     if (!journal) {
@@ -6347,8 +6114,6 @@ json::Array file_errors(const std::vector<storyboard::FileError>& errors) {
     return items;
 }
 
-// What a storyboard budget limits in a model: its triangles, the images it holds and its texel
-// density, with the textures it names read from the project.
 storyboard::ModelFacts model_facts(Session& session, const scene3d::Model& model) {
     storyboard::ModelFacts facts;
     facts.triangles = scene3d::summarize(model).triangles;
@@ -6387,8 +6152,6 @@ Reply storyboard_check(Session& session, const json::Value& /*params*/) {
     });
     errors.insert(errors.end(), checked.errors.begin(), checked.errors.end());
 
-    // StoryRef IDs in every scene and prefab in the project, except exports in build/, and in the
-    // open scene as it is now rather than as last saved.
     const std::string& open = session.scene_path();
     auto files = platform::list_files(session.options().project_root,
                                       [](std::string_view folder) { return folder != "build/"; });
@@ -6417,14 +6180,12 @@ Reply storyboard_check(Session& session, const json::Value& /*params*/) {
         if (!contents) {
             continue;
         }
-        // A file that does not parse is scene validate's to report.
         if (auto document = json::parse(*contents); document) {
             storyboard::check_story_refs(entries, path, document.value(), errors);
         }
     }
     storyboard::check_story_refs(entries, open.empty() ? "(open scene)" : open,
                                  session.save().scene, errors);
-    // Textures against the palettes and budgets that cover them.
     storyboard::check_textures(
         entries, textures,
         [&session](std::string_view path) -> std::optional<storyboard::Texture> {
@@ -6441,8 +6202,6 @@ Reply storyboard_check(Session& session, const json::Value& /*params*/) {
                                        .pixels = std::move(image.value().pixels)};
         },
         errors);
-    // Models against the budgets that cover them; a .blend file that may not be imported here is
-    // left alone.
     storyboard::check_models(
         entries, models,
         [&session](std::string_view path) -> std::optional<storyboard::ModelFacts> {
@@ -6453,7 +6212,6 @@ Reply storyboard_check(Session& session, const json::Value& /*params*/) {
             return model_facts(session, *model.value());
         },
         errors);
-    // Scenes and story beats the cue sheet gives no music.
     if (!open.empty() && std::ranges::find(scenes, open) == scenes.end()) {
         scenes.push_back(open);
     }
@@ -6505,7 +6263,6 @@ Reply storyboard_brief(Session& session, const json::Value& params) {
         return true;
     };
     each("files", project_path);
-    // A scene brings the entries its entities stand for and the prefabs they extend.
     each("scenes", [&](const std::string& file, const std::string& path) {
         if (!project_path(file, path)) {
             return;
@@ -6598,7 +6355,6 @@ Reply storyboard_edit(Session& session, const json::Value& params) {
         return reply;
     }
 
-    // Rewrite each file an edit touched, and record the new versions in the journal.
     std::set<std::string_view> files;
     json::Object changes;
     for (const auto& [id, unused] : edited.previous) {
@@ -6632,8 +6388,6 @@ Reply storyboard_edit(Session& session, const json::Value& params) {
         return Reply::failure(logged.error());
     }
 
-    // Undo puts the entries back as they were, and redo makes this edit again; both are
-    // refused if an entry changed in between. Whoever undoes or redoes is the journal's "by".
     json::Value undo;
     undo["edits"] = storyboard::reverse_edits(entries, edited.previous);
     undo["why"] = why.empty() ? std::string("undo") : "undo: " + why;
@@ -6651,8 +6405,6 @@ Reply storyboard_edit(Session& session, const json::Value& params) {
     result["seq"] = seq.value();
     return Reply::success(std::move(result));
 }
-
-// ---- Components ----
 
 Reply component_set(Session& session, const json::Value& params) {
     world::World& world = session.world();
@@ -6723,8 +6475,6 @@ Reply component_remove(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- Queries ----
-
 std::vector<std::string> split_field(std::string_view field) {
     std::vector<std::string> segments;
     std::size_t start = 0;
@@ -6736,7 +6486,6 @@ std::vector<std::string> split_field(std::string_view field) {
     return segments;
 }
 
-// Steps into an array element ("0", "1", ... or "x", "y", "z", "w") or a nested field.
 const json::Value* step_into(const json::Value& value, const std::string& segment) {
     if (value.is_object()) {
         return value.find(segment);
@@ -6802,7 +6551,7 @@ bool matches(const world::World& world, entt::entity entity, const Condition& co
     return compare(*value, condition.op, condition.value);
 }
 
-} // namespace
+}
 
 namespace detail {
 
@@ -6843,7 +6592,6 @@ std::optional<Reply> parse_selection(const world::ComponentRegistry& components,
             out.conditions.push_back(std::move(condition));
         }
     }
-    // include: true returns every component, a list returns those, absent returns only IDs.
     const json::Value* include = params.find("include");
     if (include != nullptr && include->is_array()) {
         if (auto failed = lookup_components(components, include, "/include", out.included)) {
@@ -6902,7 +6650,7 @@ json::Value select(const world::World& world, const Selection& selection) {
     return result;
 }
 
-} // namespace detail
+}
 
 namespace {
 
@@ -6917,20 +6665,14 @@ Reply world_query(Session& session, const json::Value& params) {
     return Reply::success(select(session.world(), selection));
 }
 
-// ---- Simulation and history ----
-
-// The clips music started while a command steps the world, from the players' clip_changed
-// events: which clip played from which tick, and how each switch came.
 class MusicTimeline {
 public:
     static constexpr std::size_t kMaxEntries = 100;
 
     explicit MusicTimeline(const world::World& world) : first_(world.tick()) {}
 
-    // After each tick, whose events() are the tick's before.
     void after_tick(const world::World& world) { add(world.events()); }
 
-    // After the last tick: its events, then the timeline into result if music changed.
     void finish(const world::World& world, json::Value& result) {
         add(world.event_queues().next);
         if (entries_.empty()) {
@@ -6985,9 +6727,6 @@ Reply step(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// Steps until any entity matches the selection (or, with "until": "none", until none does), or
-// the tick limit passes. The condition is checked before each tick, so one that already holds
-// runs no ticks.
 Reply run_until(Session& session, const json::Value& params) {
     if (params.find("with") == nullptr && params.find("without") == nullptr &&
         params.find("where") == nullptr) {
@@ -7061,7 +6800,6 @@ Reply batch(Session& session, const json::Value& params) {
         const json::Value* inner = item.find("params");
         Reply reply = session.call(name, inner != nullptr ? *inner : json::Value());
         if (!reply.ok) {
-            // Point paths in the details at the batch's own params.
             json::Value data = reply.data.is_object() ? std::move(reply.data) : json::Object{};
             if (json::Value* path = data.find("path"); path != nullptr && path->is_string()) {
                 *path = base + "/params" + path->as_string();
@@ -7077,7 +6815,6 @@ Reply batch(Session& session, const json::Value& params) {
             }
             data["index"] = i;
             data["command"] = name;
-            // The batch command exists, so an unknown inner command is a params error.
             const int error_code =
                 reply.code == code::kMethodNotFound ? code::kInvalidParams : reply.code;
             std::string message = base;
@@ -7092,14 +6829,11 @@ Reply batch(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- Snapshots ----
-
 std::string snapshot_name(const json::Value& params, std::string_view key) {
     const std::string name = string_at(params, key);
     return name.empty() ? std::string(kDefaultSnapshot) : name;
 }
 
-// The snapshot named by params[key], or an error naming the closest snapshot.
 const Session::SavedWorld* find_snapshot(const Session& session, const json::Value& params,
                                          std::string_view key, Reply& error) {
     const std::string name = snapshot_name(params, key);
@@ -7158,8 +6892,6 @@ Reply world_restore(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- Events ----
-
 std::vector<std::string> strings(const json::Value& params, std::string_view key) {
     std::vector<std::string> out;
     if (const json::Value* list = params.find(key); list != nullptr) {
@@ -7183,7 +6915,6 @@ Reply unknown_subscription(const Session& session, std::string_view name) {
 
 Reply events_subscribe(Session& session, const json::Value& params) {
     std::vector<std::string> kinds = strings(params, "kinds");
-    // The engine's own kinds are checked, so a misspelled one doesn't silently match nothing.
     constexpr std::array<std::string_view, 3> kEngineKinds{world::kEntityCreated,
                                                            world::kEntityDestroyed, "command"};
     for (std::size_t i = 0; i < kinds.size(); ++i) {
@@ -7228,8 +6959,6 @@ Reply events_unsubscribe(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- Logs ----
-
 int level_rank(std::string_view level) {
     constexpr std::array<std::string_view, 4> kLevels{"debug", "info", "warn", "error"};
     const auto index = std::ranges::distance(kLevels.begin(), std::ranges::find(kLevels, level));
@@ -7240,7 +6969,6 @@ Reply log_tail(Session& session, const json::Value& params) {
     const auto wanted = static_cast<std::size_t>(integer(params, "lines", kDefaultLogLines));
     const int minimum = level_rank(string_at(params, "level"));
     json::Array lines;
-    // Filter from the newest line back, so the count applies after filtering.
     const std::vector<std::string> recent = session.recent_logs(SIZE_MAX);
     for (auto it = recent.rbegin(); it != recent.rend() && lines.size() < wanted; ++it) {
         auto parsed = json::parse(*it);
@@ -7259,8 +6987,6 @@ Reply log_tail(Session& session, const json::Value& params) {
     result["lines"] = std::move(lines);
     return Reply::success(std::move(result));
 }
-
-// ---- Registration ----
 
 json::Value where_schema() {
     json::Value op = property("string", "Comparison; \"==\" if left out. Ordering operators "
@@ -7294,7 +7020,7 @@ json::Value include_schema() {
     return schema;
 }
 
-} // namespace
+}
 
 json::Object detail::selection_properties() {
     return {
@@ -7324,7 +7050,7 @@ json::Value batch_schema() {
     return params_schema({{"commands", std::move(commands)}}, {"commands"});
 }
 
-} // namespace
+}
 
 void register_builtin_commands(Registry& registry) {
     using enum Capability;
@@ -7683,7 +7409,6 @@ void register_builtin_commands(Registry& registry) {
         .handler = animation_set_parameters,
     });
 
-    // A cell is [column, row]; a rect is [column, row, width, height].
     json::Value coordinate;
     coordinate["type"] = "integer";
     coordinate["minimum"] = canvas::kMinCell;
@@ -8502,7 +8227,6 @@ void register_builtin_commands(Registry& registry) {
         .handler = solid_get,
     });
 
-    // A grid cell is [x, y, z]; a box is [x, y, z, width, height, depth].
     json::Value grid_coordinate;
     grid_coordinate["type"] = "integer";
     grid_coordinate["minimum"] = scene3d::kMinGridCell;
@@ -9206,4 +8930,4 @@ Reply open_or_new_scene(Session& session, std::string_view path) {
     return session.call(found ? "scene.open" : "scene.new", params);
 }
 
-} // namespace slash::command
+}

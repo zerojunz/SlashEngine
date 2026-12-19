@@ -73,8 +73,6 @@ std::vector<int> pixel(const render::Image& image, std::uint32_t x, std::uint32_
     return {image.pixels[at], image.pixels[at + 1], image.pixels[at + 2], image.pixels[at + 3]};
 }
 
-// The mean difference of a channel between neighbors inside the image, and across its left and
-// right edges when it repeats.
 std::pair<double, double> seam_difference(const render::Image& image) {
     double inside = 0.0;
     double across = 0.0;
@@ -111,20 +109,17 @@ struct MemoryFiles {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("noise samples, the same on every machine") {
     const procedural::Noise noise;
-    // The defaults: simplex smooth, fractal Brownian motion of five octaves, frequency 0.01.
     CHECK(noise.settings().noise_type == procedural::NoiseType::SimplexSmooth);
     CHECK(noise.settings().fractal_octaves == 5);
 
-    // The same bits on every machine, so these are exact.
     CHECK(noise.get_noise_2d(10.0F, 20.0F) == 0.304509848F);
     CHECK(noise.get_noise_3d(10.0F, 20.0F, 30.0F) == 0.136608183F);
     CHECK(noise.get_noise_1d(42.0F) == noise.get_noise_2d(42.0F, 0.0F));
 
-    // Every type stays near -1 to 1, and seeds change it.
     for (const procedural::NoiseType type :
          {procedural::NoiseType::Simplex, procedural::NoiseType::SimplexSmooth,
           procedural::NoiseType::Cellular, procedural::NoiseType::Perlin,
@@ -145,7 +140,6 @@ TEST_CASE("noise samples, the same on every machine") {
         CHECK(differs);
     }
 
-    // The offset moves the sampled point; copies and other threads sample the same values.
     procedural::NoiseSettings moved;
     moved.offset = {100.0F, 50.0F, 0.0F};
     CHECK(procedural::Noise(moved).get_noise_2d(0.0F, 0.0F) == noise.get_noise_2d(100.0F, 50.0F));
@@ -156,12 +150,10 @@ TEST_CASE("noise samples, the same on every machine") {
     thread.join();
     CHECK(on_thread == noise.get_noise_2d(10.0F, 20.0F));
 
-    // Domain warping moves points before sampling.
     procedural::NoiseSettings warped;
     warped.domain_warp_enabled = true;
     CHECK(procedural::Noise(warped).get_noise_2d(10.0F, 20.0F) != noise.get_noise_2d(10.0F, 20.0F));
 
-    // get_values samples whole coordinates, rows from the top.
     const std::vector<float> values = noise.get_values(4, 3);
     REQUIRE(values.size() == 12);
     CHECK(values[1 * 4 + 2] == noise.get_noise_2d(2.0F, 1.0F));
@@ -181,7 +173,6 @@ TEST_CASE("noise settings read and write their property names") {
     CHECK(settings.fractal_type == procedural::FractalType::PingPong);
     CHECK(settings.cellular_return_type == procedural::CellularReturn::Distance2Div);
     CHECK(settings.domain_warp_type == procedural::DomainWarpType::BasicGrid);
-    // Written back, defaults are left out.
     CHECK(procedural::noise_to_json(settings) == doc);
     CHECK(procedural::noise_to_json({}) == json::Value(json::Object{}));
 
@@ -198,7 +189,6 @@ TEST_CASE("noise settings read and write their property names") {
 
 TEST_CASE("gradients blend") {
     procedural::Gradient gradient;
-    // Black to white by default; outside the points, the end colors.
     CHECK(gradient.color_at(0.5F) == Vec4{0.5F, 0.5F, 0.5F, 1.0F});
     CHECK(gradient.color_at(-1.0F) == Vec4{0.0F, 0.0F, 0.0F, 1.0F});
     CHECK(gradient.color_at(2.0F) == Vec4{1.0F, 1.0F, 1.0F, 1.0F});
@@ -207,7 +197,6 @@ TEST_CASE("gradients blend") {
     CHECK(gradient.color_at(0.99F) == Vec4{0.0F, 0.0F, 0.0F, 1.0F});
     CHECK(gradient.color_at(1.0F) == Vec4{1.0F, 1.0F, 1.0F, 1.0F});
 
-    // Linear sRGB blends brighter in the middle than sRGB does, Oklab darker.
     gradient.interpolation_mode = procedural::GradientInterpolation::Linear;
     gradient.interpolation_color_space = procedural::GradientColorSpace::LinearSrgb;
     const float linear_mid = gradient.color_at(0.5F).x;
@@ -216,18 +205,15 @@ TEST_CASE("gradients blend") {
     CHECK(gradient.color_at(0.5F).x == doctest::Approx(0.388573F).epsilon(1.0e-4));
     CHECK(gradient.color_at(0.0F).x == 0.0F);
 
-    // Cubic passes through each point and eases between them.
     procedural::Gradient three = procedural::parse_gradient(parse(R"({
         "points": [{"offset": 1, "color": [1, 0, 0]}, {"offset": 0, "color": [0, 0, 0]},
                    {"offset": 0.5, "color": [0.2, 0, 0, 0.5]}],
         "interpolation_mode": "cubic"})"))
                                      .value();
-    // Points are sorted by offset.
     CHECK(three.points[1].offset == 0.5F);
     CHECK(three.color_at(0.5F) == Vec4{0.2F, 0.0F, 0.0F, 0.5F});
     CHECK(three.color_at(0.25F).x == doctest::Approx(0.05F));
 
-    // Color conversions go there and back.
     const Vec4 color{0.25F, 0.5F, 0.75F, 0.5F};
     const Vec4 back = procedural::linear_to_srgb(procedural::oklab_to_linear(
         procedural::linear_to_oklab(procedural::srgb_to_linear(color))));
@@ -250,30 +236,25 @@ TEST_CASE("gradient textures fill in one and two dimensions") {
     CHECK(pixel(row, 0, 0) == std::vector<int>{0, 0, 0, 255});
     CHECK(pixel(row, 1, 0) == std::vector<int>{128, 128, 128, 255});
     CHECK(pixel(row, 2, 0) == std::vector<int>{255, 255, 255, 255});
-    // One pixel wide, the first color, where a division by zero would be.
     CHECK(pixel(image_of(R"({"format": 1, "type": "gradient_1d", "width": 1})"), 0, 0) ==
           std::vector<int>{0, 0, 0, 255});
 
-    // Linear along fill_from to fill_to, held past it.
     const render::Image linear = image_of(R"({"format": 1, "type": "gradient_2d",
         "width": 5, "height": 5, "fill_to": [0.5, 0]})");
     CHECK(pixel(linear, 0, 3) == std::vector<int>{0, 0, 0, 255});
     CHECK(pixel(linear, 1, 0) == std::vector<int>{128, 128, 128, 255});
     CHECK(pixel(linear, 4, 4) == std::vector<int>{255, 255, 255, 255});
 
-    // Radial from the middle, the same on every side.
     const render::Image radial = image_of(R"({"format": 1, "type": "gradient_2d",
         "width": 5, "height": 5, "fill": "radial", "fill_from": [0.5, 0.5], "fill_to": [1, 0.5]})");
     CHECK(pixel(radial, 2, 2) == std::vector<int>{0, 0, 0, 255});
     CHECK(pixel(radial, 0, 2) == pixel(radial, 4, 2));
     CHECK(pixel(radial, 2, 0) == pixel(radial, 2, 4));
     CHECK(pixel(radial, 4, 2) == std::vector<int>{255, 255, 255, 255});
-    // Square fills reach the corners at the same offset as the sides.
     const render::Image square = image_of(R"({"format": 1, "type": "gradient_2d",
         "width": 5, "height": 5, "fill": "square", "fill_from": [0.5, 0.5], "fill_to": [1, 0.5]})");
     CHECK(pixel(square, 0, 0) == pixel(square, 4, 2));
 
-    // Repeat starts again past fill_to; mirror comes back.
     const render::Image repeat = image_of(R"({"format": 1, "type": "gradient_2d",
         "width": 9, "height": 1, "fill_to": [0.5, 0], "repeat": "repeat"})");
     CHECK(pixel(repeat, 2, 0) == pixel(repeat, 6, 0));
@@ -283,7 +264,6 @@ TEST_CASE("gradient textures fill in one and two dimensions") {
     CHECK(pixel(mirror, 3, 0) == pixel(mirror, 5, 0));
     CHECK(pixel(mirror, 8, 0) == std::vector<int>{0, 0, 0, 255});
 
-    // A gradient of one color fills with it.
     CHECK(pixel(image_of(R"({"format": 1, "type": "gradient_2d", "width": 2, "height": 2,
         "gradient": {"points": [{"offset": 0.3, "color": [1, 0.5, 0]}]}})"),
                 1, 1) == std::vector<int>{255, 127, 0, 255});
@@ -294,7 +274,6 @@ TEST_CASE("noise textures make their pixels") {
         image_of(R"({"format": 1, "type": "noise", "width": 64, "height": 32})");
     CHECK(plain.width == 64);
     CHECK(plain.height == 32);
-    // Gray and opaque, stretched over the full range.
     int low = 255;
     int high = 0;
     for (std::uint32_t y = 0; y < plain.height; ++y) {
@@ -311,18 +290,15 @@ TEST_CASE("noise textures make their pixels") {
     CHECK(high == 255);
     CHECK(pixel(plain, 10, 20) == (std::vector<int>{192, 192, 192, 255}));
 
-    // Inverted, each byte turns over.
     const render::Image inverted =
         image_of(R"({"format": 1, "type": "noise", "width": 64, "height": 32, "invert": true})");
     CHECK(pixel(inverted, 10, 20)[0] == 255 - pixel(plain, 10, 20)[0]);
 
-    // Without normalizing, -1 to 1 maps onto 0 to 255.
     const render::Image raw =
         image_of(R"({"format": 1, "type": "noise", "width": 8, "height": 8, "normalize": false})");
     const float value = procedural::Noise().get_noise_2d(3.0F, 5.0F);
     CHECK(pixel(raw, 3, 5)[0] == static_cast<int>(value * 127.5F + 127.5F));
 
-    // A color ramp colors each value by its luminance.
     const render::Image ramp = image_of(R"({"format": 1, "type": "noise", "width": 64,
         "height": 32, "color_ramp": {"points": [{"offset": 0, "color": [0, 0, 1]},
                                                {"offset": 1, "color": [1, 0, 0]}]}})");
@@ -337,7 +313,6 @@ TEST_CASE("seamless noise textures tile") {
     const std::string_view settings = R"({"format": 1, "type": "noise", "width": 64,
         "height": 64, "noise": {"frequency": 0.05}})";
     const auto [inside, across] = seam_difference(image_of(settings));
-    // Plain noise jumps where it repeats.
     CHECK(across > inside * 2.0);
 
     json::Value doc = parse(settings);
@@ -345,7 +320,6 @@ TEST_CASE("seamless noise textures tile") {
     const render::Image seamless = procedural::make_image(procedural::parse_texture(doc).value());
     const auto [seamless_inside, seamless_across] = seam_difference(seamless);
     CHECK(seamless_across < seamless_inside * 1.5);
-    // Across the top and bottom too.
     double vertical = 0.0;
     for (std::uint32_t x = 0; x < 64; ++x) {
         vertical += std::abs(pixel(seamless, x, 63)[0] - pixel(seamless, x, 0)[0]);
@@ -354,7 +328,6 @@ TEST_CASE("seamless noise textures tile") {
 }
 
 TEST_CASE("noise textures make normal maps") {
-    // A flat bump map points straight out.
     render::Image flat;
     flat.width = 2;
     flat.height = 2;
@@ -362,7 +335,6 @@ TEST_CASE("noise textures make normal maps") {
     procedural::bump_to_normal_map(flat, 8.0F);
     CHECK(pixel(flat, 0, 0) == std::vector<int>{127, 127, 255, 255});
 
-    // A ramp up to the right tilts every normal left.
     render::Image ramp;
     ramp.width = 4;
     ramp.height = 1;
@@ -371,19 +343,16 @@ TEST_CASE("noise textures make normal maps") {
     CHECK(pixel(ramp, 0, 0)[0] < 127);
     CHECK(pixel(ramp, 1, 0) == pixel(ramp, 0, 0));
     CHECK(pixel(ramp, 0, 0)[1] == 127);
-    // The last pixel wraps to the first, a step down, so it tilts right.
     CHECK(pixel(ramp, 3, 0)[0] > 127);
 
     const render::Image normals = image_of(R"({"format": 1, "type": "noise",
         "width": 16, "height": 16, "as_normal_map": true})");
     for (std::uint32_t i = 0; i < 16; ++i) {
-        // Normals face out of the surface.
         CHECK(pixel(normals, i, i)[2] > 127);
     }
 }
 
 TEST_CASE(".texture.json files validate, format and load as textures") {
-    // Errors name the type's own fields.
     const auto unknown = procedural::validate_texture(parse(R"({"format": 1, "type": "Noise"})"));
     REQUIRE(unknown.size() == 1);
     CHECK(unknown[0].path == "/type");
@@ -399,10 +368,8 @@ TEST_CASE(".texture.json files validate, format and load as textures") {
     CHECK(paths == std::vector<std::string>{"/fill", "/gradient/points/0/color",
                                             "/gradient/points/0/offset", "/width"});
     CHECK_FALSE(procedural::parse_texture(parse(R"({"type": "noise"})")).ok());
-    CHECK(procedural::texture_schema().find("oneOf")->as_array().size() ==
-          4); // three resources and graphs
+    CHECK(procedural::texture_schema().find("oneOf")->as_array().size() == 4);
 
-    // Written back, only what differs from the defaults stays.
     const json::Value doc = parse(R"({"format": 1, "type": "noise", "width": 128,
         "seamless": true, "noise": {"noise_type": "perlin"},
         "color_ramp": {"interpolation_mode": "constant"}})");
@@ -415,7 +382,6 @@ TEST_CASE(".texture.json files validate, format and load as textures") {
     CHECK_FALSE(procedural::is_texture_path("rock.json"));
     CHECK_FALSE(procedural::decode_texture("bad.texture.json", "{").ok());
 
-    // Canvas loads them as textures, so anything that names a .png file can name one.
     MemoryFiles files;
     files.files["sky.texture.json"] = R"({"format": 1, "type": "gradient_1d", "width": 16})";
     asset::Assets assets{files.source()};
@@ -469,7 +435,6 @@ TEST_CASE("texture.generate makes and measures a texture") {
         return session->call("texture.generate", parse(params));
     };
 
-    // A file's texture, measured, with pixels picked out.
     command::Reply reply = call(R"({"path": "ramp.texture.json", "pixels": [[3, 0]]})");
     REQUIRE_MESSAGE(reply.ok, reply.message);
     CHECK(reply.value == parse(R"({"width": 4, "height": 1,
@@ -478,7 +443,6 @@ TEST_CASE("texture.generate makes and measures a texture") {
         "wrap": {"inside": 63.75, "x": 191.25, "y": 0},
         "pixels": [[255, 255, 255, 255]]})"));
 
-    // Inline settings, to try them without a file: seamless noise wraps as smoothly as inside.
     reply = call(R"({"texture": {"format": 1, "type": "noise", "width": 32,
                                  "height": 32, "seamless": true,
                                  "noise": {"frequency": 0.05}}})");
@@ -487,7 +451,6 @@ TEST_CASE("texture.generate makes and measures a texture") {
     CHECK(wrap.find("x")->as_double() < wrap.find("inside")->as_double() * 1.5);
     CHECK(wrap.find("y")->as_double() < wrap.find("inside")->as_double() * 1.5);
 
-    // Written as a PNG for the asset library or a person to look at.
     reply = call(R"({"path": "ramp.texture.json", "out": "out/ramp.png"})");
     REQUIRE_MESSAGE(reply.ok, reply.message);
     CHECK(*reply.value.find("out") == parse(R"("out/ramp.png")"));
@@ -497,7 +460,6 @@ TEST_CASE("texture.generate makes and measures a texture") {
     REQUIRE(decoded.ok());
     CHECK(decoded.value().width == 4);
 
-    // Errors point at the bad value.
     reply = call(R"({"texture": {"format": 1, "type": "gradient_1d", "width": -1}})");
     CHECK_FALSE(reply.ok);
     CHECK(reply.message.find("/texture/width") != std::string::npos);
@@ -508,7 +470,6 @@ TEST_CASE("texture.generate makes and measures a texture") {
     CHECK_FALSE(call(R"({"path": "ramp.texture.json", "pixels": [[4, 0]]})").ok);
     CHECK_FALSE(call(R"({"path": "ramp.texture.json", "out": "ramp.jpg"})").ok);
 
-    // A texture graph bakes one output, by name, with its parameters changed for the call.
     REQUIRE(slash::platform::write_file(root + "/wall.texture.json",
                                         R"({"format": 1, "type": "graph", "width": 8,
                                             "height": 4, "parameters": {"level": 0.25},
@@ -543,7 +504,6 @@ TEST_CASE("texture.generate makes and measures a texture") {
     CHECK(reply.message.find("/texture/nodes/a/op") != std::string::npos);
     CHECK_FALSE(call(R"({"path": "ramp.texture.json", "output": "albedo"})").ok);
 
-    // Writing a file needs the filesystem capability.
     auto [components2, commands2, reader] = make_session({command::Capability::Read});
     const command::Reply denied =
         reader->call("texture.generate", parse(R"({"path": "ramp.texture.json", "out": "x.png"})"));
@@ -588,8 +548,6 @@ TEST_CASE("texture.inspect, texture.edit and texture.check work on graphs as tex
         return found;
     };
 
-    // The graph as text: what reads each parameter, what each node reads, what each output
-    // needs, and the nodes no output needs.
     command::Reply reply = call("texture.inspect", R"({"path": "brick.texture.json"})");
     REQUIRE_MESSAGE(reply.ok, reply.message);
     CHECK(*reply.value.find("parameters") == parse(R"({
@@ -605,7 +563,6 @@ TEST_CASE("texture.inspect, texture.edit and texture.check work on graphs as tex
     CHECK(*reply.value.find("unused") == parse(R"(["lost"])"));
     CHECK(reply.value.find("tiling")->as_bool());
 
-    // An edit is a merge patch: it returns what changed and each output measured, no pixels.
     reply = call("texture.edit",
                  R"({"path": "brick.texture.json", "patch": {"parameters": {"level": 1}}})");
     REQUIRE_MESSAGE(reply.ok, reply.message);
@@ -617,26 +574,22 @@ TEST_CASE("texture.inspect, texture.edit and texture.check work on graphs as tex
     CHECK(albedo.find("tiles")->as_bool());
     CHECK(reply.value.find("outputs")->find("inverse")->find("b")->as_double() == 1.0);
 
-    // texture.check holds the graph to its expected ranges, now that the edit brightened it.
     reply = call("texture.check", "{}");
     REQUIRE_MESSAGE(reply.ok, reply.message);
     REQUIRE(errors_of(reply).size() == 1);
     CHECK(errors_of(reply)[0].starts_with(
         "brick.texture.json /expect/albedo.value \"albedo\"'s value is 0.572, outside [0.1, 0.3]"));
 
-    // Undo puts the file back as it was written.
     REQUIRE(call("undo", "{}").ok);
     CHECK(slash::platform::read_file(root + "/brick.texture.json").value() == brick);
     CHECK(errors_of(call("texture.check", "{}")).empty());
 
-    // A dry run says what would change and writes nothing.
     reply = call("texture.edit", R"({"path": "brick.texture.json", "patch": {"nodes":
                                     {"lost": null}}, "dry_run": true})");
     REQUIRE_MESSAGE(reply.ok, reply.message);
     CHECK(*reply.value.find("result")->find("changed") == parse(R"(["/nodes/lost"])"));
     CHECK(slash::platform::read_file(root + "/brick.texture.json").value() == brick);
 
-    // A new file is made with the format and type filled in.
     reply = call("texture.edit", R"({"path": "red.texture.json", "patch": {"width": 4,
         "height": 4, "nodes": {"a": {"op": "constant", "color": [1, 0, 0, 1]}},
         "outputs": [{"name": "a", "node": "a"}]}})");
@@ -646,7 +599,6 @@ TEST_CASE("texture.inspect, texture.edit and texture.check work on graphs as tex
     CHECK(*made.value().find("type") == parse(R"("graph")"));
     CHECK(made.value().find("format")->as_int() == 1);
 
-    // Errors point into the patch, with the closest name for a misspelled one.
     reply = call("texture.edit", R"({"path": "brick.texture.json", "patch": {"nodes":
                                     {"flat": {"op": "noize"}}}})");
     CHECK_FALSE(reply.ok);
@@ -658,8 +610,6 @@ TEST_CASE("texture.inspect, texture.edit and texture.check work on graphs as tex
     CHECK_FALSE(call("texture.inspect", R"({"path": "missing.texture.json"})").ok);
     CHECK_FALSE(call("texture.inspect", "{}").ok);
 
-    // Expectations name outputs and measures that exist; a palette covering a graph's path
-    // holds its first output to its colors.
     REQUIRE(slash::platform::write_file(root + "/bad.texture.json",
                                         R"({"format": 1, "type": "graph", "width": 4,
         "height": 4, "nodes": {"a": {"op": "constant", "color": [1, 0, 0, 1]}},
@@ -685,7 +635,6 @@ TEST_CASE("texture.inspect, texture.edit and texture.check work on graphs as tex
     CHECK(found[3] == R"(red.texture.json  has 16 pixels in 1 color not in palette/stone: )"
                       R"(#ff0000 at (0, 0), nearest "grey" #808080)");
 
-    // test.run runs it with the project's other checks.
     reply = call("test.run", "{}");
     REQUIRE_MESSAGE(reply.ok, reply.message);
     CHECK(json::write(reply.value, json::Style::Compact).find("/expect/a.valeu") !=
@@ -695,7 +644,6 @@ TEST_CASE("texture.inspect, texture.edit and texture.check work on graphs as tex
 
 namespace {
 
-// A world with the built-in components and the canvas installed, on a 32x32 screen.
 struct MadeScene {
     MemoryFiles files;
     asset::Assets assets{files.source()};
@@ -742,7 +690,6 @@ render::Image solid(std::uint32_t size, std::vector<std::uint8_t> rgba) {
     return image;
 }
 
-// Two clockwise triangles of a square in the xy plane, facing +z, as front faces.
 void add_square(slash::scene3d::SurfaceTool& tool, float half) {
     const std::array<Vec3, 4> corners{Vec3{-half, -half, 0.0F}, Vec3{half, -half, 0.0F},
                                       Vec3{half, half, 0.0F}, Vec3{-half, half, 0.0F}};
@@ -754,18 +701,16 @@ void add_square(slash::scene3d::SurfaceTool& tool, float half) {
     }
 }
 
-} // namespace
+}
 
 TEST_CASE("SurfaceTool builds surfaces") {
     using slash::scene3d::SurfaceTool;
     SurfaceTool tool;
     add_square(tool, 1.0F);
     CHECK(tool.vertex_count() == 6);
-    // index merges the corners the triangles share.
     tool.index();
     CHECK(tool.vertex_count() == 4);
     CHECK(tool.indices() == std::vector<std::uint32_t>{0, 1, 2, 0, 3, 1});
-    // Normals face the viewer of clockwise triangles, here +z; flipped, -z.
     tool.generate_normals();
     tool.generate_tangents();
     CHECK(tool.vertex_count() == 4);
@@ -778,13 +723,11 @@ TEST_CASE("SurfaceTool builds surfaces") {
     CHECK(surface.indices.size() == 6);
     for (const slash::render::Vertex3D& vertex : surface.vertices) {
         CHECK(vertex.normal == std::array<float, 3>{0.0F, 0.0F, 1.0F});
-        // MikkTSpace's tangent runs along u, here +x.
         CHECK(vertex.tangent[0] == doctest::Approx(1.0F));
         CHECK(std::abs(vertex.tangent[3]) == 1.0F);
     }
     CHECK(surface.material == -1);
 
-    // A second surface with a material; flipped normals.
     add_square(tool, 0.5F);
     tool.generate_normals(true);
     slash::world::Surface3D red;
@@ -797,7 +740,6 @@ TEST_CASE("SurfaceTool builds surfaces") {
     CHECK(model.meshes[0].surfaces[1].material == 0);
     CHECK(model.materials.at(0).standard.albedo_color == red.albedo_color);
 
-    // Smooth groups: two faces of a roof meeting at a ridge share normals there; flat ones don't.
     const auto roof = [&](std::uint32_t group) {
         tool.set_smooth_group(group);
         for (const Vec3 p : {Vec3{0, 1, 0}, Vec3{1, 0, -1}, Vec3{1, 0, 1}, Vec3{0, 1, 0},
@@ -816,7 +758,6 @@ TEST_CASE("SurfaceTool builds surfaces") {
     CHECK(flat[0].normal[0] == doctest::Approx(0.7071068F));
     CHECK(flat[3].normal[0] == doctest::Approx(-0.7071068F));
 
-    // Colors are stored as bytes; one vertex is no triangle.
     tool.set_color({1.0F, 0.5F, 0.0F, 1.0F});
     tool.add_vertex({});
     CHECK_FALSE(tool.commit(model).ok());
@@ -833,7 +774,6 @@ TEST_CASE("SurfaceTool builds surfaces") {
 }
 
 TEST_CASE("gameplay code makes textures and meshes that draw") {
-    // Renderers draw nothing for a made asset not made yet, and log no warning about it.
     int warnings = 0;
     slash::log::set_sink([&warnings](slash::log::Level level, std::string_view /*line*/) {
         warnings += level == slash::log::Level::Warn ? 1 : 0;
@@ -849,7 +789,6 @@ TEST_CASE("gameplay code makes textures and meshes that draw") {
     MadeScene scene;
     scene.create("sprite", R"({"Sprite2D": {"texture": "made:dot"},
                               "Transform2D": {"position": [8, 8]}})");
-    // Not made yet, it draws nothing.
     CHECK(scene.capture().sprites == 0);
 
     auto path = slash::procedural::make_texture(scene.world, "dot", solid(4, {0, 255, 0, 255}));
@@ -858,10 +797,8 @@ TEST_CASE("gameplay code makes textures and meshes that draw") {
     canvas::Capture captured = scene.capture();
     CHECK(captured.sprites == 1);
     CHECK(pixel(captured.image, 8, 8) == std::vector<int>{0, 255, 0, 255});
-    // Made again, the sprite shows the new pixels.
     REQUIRE(slash::procedural::make_texture(scene.world, "dot", solid(4, {0, 0, 255, 255})).ok());
     CHECK(pixel(scene.capture().image, 8, 8) == std::vector<int>{0, 0, 255, 255});
-    // A noise texture made with the game's own settings.
     slash::procedural::NoiseTexture2D noise;
     noise.width = 8;
     noise.height = 8;
@@ -880,7 +817,6 @@ TEST_CASE("gameplay code makes textures and meshes that draw") {
     world::World bare{bare_components};
     CHECK_FALSE(slash::procedural::make_texture(bare, "dot", solid(1, {0, 0, 0, 0})).ok());
 
-    // A mesh drawn by a Model3D in front of the camera.
     MadeScene three;
     three.create("camera", R"({"Camera3D": {"current": true},
                                "Transform3D": {"position": [0, 0, 3]}})");
@@ -923,7 +859,7 @@ float distance_across(Vec3 a, Vec3 b) {
     return std::sqrt((dx * dx) + (dz * dz));
 }
 
-} // namespace
+}
 
 TEST_CASE("scatter rules are checked with the path of each mistake") {
     const auto errors = [](std::string_view text) {
@@ -1025,19 +961,15 @@ TEST_CASE("scatter places the same things for the same seed, within its rules") 
         CHECK(place.position.y == 0.0F);
         CHECK(place.scale >= 1.5F);
         CHECK(place.scale <= 2.5F);
-        // Upright, turned only about y.
         CHECK(place.rotation.x == doctest::Approx(0.0F).epsilon(1e-5));
         CHECK(place.rotation.z == doctest::Approx(0.0F).epsilon(1e-5));
     }
-    // Another seed, or another layer's stream, places them elsewhere.
     CHECK(procedural::scatter(layer, 0, 8, false, ground, {}).places[0].position !=
           a.places[0].position);
     CHECK(procedural::scatter(layer, 1, 7, false, ground, {}).places[0].position !=
           a.places[0].position);
-    // The places are pinned: the same bits on every machine.
     CHECK(a.places[0].position.x == doctest::Approx(-2.365F).epsilon(1e-4));
 
-    // Density times the ground's area, within the area given.
     layer.count.reset();
     layer.density = 0.25F;
     layer.area = std::array<float, 4>{0.0F, 0.0F, 4.0F, 2.0F};
@@ -1051,8 +983,6 @@ TEST_CASE("scatter places the same things for the same seed, within its rules") 
         CHECK(place.position.z <= 2.0F);
     }
 
-    // Spacing keeps places apart, from each other and from those avoided; too much of it leaves
-    // the layer short and says why.
     layer.area.reset();
     layer.density.reset();
     layer.count = 60;
@@ -1075,7 +1005,6 @@ TEST_CASE("scatter places the same things for the same seed, within its rules") 
 }
 
 TEST_CASE("scatter keeps to slopes, heights and noise, and stands on normals") {
-    // A flat floor and a ramp at 45 degrees.
     std::vector<procedural::ScatterTriangle> ground = square_ground(5.0F);
     ground.push_back({{10.0F, 0.0F, 0.0F}, {20.0F, 10.0F, 0.0F}, {10.0F, 0.0F, 10.0F}});
     procedural::ScatterLayer layer;
@@ -1095,7 +1024,6 @@ TEST_CASE("scatter keeps to slopes, heights and noise, and stands on normals") {
     REQUIRE(ramp_only.places.size() == 30);
     for (const procedural::ScatterPlace& place : ramp_only.places) {
         CHECK(place.position.x >= 10.0F);
-        // Its up axis is the ramp's normal.
         world::Transform3D t;
         t.rotation = place.rotation;
         const world::Affine3D basis = world::affine(t);
@@ -1113,7 +1041,6 @@ TEST_CASE("scatter keeps to slopes, heights and noise, and stands on normals") {
         CHECK(place.position.y <= 8.0F);
     }
 
-    // Only where the noise is high enough.
     layer.height.reset();
     procedural::NoiseSettings noise;
     noise.frequency = 0.3F;
@@ -1126,7 +1053,6 @@ TEST_CASE("scatter keeps to slopes, heights and noise, and stands on normals") {
         CHECK(sampled.get_noise_2d(place.position.x, place.position.z) >= 0.2F);
     }
 
-    // In 2D, over x and y, turned in the plane.
     procedural::ScatterLayer flowers;
     flowers.name = "flowers";
     flowers.prefab = "flower.prefab.json";
@@ -1146,7 +1072,6 @@ TEST_CASE("scatter keeps to slopes, heights and noise, and stands on normals") {
     }
     CHECK(turned);
 
-    // No ground, nothing placed.
     CHECK(procedural::scatter(layer, 0, 3, false, {}, {}).places.empty());
 }
 
@@ -1171,13 +1096,11 @@ TEST_CASE("ModelInstances3D draws its mesh at each instance") {
     REQUIRE(slash::scene3d::make_mesh(scene.world, "square", std::move(mesh)).ok());
     canvas::Capture captured = scene.capture();
     CHECK(captured.meshes == 3);
-    // 4 meters across 32 pixels: x -1 and 1 are pixels 8 and 24, y 1.2 is pixel 6.
     CHECK(pixel(captured.image, 8, 16)[0] > 200);
     CHECK(pixel(captured.image, 24, 16)[0] > 200);
     CHECK(pixel(captured.image, 16, 16)[0] < 30);
     CHECK(pixel(captured.image, 16, 6)[0] > 200);
 
-    // visible_instance_count draws the first ones only.
     scene.world.ecs()
         .get<world::ModelInstances3D>(scene.world.find("many"))
         .visible_instance_count = 1;
@@ -1185,7 +1108,6 @@ TEST_CASE("ModelInstances3D draws its mesh at each instance") {
     CHECK(captured.meshes == 1);
     CHECK(pixel(captured.image, 24, 16)[0] < 30);
 
-    // A mesh that isn't there is a problem at its field, once.
     scene.create("broken", R"({"ModelInstances3D": {"mesh": "tree.png",
                                  "instances": [{}, {}]}, "Transform3D": {}})");
     const auto problems = slash::scene3d::check_meshes(scene.world);
@@ -1250,7 +1172,6 @@ TEST_CASE("scatter.run places what scatter rules ask for") {
         CHECK(instance.position.y == doctest::Approx(0.0F).epsilon(1e-4));
         tree_places.push_back(instance.position);
     }
-    // Rocks extend their prefab, in the area, apart from the trees.
     for (std::size_t i = 1; i < children.size(); ++i) {
         REQUIRE(world.prefab_of(children[i]) != nullptr);
         CHECK(world.prefab_of(children[i])->path == "rock.prefab.json");
@@ -1263,8 +1184,6 @@ TEST_CASE("scatter.run places what scatter rules ask for") {
         }
     }
 
-    // Running again replaces what the run before made, and is one undo step; the old rocks
-    // aren't ground. A parent moved places them in its space.
     REQUIRE(call("component.set", R"({"id": "yard", "components": {
         "Transform3D": {"position": [5, 0, 0]}}})")
                 .ok);
@@ -1279,7 +1198,6 @@ TEST_CASE("scatter.run places what scatter rules ask for") {
         world.ecs().get<world::ModelInstances3D>(world.find("yard_trees")).instances[0].position ==
         tree_places[0]);
 
-    // Inline rules; a layer that can't fill up says why.
     reply = call("scatter.run", R"({"into": "crowd", "rules": {"format": 1, "layers": [
         {"name": "posts", "mesh": "made:tree", "area": [0, 0, 2, 2], "count": 50,
          "spacing": 1}]}})");
@@ -1290,7 +1208,6 @@ TEST_CASE("scatter.run places what scatter rules ask for") {
     CHECK(posts.find("rejected")->find("spacing")->as_int() > 0);
     CHECK(world.ecs().get<world::Model3D>(world.find("crowd_posts_1")).mesh == "made:tree");
 
-    // A dry run changes nothing.
     const std::size_t before = world.ids().size();
     reply = call("scatter.run", R"({"into": "dry", "dry_run": true, "rules": {"format": 1,
         "layers": [{"name": "a", "mesh": "made:tree", "area": [0, 0, 2, 2], "count": 3}]}})");
@@ -1298,7 +1215,6 @@ TEST_CASE("scatter.run places what scatter rules ask for") {
     CHECK(world.ids().size() == before);
     CHECK_FALSE(world.valid(world.find("dry")));
 
-    // 2D: flowers on the grass cells of a tile map.
     REQUIRE(call("entity.create", R"({"id": "map", "components": {
         "TileLayer2D": {"tile_set": "ground.tileset.json", "legend": {"g": "grass", "r": "rock"},
                          "rows": ["ggrr", "ggrr"]},
@@ -1319,7 +1235,6 @@ TEST_CASE("scatter.run places what scatter rules ask for") {
         CHECK(world.ecs().all_of<world::Sprite2D>(flower));
     }
 
-    // Mistakes point at what's wrong.
     reply = call("scatter.run", R"({"into": "x", "rules": {"format": 1, "layers": [
         {"name": "a", "mesh": "m.glb", "on": ["grond"], "count": 1}]}})");
     CHECK_FALSE(reply.ok);
@@ -1353,7 +1268,6 @@ TEST_CASE("scatter.run fails and changes nothing when a generated entity id is t
         return session.call(name, parse(params));
     };
 
-    // An entity outside the parent already has an id the first layer would make.
     REQUIRE(call("entity.create", R"({"id": "forest_tree_1", "components": {
         "Transform3D": {}}})")
                 .ok);
@@ -1364,7 +1278,6 @@ TEST_CASE("scatter.run fails and changes nothing when a generated entity id is t
     CHECK_FALSE(world.valid(world.find("forest")));
     CHECK(world.valid(world.find("forest_tree_1")));
 
-    // Two layers whose ids meet: "tree" makes forest_tree_1 and "tree_1" is a multimesh of that id.
     REQUIRE(call("entity.destroy", R"({"id": "forest_tree_1"})").ok);
     reply = call("scatter.run", R"({"into": "forest", "rules": {"format": 1, "layers": [
         {"name": "tree", "mesh": "m.glb", "area": [0, 0, 10, 10], "count": 3},
@@ -1377,7 +1290,6 @@ TEST_CASE("scatter.run fails and changes nothing when a generated entity id is t
 }
 
 TEST_CASE("one dimensional noise adds its offset before the two dimensional noise does again") {
-    // As FastNoiseLite::get_noise_1d, which offsets x and then calls get_noise_2d.
     procedural::NoiseSettings settings;
     settings.offset = {3.0F, 5.0F, 0.0F};
     const procedural::Noise noise(settings);

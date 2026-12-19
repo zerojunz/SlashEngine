@@ -1,11 +1,3 @@
-// Drawing with OpenGL ES 3.0, which browsers call WebGL 2: how a web export draws, since SDL3's GPU
-// API has no web backend. The opengl render driver picks it anywhere else the system has OpenGL ES
-// (Android, Linux): the compatibility renderer.
-//
-// This program writes the scene's textures, then draws main.scene.json into a texture on the OpenGL
-// ES device, or on the software device where there is no OpenGL ES (macOS, Windows), and prints
-// what each pixel shows. The two draw the same pixels, so the output is the same either way: CI
-// checks it on Linux with Mesa's OpenGL ES and on macOS and Windows on the CPU.
 
 #include "slash/canvas/canvas.hpp"
 #include "slash/command/builtin.hpp"
@@ -36,7 +28,6 @@ namespace world = slash::world;
 
 using Rgba = std::array<std::uint8_t, 4>;
 
-// Stops with the error if a call fails, so the output never hides one.
 void check(const slash::Result<void>& result) {
     if (!result) {
         std::fprintf(stderr, "%s\n", result.error().message.c_str());
@@ -44,8 +35,6 @@ void check(const slash::Result<void>& result) {
     }
 }
 
-// A PNG of one color. Games ship PNG files made in an image editor or by a generator; these are
-// made here so the example has no binary file.
 void write_png(const char* path, std::uint32_t width, std::uint32_t height, Rgba color) {
     render::Image image{.width = width, .height = height, .pixels = {}};
     for (std::uint32_t i = 0; i < width * height; ++i) {
@@ -54,8 +43,6 @@ void write_png(const char* path, std::uint32_t width, std::uint32_t height, Rgba
     check(slash::platform::write_file(path, render::encode_png(image).value()));
 }
 
-// What a pixel shows, by the color it is nearest: the sky (the clear color), the ground, the sun,
-// the tree, or the hero, a red square half flashed to white by its material.
 char what(const render::Image& image, std::uint32_t x, std::uint32_t y) {
     struct Named {
         char symbol;
@@ -68,7 +55,7 @@ char what(const render::Image& image, std::uint32_t x, std::uint32_t y) {
                                             {'h', {255, 128, 128, 255}}}};
     const std::size_t at = ((std::size_t{y} * image.width) + x) * 4;
     char best = '?';
-    int best_distance = 3 * 16 * 16; // within 16 a channel, or '?'
+    int best_distance = 3 * 16 * 16;
     for (const Named& named : kColors) {
         int distance = 0;
         for (std::size_t channel = 0; channel < 3; ++channel) {
@@ -83,7 +70,7 @@ char what(const render::Image& image, std::uint32_t x, std::uint32_t y) {
     return best;
 }
 
-} // namespace
+}
 
 int main() {
     write_png("ground.png", 32, 3, {120, 72, 32, 255});
@@ -102,15 +89,11 @@ int main() {
         session.call("scene.open", json::parse(R"({"path": "main.scene.json"})").value());
     std::printf("scene.open: %s\n", json::write(opened.value, json::Style::Compact).c_str());
 
-    // The opengl_es driver with no window draws into textures through a hidden window of its own.
-    // A game's window must be made for OpenGL: platform::Config::opengl, which project.json's
-    // rendering.driver "opengl_es" sets, and which is always on in a web export.
     auto created =
         render::create_device({.window = nullptr, .driver = "opengl_es", .debug = false});
     const std::unique_ptr<render::RenderDevice> device =
         created ? std::move(created).value() : render::create_software_device();
 
-    // Draw the 32x12 window's frame into a texture, as the game draws it in the browser's canvas.
     canvas::CanvasRenderer renderer(*device, session.assets());
     const render::TextureId target = device
                                          ->create_texture({.width = 32,
@@ -133,7 +116,6 @@ int main() {
         }
         std::printf("%s\n", row.c_str());
     }
-    // The material is its own draw; the other three sprites have different textures.
     const render::Stats stats = device->stats();
     std::printf("sprites drawn: %zu, draws: %llu, triangles: %llu\n", renderer.sprites_drawn(),
                 static_cast<unsigned long long>(stats.draws),

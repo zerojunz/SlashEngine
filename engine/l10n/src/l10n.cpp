@@ -26,12 +26,11 @@ namespace {
 constexpr std::array<std::string_view, 4> kDirections{"application_locale", "ltr", "rtl",
                                                       "system_locale"};
 
-// A translation file the settings list, as last read.
 struct Source {
     std::string path;
-    asset::Handle<TranslationFile> file; // a .po or .mo file
-    asset::Handle<std::string> text;     // a CSV file
-    std::uint64_t version = 0;           // of the handle, when translations were read
+    asset::Handle<TranslationFile> file;
+    asset::Handle<std::string> text;
+    std::uint64_t version = 0;
     std::vector<Translation> translations;
     std::vector<FileProblem> problems;
 };
@@ -40,12 +39,9 @@ struct State {
     Settings settings;
     std::string locale = "en";
     std::string system = "en";
-    // Lookups come from any thread (threaded systems, the renderer's layout), so what they
-    // read again after a reload is behind a lock.
     mutable std::mutex mutex;
     mutable std::vector<Source> sources;
-    std::vector<FileProblem> load_problems; // files that didn't load at all
-    // How well each translation matches a locale, by locale, for the translations as now read.
+    std::vector<FileProblem> load_problems;
     mutable std::map<std::string, std::vector<int>, std::less<>> scores;
 };
 
@@ -59,7 +55,6 @@ State* state_of(world::World& world) {
     return found != nullptr ? found->get() : nullptr;
 }
 
-// Reads again the sources whose files reloaded. Call with the lock held.
 void refresh(const State& state) {
     bool changed = false;
     for (Source& source : state.sources) {
@@ -87,7 +82,6 @@ void refresh(const State& state) {
     }
 }
 
-// The translations' scores against a locale. Call with the lock held.
 const std::vector<int>& scores_for(const State& state, std::string_view locale) {
     auto found = state.scores.find(locale);
     if (found == state.scores.end()) {
@@ -102,9 +96,6 @@ const std::vector<int>& scores_for(const State& state, std::string_view locale) 
     return found->second;
 }
 
-// The translated text of the translation that matches the locale best, as
-// TranslationDomain::get_message_from_translations: the last of those that match equally well,
-// unless one matches exactly. Call with the lock held.
 template <typename Get>
 const std::string* message_from(const State& state, std::string_view locale, const Get& get) {
     const std::vector<int>& scores = scores_for(state, locale);
@@ -124,7 +115,7 @@ const std::string* message_from(const State& state, std::string_view locale, con
             best = found;
             best_score = score;
             if (score == 10) {
-                return best; // Exact match, skip the rest.
+                return best;
             }
         }
     }
@@ -140,8 +131,6 @@ const std::string* lookup(const State& state, const Get& get) {
     return found;
 }
 
-// Pseudo-localization.
-
 constexpr std::array<std::string_view, 52> kAccented{
     "Å", "ß", "Ç", "Ð", "É", "F́", "Ĝ", "Ĥ", "Ĩ", "Ĵ", "ĸ", "Ł", "Ḿ", "й", "Ö", "Ṕ", "Q́", "Ř",
     "Ŝ", "Ŧ", "Ũ", "Ṽ", "Ŵ", "X́", "Ÿ", "Ž", "á", "ḅ", "ć", "d́", "é", "f́", "ǵ", "h̀", "í", "ǰ",
@@ -156,7 +145,6 @@ bool is_placeholder(const std::u32string& message, std::size_t i) {
     return c == U's' || c == U'c' || c == U'd' || c == U'o' || c == U'x' || c == U'X' || c == U'f';
 }
 
-// Copies a placeholder at i, if skipping them, and says whether it did.
 bool keep_placeholder(const Pseudolocalization& settings, const std::u32string& message,
                       std::size_t& i, std::u32string& out) {
     if (!settings.skip_placeholders || !is_placeholder(message, i)) {
@@ -212,10 +200,9 @@ std::u32string accented(const Pseudolocalization& settings, const std::u32string
 }
 
 std::u32string fake_bidi(const Pseudolocalization& settings, const std::u32string& message) {
-    constexpr char32_t kPrefix = 0x202E; // right-to-left override
-    constexpr char32_t kSuffix = 0x202C; // pop directional formatting
+    constexpr char32_t kPrefix = 0x202E;
+    constexpr char32_t kSuffix = 0x202C;
     std::u32string out(1, kPrefix);
-    // The override ends at every newline, so it starts again after each.
     for (std::size_t i = 0; i < message.size(); ++i) {
         if (message[i] == U'\n') {
             out += kSuffix;
@@ -279,7 +266,6 @@ bool translation_suffix(std::string_view path) {
     return path.ends_with(".csv") || path.ends_with(".po") || path.ends_with(".mo");
 }
 
-// Loads the settings' translation files.
 void load_sources(State& state, asset::Assets& assets) {
     const std::scoped_lock lock(state.mutex);
     state.sources.clear();
@@ -308,7 +294,7 @@ void load_sources(State& state, asset::Assets& assets) {
     refresh(state);
 }
 
-} // namespace
+}
 
 json::Value settings_schema() {
     json::Value translations;
@@ -593,7 +579,6 @@ std::vector<FileProblem> problems(const world::World& world) {
     for (const Source& source : state->sources) {
         out.insert(out.end(), source.problems.begin(), source.problems.end());
     }
-    // In the order the settings list the files.
     const std::vector<std::string>& files = state->settings.translations;
     std::ranges::stable_sort(out, {}, [&files](const FileProblem& problem) {
         return std::ranges::find(files, problem.file) - files.begin();
@@ -656,12 +641,10 @@ std::string pseudolocalize(const Pseudolocalization& settings, std::string_view 
     if (settings.fake_bidi) {
         text = fake_bidi(settings, text);
     }
-    // Padding: length * ratio / 2 underscores each side, rounded
-    // down.
     const auto count = static_cast<std::size_t>(
         static_cast<float>(length) * static_cast<float>(settings.expansion_ratio) / 2.0F);
     const std::string underscores(count, '_');
     return settings.prefix + underscores + to_utf8(text) + underscores + settings.suffix;
 }
 
-} // namespace slash::l10n
+}

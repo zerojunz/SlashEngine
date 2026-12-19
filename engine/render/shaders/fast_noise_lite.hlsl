@@ -26,11 +26,8 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-// Switch between using floats or doubles for input position
 typedef float FNLfloat;
-//typedef double FNLfloat;
 
-// Noise Type
 #define FNL_NOISE_OPENSIMPLEX2 0
 #define FNL_NOISE_OPENSIMPLEX2S 1
 #define FNL_NOISE_CELLULAR 2
@@ -39,13 +36,11 @@ typedef float FNLfloat;
 #define FNL_NOISE_VALUE 5
 typedef int fnl_noise_type;
 
-// Rotation types
 #define FNL_ROTATION_NONE 0
 #define FNL_ROTATION_IMPROVE_XY_PLANES 1
 #define FNL_ROTATION_IMPROVE_XZ_PLANES 2
 typedef int fnl_rotation_type_3d;
 
-// Fractal types
 #define FNL_FRACTAL_NONE 0
 #define FNL_FRACTAL_FBM 1
 #define FNL_FRACTAL_RIDGED 2
@@ -74,7 +69,6 @@ typedef int fnl_cellular_return_type;
 #define FNL_DOMAIN_WARP_BASICGRID 2
 typedef int fnl_domain_warp_type;
 
-// Removes [0x80004005 - unknown error] 'internal error: no storage type for block output' 
 #if UNITY_VERSION
     #define FNL_FLATTEN [flatten]
     #define FNL_UNROLL [unroll(1)]
@@ -83,9 +77,6 @@ typedef int fnl_domain_warp_type;
     #define FNL_UNROLL
 #endif
 
-// The kinds of noise, fractal and domain warp compiled, a bit for each FNL_NOISE_*,
-// FNL_FRACTAL_* and FNL_DOMAIN_WARP_* value: a live texture graph's shader defines them to the
-// kinds its graph uses, so drivers compile only those; the bake compiles every kind.
 #ifndef FNL_USED_NOISE
 #define FNL_USED_NOISE 63
 #endif
@@ -95,139 +86,51 @@ typedef int fnl_domain_warp_type;
 #ifndef FNL_USED_WARP
 #define FNL_USED_WARP 7
 #endif
-// Windows' HLSL compiler takes no shifts in #if, so a kind's bit is worked out by comparisons
-// and tested by division.
 #define FNL_BIT(kind)                                                                              \
     (((kind) == 0) * 1 + ((kind) == 1) * 2 + ((kind) == 2) * 4 + ((kind) == 3) * 8 +               \
      ((kind) == 4) * 16 + ((kind) == 5) * 32)
 #define FNL_USES(used, kind) ((used) / FNL_BIT(kind) - (used) / (FNL_BIT(kind) * 2) * 2 != 0)
 
-/**
- * Structure containing entire noise system state.
- * @note Must only be created using fnlCreateState(optional: seed). To ensure defaults are set.
- */
 struct fnl_state
 {
-    /**
-     * Seed used for all noise types.
-     * @remark Default: 1337
-     */
     int seed;
 
-    /**
-     * The frequency for all noise types.
-     * @remark Default: 0.01
-     */
     float frequency;
 
-    /**
-     * The noise algorithm to be used by GetNoise(...).
-     * @remark Default: FNL_NOISE_OPENSIMPLEX2
-     */
     fnl_noise_type noise_type;
 
-    /**
-     * Sets noise rotation type for 3D.
-     * @remark Default: FNL_ROTATION_NONE
-     */
     fnl_rotation_type_3d rotation_type_3d;
 
-    /**
-     * The method used for combining octaves for all fractal noise types.
-     * @remark Default: None
-     * @remark FNL_FRACTAL_DOMAIN_WARP_... only effects fnlDomainWarp...
-     */
     fnl_fractal_type fractal_type;
 
-    /**
-     * The octave count for all fractal noise types.
-     * @remark Default: 3
-     */
     int octaves;
 
-    /**
-     * The octave lacunarity for all fractal noise types.
-     * @remark Default: 2.0
-     */
     float lacunarity;
 
-    /**
-     * The octave gain for all fractal noise types.
-     * @remark Default: 0.5
-     */
     float gain;
 
-    /**
-     * The octave weighting for all none Domaain Warp fractal types.
-     * @remark Default: 0.0
-     * @remark 
-     */
     float weighted_strength;
 
-    /**
-     * The strength of the fractal ping pong effect.
-     * @remark Default: 2.0
-     */
     float ping_pong_strength;
 
-    /**
-     * The distance function used in cellular noise calculations.
-     * @remark Default: FNL_CELLULAR_DISTANCE_EUCLIDEANSQ
-     */
     fnl_cellular_distance_func cellular_distance_func;
 
-    /**
-     * The cellular return type from cellular noise calculations.
-     * @remark Default: FNL_CELLULAR_RETURN_TYPE_DISTANCE
-     */
     fnl_cellular_return_type cellular_return_type;
 
-    /**
-     * The maximum distance a cellular point can move from it's grid position.
-     * @remark Default: 1.0
-     * @note Setting this higher than 1 will cause artifacts.
-     */
     float cellular_jitter_mod;
 
-    /**
-     * The warp algorithm when using fnlDomainWarp...
-     * @remark Default: OpenSimplex2
-     */
     fnl_domain_warp_type domain_warp_type;
 
-    /**
-     * The maximum warp distance from original position when using fnlDomainWarp...
-     * @remark Default: 1.0
-     */
     float domain_warp_amp;
 };
 
-/**
- * Creates a noise state with default values.
- * @param seed Optionally set the state seed.
- */
 fnl_state fnlCreateState(int seed);
 
-/**
- * 2D noise at given position using the state settings
- * @returns Noise output bounded between -1 and 1.
- */
 float fnlGetNoise2D(fnl_state state, FNLfloat x, FNLfloat y);
 
-/**
- * 2D warps the input position using current domain warp settings.
- * 
- * Example usage with fnlGetNoise2D:
- * ```
- * fnlDomainWarp2D(state, x, y);
- * noise = fnlGetNoise2D(state, x, y);
- * ```
- */
 void fnlDomainWarp2D(fnl_state state, inout FNLfloat x, inout FNLfloat y);
 
-// From here on, this is private implementation
 
-// Constants
 
 static const float FNL_GRADIENTS_2D_TABLE[256] = 
 {
@@ -302,17 +205,12 @@ static const float FNL_RAND_VECS_2D_TABLE[512] =
 };
 
 #ifdef FNL_STATIC_TABLES
-// A fragment shader has no group memory, so live texture graphs (FNL_STATIC_TABLES) read the
-// constant tables themselves.
 #define GRADIENTS_2D FNL_GRADIENTS_2D_TABLE
 #define RAND_VECS_2D FNL_RAND_VECS_2D_TABLE
 #else
-// The tables, copied into group memory by fnlLoadTables before any noise is sampled: indexing a
-// constant array at run time makes some compilers (Tint) copy the whole array at every lookup.
 groupshared float GRADIENTS_2D[256];
 groupshared float RAND_VECS_2D[512];
 
-// Each of a group's threads copies its share of the tables; a group memory barrier must follow.
 void fnlLoadTables(uint thread, uint threads)
 {
     for (uint i = thread; i < 256u; i += threads)
@@ -326,7 +224,6 @@ void fnlLoadTables(uint thread, uint threads)
 }
 #endif
 
-// Utilities
 
 static inline float _fnlFastMin(float x, float y) { return x < y ? x : y; }
 
@@ -371,7 +268,6 @@ static float _fnlCalculateFractalBounding(fnl_state state)
     return 1.0f / ampFractal;
 }
 
-// Hashing
 
 static const int PRIME_X = 501125321;
 static const int PRIME_Y = 1136930381;
@@ -426,7 +322,6 @@ static inline void _fnlGradCoordDual2D(int seed, int xPrimed, int yPrimed, float
     yo = value * ygo;
 }
 
-// Generic Noise Gen
 
 static float _fnlSingleSimplex2D(int seed, FNLfloat x, FNLfloat y);
 static float _fnlSingleOpenSimplex2S2D(int seed, FNLfloat x, FNLfloat y);
@@ -468,7 +363,6 @@ static float _fnlGenNoiseSingle2D(fnl_state state, int seed, FNLfloat x, FNLfloa
     }
 }
 
-// Noise Coordinate Transforms (frequency, and possible skew or rotation)
 
 static void _fnlTransformNoiseCoordinate2D(fnl_state state, inout FNLfloat x, inout FNLfloat y)
 {
@@ -492,7 +386,6 @@ static void _fnlTransformNoiseCoordinate2D(fnl_state state, inout FNLfloat x, in
     }
 }
 
-// Domain Warp Coordinate Transforms
 
 static void _fnlTransformDomainWarpCoordinate2D(fnl_state state, inout FNLfloat x, inout FNLfloat y)
 {
@@ -513,7 +406,6 @@ static void _fnlTransformDomainWarpCoordinate2D(fnl_state state, inout FNLfloat 
     }
 }
 
-// Fractal FBm
 
 static float _fnlGenFractalFBM2D(fnl_state state, FNLfloat x, FNLfloat y)
 {
@@ -535,7 +427,6 @@ static float _fnlGenFractalFBM2D(fnl_state state, FNLfloat x, FNLfloat y)
     return sum;
 }
 
-// Fractal Ridged
 
 static float _fnlGenFractalRidged2D(fnl_state state, FNLfloat x, FNLfloat y)
 {
@@ -557,7 +448,6 @@ static float _fnlGenFractalRidged2D(fnl_state state, FNLfloat x, FNLfloat y)
     return sum;
 }
 
-// Fractal PingPong
 
 static float _fnlGenFractalPingPong2D(fnl_state state, FNLfloat x, FNLfloat y)
 {
@@ -579,21 +469,13 @@ static float _fnlGenFractalPingPong2D(fnl_state state, FNLfloat x, FNLfloat y)
     return sum;
 }
 
-// Simplex/OpenSimplex2 Noise
 
 static float _fnlSingleSimplex2D(int seed, FNLfloat x, FNLfloat y)
 {
-    // 2D OpenSimplex2 case uses the same algorithm as ordinary Simplex.
 
     const float SQRT3 = 1.7320508075688772935274463415059f;
     const float G2 = (3 - SQRT3) / 6;
 
-    /*
-     * --- Skew moved to TransformNoiseCoordinate method ---
-     * const FNLfloat F2 = 0.5f * (SQRT3 - 1);
-     * FNLfloat s = (x + y) * F2;
-     * x += s; y += s;
-     */
 
     int i = _fnlFastFloor(x);
     int j = _fnlFastFloor(y);
@@ -655,21 +537,13 @@ static float _fnlSingleSimplex2D(int seed, FNLfloat x, FNLfloat y)
     return (n0 + n1 + n2) * 99.83685446303647f;
 }
 
-// OpenSimplex2S Noise
 
 static float _fnlSingleOpenSimplex2S2D(int seed, FNLfloat x, FNLfloat y)
 {
-    // 2D OpenSimplex2S case is a modified 2D simplex noise.
 
     const FNLfloat SQRT3 = (FNLfloat)1.7320508075688772935274463415059;
     const FNLfloat G2 = (3 - SQRT3) / 6;
 
-    /*
-     * --- Skew moved to TransformNoiseCoordinate method ---
-     * const FNLfloat F2 = 0.5f * (SQRT3 - 1);
-     * FNLfloat s = (x + y) * F2;
-     * x += s; y += s;
-    */
 
     int i = _fnlFastFloor(x);
     int j = _fnlFastFloor(y);
@@ -722,7 +596,6 @@ static float _fnlSingleOpenSimplex2S2D(int seed, FNLfloat x, FNLfloat y)
     return value * 18.24196194486065f;
 }
 
-// Cellular Noise
 
 static float _fnlSingleCellular2D(fnl_state state, int seed, FNLfloat x, FNLfloat y)
 {
@@ -855,7 +728,6 @@ static float _fnlSingleCellular2D(fnl_state state, int seed, FNLfloat x, FNLfloa
     }
 }
 
-// Perlin Noise
 
 static float _fnlSinglePerlin2D(int seed, FNLfloat x, FNLfloat y)
 {
@@ -881,7 +753,6 @@ static float _fnlSinglePerlin2D(int seed, FNLfloat x, FNLfloat y)
     return _fnlLerp(xf0, xf1, ys) * 1.4247691104677813f;
 }
 
-// Value Cubic
 
 static float _fnlSingleValueCubic2D(int seed, FNLfloat x, FNLfloat y)
 {
@@ -913,7 +784,6 @@ static float _fnlSingleValueCubic2D(int seed, FNLfloat x, FNLfloat y)
         ys) * (1 / (1.5f * 1.5f));
 }
 
-// Value noise
 
 static float _fnlSingleValue2D(int seed, FNLfloat x, FNLfloat y)
 {
@@ -934,9 +804,7 @@ static float _fnlSingleValue2D(int seed, FNLfloat x, FNLfloat y)
     return _fnlLerp(xf0, xf1, ys);
 }
 
-// Domain Warp
 
-// Forward declare
 static void _fnlSingleDomainWarpBasicGrid2D(int seed, float warpAmp, float frequency, FNLfloat x, FNLfloat y, inout FNLfloat xp, inout FNLfloat yp);
 static void _fnlSingleDomainWarpSimplexGradient(int seed, float warpAmp, float frequency, FNLfloat x, FNLfloat y, inout FNLfloat xr, inout FNLfloat yr, bool outGradOnly);
 
@@ -964,7 +832,6 @@ static void _fnlDoSingleDomainWarp2D(fnl_state state, int seed, float amp, float
     }
 }
 
-// Domain Warp Single Wrapper
 
 static void _fnlDomainWarpSingle2D(fnl_state state, inout FNLfloat x, inout FNLfloat y)
 {
@@ -979,7 +846,6 @@ static void _fnlDomainWarpSingle2D(fnl_state state, inout FNLfloat x, inout FNLf
     _fnlDoSingleDomainWarp2D(state, seed, amp, freq, xs, ys, x, y);
 }
 
-// Domain Warp Fractal Progressive
 
 static void _fnlDomainWarpFractalProgressive2D(fnl_state state, inout FNLfloat x, inout FNLfloat y)
 {
@@ -1001,7 +867,6 @@ static void _fnlDomainWarpFractalProgressive2D(fnl_state state, inout FNLfloat x
     }
 }
 
-// Domain Warp Fractal Independent
 
 static void _fnlDomainWarpFractalIndependent2D(fnl_state state, inout FNLfloat x, inout FNLfloat y)
 {
@@ -1023,7 +888,6 @@ static void _fnlDomainWarpFractalIndependent2D(fnl_state state, inout FNLfloat x
     }
 }
 
-// Domain Warp Basic Grid
 
 static void _fnlSingleDomainWarpBasicGrid2D(int seed, float warpAmp, float frequency, FNLfloat x, FNLfloat y, inout FNLfloat xp, inout FNLfloat yp)
 {
@@ -1057,7 +921,6 @@ static void _fnlSingleDomainWarpBasicGrid2D(int seed, float warpAmp, float frequ
     yp += _fnlLerp(ly0x, ly1x, ys) * warpAmp;
 }
 
-// Domain Warp Simplex/OpenSimplex2
 
 static void _fnlSingleDomainWarpSimplexGradient(int seed, float warpAmp, float frequency, FNLfloat x, FNLfloat y, inout FNLfloat xr, inout FNLfloat yr, bool outGradOnly)
 {
@@ -1067,12 +930,6 @@ static void _fnlSingleDomainWarpSimplexGradient(int seed, float warpAmp, float f
     x *= frequency;
     y *= frequency;
 
-    /*
-     * --- Skew moved to TransformNoiseCoordinate method ---
-     * const FNLfloat F2 = 0.5f * (SQRT3 - 1);
-     * FNLfloat s = (x + y) * F2;
-     * x += s; y += s;
-     */
 
     int i = _fnlFastFloor(x);
     int j = _fnlFastFloor(y);
@@ -1156,9 +1013,6 @@ static void _fnlSingleDomainWarpSimplexGradient(int seed, float warpAmp, float f
     yr += vy * warpAmp;
 }
 
-// ====================
-// Public API
-// ====================
 
 fnl_state fnlCreateState(int seed)
 {

@@ -2,10 +2,8 @@
 
 #include <doctest/doctest.h>
 
-// Tick rates here are powers of two so every tick length is exact in binary floating point.
-
 TEST_CASE("FixedStep runs whole ticks and carries the remainder") {
-    slash::FixedStep step(4.0); // 0.25 s per tick
+    slash::FixedStep step(4.0);
     CHECK(step.tick_seconds() == 0.25);
     CHECK(step.advance(0.1) == 0);
     CHECK(step.advance(0.15) == 1);
@@ -22,9 +20,8 @@ TEST_CASE("FixedStep ignores negative elapsed time") {
 }
 
 TEST_CASE("FixedStep caps catch-up after a long stall") {
-    slash::FixedStep step(8.0, 3); // 0.125 s per tick, at most 3 ticks per advance
+    slash::FixedStep step(8.0, 3);
     CHECK(step.advance(10.0) == 3);
-    // The backlog is dropped, so the next small frame does not trigger another burst.
     CHECK(step.advance(0.0) == 0);
     CHECK(step.alpha() < 1.0);
 }

@@ -11,19 +11,16 @@
 namespace slash::ui {
 namespace {
 
-// Text as a control shows it.
 std::string shown(const world::World& world, bool translate, const std::string& text) {
     return translate && !text.empty() ? l10n::tr(world, text) : text;
 }
 
-// A popup menu item's text as it shows, as PopupMenu::_atr.
 std::string item_shown(const world::World& world, bool owner, const std::string& mode,
                        const std::string& text) {
     const bool translate = mode == "inherit" ? owner : mode == "always";
     return shown(world, translate, text);
 }
 
-// The bounds of a rect moved by a transform, as [x, y, w, h].
 Vec4 bounds(const Transform& transform, Vec2 size) {
     const std::array<Vec2, 4> corners{transform.apply({0.0F, 0.0F}),
                                       transform.apply({size.x, 0.0F}),
@@ -38,13 +35,11 @@ Vec4 bounds(const Transform& transform, Vec2 size) {
             static_cast<float>(high.x - low.x), static_cast<float>(high.y - low.y)};
 }
 
-// How many code points UTF-8 text holds.
 std::size_t code_points(std::string_view text) {
     return static_cast<std::size_t>(std::ranges::count_if(
         text, [](char c) { return (static_cast<unsigned char>(c) & 0xC0U) != 0x80U; }));
 }
 
-// The fields BaseButton's NOTIFICATION_ACCESSIBILITY_UPDATE reads.
 struct ButtonFields {
     std::string button_group;
     bool disabled = false;
@@ -68,7 +63,6 @@ std::optional<ButtonFields> base_button(const world::World& world, entt::entity 
     return std::nullopt;
 }
 
-// The Range a ProgressBar is.
 Range progress_range(const world::ProgressBar& bar) {
     return {.min = bar.min_value,
             .max = std::max(bar.max_value, bar.min_value),
@@ -86,7 +80,6 @@ public:
         : world_(world), layout_(layout), hidden_(hidden) {}
 
     AccessTree build() {
-        // Each control, parents before children and children in order, as Node adds them.
         for (const entt::entity entity : layout_.tree) {
             const Placed* placed = layout_.find(entity);
             if (placed == nullptr || (!placed->visible && !hidden_)) {
@@ -101,7 +94,6 @@ public:
                 tree_.roots.push_back(index);
             }
         }
-        // The popup menus open, as windows: a button's under it, a PopupList's at the root.
         for (const PopupView& popup : layout_.popups) {
             const std::size_t index = menu(popup);
             const auto owner = made_.find(popup.owner);
@@ -121,8 +113,6 @@ private:
         return tree_.elements.size() - 1;
     }
 
-    // Node, CanvasItem, Widget, then the control's own class, each in its turn, from the base
-    // class down.
     AccessElement control(entt::entity entity, const Placed& placed) {
         AccessElement out;
         out.entity = entity;
@@ -130,11 +120,9 @@ private:
         const auto* control = world_.ecs().try_get<world::Widget>(entity);
         const world::Widget fallback;
         const world::Widget& fields = control != nullptr ? *control : fallback;
-        // CanvasItem.
         if (!fields.visible) {
             out.flags.emplace_back("hidden");
         }
-        // Widget.
         out.name = shown(world_, placed.translate, fields.accessibility_name);
         out.description = shown(world_, placed.translate, fields.accessibility_description);
         out.live = fields.accessibility_live;
@@ -157,7 +145,6 @@ private:
         related(fields.accessibility_described_by_nodes, out.described_by);
         related(fields.accessibility_labeled_by_nodes, out.labeled_by);
         related(fields.accessibility_flow_to_nodes, out.flow_to);
-        // The control's own class.
         const std::vector<std::string_view> classes = control_classes(world_, entity);
         const std::string_view type = classes.empty() ? "Widget" : classes.front();
         if (const std::optional<ButtonFields> button = base_button(world_, entity)) {
@@ -195,7 +182,6 @@ private:
         return out;
     }
 
-    // BaseButton.
     void base_button_update(AccessElement& out, const ButtonFields& button) {
         out.role = "button";
         out.actions = {"click"};
@@ -215,17 +201,15 @@ private:
         }
     }
 
-    // Button, then CheckBox, ToggleSwitch, Dropdown and MenuButton.
     void button_update(AccessElement& out, entt::entity entity, const Placed& placed,
                        std::string_view type) {
         const auto& ecs = world_.ecs();
         const world::Button* button = button_of(world_, entity);
         if (button == nullptr) {
-            return; // a ImageButton is only a BaseButton
+            return;
         }
         std::string text = shown(world_, placed.translate, button->text);
         if (const auto* option = ecs.try_get<world::Dropdown>(entity); option != nullptr) {
-            // Dropdown shows the selected option's text.
             text.clear();
             if (option->selected >= 0 &&
                 static_cast<std::size_t>(option->selected) < option->items.size()) {
@@ -239,7 +223,7 @@ private:
         } else if (!text.empty() && out.name != text) {
             out.name += ": " + text;
         } else if (text.empty() && out.name.empty() && !out.tooltip.empty()) {
-            out.name = out.tooltip; // fall back to the tooltip
+            out.name = out.tooltip;
         }
         if (type == "CheckBox") {
             out.role = button->button_group.empty() ? "check_box" : "radio_button";
@@ -298,14 +282,12 @@ private:
         out.value = edit.text;
     }
 
-    // Range.
     static void range_update(AccessElement& out, const Range& range) {
         out.range = std::array<double, 4>{range_value(range, range.value), range.min, range.max,
                                           range.step > 0.0 ? range.step : 1.0};
         out.actions = {"decrement", "increment", "set_value"};
     }
 
-    // PopupList: the menu, then an element per item.
     std::size_t menu(const PopupView& popup) {
         AccessElement out;
         out.entity = popup.owner;
@@ -315,7 +297,7 @@ private:
                     static_cast<float>(popup.size.x), static_cast<float>(popup.size.y)};
         const bool standalone = world_.ecs().all_of<world::PopupList>(popup.owner);
         if (standalone) {
-            out.name = world_.id_of(popup.owner); // Node's name
+            out.name = world_.id_of(popup.owner);
         }
         const std::size_t index = add(std::move(out));
         menus_[popup.owner] = index;
@@ -354,8 +336,6 @@ private:
         return index;
     }
 
-    // SceneTree::_process_accessibility_changes: the popup open on top has focus, on its item
-    // hovered or moved to; else the control with focus.
     void find_focus() {
         if (!layout_.popups.empty()) {
             const PopupView& top = layout_.popups.back();
@@ -380,7 +360,6 @@ private:
     std::unordered_map<entt::entity, std::size_t> menus_;
 };
 
-// The Range a control is: a Slider's, ScrollBar's or ProgressBar's.
 std::optional<Range> range_at(const world::World& world, entt::entity entity) {
     const auto& ecs = world.ecs();
     if (const auto* slider = ecs.try_get<world::Slider>(entity); slider != nullptr) {
@@ -397,7 +376,6 @@ std::optional<Range> range_at(const world::World& world, entt::entity entity) {
     return std::nullopt;
 }
 
-// Range::set_value: kept in range, then written to the component.
 void set_range(world::World& world, entt::entity entity, const Range& range, double value) {
     auto& ecs = world.ecs();
     const double kept = range_value(range, value);
@@ -415,7 +393,6 @@ Error no_action(std::string_view action, std::string_view what) {
                  std::string(what) + " doesn't take \"" + std::string(action) + "\""};
 }
 
-// A ScrollBox's scroll actions, as ScrollContainer::_accessibility_action_scroll_*.
 Result<void> scroll_action(world::World& world, entt::entity entity, std::string_view action,
                            const json::Value& data) {
     text::Fonts* found = fonts(world);
@@ -435,7 +412,6 @@ Result<void> scroll_action(world::World& world, entt::entity entity, std::string
         }
         to = {data.as_array()[0].as_double(), data.as_array()[1].as_double()};
     } else {
-        // A page, or an eighth of one (ScrollBar::PAGE_DIVISOR) for the item unit.
         const bool item = data.is_string() && data.as_string() == "item";
         const bool vertical = action == "scroll_up" || action == "scroll_down";
         const ScrollBarView& bar = vertical ? view->second.v : view->second.h;
@@ -449,7 +425,7 @@ Result<void> scroll_action(world::World& world, entt::entity entity, std::string
     return {};
 }
 
-} // namespace
+}
 
 AccessTree accessibility_tree(const world::World& world, const Layout& layout, bool hidden) {
     return Builder(world, layout, hidden).build();
@@ -461,7 +437,6 @@ Result<void> accessibility_action(world::World& world, entt::entity entity, std:
         return Error{ErrorCode::InvalidArgument, "no such entity"};
     }
     if (item >= 0) {
-        // PopupMenu::_accessibility_action_click.
         if (action != "click") {
             return no_action(action, "a menu item");
         }
@@ -519,7 +494,6 @@ Result<void> accessibility_action(world::World& world, entt::entity entity, std:
         if (!range) {
             return no_action(action, "a control that isn't a Range");
         }
-        // Range::_accessibility_action_inc and _dec step by the step, or 1 without one.
         const double step = range->step > 0.0 ? range->step : 1.0;
         double value = 0.0;
         if (action == "set_value") {
@@ -531,19 +505,18 @@ Result<void> accessibility_action(world::World& world, entt::entity entity, std:
         return {};
     }
     if (action == "set_value") {
-        // LineEdit::_accessibility_action_set_value and TextArea's: set_text.
         if (!data.is_string()) {
             return Error{ErrorCode::InvalidArgument,
                          "set_value takes a number for a Range or text for a text field"};
         }
         if (auto* line = ecs.try_get<world::TextField>(entity); line != nullptr) {
             line->text = data.as_string();
-            line->caret_column = 0; // as LineEdit::set_text leaves it
+            line->caret_column = 0;
             return {};
         }
         if (auto* edit = ecs.try_get<world::TextArea>(entity); edit != nullptr) {
             edit->text = data.as_string();
-            edit->caret_line = 0; // as TextEdit::set_text leaves it
+            edit->caret_line = 0;
             edit->caret_column = 0;
             return {};
         }
@@ -571,7 +544,6 @@ std::vector<Problem> accessibility_problems(const world::World& world, const Acc
         }
         const auto* control = world.ecs().try_get<world::Widget>(element.entity);
         const std::string name = control != nullptr ? control->accessibility_name : std::string();
-        // Control::get_accessibility_configuration_warnings, on the name as set.
         if (!name.empty()) {
             for (const std::string_view type : control_classes(world, element.entity)) {
                 if (name.find(type) != std::string::npos) {
@@ -589,7 +561,6 @@ std::vector<Problem> accessibility_problems(const world::World& world, const Acc
                                     "accessibility_name must not include a control character"});
             }
         }
-        // A control a screen reader stops at with nothing to call it.
         const std::string_view focus = focus_mode_name(world, element.entity);
         std::string trimmed = element.name;
         std::erase_if(trimmed, [](char c) { return c == ' ' || c == '\t' || c == '\n'; });
@@ -618,4 +589,4 @@ std::vector<Problem> accessibility_problems(const world::World& world, const Acc
     return problems;
 }
 
-} // namespace slash::ui
+}

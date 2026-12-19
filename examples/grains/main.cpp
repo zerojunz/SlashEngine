@@ -1,8 +1,3 @@
-// Grains: a heap of sand poured into a pit, a dormant brick wall that a blast turns to rubble
-// where it hits, a lump of flesh on a bone that tears loose when the bone is yanked away, rot
-// that spreads through a log by infection, and a clay crate that fills a model's volume and draws
-// as one surface. Each is a .grains.json recipe on a Grains3D, stepped by the grains system that
-// canvas::install adds.
 #include "slash/asset/assets.hpp"
 #include "slash/canvas/canvas.hpp"
 #include "slash/render/mesh.hpp"
@@ -25,7 +20,6 @@ using namespace slash;
 
 namespace {
 
-// The recipes, as a game keeps them in its project folder.
 const std::map<std::string, std::string, std::less<>> kFiles = {
     {"sand.grains.json", R"({"format": 1, "name": "Sand", "grain_radius": 0.05, "friction": 0.6})"},
     {"brick.grains.json", R"({"format": 1, "name": "Brick", "grain_radius": 0.05,
@@ -53,7 +47,6 @@ float top_of(const world::Grains& grains) {
     return top;
 }
 
-// Free grains lying on the ground (within a grain's width of y 0).
 std::size_t on_ground(const world::Grains& grains) {
     std::size_t count = 0;
     for (std::size_t i = 0; i < grains.size(); ++i) {
@@ -64,7 +57,7 @@ std::size_t on_ground(const world::Grains& grains) {
     return count;
 }
 
-} // namespace
+}
 
 int main() {
     asset::Assets assets{
@@ -94,7 +87,6 @@ int main() {
         }
     };
 
-    // A column of sand falls into a pit two meters wide and spreads into a heap.
     const entt::entity pit = w.create("pit").value();
     w.ecs().emplace<world::Transform3D>(pit).position = Vec3{0.0F, 1.0F, 0.0F};
     auto& sand = w.ecs().emplace<world::Grains3D>(pit);
@@ -102,15 +94,13 @@ int main() {
     sand.fill_size = Vec3{0.4F, 1.6F, 0.4F};
     sand.bounds_size = Vec3{2.0F, 2.0F, 2.0F};
 
-    // A wall of bricks, dormant: it stands as one piece until something wakes its grains.
     const entt::entity wall = w.create("wall").value();
     w.ecs().emplace<world::Transform3D>(wall).position = Vec3{4.0F, 0.5F, 0.0F};
     auto& bricks = w.ecs().emplace<world::Grains3D>(wall);
     bricks.recipe = "brick.grains.json";
     bricks.fill_size = Vec3{1.2F, 1.0F, 0.2F};
-    bricks.bounds_size = Vec3{3.0F, 1.0F, 3.0F}; // the ground under it, at y 0
+    bricks.bounds_size = Vec3{3.0F, 1.0F, 3.0F};
 
-    // Flesh held to a bone by attachments that break when pulled a quarter meter from home.
     const entt::entity bone = w.create("bone").value();
     w.ecs().emplace<world::Transform3D>(bone).position = Vec3{-4.0F, 1.5F, 0.0F};
     const entt::entity meat = w.create("meat").value();
@@ -121,14 +111,12 @@ int main() {
     flesh.fill_size = Vec3{0.5F, 0.0F, 0.0F};
     flesh.attach_to = "bone";
 
-    // A log in the air whose rot spreads grain to grain once one grain wakes.
     const entt::entity log = w.create("log").value();
     w.ecs().emplace<world::Transform3D>(log).position = Vec3{0.0F, 3.0F, 4.0F};
     auto& rot = w.ecs().emplace<world::Grains3D>(log);
     rot.recipe = "rot.grains.json";
     rot.fill_size = Vec3{1.2F, 0.2F, 0.2F};
 
-    // A crate model filled with clay, drawn as one smooth surface over its grains.
     const entt::entity statue = w.create("statue").value();
     w.ecs().emplace<world::Transform3D>(statue).position = Vec3{0.0F, 0.5F, -4.0F};
     auto& clay = w.ecs().emplace<world::Grains3D>(statue);
@@ -145,8 +133,6 @@ int main() {
     std::printf("\nBricks:\n  %zu grains, %zu glued, %zu dormant: the wall stands as one piece\n",
                 standing.size(), standing.intact_links(),
                 standing.count(world::GrainPhase::Dormant));
-    // A blast half a meter in front of the wall wakes the grains within 0.6 m, throwing them out
-    // the back.
     const auto hit = world::wake_grains_area(w, Vec3{4.0F, 0.5F, 0.5F}, 0.6F, false, 3.0F);
     step(90);
     std::printf("  a blast in front of it wakes %zu grains, which break off and fly out the back; "
@@ -161,7 +147,6 @@ int main() {
     step(30);
     std::printf("  yanked 1.5 m up, the bone tears %zu grains loose\n",
                 lump.count(world::GrainPhase::Free));
-    // It draws as three smaller points a grain, for detail finer than the grains it steps.
     const world::GrainsRecipe& meat_look = *world::load_grains(w, "flesh.grains.json").value();
     std::vector<world::GrainDrawPoint> points;
     world::grain_draw_points(meat_look, lump, points);

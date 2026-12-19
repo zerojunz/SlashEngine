@@ -1,15 +1,3 @@
-// Animated tiles and a tile larger than one cell.
-//
-// pond.tileset.json cuts pond.png into 16x16 cells. Its water tile plays three frames that follow
-// it along the row, 0.4 seconds each. Its torch plays four frames that wrap after two columns, and
-// starts each cell at a random point of its loop, so torches side by side don't flicker together.
-// Its bridge is two cells wide (size_in_atlas [2, 1]); its texture_origin [-8, 0] moves it half a
-// cell right, so it covers its own cell and the one after instead of half of each neighbor.
-//
-// This program draws the atlas from the tile set, fills a pond with water, lays the bridge and
-// torches on a layer above it, and asks frame.capture for the colors at the start, after half a
-// second of ticks and at one second. Games ship PNG files made in an image editor; this example
-// draws its textures in code, so the repository holds no images.
 
 #include "slash/canvas/tilemap.hpp"
 #include "slash/command/builtin.hpp"
@@ -40,7 +28,6 @@ namespace world = slash::world;
 
 using Rgba = std::array<std::uint8_t, 4>;
 
-// The water's three frames, the torch's four and the rest.
 constexpr std::array<Rgba, 3> kWater{
     {{25, 118, 210, 255}, {66, 165, 245, 255}, {144, 202, 249, 255}}};
 constexpr std::array<Rgba, 4> kFlame{
@@ -61,7 +48,6 @@ void fill(render::Image& image, const std::array<int, 4>& region, Rgba color) {
     }
 }
 
-// Each tile's frames, at the regions the tile set gives them: an animated tile's frames follow it.
 void write_atlas(const canvas::TileSet& set) {
     const canvas::AtlasSource& source = set.sources.at("pond");
     render::Image image{.width = 80, .height = 48, .pixels = {}};
@@ -75,7 +61,6 @@ void write_atlas(const canvas::TileSet& set) {
             } else if (tile.name == "torch") {
                 fill(image, region, kFlame.at(static_cast<std::size_t>(frame)));
             } else if (tile.name == "bridge") {
-                // Planks across it, with a gap after every eighth pixel.
                 fill(image, region, kPlank);
                 for (int x = region[0] + 7; x < region[0] + region[2]; x += 8) {
                     fill(image, {x, region[1], 1, region[3]}, kGap);
@@ -106,7 +91,6 @@ struct Agent {
         session = std::make_unique<command::Session>(components, commands, options);
     }
 
-    // Prints the call as an agent would make it, then the reply.
     [[nodiscard]] json::Value call(std::string_view name, std::string_view params) const {
         const json::Value value = json::parse(params).value();
         std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -118,11 +102,10 @@ struct Agent {
     }
 };
 
-// The water, the water left of the bridge, the bridge's two cells and the three torches.
 constexpr std::string_view kPoints =
     R"("points": [[8, 8], [28, 24], [40, 24], [56, 24], [24, 56], [56, 56], [72, 56]])";
 
-} // namespace
+}
 
 int main() {
     const Agent agent;

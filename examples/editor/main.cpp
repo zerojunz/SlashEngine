@@ -1,12 +1,3 @@
-// The editor (slash-cli edit), driven headless: main.scene.json opens in it, a person clicks an
-// entity in the scene panel, types a new position into the inspector, runs a command from the
-// command bar, plays and stops, and an agent sees and drives the same editor with editor.*
-// commands. Then a frame is drawn with the game in the viewport, where the crate is picked, dragged
-// by the move tool's handle and the editor camera zooms. Then a prompt asks a model for a change;
-// here a stand-in model answers as a real one would, with a command, then a sentence. Then the
-// command palette runs a command from a form, and the Scenes tab lists the project's scenes. Last,
-// the History tab shows the newest changes made so far, reverts one, takes a snapshot and
-// restores it.
 
 #include "slash/ai/provider.hpp"
 #include "slash/canvas/canvas.hpp"
@@ -49,7 +40,6 @@ using slash::Vec2;
 constexpr Vec2 kWindow{1280.0F, 720.0F};
 constexpr double kTick = 1.0 / 60.0;
 
-// Prints the call as an agent would make it, then the reply.
 void call(command::Session& session, std::string_view name, std::string_view params) {
     const json::Value value = json::parse(params).value();
     std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -59,7 +49,6 @@ void call(command::Session& session, std::string_view name, std::string_view par
                   .c_str());
 }
 
-// One tick of slash-cli edit: the editor, then the game if it plays.
 void tick(editor::Editor& panels, command::Session& session) {
     panels.update(kWindow, kTick);
     if (session.playing()) {
@@ -67,7 +56,6 @@ void tick(editor::Editor& panels, command::Session& session) {
     }
 }
 
-// The middle of one of the editor's controls, in the window.
 Vec2 center_of(const editor::Editor& panels, std::string_view id) {
     const world::World& shown = *panels.world();
     const ui::Layout placed = ui::layout(shown, *ui::fonts(shown), kWindow);
@@ -79,7 +67,6 @@ Vec2 center_of(const editor::Editor& panels, std::string_view id) {
     return control->transform.apply(control->size * 0.5F);
 }
 
-// A left click, as the window hands it to the editor.
 void click(editor::Editor& panels, command::Session& session, Vec2 at) {
     input::Event press;
     press.type = input::EventType::MouseButton;
@@ -93,7 +80,6 @@ void click(editor::Editor& panels, command::Session& session, Vec2 at) {
     tick(panels, session);
 }
 
-// Typing, a character at a time, then Enter.
 void type(editor::Editor& panels, command::Session& session, std::string_view text) {
     input::Event key;
     key.type = input::EventType::Key;
@@ -122,7 +108,6 @@ void print_scene(const editor::Editor& panels) {
     }
 }
 
-// What one of the editor's buttons says, a line at a time.
 void print_button(const editor::Editor& panels, std::string_view id) {
     const world::World& shown = *panels.world();
     const std::string& text = shown.ecs().get<world::Button>(shown.find(id)).text;
@@ -141,8 +126,6 @@ void print_console(const editor::Editor& panels, std::size_t from) {
     }
 }
 
-// Stands in for the model providers.json's assistant role names, so the example runs offline:
-// it asks for one command, then says what it did.
 class StandIn : public ai::Provider {
 public:
     [[nodiscard]] const ai::Capabilities& capabilities() const override { return capabilities_; }
@@ -168,7 +151,7 @@ private:
     ai::Capabilities capabilities_;
 };
 
-} // namespace
+}
 
 int main() {
     world::ComponentRegistry components;
@@ -176,15 +159,9 @@ int main() {
     command::Registry commands;
     command::register_builtin_commands(commands);
     command::register_run_commands(commands);
-    // The project's history (docs/reference/history.md) records every change from the start, in
-    // .slash/history, emptied first so a second run prints the same. Its clock moves four seconds
-    // at each look, past the quiet that ends a change, so each edit is a change of its own; with
-    // the clock and writer fixed the output repeats. Every session call looks at the clock, so the
-    // times move when the editor calls more or less often, and a snapshot counts this folder's
-    // files: rewrite expected.txt when either changes.
     std::filesystem::remove_all(".slash/history");
     std::filesystem::remove_all(".slash/history-state");
-    std::int64_t now = 1795352700000; // 2026-11-22T13:05:00Z
+    std::int64_t now = 1795352700000;
     history::RecorderOptions history_options;
     history_options.writer = {"m1", "s1"};
     history_options.clock = [&now] { return now += 4000; };
@@ -205,13 +182,11 @@ int main() {
         return 1;
     }
 
-    // slash-cli edit makes the editor round the session, and adds its commands.
     editor::Editor panels(session);
     editor::register_commands(commands, panels);
     tick(panels, session);
     print_scene(panels);
 
-    // A person clicks the crate, and the inspector shows its fields.
     std::puts("-- click crate in the scene panel");
     click(panels, session, center_of(panels, "scene_row_0"));
     for (const editor::Editor::FieldRow& row : panels.fields()) {
@@ -221,7 +196,6 @@ int main() {
         }
     }
 
-    // Typing in a field sets it through component.set, one undo step.
     std::puts("-- type [200, 90] into Transform2D.position");
     std::size_t shown = panels.console().size();
     for (const editor::Editor::FieldRow& row : panels.fields()) {
@@ -232,7 +206,6 @@ int main() {
     }
     print_console(panels, shown);
 
-    // The command bar runs any command.
     std::puts("-- run entity.create from the command bar");
     shown = panels.console().size();
     click(panels, session, center_of(panels, "command_bar"));
@@ -242,7 +215,6 @@ int main() {
     print_console(panels, shown);
     print_scene(panels);
 
-    // Play, and Stop puts the world back.
     std::puts("-- Play, move the crate while playing, then Stop");
     click(panels, session, center_of(panels, "play"));
     call(session, "component.set",
@@ -250,7 +222,6 @@ int main() {
     click(panels, session, center_of(panels, "play"));
     call(session, "entity.get", R"({"id": "crate", "components": ["Transform2D"]})");
 
-    // An agent sees and drives the same editor.
     std::puts("-- an agent");
     call(session, "editor.select", R"({"ids": ["ship"]})");
     tick(panels, session);
@@ -258,7 +229,6 @@ int main() {
     call(session, "editor.play", "{}");
     call(session, "editor.stop", "{}");
 
-    // A frame: the game draws into the viewport's target, then the editor round it.
     const std::unique_ptr<render::RenderDevice> device = render::create_software_device();
     canvas::CanvasRenderer game_canvas(*device, session.assets());
     editor::Frame frame(*device, session.assets());
@@ -294,8 +264,6 @@ int main() {
                 image.height);
     pixel(viewport.position + Vec2{viewport.size.x * 0.5F, viewport.size.y * 0.25F});
 
-    // The viewport: what is at a point, then the move tool's x handle dragged 40 pixels right,
-    // one undoable component.set, and the wheel zooming the editor camera.
     std::puts("-- the viewport");
     call(session, "editor.pick", R"({"at": [200, 90], "select": true})");
     call(session, "editor.tool", R"({"tool": "move"})");
@@ -328,13 +296,12 @@ int main() {
     wheel.position = viewport.position + Vec2{240.0F, 90.0F};
     wheel.pressed = true;
     (void)panels.handle(wheel);
-    wheel.pressed = false; // a wheel step is a press and a release, as SDL's reader sends it
+    wheel.pressed = false;
     (void)panels.handle(wheel);
     draw();
     call(session, "editor.camera", "{}");
     call(session, "editor.pick", R"({"at": [244, 90]})");
 
-    // A prompt: the model edits the world with commands, and its changes are one undo step.
     std::puts("-- a prompt");
     panels.set_assistant(std::make_shared<StandIn>(), "stand-in");
     call(session, "editor.prompt", R"({"text": "turn this a little"})");
@@ -346,8 +313,6 @@ int main() {
     }
     call(session, "undo", "{}");
 
-    // The command palette (Ctrl+Shift+P): words find a command, and its params' schema makes a
-    // form; Run sends string fields as typed and the rest as JSON, leaving empty ones out.
     std::puts("-- the command palette");
     panels.open_palette(true);
     panels.set_palette_query("entity.cr");
@@ -366,8 +331,6 @@ int main() {
                 json::write(*panels.state().find("palette"), json::Style::Compact).c_str());
     panels.open_palette(false);
 
-    // The Scenes tab lists the project's scenes. With unsaved edits a scene opens in a new editor
-    // window (slash-cli edit <scene>), so nothing is lost; here a stand-in says so instead.
     std::puts("-- the Scenes tab");
     panels.show_scenes(true);
     for (const std::string& file : panels.scene_files()) {
@@ -383,34 +346,28 @@ int main() {
     }
     panels.show_scenes(false);
 
-    // The History tab: every change, newest first (the newest three here), each with who made it
-    // (an agent, here: the session has no client name), when, and how many entities it added,
-    // removed and changed.
     std::puts("-- the History tab");
     click(panels, session, center_of(panels, "history_tab"));
     for (std::size_t i = 0; i < 3 && i < panels.history_rows().size(); ++i) {
         print_button(panels, "history_row_" + std::to_string(i));
     }
 
-    // A click shows a change's details: its commands and what each changed.
     std::puts("-- click the newest change");
     click(panels, session, center_of(panels, "history_row_0"));
     for (const std::string& line : panels.history_detail_lines()) {
         std::printf("  %s\n", line.c_str());
     }
 
-    // Revert change undoes it with a new change, so the lamp is gone and the revert is in the feed.
     std::puts("-- Revert change");
     click(panels, session, center_of(panels, "history_revert_change"));
     std::printf("  %s\n", panels.history_note().c_str());
     std::printf("  lamp: %s\n", session.world().find("lamp") == entt::null ? "gone" : "here");
     print_button(panels, "history_row_0");
 
-    // A label and Enter take a snapshot of the world and the files, with a picture of the game.
     std::puts("-- type a label and press Enter");
     click(panels, session, center_of(panels, "history_label"));
     type(panels, session, "crate by the ship");
-    tick(panels, session); // the list's other pictures come one a tick
+    tick(panels, session);
     for (const editor::SnapshotRow& row : panels.snapshot_rows()) {
         const bool kept =
             session.assets().load<render::Image>("made:editor/history/" + row.id + ".png").ok();
@@ -418,7 +375,6 @@ int main() {
                     kept ? ", kept as a thumbnail" : "", row.unsaved ? ", unsaved" : "");
     }
 
-    // Move the crate, then Restore puts the world back as the snapshot has it.
     std::puts("-- move the crate, then Restore");
     call(session, "component.set",
          R"({"id": "crate", "components": {"Transform2D": {"position": [600, 400]}}})");

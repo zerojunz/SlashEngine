@@ -1,4 +1,3 @@
-# The default font, built into the engine from the fetched Roboto (cmake/embed.cmake).
 set(_slash_default_font ${roboto_SOURCE_DIR}/src/hinted/Roboto-Regular.ttf)
 set(_slash_default_font_cpp ${CMAKE_CURRENT_BINARY_DIR}/default_font.cpp)
 add_custom_command(

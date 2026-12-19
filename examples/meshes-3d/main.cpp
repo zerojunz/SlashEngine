@@ -1,11 +1,3 @@
-// Meshes lit by a frame's lights, as the compatibility renderer lights them: a floor, a red cube, a
-// small gold cube and a pane of blue glass, seen from a camera and lit by the sun, a lamp and the
-// ambient light, then drawn into a texture.
-//
-// Every render device draws meshes: the GPU devices (Metal, Direct3D 12, Vulkan), OpenGL 3.3,
-// OpenGL ES 3.0 and WebGPU on the web. This draws on the software device, which draws the same
-// pixels as they do (tests/test_mesh.cpp holds them to it) on every machine, so the output below is
-// the same everywhere. A game would make its device with create_device_or_null.
 
 #include "slash/core/math.hpp"
 #include "slash/render/device.hpp"
@@ -28,7 +20,6 @@ namespace render = slash::render;
 using Float3 = std::array<float, 3>;
 using Mat4 = render::Mat4;
 
-// Stops with the error if a call fails, so the output never hides one.
 void check(const slash::Result<void>& result) {
     if (!result) {
         std::fprintf(stderr, "%s\n", result.error().message.c_str());
@@ -43,8 +34,6 @@ Float3 sum(const Float3& a, const Float3& b) {
     return {a[0] + b[0], a[1] + b[1], a[2] + b[2]};
 }
 
-// A square of side size around center, facing normal, with u along the texture's x and up along its
-// -y. Front faces wind clockwise as the camera sees them.
 std::vector<render::Vertex3D> quad(const Float3& center, const Float3& u, const Float3& up,
                                    const Float3& normal, float size) {
     const auto corner = [&](float s, float t) {
@@ -61,7 +50,6 @@ std::vector<render::Vertex3D> quad(const Float3& center, const Float3& u, const 
     return {top_left, top_right, bottom_right, top_left, bottom_right, bottom_left};
 }
 
-// A cube of side 1 around the origin: six squares, two triangles each.
 std::vector<render::Vertex3D> cube() {
     struct Face {
         Float3 normal;
@@ -85,8 +73,6 @@ std::vector<render::Vertex3D> cube() {
     return out;
 }
 
-// A mesh's transform: scaled by scale, turned degrees about the Y axis, then moved to (x, y, z).
-// Matrices are column-major.
 Mat4 placed(float scale, float degrees, float x, float y, float z) {
     const slash::Vec2 turn = slash::cos_sin(degrees * std::numbers::pi_v<float> / 180.0F);
     const float c = turn.x * scale;
@@ -94,9 +80,6 @@ Mat4 placed(float scale, float degrees, float x, float y, float z) {
     return {c, 0, -s, 0, 0, scale, 0, 0, s, 0, c, 0, x, y, z, 1};
 }
 
-// What a pixel shows, by its color: the sky (the clear color), the red cube or the yellow cube
-// (upper case where the sun lights a face, lower case where it is turned away), the glass over
-// whatever is behind it, or the floor (+ where the lamp warms it).
 char what(const render::Image& image, std::uint32_t x, std::uint32_t y) {
     const std::size_t at = ((std::size_t{y} * image.width) + x) * 4;
     const int r = image.pixels[at];
@@ -118,7 +101,7 @@ char what(const render::Image& image, std::uint32_t x, std::uint32_t y) {
     return r - b > 40 ? '+' : '#';
 }
 
-} // namespace
+}
 
 int main() {
     const std::unique_ptr<render::RenderDevice> device = render::create_software_device();
@@ -128,15 +111,11 @@ int main() {
     const render::MeshId pane =
         device->create_mesh(quad({0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, 1.0F), {}).value();
 
-    // A target 60 pixels wide and 20 high, which prints as twice as tall as it is wide: the
-    // projection's aspect is the printed one, 1.5.
     constexpr std::uint32_t kWidth = 60;
     constexpr std::uint32_t kHeight = 20;
     const render::TextureId target =
         device->create_texture({.width = kWidth, .height = kHeight, .render_target = true}).value();
 
-    // The camera, the sun, a warm lamp beside the red cube and a blue-gray ambient light. Colors
-    // are sRGB.
     render::Scene3D scene;
     scene.camera = render::look_at({2.6F, 2.2F, 3.6F}, {0.0F, 0.15F, 0.0F}, {0.0F, 1.0F, 0.0F});
     scene.projection = render::perspective(34.0F, 1.5F, 0.1F, 100.0F);
@@ -153,7 +132,6 @@ int main() {
          .range = 3.0F},
     };
 
-    // Drawing a mesh needs a frame with a scene.
     const render::Color sky{.r = 0.1F, .g = 0.12F, .b = 0.18F, .a = 1.0F};
     if (!device->begin_frame({.target = target, .clear = sky}).value()) {
         return 1;
@@ -162,8 +140,6 @@ int main() {
                 device->draw_mesh(box, placed(1, 0, 0, 0, 0), {}).error().message.c_str());
     check(device->end_frame());
 
-    // The frame. Opaque meshes draw nearest first and the glass, blended, after them, farthest
-    // first, whatever order they are drawn in; the depth buffer hides what is behind.
     if (!device->begin_frame({.target = target, .clear = sky, .scene = scene}).value()) {
         return 1;
     }
@@ -186,7 +162,6 @@ int main() {
         }
         std::printf("%s\n", row.c_str());
     }
-    // Each mesh draw is one GPU draw; the two frames are both counted.
     const render::Stats stats = device->stats();
     std::printf("frames: %llu, draws: %llu, triangles: %llu\n",
                 static_cast<unsigned long long>(stats.frames),

@@ -1,5 +1,3 @@
-// perf.stats in every session: how long ticks and systems take, and what the world holds in
-// memory. A running game's version (live.cpp) adds frame pacing and GPU memory.
 
 #include "slash/command/perf.hpp"
 
@@ -22,7 +20,6 @@ namespace {
 
 constexpr std::int64_t kDefaultTop = 10;
 
-// Microseconds are as fine as steady clocks reliably go.
 double round3(double value) {
     return std::round(value * 1000.0) / 1000.0;
 }
@@ -38,14 +35,13 @@ std::int64_t signed_bytes(std::uint64_t bytes) {
     return static_cast<std::int64_t>(bytes);
 }
 
-// Loaded assets by type, each type an item.
 world::MemoryPart asset_memory(const asset::Assets& assets) {
     world::MemoryPart part{"assets", 0, {}, {}};
     std::map<std::string, world::MemoryItem, std::less<>> types;
     std::uint64_t count = 0;
     for (const asset::Assets::Info& info : assets.list()) {
         if (info.refs == 0 && info.bytes == 0) {
-            continue; // a watched file, which the code that read it keeps
+            continue;
         }
         world::MemoryItem& type = types[info.type];
         type.name = info.type;
@@ -107,14 +103,13 @@ json::Value memory_report(const Session& session, std::size_t top) {
     return out;
 }
 
-} // namespace
+}
 
 json::Value world_perf_stats(const Session& session, const json::Value& params) {
     const world::World& world = session.world();
     const json::Value* top_param = params.is_object() ? params.find("top") : nullptr;
     const auto top =
         static_cast<std::size_t>(top_param != nullptr ? top_param->as_int() : kDefaultTop);
-    // The slowest first, so the first few say where a tick's time goes.
     std::vector<world::SystemInfo> systems = world.systems();
     std::ranges::stable_sort(systems, [](const world::SystemInfo& a, const world::SystemInfo& b) {
         return a.timing.avg_ms > b.timing.avg_ms;
@@ -169,4 +164,4 @@ void register_perf_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

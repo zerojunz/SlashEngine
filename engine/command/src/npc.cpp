@@ -121,7 +121,6 @@ Reply npc_plan(Session& session, const json::Value& params) {
             result["cost"] = short_number(choice.plan.cost);
             result["searched"] = choice.plan.searched;
         } else {
-            // Why no goal was chosen, each goal in the order they are tried.
             result["goal"] = nullptr;
             json::Object why;
             for (const std::size_t index : brain->priorities) {
@@ -161,7 +160,6 @@ Reply npc_plan(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// The entity params name, or the reply saying why there is none.
 std::variant<entt::entity, Reply> entity_at(Session& session, const json::Value& params,
                                             std::string_view key) {
     const world::World& world = session.world();
@@ -182,7 +180,6 @@ double rounded3(double value) {
     return std::round(value * 1000.0) / 1000.0;
 }
 
-// perception.check: whether a Perceiver sees an entity now, and why not.
 Reply perception_check(Session& session, const json::Value& params) {
     auto perceiver = entity_at(session, params, "id");
     if (auto* reply = std::get_if<Reply>(&perceiver)) {
@@ -212,7 +209,6 @@ Reply perception_check(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// perception.noise: a noise Perceivers hear at the next tick.
 Reply perception_noise(Session& session, const json::Value& params) {
     auto maker = entity_at(session, params, "source");
     if (auto* reply = std::get_if<Reply>(&maker)) {
@@ -253,9 +249,6 @@ Reply perception_noise(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- Abilities.
-
-// An AbilitySystem's attributes now, rounded, and the base values that differ from them.
 void put_attributes(json::Value& out, const world::AbilitySystem& system, std::string_view key) {
     json::Value values = json::Object{};
     for (const auto& [name, value] : system.attributes) {
@@ -264,7 +257,6 @@ void put_attributes(json::Value& out, const world::AbilitySystem& system, std::s
     out[key] = std::move(values);
 }
 
-// The entity with an AbilitySystem params names at key, or a reply saying why not.
 std::variant<entt::entity, Reply> ability_owner(Session& session, const json::Value& params,
                                                 std::string_view key) {
     auto entity = entity_at(session, params, key);
@@ -284,7 +276,6 @@ Reply ability_failure(const Error& error, std::string_view path) {
                        path, error.message);
 }
 
-// ability.activate: uses an ability, or with check says whether it could.
 Reply ability_activate(Session& session, const json::Value& params) {
     auto user = ability_owner(session, params, "id");
     if (auto* reply = std::get_if<Reply>(&user)) {
@@ -326,7 +317,6 @@ Reply ability_activate(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ability.apply: applies an effect, or removes effects by name or tag.
 Reply ability_apply(Session& session, const json::Value& params) {
     auto target = ability_owner(session, params, "id");
     if (auto* reply = std::get_if<Reply>(&target)) {
@@ -375,7 +365,6 @@ Reply ability_apply(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ability.get: an AbilitySystem's attributes, tags, effects, cooldowns and abilities.
 Reply ability_get(Session& session, const json::Value& params) {
     auto owner = ability_owner(session, params, "id");
     if (auto* reply = std::get_if<Reply>(&owner)) {
@@ -391,7 +380,6 @@ Reply ability_get(Session& session, const json::Value& params) {
     if (!set) {
         return param_error(code::kInvalidParams, "/id", set.error().message);
     }
-    // Readiness first: a check works out attributes it hasn't yet.
     json::Value abilities = json::Object{};
     const auto& granted = world.ecs().get<world::AbilitySystem>(entity).abilities;
     for (const auto& [name, def] : set.value()->abilities) {
@@ -498,7 +486,6 @@ json::Value facts_json(const world::World& world, entt::entity log) {
     return facts;
 }
 
-// Each quest's state and stage, to tell what a command moved on.
 std::map<std::string, std::pair<std::string, std::string>> quest_places(const world::World& world,
                                                                         entt::entity log) {
     std::map<std::string, std::pair<std::string, std::string>> out;
@@ -510,7 +497,6 @@ std::map<std::string, std::pair<std::string, std::string>> quest_places(const wo
     return out;
 }
 
-// The quests a command moved on, as the journal shows them.
 Reply moved_quests(Session& session, entt::entity log,
                    const std::map<std::string, std::pair<std::string, std::string>>& before) {
     world::World& world = session.world();
@@ -847,14 +833,12 @@ void register_story_commands(Registry& registry) {
     });
 }
 
-// Rounded, with -0 as 0.
 json::Array rounded_vec3(Vec3 v) {
     return json::Array{rounded3(static_cast<double>(v.x)) + 0.0,
                        rounded3(static_cast<double>(v.y)) + 0.0,
                        rounded3(static_cast<double>(v.z)) + 0.0};
 }
 
-// crowd.get: what a Crowd3D's agents are doing, and some of them.
 Reply crowd_get(Session& session, const json::Value& params) {
     auto found = entity_at(session, params, "id");
     if (auto* reply = std::get_if<Reply>(&found)) {
@@ -905,7 +889,7 @@ Reply crowd_get(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-} // namespace
+}
 
 void register_npc_commands(Registry& registry) {
     register_story_commands(registry);
@@ -1044,4 +1028,4 @@ void register_npc_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

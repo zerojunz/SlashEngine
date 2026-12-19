@@ -1,7 +1,3 @@
-// Water against 3D bodies: rigid bodies float by the water they displace, measured at points
-// through their shapes, and are dragged toward the water's own velocity (its waves' motion and
-// current), as Unreal's buoyancy component pontoons, with every point a pontoon. Water measures
-// its shores by rays down past what moves.
 
 #include "slash/world/water.hpp"
 
@@ -26,7 +22,6 @@ namespace slash::physics3d::detail {
 
 namespace {
 
-// Points along each side of a body's bounds where it feels the water.
 constexpr int kSide = 4;
 
 struct Column {
@@ -34,7 +29,7 @@ struct Column {
     const world::WaterBody* water = nullptr;
 };
 
-} // namespace
+}
 
 void Space::apply_water(world::World& world, float seconds) {
     if (world.ecs().view<const world::Water3D>().empty() || system_ == nullptr) {
@@ -63,7 +58,6 @@ void Space::apply_water(world::World& world, float seconds) {
         const JPH::AABox box = jolt->GetWorldSpaceBounds();
         const JPH::Vec3 low = box.mMin;
         const JPH::Vec3 size = box.GetSize();
-        // The water over each column of points, from the first body of water it is in.
         std::array<Column, static_cast<std::size_t>(kSide * kSide)> columns{};
         bool any = false;
         for (int i = 0; i < kSide; ++i) {
@@ -89,7 +83,6 @@ void Space::apply_water(world::World& world, float seconds) {
         if (!any) {
             continue;
         }
-        // Which points are inside the body: its shape's volume shared among them.
         const JPH::TransformedShape shape = jolt->GetTransformedShape();
         struct Point {
             JPH::RVec3 at;
@@ -119,8 +112,6 @@ void Space::apply_water(world::World& world, float seconds) {
                 }
             }
         }
-        // A shape no point is inside of (a thin plate) or that can't say (a mesh) floats as
-        // its bounds.
         const std::vector<Point>& points = inside.empty() ? all : inside;
         float volume = jolt->GetShape()->GetVolume();
         if (!(volume > 0.0F)) {
@@ -136,8 +127,6 @@ void Space::apply_water(world::World& world, float seconds) {
             if (column.water == nullptr) {
                 continue;
             }
-            // The share of the slab of the body this point stands for that is under water, so
-            // a body sinking into it is lifted smoothly.
             const float y = point.at.GetY();
             const float slab = size.GetY() / static_cast<float>(kSide);
             const float under =
@@ -148,19 +137,15 @@ void Space::apply_water(world::World& world, float seconds) {
             ++wet;
             const world::WaterRecipe& recipe = *column.water->recipe;
             angular_drag = std::max(angular_drag, recipe.angular_drag);
-            // Archimedes: the weight of the water this point stands for, against gravity.
             const float lift = recipe.density * per_volume * under * g * recipe.buoyancy;
             const Vec3f up = g > 0.0F ? gravity * (-1.0F / g) : Vec3f{0.0F, 1.0F, 0.0F};
             interface.AddForce(body->id, JPH::Vec3(up.x * lift, up.y * lift, up.z * lift), point.at,
                                JPH::EActivation::Activate);
-            // Drag toward the water's own velocity, as an impulse that can't overshoot it.
             const JPH::Vec3 moving = jolt->GetPointVelocity(point.at);
             const Vec3f water = column.sample.velocity;
             const float keep = std::min(recipe.drag * under * seconds, 1.0F);
             const JPH::Vec3 relative(moving.GetX() - water.x, moving.GetY() - water.y,
                                      moving.GetZ() - water.z);
-            // Bobbing settles as the waves a body makes carry it away: its speed along gravity is
-            // damped where it is wet, however little of it is under.
             const JPH::Vec3 rise(up.x, up.y, up.z);
             const float settle =
                 std::min(recipe.heave_damping * seconds, 1.0F) * relative.Dot(rise);
@@ -182,7 +167,6 @@ world::WaterHost water_host(world::World& world) {
         QueryFilter filter;
         Vec3 start{from.x, from.y, from.z};
         const Vec3 end{from.x, from.y - reach, from.z};
-        // Past what moves (boats, crates, swimmers) to what stays.
         for (int tries = 0; tries < 8; ++tries) {
             const auto hit = raycast(*held, start, end, filter);
             if (!hit) {
@@ -201,4 +185,4 @@ world::WaterHost water_host(world::World& world) {
     return host;
 }
 
-} // namespace slash::physics3d::detail
+}

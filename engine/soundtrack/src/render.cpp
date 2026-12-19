@@ -21,7 +21,6 @@ struct TsfClose {
 };
 using Synth = std::unique_ptr<tsf, TsfClose>;
 
-// Frames rendered between events at most.
 constexpr int kBlock = 4096;
 
 struct Event {
@@ -41,7 +40,6 @@ float clipped(float sample) {
     return std::clamp(sample, -1.0F, 1.0F);
 }
 
-// Renders a synth from frame `from` to frame `to` onto the end of out.
 void render(tsf* synth, std::vector<float>& out, std::int64_t from, std::int64_t to) {
     while (from < to) {
         const auto count = static_cast<int>(std::min<std::int64_t>(to - from, kBlock));
@@ -78,12 +76,10 @@ Result<Stem> render_track(tsf* bank, const Score& score, const Track& track,
         events.push_back({frame_of(note.beat), true, note.pitch, note.velocity});
         events.push_back({frame_of(note.beat + note.length), false, note.pitch, 0});
     }
-    // A note that ends where another of the same pitch starts ends first.
     std::ranges::stable_sort(events, [](const Event& a, const Event& b) {
         return a.frame != b.frame ? a.frame < b.frame : (!a.on && b.on);
     });
 
-    // The length the engine loops a sound after, beat_count beats at bpm, rounded down as it is.
     const auto length = static_cast<std::int64_t>(score.beats() * options.rate * 60.0 / score.bpm);
     const auto tail = static_cast<std::int64_t>(kMaxTail * options.rate);
     Stem stem{.track = track.name, .samples = {}};
@@ -100,14 +96,12 @@ Result<Stem> render_track(tsf* bank, const Score& score, const Track& track,
     }
     render(synth.get(), stem.samples, frame, length);
     frame = std::max(frame, length);
-    // Ring on until every note has died away, for up to kMaxTail past the end.
     while (frame < length + tail && tsf_active_voice_count(synth.get()) > 0) {
         const std::int64_t to = std::min(frame + kBlock, length + tail);
         render(synth.get(), stem.samples, frame, to);
         frame = to;
     }
     if (options.loop && length > 0) {
-        // What rang past the end goes onto the start, where it sounds as the loop comes round.
         const auto loop = static_cast<std::size_t>(length) * 2;
         for (std::size_t i = loop; i < stem.samples.size(); ++i) {
             stem.samples[i % loop] += stem.samples[i];
@@ -117,7 +111,7 @@ Result<Stem> render_track(tsf* bank, const Score& score, const Track& track,
     return stem;
 }
 
-} // namespace
+}
 
 Result<std::vector<Stem>> render_score(const Score& score, std::string_view sound_font,
                                        const RenderOptions& options,
@@ -229,7 +223,7 @@ std::string encode_wav(std::span<const float> stereo, int rate) {
     u32(36 + bytes);
     out.append("WAVEfmt ");
     u32(16);
-    u16(1); // PCM
+    u16(1);
     u16(2);
     u32(static_cast<std::uint32_t>(rate));
     u32(static_cast<std::uint32_t>(rate) * 4);
@@ -253,4 +247,4 @@ double peak_db(std::span<const float> samples) {
                        : -std::numeric_limits<double>::infinity();
 }
 
-} // namespace slash::soundtrack
+}

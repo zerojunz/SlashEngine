@@ -39,11 +39,6 @@
 #include <utility>
 #include <vector>
 
-// prop.generate: a prop's model recipe, and a .standard_material.json file for each of its
-// materials, made from a kind of prop, from parts, or from a recipe it made before; its variants
-// (forms of the recipe), its .glb file (painted, with textures baked from a weathering stack, when
-// the brief reads a condition word) and its 3D prefab. Built with -ffp-contract=off, so the
-// collision box and the palette colors are the same everywhere.
 namespace slash::command {
 using namespace character;
 namespace {
@@ -56,12 +51,10 @@ constexpr std::string_view kCollisionPart = "collision-convcolonly";
 constexpr std::string_view kGlbSuffix = ".glb";
 constexpr std::string_view kPaintSuffix = ".paint.json";
 constexpr std::string_view kPrefabSuffix = ".prefab.json";
-// What a kind's ranges make of a saved parameter: a quarter either way.
 constexpr double kRangeShare = 0.25;
 
 enum class Source : std::uint8_t { Kind, Parts, Recipe };
 
-// What the collision hints of model.hpp end a node's name with.
 bool is_collision_name(std::string_view name) {
     std::string lower(name);
     std::ranges::transform(lower, lower.begin(),
@@ -77,7 +70,6 @@ bool is_collision_name(std::string_view name) {
     return false;
 }
 
-// A folder without its trailing slashes; "" for the project's root.
 std::string folder_of(std::string folder) {
     while (folder.ends_with('/')) {
         folder.pop_back();
@@ -90,14 +82,12 @@ bool has_letter_or_digit(std::string_view name) {
         name, [](unsigned char c) { return (c < 0x80U) && (std::isalnum(c) != 0); });
 }
 
-// A name that can be part of a file's name.
 bool is_file_word(std::string_view name) {
     return !name.empty() && std::ranges::all_of(name, [](unsigned char c) {
         return (c < 0x80U) && (std::isalnum(c) != 0 || c == '_' || c == '-');
     });
 }
 
-// A number as JSON, a whole one as an integer.
 json::Value number_value(double value) {
     const double out = rounded(value);
     if (out == std::floor(out) && std::abs(out) < 1.0e12) {
@@ -110,8 +100,6 @@ json::Value vector_of(Vec3 v) {
     return json::Array{number_value(v.x), number_value(v.y), number_value(v.z)};
 }
 
-// A written file as the reply's `files` lists it: its path, its size in bytes and the start of
-// its SHA-256.
 json::Value file_entry(const std::string& path, const std::string& bytes) {
     json::Value entry;
     entry["path"] = path;
@@ -128,21 +116,15 @@ json::Value text_list(const std::vector<std::string>& words) {
     return out;
 }
 
-// ---- the storyboard: palettes and the triangle budget ----
-
-// Whether a link names the path, or a folder the path is in (as storyboard's style_links.hpp
-// covers, which is private to that module).
 bool link_covers(std::string_view link, std::string_view path) {
     return path.starts_with(link) && (path.size() == link.size() || path[link.size()] == '/');
 }
 
 struct Board {
-    // The colors of the palette entries covering the recipe's path, in sRGB from 0 to 1.
     std::vector<Vec4> palette;
     std::optional<storyboard::BudgetLimit> budget;
 };
 
-// What the storyboard says of the recipe at `path`. A storyboard that fails to load says nothing.
 Board board_for(Session& session, std::string_view path) {
     Board board;
     auto loaded = storyboard::load(
@@ -178,9 +160,6 @@ Board board_for(Session& session, std::string_view path) {
     return board;
 }
 
-// ---- kinds ----
-
-// The kind a file of props/kinds/ is, if it is one.
 void add_kind_named(std::vector<std::string>& out, std::string_view path) {
     if (path.starts_with(kKindFolder) && path.ends_with(kRecipeSuffix) &&
         path.size() > kKindFolder.size() + kRecipeSuffix.size()) {
@@ -192,8 +171,6 @@ void add_kind_named(std::vector<std::string>& out, std::string_view path) {
     }
 }
 
-// The project's kinds, by name: the files of props/kinds/ and those an earlier command of the
-// batch staged there.
 std::vector<std::string> project_kinds(Session& session) {
     std::vector<std::string> out;
     const std::string folder = session.options().project_root + "/" +
@@ -209,9 +186,6 @@ std::vector<std::string> project_kinds(Session& session) {
     return out;
 }
 
-// A kind: the project's file props/kinds/<name>.model.json, read through the session so a file
-// an earlier command of the batch staged is found, else a built-in kind. A missing kind or one
-// that doesn't parse is the message of the error, which a caller points where it likes.
 Result<scene3d::PropKind> find_kind(Session& session, const std::string& name) {
     if (is_file_word(name)) {
         const std::string path = std::string(kKindFolder) + name + std::string(kRecipeSuffix);
@@ -254,9 +228,6 @@ Result<scene3d::PropKind> find_kind(Session& session, const std::string& name) {
     return make_error(ErrorCode::NotFound, std::move(message));
 }
 
-// The kind a recipe made of parts, or read back from a file that names none, stands for: every
-// material a slot of the plain word "painted", the first by name primary, no words and no
-// ranges, so a brief's material, color and condition words still read.
 scene3d::PropKind stand_in_kind(const std::string& name, const std::vector<std::string>& slots) {
     json::Value prop;
     prop["group"] = "project";
@@ -283,21 +254,14 @@ std::vector<std::string> keys_of(const json::Value* object) {
     return out;
 }
 
-// ---- where problems point ----
-
-// Where a problem of the recipe a command built is pointed: the params that made it.
 struct Pointer {
     Source source = Source::Kind;
-    // The parts the params gave; any problem further along is in what the command added.
     std::size_t given_parts = 0;
-    // The variants' names, in the order the params gave them: a problem in a form is at its index.
     std::vector<std::string> variants{}; // NOLINT(readability-redundant-member-init)
 
     [[nodiscard]] Reply operator()(std::string_view at, const std::string& message) const {
         const std::string prefixed =
             (at.empty() ? std::string() : std::string(at) + ": ") + message;
-        // A form the params made is at its index; with recipe there are no variants params, and
-        // the forms are the recipe's own to edit, so a problem in one is at /recipe.
         constexpr std::string_view kForms = "/variants/";
         if (source != Source::Recipe && at.starts_with(kForms)) {
             const std::string_view rest = at.substr(kForms.size());
@@ -316,12 +280,10 @@ struct Pointer {
         if (source == Source::Recipe) {
             return param_error(code::kInvalidParams, "/recipe", prefixed);
         }
-        // The params name these as the recipe does, so a pointer into them is the right one.
         for (const std::string_view own : {"/parts", "/parameters", "/materials", "/points"}) {
             if (at == own ||
                 (at.starts_with(own) && at.size() > own.size() && at[own.size()] == '/')) {
                 if (own == "/parts" && at.size() > own.size()) {
-                    // The index the recipe's pointer names, if it is one.
                     const std::string_view index = at.substr(own.size() + 1);
                     std::size_t number = 0;
                     const auto [end, error] =
@@ -330,8 +292,6 @@ struct Pointer {
                         break;
                     }
                 }
-                // recipe.cpp's own wording of the shape limit, which is the command's to point at
-                // /parts (a test pins it).
                 if (message.starts_with("makes more than ")) {
                     break;
                 }
@@ -342,14 +302,10 @@ struct Pointer {
     }
 };
 
-// ---- building a recipe ----
-
-// A recipe built and measured.
 struct Built {
     scene3d::ModelSummary summary;
 };
 
-// Checks the recipe at `path` as a model file, then builds it. A problem is the failed reply.
 std::optional<Built> build_recipe(const json::Value& doc, const std::string& path,
                                   const scene3d::ModelReader& read, const Pointer& pointer,
                                   Reply& failed) {
@@ -366,8 +322,6 @@ std::optional<Built> build_recipe(const json::Value& doc, const std::string& pat
     return Built{scene3d::summarize(model.value())};
 }
 
-// The first top-level part that builds to nothing on its own, if any: the one that subtracts too
-// much, when the whole model is empty.
 std::optional<std::size_t> emptied_part(const json::Value& doc, const std::string& path,
                                         const scene3d::ModelReader& read) {
     const json::Value* parts = doc.find("parts");
@@ -386,7 +340,6 @@ std::optional<std::size_t> emptied_part(const json::Value& doc, const std::strin
     return std::nullopt;
 }
 
-// Whether every top-level part only collides, so the recipe draws nothing.
 bool only_collides(const json::Value& doc) {
     const json::Value* parts = doc.find("parts");
     if (parts == nullptr || !parts->is_array() || parts->as_array().empty()) {
@@ -409,7 +362,6 @@ bool has_collision(const json::Value& doc) {
     });
 }
 
-// A box fit to the model's bounds, as a part that collides only.
 json::Value collision_part(const scene3d::Bounds& bounds) {
     constexpr auto kThinnest = static_cast<real_t>(0.001);
     const Vec3 size{std::max(bounds.max.x - bounds.min.x, kThinnest),
@@ -425,11 +377,6 @@ json::Value collision_part(const scene3d::Bounds& bounds) {
     return part;
 }
 
-// ---- materials ----
-
-// What the materials of a recipe come to: the files to write (by slot, each with its path and
-// bytes), what each slot's material is as the recipe names it (a path, or the material as
-// given), the material itself and the word it was made of.
 struct Materials {
     struct File {
         std::string path;
@@ -444,7 +391,6 @@ std::string material_path(const std::string& prefix, const std::string& slot) {
     return prefix + slot + std::string(kMaterialSuffix);
 }
 
-// Writes the file of a slot made of a material word.
 void make_slot(Materials& out, const std::string& prefix, const std::string& slot,
                const std::string& word, std::span<const Vec4> palette, std::uint64_t seed) {
     const std::string path = material_path(prefix, slot);
@@ -453,7 +399,6 @@ void make_slot(Materials& out, const std::string& prefix, const std::string& slo
     out.words[slot] = word;
 }
 
-// Writes a material given inline as a file of its own, with no word recorded for it.
 void inline_slot(Materials& out, const std::string& prefix, const std::string& slot,
                  const json::Value& given) {
     json::Value file = given;
@@ -463,7 +408,6 @@ void inline_slot(Materials& out, const std::string& prefix, const std::string& s
     out.refs[slot] = path;
 }
 
-// The word a slot is made of: the brief's, else the kind's (a null or empty slot has none).
 std::optional<std::string> word_for(const scene3d::PropWish& wish, const json::Value* kind_slots,
                                     const std::string& slot) {
     if (const auto given = wish.slot_materials.find(slot); given != wish.slot_materials.end()) {
@@ -483,29 +427,24 @@ const json::Value* slots_of(const scene3d::PropKind& kind) {
     return prop != nullptr ? prop->find("slots") : nullptr;
 }
 
-// ---- the command ----
-
 struct Plan {
     Source source = Source::Kind;
     std::string stem;
     std::string folder;
-    std::string prefix; // the folder and a slash, or ""
+    std::string prefix;
     std::string recipe_path;
     std::string brief;
     std::uint64_t seed = 0;
     Board board;
 };
 
-// What a source makes: the recipe as it will be written, its materials and what the brief said.
 struct Made {
     json::Value doc;
     Materials materials;
     scene3d::PropWish wish;
-    // The kind it came from, if any; its name is the reply's.
     std::optional<scene3d::PropKind> kind;
 };
 
-// A recipe made of a kind and a brief.
 std::optional<Made> make_from_kind(Session& session, const Plan& plan, const json::Value& params,
                                    Reply& failed) {
     auto kind = find_kind(session, params.find("kind")->as_string());
@@ -526,8 +465,6 @@ std::optional<Made> make_from_kind(Session& session, const Plan& plan, const jso
     }
     const json::Value* slots = slots_of(kind.value());
     const std::string prefix = plan.prefix + plan.stem + "_";
-    // A material no slot names stays in the recipe as the kind wrote it; an inline one is written
-    // as a file of its own, with no word so later saves keep it too.
     for (const std::string& slot : keys_of(made.doc.find("materials"))) {
         if (const auto word = word_for(made.wish, slots, slot)) {
             make_slot(made.materials, prefix, slot, *word, plan.board.palette, plan.seed);
@@ -542,7 +479,6 @@ std::optional<Made> make_from_kind(Session& session, const Plan& plan, const jso
     return made;
 }
 
-// A recipe made of parts, the materials as given except where the brief names them.
 std::optional<Made> make_from_parts(const Plan& plan, const json::Value& params, Reply& failed) {
     Made made;
     made.doc["format"] = 1;
@@ -565,7 +501,6 @@ std::optional<Made> make_from_parts(const Plan& plan, const json::Value& params,
     made.wish = scene3d::read_prop_brief(plan.brief, stand_in);
     if (!plan.brief.empty()) {
         made.doc["prop"]["brief"] = plan.brief;
-        // The brief's materials depend on the seed, so a recipe read back needs it.
         made.doc["prop"]["seed"] = static_cast<std::int64_t>(plan.seed);
     }
     for (const std::string& slot : slots) {
@@ -575,7 +510,6 @@ std::optional<Made> make_from_parts(const Plan& plan, const json::Value& params,
             make_slot(made.materials, prefix, slot, *word, plan.board.palette, plan.seed);
             made.doc["materials"][slot] = made.materials.refs[slot];
         } else if (given.is_object() && given.find("extends") == nullptr) {
-            // A material as given is written as a file of its own, with no word.
             inline_slot(made.materials, prefix, slot, given);
             made.doc["materials"][slot] = made.materials.refs[slot];
         }
@@ -583,8 +517,6 @@ std::optional<Made> make_from_parts(const Plan& plan, const json::Value& params,
     return made;
 }
 
-// A saved recipe: its own file is the source and stays as it is, and the files it names under its
-// own name are made again from the brief it was read from.
 std::optional<Made> make_from_recipe(Session& session, const Plan& plan, const json::Value& doc,
                                      Reply& failed) {
     Made made;
@@ -618,7 +550,6 @@ std::optional<Made> make_from_recipe(Session& session, const Plan& plan, const j
         if (given == nullptr || !given->is_string() || given->as_string() != path) {
             continue;
         }
-        // A material file that exists is source and kept as it is; only missing ones are made.
         auto text = session.read_project_file(path);
         if (!text) {
             failed = param_error(text.error(), "/recipe");
@@ -636,9 +567,6 @@ std::optional<Made> make_from_recipe(Session& session, const Plan& plan, const j
     return made;
 }
 
-// The saved kind's ranges: each numeric parameter a quarter either way. Whole-number values keep
-// whole ends (never below 1 for a value of at least 1); when the source kind ranges the parameter,
-// the range is intersected with the source kind's own.
 json::Value ranges_around(const json::Value* parameters, const json::Value* source_ranges) {
     json::Value ranges = json::Object{};
     if (parameters != nullptr && parameters->is_object()) {
@@ -692,8 +620,6 @@ bool is_number_token(std::string_view token) {
            std::ranges::all_of(token, [](char c) { return c >= '0' && c <= '9'; });
 }
 
-// The source kind's word key for a phrase the brief understood: the phrase itself, or the part
-// after a leading number word for a count phrase ("three shelves" -> "shelves").
 std::optional<std::string> kind_word_key(const json::Value& words, const std::string& phrase) {
     if (words.find(phrase) != nullptr) {
         return phrase;
@@ -710,10 +636,6 @@ std::optional<std::string> kind_word_key(const json::Value& words, const std::st
     return std::nullopt;
 }
 
-// The words of the source kind that the brief used, as a saved kind keeps them: parts a word
-// would remove that the recipe no longer has are left out of the word (a kind's words must name
-// parts its recipe has), and a word with nothing left is dropped. The extras the rest add come
-// along.
 void keep_words(const Made& made, json::Value& prop) {
     if (!made.kind) {
         return;
@@ -776,8 +698,6 @@ void keep_words(const Made& made, json::Value& prop) {
     }
 }
 
-// The recipe `save_kind` writes: the recipe with its materials inline and a prop block that makes
-// it a kind. Fails with the message of the first thing a kind can't have.
 Result<json::Value> saved_kind(const std::string& name, const Made& made, const json::Value& doc,
                                std::size_t triangles, const Board& board,
                                const scene3d::ModelReader& read) {
@@ -849,9 +769,6 @@ Result<json::Value> saved_kind(const std::string& name, const Made& made, const 
     return out;
 }
 
-// ---- variants ----
-
-// A variant as the reply lists it: its name and what its brief made of.
 struct Variant {
     std::string name;
     std::vector<std::string> understood;
@@ -878,8 +795,6 @@ std::string joined(const std::vector<std::string>& words) {
     return out;
 }
 
-// The brief of a variant laid over the base's: its leans, counts, removes and slot materials.
-// Its add and condition words are not in `own`, which is read from the words kept.
 scene3d::PropWish laid_over(const scene3d::PropWish& base, const scene3d::PropWish& own) {
     scene3d::PropWish wish = base;
     for (const auto& [name, fraction] : own.leans) {
@@ -899,8 +814,6 @@ scene3d::PropWish laid_over(const scene3d::PropWish& base, const scene3d::PropWi
     return wish;
 }
 
-// The form of a variant: the difference its recipe makes over the base's. A form can only change
-// parameters and materials and remove parts.
 json::Value variant_form(const Plan& plan, const Made& made, const scene3d::PropKind& kind,
                          const scene3d::PropWish& wish, const json::Value& variant) {
     json::Value form = json::Object{};
@@ -931,8 +844,6 @@ json::Value variant_form(const Plan& plan, const Made& made, const scene3d::Prop
         }
         json::Value material = scene3d::prop_material(*word, plan.board.palette, plan.seed);
         material.as_object().erase("format");
-        // The form is laid over the base's material, which may have what this one leaves at its
-        // default, so the fields a material file leaves out are written.
         for (const auto& [field, fallback] :
              {std::pair<std::string_view, double>{"roughness", 1.0}, {"metallic", 0.0}}) {
             if (material.find(field) == nullptr) {
@@ -944,9 +855,6 @@ json::Value variant_form(const Plan& plan, const Made& made, const scene3d::Prop
     return form;
 }
 
-// The variants the params list, each a form of the recipe made as the brief says. A variant
-// whose words lean nothing draws the parameters again with seed + 1 + its index. The forms are
-// put in the recipe; nothing is built here.
 std::optional<std::vector<Variant>> make_variants(const Plan& plan, const json::Value& params,
                                                   Made& made, Reply& failed) {
     std::vector<Variant> out;
@@ -971,8 +879,6 @@ std::optional<std::vector<Variant>> make_variants(const Plan& plan, const json::
         json::Value form = json::Object{};
         if (made.kind) {
             const scene3d::PropWish read = scene3d::read_prop_brief(brief, *made.kind);
-            // A form can't add parts, and a variant shares the base's paint, so the phrases that
-            // add or age are left out; the rest are read again alone.
             std::vector<std::string> kept;
             for (const std::string& phrase : read.understood) {
                 const scene3d::PropWish alone = scene3d::read_prop_brief(phrase, *made.kind);
@@ -995,7 +901,6 @@ std::optional<std::vector<Variant>> make_variants(const Plan& plan, const json::
             }
             form = variant_form(plan, made, *made.kind, wish, recipe.value());
         } else {
-            // A prop made of parts has no kind to read a brief for: its words mean nothing.
             const scene3d::PropWish read = scene3d::read_prop_brief(
                 brief, stand_in_kind(plan.stem, keys_of(made.doc.find("materials"))));
             variant.ignored = read.understood;
@@ -1019,18 +924,13 @@ json::Value variants_value(const std::vector<Variant>& variants) {
     return out;
 }
 
-// ---- the .glb, its paint and the prefab ----
-
-// What export asks for.
 struct Exports {
     bool glb = true;
     bool prefab = true;
 };
 
-// A file made and not yet staged, as the reply lists it.
 using FileEntry = std::pair<std::string, std::string>;
 
-// The slots' materials as prop_paint takes them.
 std::map<std::string, json::Value> slot_documents(const Materials& materials) {
     std::map<std::string, json::Value> out;
     for (const auto& [slot, file] : materials.files) {
@@ -1041,8 +941,6 @@ std::map<std::string, json::Value> slot_documents(const Materials& materials) {
     return out;
 }
 
-// The slots' materials of a variant, as prop_paint takes them: the base's, with the materials the
-// variant's form changes laid over (a form material is fields over the base's, or extends a file).
 std::map<std::string, json::Value> variant_slot_documents(const Made& made, const std::string& form,
                                                           const scene3d::ModelReader& read) {
     std::map<std::string, json::Value> out = slot_documents(made.materials);
@@ -1090,9 +988,6 @@ std::map<std::string, json::Value> variant_slot_documents(const Made& made, cons
     return out;
 }
 
-// The stack without the layers that mask a material the model lacks: recipes merge the surfaces
-// whose materials are equal into one named after the first slot, and a mask naming another
-// material fails the bake. The slot that merged away has the same fields, so nothing is lost.
 json::Value pruned_stack(const json::Value& stack, const scene3d::Model& model) {
     json::Value out = stack;
     json::Value* layers = out.find("layers");
@@ -1110,24 +1005,18 @@ json::Value pruned_stack(const json::Value& stack, const scene3d::Model& model) 
     return out;
 }
 
-// What painting a model made: the files, and where a problem is.
 struct Painted {
     std::vector<FileEntry> files;
     std::string at;
     std::optional<Error> error;
 };
 
-// Where a problem of painting a model is pointed, and what its message starts with.
 struct PaintSite {
-    std::string bake_at;  // the bake's own failures
-    std::string other_at; // loading, cleaning up and writing
+    std::string bake_at;
+    std::string other_at;
     std::string prefix;
 };
 
-// The model at `path`, cleaned up for painting (every surface unwrapped into one atlas, convex
-// collision), baked with `stack` over it into textures and a material named <stem>_..., its
-// surfaces given that material, and written as the .glb `out`. The textures are read back from
-// what the bake made, since none is staged yet.
 Painted paint_model(Session& session, Session& stage, const std::string& path,
                     const json::Value& stack, bool prune, const std::string& stem,
                     const std::string& out, const PaintSite& site) {
@@ -1170,11 +1059,9 @@ Painted paint_model(Session& session, Session& stage, const std::string& path,
     if (!surface) {
         return fail(site.bake_at, surface.error());
     }
-    // Every surface draws the baked material, which holds the paint of every slot.
     model.materials.clear();
     model.images.clear();
     scene3d::ModelMaterial baked_material;
-    // Named after the file, without the folder.
     const std::size_t slash = stem.rfind('/');
     baked_material.name = stem.substr(slash == std::string::npos ? 0 : slash + 1);
     baked_material.standard = std::move(surface).value();
@@ -1201,8 +1088,6 @@ Painted paint_model(Session& session, Session& stage, const std::string& path,
     return painted;
 }
 
-// The text of the prop's prefab: one entity with a Transform3D and a Model3D drawing `mesh`.
-// The recipe's collision part makes physics3d give it a static body.
 Result<std::string> prop_prefab(const Session& session, const std::string& mesh,
                                 const std::string& file) {
     world::World scratch(session.components());
@@ -1225,7 +1110,6 @@ Reply prop_generate(Session& session, const json::Value& params) {
     const std::string brief =
         params.find("brief") != nullptr ? params.find("brief")->as_string() : std::string();
 
-    // Exactly one of kind, parts and recipe.
     const int given = (kind_param != nullptr ? 1 : 0) + (parts_param != nullptr ? 1 : 0) +
                       (recipe_param != nullptr ? 1 : 0);
     if (given == 0) {
@@ -1241,7 +1125,6 @@ Reply prop_generate(Session& session, const json::Value& params) {
     }
     if (const json::Value* save = params.find("save_kind"); save != nullptr) {
         const std::string& name = save->as_string();
-        // The schema's pattern, which the validator doesn't check.
         if (!std::ranges::all_of(name, [](unsigned char c) {
                 return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
             })) {
@@ -1293,7 +1176,6 @@ Reply prop_generate(Session& session, const json::Value& params) {
                     ? static_cast<std::uint64_t>(params.find("seed")->as_int())
                     : 0U;
 
-    // Where it goes.
     std::optional<json::Value> saved;
     std::string saved_text;
     if (plan.source == Source::Recipe) {
@@ -1334,7 +1216,6 @@ Reply prop_generate(Session& session, const json::Value& params) {
             return param_error(doc.error(), "/recipe");
         }
         saved = std::move(doc).value();
-        // The brief and seed it was made with; none when its prop block holds none.
         plan.brief.clear();
         plan.seed = 0;
         if (const json::Value* prop = saved->find("prop"); prop != nullptr) {
@@ -1368,7 +1249,6 @@ Reply prop_generate(Session& session, const json::Value& params) {
     plan.prefix = plan.folder.empty() ? std::string() : plan.folder + "/";
     plan.board = board_for(session, plan.recipe_path);
 
-    // What it is made of.
     Reply failed;
     std::optional<Made> made;
     if (plan.source == Source::Kind) {
@@ -1390,7 +1270,6 @@ Reply prop_generate(Session& session, const json::Value& params) {
         variants = std::move(*made_variants);
     }
 
-    // The files it names that this command writes are read from here, as the build needs them.
     std::map<std::string, std::string> pending;
     for (const auto& [slot, file] : made->materials.files) {
         pending[file.path] = file.bytes;
@@ -1403,7 +1282,6 @@ Reply prop_generate(Session& session, const json::Value& params) {
         return project(path);
     };
 
-    // Checked and built, with the collision a recipe of parts lacks fit to what it builds.
     const std::size_t given_parts =
         made->doc.find("parts") != nullptr ? made->doc.find("parts")->as_array().size() : 0;
     std::vector<std::string> variant_names;
@@ -1438,7 +1316,6 @@ Reply prop_generate(Session& session, const json::Value& params) {
             return collision("/parts/" + std::to_string(given_parts), model.error().message);
         }
     }
-    // The budget: the storyboard's, else the recipe's own.
     std::optional<std::int64_t> most;
     std::string budget_by = "its checks.max_triangles";
     if (plan.board.budget) {
@@ -1492,7 +1369,6 @@ Reply prop_generate(Session& session, const json::Value& params) {
         }
     }
 
-    // Every file's bytes, before any is staged.
     std::vector<FileEntry> output;
     output.emplace_back(plan.recipe_path,
                         plan.source == Source::Recipe ? saved_text : json::write(made->doc));
@@ -1500,7 +1376,6 @@ Reply prop_generate(Session& session, const json::Value& params) {
         output.emplace_back(file.path, file.bytes);
     }
     if (const json::Value* save = params.find("save_kind"); save != nullptr) {
-        // A kind keeps no variants: they are this prop's forms.
         json::Value kind_doc = made->doc;
         kind_doc.as_object().erase("variants");
         auto kind =
@@ -1513,8 +1388,6 @@ Reply prop_generate(Session& session, const json::Value& params) {
                             json::write(kind.value()));
     }
 
-    // The files that follow are made on a stage that reads what this command has made and not
-    // staged yet, so the model they load is the recipe as it will be written.
     SessionOptions stage_files = stage_options_seeing(session);
     for (const auto& [path, bytes] : output) {
         stage_files.files.insert_or_assign(path, bytes);
@@ -1524,8 +1397,6 @@ Reply prop_generate(Session& session, const json::Value& params) {
     const std::string paint_path = stem_path + std::string(kPaintSuffix);
     const std::string glb_path = stem_path + std::string(kGlbSuffix);
 
-    // The paint stack: one an agent tuned, with recipe, else the brief's own when it reads a
-    // condition word.
     std::optional<json::Value> stack;
     std::string paint_text;
     if (plan.source == Source::Recipe) {
@@ -1546,8 +1417,6 @@ Reply prop_generate(Session& session, const json::Value& params) {
     }
     const bool tuned = stack.has_value();
     const bool from_recipe = plan.source == Source::Recipe;
-    // Painted: the brief read a condition word, or the stack is one an agent has. The stack and
-    // the textures are files of the .glb, so they are made only when it is.
     const bool painted = tuned || made->wish.condition.has_value();
     if (!stack && painted && exports.glb) {
         stack = scene3d::prop_paint(made->wish, plan.recipe_path, slot_documents(made->materials));
@@ -1560,17 +1429,13 @@ Reply prop_generate(Session& session, const json::Value& params) {
             paint_text = json::write(*stack);
         }
     }
-    // Only the base's stack is a file: one an agent tuned covers the base alone.
     if (stack && exports.glb) {
         output.emplace_back(paint_path, paint_text);
     }
 
-    // The .glb of the recipe and, when painted, of each variant, drawn with the paint's textures.
     std::string mesh = plan.recipe_path;
     if (exports.glb) {
         if (stack) {
-            // A problem of the base's bake is in what made its stack: the brief, or with recipe
-            // the file, which the message names when it is the agent's.
             const PaintSite base_site{from_recipe ? "/recipe" : "/brief", "/export",
                                       tuned ? paint_path + ": " : std::string()};
             Painted done = paint_model(session, stage, plan.recipe_path, *stack, !tuned, stem_path,
@@ -1579,8 +1444,6 @@ Reply prop_generate(Session& session, const json::Value& params) {
                 return param_error(*done.error, done.at);
             }
             std::ranges::move(done.files, std::back_inserter(output));
-            // Each variant shares the base's condition and is painted from its own materials,
-            // with a stack made fresh and pruned against its own model.
             const std::vector<std::string> forms = scene3d::recipe_forms(made->doc, "variants");
             for (const std::string& form : forms) {
                 std::string path = plan.recipe_path;
@@ -1590,7 +1453,6 @@ Reply prop_generate(Session& session, const json::Value& params) {
                 stem += ".";
                 stem += form;
                 const std::string out_path = stem + std::string(kGlbSuffix);
-                // A form the params made is at its index; the recipe's own forms are its to edit.
                 std::string at = "/recipe";
                 if (!from_recipe) {
                     const auto index = std::ranges::find(pointer.variants, form);
@@ -1600,7 +1462,6 @@ Reply prop_generate(Session& session, const json::Value& params) {
                 const auto variant_stack = scene3d::prop_paint(
                     made->wish, path, variant_slot_documents(*made, form, read));
                 if (!variant_stack) {
-                    // The base is painted by a file alone: no condition word says how to age this.
                     auto glb = build_glb(stage, path, out_path);
                     if (!glb) {
                         return param_error(glb.error(), at);
@@ -1660,7 +1521,6 @@ Reply prop_generate(Session& session, const json::Value& params) {
     result["triangles"] = static_cast<std::int64_t>(summary.triangles);
     result["painted"] = painted;
     if (plan.source == Source::Recipe) {
-        // The forms the recipe has: what they understood was the author's own.
         for (const std::string& form : scene3d::recipe_forms(made->doc, "variants")) {
             variants.push_back({form, {}, {}});
         }
@@ -1670,7 +1530,7 @@ Reply prop_generate(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-} // namespace
+}
 
 void register_prop_commands(Registry& registry) {
     using enum Capability;
@@ -1744,4 +1604,4 @@ void register_prop_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

@@ -69,7 +69,6 @@ void write(const std::string& path, std::string_view text) {
     REQUIRE(slash::platform::write_file(path, text).ok());
 }
 
-// A 3D courtyard at dusk: a ground, a wall, a low warm sun and a blue-gray sky.
 std::string courtyard(std::string_view sky, double energy) {
     return R"({"format": 1, "entities": {
         "camera": {"components": {"Camera3D": {"current": true},
@@ -98,10 +97,9 @@ std::string project(const std::string& name) {
     return root;
 }
 
-} // namespace
+}
 
 TEST_CASE("fingerprints measure a picture's palette, values, edges and flatness") {
-    // Black on the left, white on the right.
     std::vector<std::uint8_t> split;
     for (std::uint32_t y = 0; y < 16; ++y) {
         for (std::uint32_t x = 0; x < 16; ++x) {
@@ -117,16 +115,13 @@ TEST_CASE("fingerprints measure a picture's palette, values, edges and flatness"
     CHECK(halves.contrast == doctest::Approx(0.5));
     CHECK(halves.saturation == 0.0);
     CHECK(halves.warmth == 0.0);
-    // Columns 7 and 8 of the 14 x 14 pixels inside are on the edge, two pixels wide; every
-    // pixel but those of column 7 is the same as its right and lower neighbors.
     CHECK(halves.edges == doctest::Approx(28.0 / 196.0).epsilon(0.001));
     CHECK(halves.line_weight == 2.0);
     CHECK(halves.flat == doctest::Approx(210.0 / 225.0).epsilon(0.001));
 
-    // Red is saturated and warm; transparent pixels aren't measured.
     std::vector<std::uint8_t> red = filled(8, 8, {255, 0, 0, 255});
     for (std::size_t i = 3; i < std::size_t{4 * 8 * 4}; i += 4) {
-        red[i] = 0; // the top four rows
+        red[i] = 0;
     }
     const storyboard::Fingerprint warm = storyboard::fingerprint(red, 8, 8);
     CHECK(warm.pixels == 32);
@@ -136,8 +131,6 @@ TEST_CASE("fingerprints measure a picture's palette, values, edges and flatness"
     CHECK(storyboard::describe_look(warm) ==
           "mostly #ff0000, warm, dark, low contrast, saturated, flat shading");
 
-    // Kept as JSON, read back and compared: no drift from itself, the palette and values from a
-    // gray picture.
     json::Value kept = storyboard::to_json(halves);
     CHECK(json::write(kept["palette"], json::Style::Compact) == R"({"#000000":0.5,"#ffffff":0.5})");
     auto read = storyboard::fingerprint_from_json(kept);
@@ -176,14 +169,12 @@ TEST_CASE("style.mark keeps a scene's look, and style.check finds drift and what
     CHECK(fields["links"] == parse(R"(["scenes/yard.scene.json", "scenes"])"));
     CHECK(fields["settings"]["entities"]["sun"]["SunLight3D"]["light_energy"].as_double() ==
           doctest::Approx(1.2));
-    CHECK(fields["settings"]["entities"].find("wall") != nullptr); // its Surface3D
+    CHECK(fields["settings"]["entities"].find("wall") != nullptr);
 
-    // A brief for any scene its links cover hands over the reference.
     json::Value brief = engine.ok("storyboard.brief", R"({"scenes": ["scenes/well.scene.json"]})");
     CHECK(json::write(brief["entries"], json::Style::Compact).find("\"style/dusk\"") !=
           std::string::npos);
 
-    // Both scenes look as it does.
     json::Value checked = engine.ok("style.check");
     REQUIRE(checked["checked"].size() == 2);
     CHECK(checked["drifted"] == 0);
@@ -192,7 +183,6 @@ TEST_CASE("style.mark keeps a scene's look, and style.check finds drift and what
     CHECK(checked["checked"].as_array()[0]["drift"]["palette"] == 0.0);
     CHECK(checked["checked"].as_array()[1].find("over") == nullptr);
 
-    // An agent lights the well at noon: it drifts, and the check says what changed.
     write(root + "/scenes/well.scene.json", courtyard("[0.55, 0.75, 1, 1]", 3.0));
     checked = engine.ok("style.check", R"({"paths": ["scenes/well.scene.json"]})");
     REQUIRE(checked["checked"].size() == 1);
@@ -203,7 +193,6 @@ TEST_CASE("style.mark keeps a scene's look, and style.check finds drift and what
     CHECK(well["changed"] == parse(R"(["/entities/environment/Environment3D/background_color",
         "/entities/sun/SunLight3D/light_energy"])"));
 
-    // test.run fails the drift, pointing at the reference.
     json::Value tested = engine.ok("test.run");
     bool found = false;
     for (json::Value& failure : tested["failed"].as_array()) {
@@ -211,18 +200,16 @@ TEST_CASE("style.mark keeps a scene's look, and style.check finds drift and what
             CHECK(failure["path"] == "/entries/style~1dusk");
             CHECK(failure["message"].as_string().starts_with(
                 "scenes/well.scene.json drifted from its look: "));
-            CHECK(!found); // one failure for the frame, whatever drifted in it
+            CHECK(!found);
             found = true;
         }
     }
     CHECK(found);
 
-    // Undo takes the reference and its frame away again.
     engine.ok("undo");
     CHECK(!std::filesystem::exists(root + "/storyboard/style/dusk.png"));
     CHECK(engine.ok("style.check")["checked"].size() == 0);
 
-    // The open world can be marked as it is now: style.check opens its scene at that tick.
     engine.ok("scene.open", R"({"path": "scenes/yard.scene.json"})");
     engine.ok("step", R"({"ticks": 3})");
     json::Value now = engine.ok("style.mark", R"({"name": "evening", "links": ["scenes"]})");
@@ -232,7 +219,6 @@ TEST_CASE("style.mark keeps a scene's look, and style.check finds drift and what
     CHECK(evening["entries"].as_array()[0]["fields"]["capture"] ==
           parse(R"({"frame": "storyboard/style/evening.png", "path": "scenes/yard.scene.json",
                     "size": [64, 36], "ticks": 3, "what": "world"})"));
-    // The yard opens at the third tick and looks the same; the noon well drifts from it too.
     json::Value held = engine.ok("style.check", R"({"references": ["style/evening"]})");
     REQUIRE(held["checked"].size() == 2);
     CHECK(held["checked"].as_array()[0]["target"] == "scenes/yard.scene.json");
@@ -251,7 +237,6 @@ TEST_CASE("style.check's journal shows drift creeping up that no single check fa
     Engine engine(options);
     engine.ok("style.mark", R"({"name": "dusk", "scene": "scenes/yard.scene.json"})");
 
-    // The sun's energy creeps up a little each day of work.
     for (const double energy : {1.25, 1.3, 1.35}) {
         write(root + "/scenes/yard.scene.json", courtyard("[0.35, 0.4, 0.55, 1]", energy));
         json::Value checked = engine.ok("style.check", R"({"record": true})");
@@ -276,7 +261,6 @@ TEST_CASE("style references keep 2D scenes, images, models and materials too") {
     write(root + "/dusk.texture.json", R"({"format": 1, "type": "gradient_1d",
         "width": 64, "gradient": {"points": [{"offset": 0, "color": [0.1, 0.1, 0.3, 1]},
         {"offset": 1, "color": [0.9, 0.4, 0.3, 1]}]}})");
-    // A 2D scene: the gradient stretched over the window, under a AmbientTint2D.
     const auto menu = [](std::string_view tint) {
         return R"({"format": 1, "entities": {
             "sky": {"components": {"Sprite2D": {"texture": "dusk.texture.json"},
@@ -311,7 +295,6 @@ TEST_CASE("style references keep 2D scenes, images, models and materials too") {
     CHECK(checked["checked"].size() == 4);
     CHECK(checked["drifted"] == 0);
 
-    // A cold tint over the menu turns it blue.
     write(root + "/scenes/menu.scene.json", menu("[0.4, 0.6, 1, 1]"));
     checked = engine.ok("style.check", R"({"references": ["style/menu"]})");
     REQUIRE(checked["checked"].size() == 1);
@@ -319,7 +302,6 @@ TEST_CASE("style references keep 2D scenes, images, models and materials too") {
     CHECK(checked["checked"].as_array()[0]["changed"] ==
           parse(R"(["/entities/tint/AmbientTint2D/color"])"));
 
-    // Mistakes say what to give.
     CHECK(engine
               .fails("style.mark", R"({"name": "x", "scene": "scenes/menu.scene.json",
         "image": "dusk.texture.json"})",

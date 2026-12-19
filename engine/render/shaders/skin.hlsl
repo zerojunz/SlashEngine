@@ -21,20 +21,13 @@
 #endif
 
 cbuffer Params : UNIFORMS {
-    // The vertices, the joints, the blend shapes, 1 when the shapes at their weights turn
-    // normals or tangents.
     uint4 counts;
-    // Where this mesh's joints and shape weights start in poses, 1 when the skin has weights.
     uint4 at;
 };
 
-// Vertex3D: position, normal, tangent (4), uv, rgba8, uv2; 15 words.
 StructuredBuffer<uint> rest : REST;
-// A vertex's eight joints, two to a word, then their eight weights; 12 words.
 StructuredBuffer<uint> weights : WEIGHTS;
-// Each blend shape's offsets, a vertex's position, normal and tangent; 9 words a vertex.
 StructuredBuffer<uint> shapes : SHAPES;
-// Each mesh's joints (x, y, z, origin; 12 words) and blend shape weights this frame.
 StructuredBuffer<uint> poses : POSES;
 RWStructuredBuffer<uint> moved : MOVED;
 
@@ -53,7 +46,6 @@ void store3(uint word, float3 value) {
     moved[word + 2u] = asuint(value.z);
 }
 
-// As blend_shapes.cpp's unit and skeleton.cpp's normalized: a vector of no length stays.
 float3 unit(float3 v) {
     float length = sqrt(dot(v, v));
     return length == 0.0 ? v : v / length;
@@ -69,7 +61,6 @@ float3 unit(float3 v) {
     float3 position = load3(rest, base);
     float3 normal = load3(rest, base + 3u);
     float3 tangent = load3(rest, base + 6u);
-    // Blend shapes first, then the skin.
     if (counts.z > 0u) {
         float3 normals = float3(0.0, 0.0, 0.0);
         float3 tangents = float3(0.0, 0.0, 0.0);

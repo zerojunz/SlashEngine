@@ -135,7 +135,6 @@ std::string role_provider(const json::Value& role) {
     return provider != nullptr && provider->is_string() ? provider->as_string() : std::string();
 }
 
-// Adds a role's instructions and params to every request.
 class RoleProvider final : public Provider {
 public:
     RoleProvider(std::shared_ptr<Provider> inner, RoleConfig role)
@@ -181,7 +180,6 @@ private:
     RoleConfig role_;
 };
 
-// Fails every request with the same error, for a provider that can't be called.
 class FailingProvider final : public Provider {
 public:
     FailingProvider(Capabilities capabilities, Error error)
@@ -199,7 +197,7 @@ private:
     Error error_;
 };
 
-} // namespace
+}
 
 const json::Value& config_schema() {
     static const json::Value schema = json::parse(kSchema).value();
@@ -385,7 +383,6 @@ Result<Config> load_config(std::string_view project_root) {
         path += '/';
     }
     path += kConfigFile;
-    // Read first: inside an Android package, files can be read but not looked up.
     auto text = platform::read_file(path);
     if (!text) {
         if (!platform::exists(path)) {
@@ -496,7 +493,6 @@ Result<Opened> open(const Config& config, std::string_view name, const OpenOptio
     }
     if (override_mode != "off") {
         if (config.replay) {
-            // Errors name the file as the project does when the project is the current folder.
             std::string path = options.project_root == "." ? "" : options.project_root;
             if (!path.empty() && path.back() != '/') {
                 path += '/';
@@ -524,4 +520,4 @@ Result<Opened> open(const Config& config, std::string_view name, const OpenOptio
     return opened;
 }
 
-} // namespace slash::ai
+}

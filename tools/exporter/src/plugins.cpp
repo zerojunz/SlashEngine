@@ -20,13 +20,11 @@ bool is_source(const fs::path& file) {
     return std::ranges::find(kSourceSuffixes, file.extension().string()) != kSourceSuffixes.end();
 }
 
-// Objective-C builds only for Apple's platforms.
 bool builds_for(const fs::path& file, std::string_view platform) {
     return (file.extension() != ".m" && file.extension() != ".mm") || platform == "macos" ||
            platform == "ios";
 }
 
-// A CMake bracket argument holding text as it is.
 std::string bracket(std::string_view text) {
     std::string equals;
     while (text.find("]" + equals + "]") != std::string_view::npos) {
@@ -35,7 +33,7 @@ std::string bracket(std::string_view text) {
     return "[" + equals + "[" + std::string(text) + "]" + equals + "]";
 }
 
-} // namespace
+}
 
 std::string_view plugin_arch(std::string_view platform, std::string_view arch) {
     if (platform == "macos" || platform == "ios") {
@@ -52,7 +50,6 @@ std::vector<std::string> plugins_to_check(const fs::path& project_dir,
                                           std::vector<PluginProblem>& unchecked) {
     std::vector<std::string> out;
     for (const std::string& path : project.plugins) {
-        // A file that can't be read is loaded all the same, so loading reports it.
         std::optional<plugin::PluginFile> file;
         if (auto text = platform::read_file((project_dir / path).string())) {
             if (auto document = json::parse(text.value())) {
@@ -179,7 +176,6 @@ std::vector<ShippedPlugin> plan_plugins(const fs::path& project_dir,
             }
             if (platform == "android" &&
                 (!library_name.starts_with("lib") || !library_name.ends_with(".so"))) {
-                // Android installs only the libraries in an APK named lib<name>.so.
                 fail("/libraries",
                      "Android libraries must be named lib<name>.so, not " + library_name);
                 continue;
@@ -236,4 +232,4 @@ std::string plugins_cmake(const std::vector<ShippedPlugin>& plugins,
     return out;
 }
 
-} // namespace slash::exporter
+}

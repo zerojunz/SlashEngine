@@ -17,20 +17,18 @@ namespace {
 
 struct Asked {
     std::uint64_t number = 0;
-    std::string id; // "ai_<number>"
+    std::string id;
     std::string role;
     std::unique_ptr<Call> call;
 };
 
 struct State {
     WorldSettings settings;
-    // providers.json as last read, and its stamp then, to read it again when it changes.
     bool read = false;
     std::optional<platform::FileStamp> stamp;
     Result<Config> config = Config{};
-    // Providers opened so far, by the role or provider name asked for.
     std::map<std::string, std::shared_ptr<Provider>, std::less<>> providers;
-    std::vector<Asked> asked; // in the order asked
+    std::vector<Asked> asked;
     std::uint64_t next_request = 1;
 };
 
@@ -54,7 +52,6 @@ const Asked* find_asked(const State* state, std::string_view request) {
     return found == state->asked.end() ? nullptr : &*found;
 }
 
-// The provider for a role, reading providers.json again first if it changed.
 Result<std::shared_ptr<Provider>> provider_for(State& state, std::string_view role) {
     std::string path = state.settings.open.project_root;
     if (!path.empty() && path.back() != '/') {
@@ -96,8 +93,6 @@ json::Value reply_data(const std::string& role, const Response& response) {
     return data;
 }
 
-// Hands each finished reply to the game, in the order the requests were asked; with wait, each
-// request asked before this tick finishes first.
 void run(world::World& world) {
     State* state = state_of(world);
     if (state == nullptr || state->asked.empty()) {
@@ -126,7 +121,7 @@ void run(world::World& world) {
     }
 }
 
-} // namespace
+}
 
 void install(world::World& world, WorldSettings settings) {
     if (State* state = state_of(world); state != nullptr) {
@@ -137,7 +132,6 @@ void install(world::World& world, WorldSettings settings) {
     auto state = std::make_shared<State>();
     state->settings = std::move(settings);
     world.ecs().ctx().emplace<Handle>(std::move(state));
-    // A world played again from the start asks again from the first ID.
     world.add_reset([](world::World& in_world) {
         if (State* reset = state_of(in_world); reset != nullptr) {
             reset->asked.clear();
@@ -175,8 +169,7 @@ Result<std::string> ask(world::World& world, std::string_view role, Request requ
     item.number = state->next_request++;
     item.id = "ai_" + std::to_string(item.number);
     item.role = std::string(role);
-    item.call =
-        std::make_unique<Call>(std::move(provider).value(), std::move(request), /*stream=*/true);
+    item.call = std::make_unique<Call>(std::move(provider).value(), std::move(request), true);
     std::string id = item.id;
     state->asked.push_back(std::move(item));
     return id;
@@ -218,4 +211,4 @@ void restore(world::World& world, const Snapshot& snapshot) {
     state->next_request = snapshot.next_request;
 }
 
-} // namespace slash::ai
+}

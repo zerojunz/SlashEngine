@@ -1,5 +1,3 @@
-// Layers over a model's animation in .anim.json files, and animation.edit, animation.preview and
-// animation.tune on them.
 #include "gltf.hpp"
 
 #include "slash/animation/animation.hpp"
@@ -38,8 +36,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// Two legs that swing 0.4 radians each way about x in a looping second, in turn: the left one
-// forward first. Their feet are a meter below the hips, which stand a meter up.
 slash::test::Gltf legs() {
     slash::test::Gltf out;
     out.document["nodes"] = slash::test::gltf_json(R"([
@@ -52,7 +48,6 @@ slash::test::Gltf legs() {
     const float s = std::sin(0.2F);
     const float c = std::cos(0.2F);
     const std::vector<float> times{0.0F, 0.25F, 0.5F, 0.75F, 1.0F};
-    // The left leg turns -0.4 (its foot forward, +z) then +0.4; the right the other way.
     const std::vector<float> left{0, 0, 0, 1, -s, 0, 0, c, 0, 0, 0, 1, s, 0, 0, c, 0, 0, 0, 1};
     const std::vector<float> right{0, 0, 0, 1, s, 0, 0, c, 0, 0, 0, 1, -s, 0, 0, c, 0, 0, 0, 1};
     json::Value walk;
@@ -74,7 +69,6 @@ slash::test::Gltf legs() {
     return out;
 }
 
-// The left leg's turn about x at a time of a library's animation, as its clip poses the model.
 float left_turn(const scene3d::Model& model, const animation::Animation& walk, double time) {
     const scene3d::Model& source = animation::clip_source(walk, model);
     const auto clip =
@@ -130,7 +124,7 @@ struct LegsProject {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("animation layers: speed and layers bake into the model animation they play") {
     auto model = scene3d::load_model(
@@ -150,7 +144,6 @@ TEST_CASE("animation layers: speed and layers bake into the model animation they
     auto& animations = library.value().animations;
     animation::Animation& walk = animations.at("walk");
     REQUIRE(animation::resolve_clip(walk, model.value()).ok());
-    // As it is, nothing is baked: it plays the model's.
     CHECK(walk.layered == nullptr);
     CHECK(walk.length == doctest::Approx(1.0));
     CHECK(left_turn(model.value(), walk, 0.25) == doctest::Approx(-0.4).epsilon(0.001));
@@ -158,19 +151,15 @@ TEST_CASE("animation layers: speed and layers bake into the model animation they
     animation::Animation& stride = animations.at("stride");
     REQUIRE(animation::resolve_clip(stride, model.value()).ok());
     REQUIRE(stride.layered != nullptr);
-    // Twice as fast is half as long; the left leg swings twice as far, then half of a layer
-    // with no amplitude stills it (1 + 0.5 * (0 - 1)) to its swing.
     CHECK(stride.length == doctest::Approx(0.5));
     CHECK(stride.loop == animation::LoopMode::Linear);
     CHECK(left_turn(model.value(), stride, 0.125) == doctest::Approx(-0.4).epsilon(0.01));
 
-    // A quarter cycle later, the left leg is where it would be at 0.25 at 0.
     animation::Animation& late = animations.at("late");
     REQUIRE(animation::resolve_clip(late, model.value()).ok());
     CHECK(left_turn(model.value(), late, 0.0) == doctest::Approx(-0.4).epsilon(0.01));
     CHECK(left_turn(model.value(), late, 0.75) == doctest::Approx(0.0).epsilon(0.01));
 
-    // A bone the model lacks is named at its place, with the one meant.
     auto typo = animation::parse_animation_library(parse(R"({"format": 1, "animations": {
         "walk": {"from": {"model": "legs.glb", "animation": "Walk-loop"},
                  "layers": [{"name": "a", "bones": {"LeftUperLeg": {"scale": 2}}}]}}})"));
@@ -180,7 +169,6 @@ TEST_CASE("animation layers: speed and layers bake into the model animation they
     CHECK(failed.error().message.starts_with("layers/0/bones/LeftUperLeg: "));
     CHECK(failed.error().message.find("\"LeftUpperLeg\"") != std::string::npos);
 
-    // Only an animation from a model takes layers, and two layers can't share a name.
     const auto errors = animation::validate_animation_library(parse(R"({"format": 1, "animations": {
         "bob": {"length": 1, "tracks": [], "speed": 2},
         "walk": {"from": {"model": "legs.glb", "animation": "Walk-loop"},
@@ -192,7 +180,6 @@ TEST_CASE("animation layers: speed and layers bake into the model animation they
 
 TEST_CASE("animation layers: animation.edit writes layers, preview measures, tune plants feet") {
     LegsProject project("animation_layers_project");
-    // A new animation from the model's walk: 1 second, the legs swinging 0.4 each way.
     json::Value made = project.ok("animation.edit", R"({"library": "walks.anim.json",
         "animation": "walk", "set": {"from": {"model": "legs.glb", "animation": "Walk-loop"}}})");
     CHECK(made.find("length")->as_double() == doctest::Approx(1.0));
@@ -203,14 +190,12 @@ TEST_CASE("animation layers: animation.edit writes layers, preview measures, tun
     REQUIRE(left != nullptr);
     CHECK(left->find("pitch")->as_array()[0].as_double() == doctest::Approx(-0.4));
     CHECK(left->find("pitch")->as_array()[1].as_double() == doctest::Approx(0.4));
-    // Its feet sweep 2 sin(0.4) fore and aft, and back faster than it moves.
     const json::Value& gait = *seen.find("gait");
     CHECK(gait.find("stride")->as_double() == doctest::Approx(0.779).epsilon(0.01));
     const double foot_speed = gait.find("foot_speed")->as_double();
     CHECK(gait.find("slide")->as_double() == doctest::Approx(1.2 - foot_speed));
     CHECK(foot_speed > 1.2);
 
-    // A layer that swings the right leg less, tried first, then written.
     const std::string_view tired = R"({"library": "walks.anim.json", "animation": "walk",
         "layer": {"name": "tired", "bones": {"RightUpperLeg": {"scale": 0.5}}}})";
     seen = project.ok("animation.preview", tired);
@@ -221,7 +206,6 @@ TEST_CASE("animation layers: animation.edit writes layers, preview measures, tun
     REQUIRE(text.ok());
     CHECK(text.value().find("\"tired\"") != std::string::npos);
 
-    // Tuning: the left leg to a span of 1.2 radians, and the feet planted at 1.2 m/s.
     json::Value tuned =
         project.ok("animation.tune", R"({"library": "walks.anim.json", "animation": "walk",
         "ranges": {"LeftUpperLeg": 1.2}, "slide": "length", "move_speed": 1.2})");
@@ -235,7 +219,6 @@ TEST_CASE("animation layers: animation.edit writes layers, preview measures, tun
     REQUIRE(layers.as_array().size() == 2);
     CHECK(layers.as_array()[1].find("name")->as_string() == "tune");
 
-    // Undo puts back the file as the layer left it; remove_layer takes the layer out.
     project.ok("undo");
     text = slash::platform::read_file(project.root + "/walks.anim.json");
     REQUIRE(text.ok());
@@ -246,7 +229,6 @@ TEST_CASE("animation layers: animation.edit writes layers, preview measures, tun
     REQUIRE(text.ok());
     CHECK(text.value().find("layers") == std::string::npos);
 
-    // Mistakes, each at its param.
     command::Reply bad = project.call("animation.edit", R"({"library": "walks.anim.json",
         "animation": "walk", "remove_layer": "tird"})");
     CHECK_FALSE(bad.ok);
@@ -286,13 +268,11 @@ TEST_CASE("animation layers: a library file whose animations are not an object i
     const auto write = [&](std::string_view text) {
         REQUIRE(slash::platform::write_file(project.root + "/bad.anim.json", text).ok());
     };
-    // No animations member: removing an animation from it leaves it as it is.
     write(R"({"format": 1})");
     command::Reply reply = project.call("animation.edit",
                                         R"({"library": "bad.anim.json", "animation": "walk",
                                             "set": null})");
     CHECK(reply.ok);
-    // An animations member of another type is refused, for removing and for setting.
     write(R"({"format": 1, "animations": "x"})");
     reply = project.call("animation.edit", R"({"library": "bad.anim.json", "animation": "walk",
                                                "set": null})");
@@ -304,7 +284,6 @@ TEST_CASE("animation layers: a library file whose animations are not an object i
     reply = project.call("animation.preview", R"({"library": "bad.anim.json", "animation": "walk",
                                                   "set": null})");
     CHECK_FALSE(reply.ok);
-    // A file that is not an object at all is refused too.
     write("[]");
     reply = project.call("animation.edit", R"({"library": "bad.anim.json", "animation": "walk",
                                                "set": null})");

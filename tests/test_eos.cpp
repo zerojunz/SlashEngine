@@ -1,5 +1,3 @@
-// The eos package's games and online backends (export/sdks/eos/src/eos.cpp), compiled against
-// tests/fake_eos, a stand-in for Epic's SDK that plays Epic Online Services.
 
 #include "slash/services/services.hpp"
 
@@ -18,14 +16,13 @@
 namespace slash_eos {
 void register_backends(slash::services::Backends& backends);
 std::string exchange_code(std::span<const std::string> args);
-} // namespace slash_eos
+}
 
 namespace services = slash::services;
 using Kind = services::Report::Kind;
 
 namespace {
 
-// The package's backend as a game starts it, with the reports of each tick.
 struct Epic {
     std::shared_ptr<services::Reports> reports = std::make_shared<services::Reports>();
     services::Backends backends;
@@ -36,7 +33,6 @@ struct Epic {
         backends.games->start(reports);
     }
     services::GamesBackend& games() const { return *backends.games; }
-    // Ticks until EOS has nothing left to call back, as frames would.
     std::vector<services::Report> tick() const {
         for (int i = 0; i < 8; ++i) {
             backends.games->poll();
@@ -45,7 +41,7 @@ struct Epic {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("eos: the launcher's exchange code signs the player in") {
     const std::vector<std::string> launched{
@@ -68,13 +64,11 @@ TEST_CASE("eos: the Epic player, achievements and screens") {
         CHECK(state.platform);
         CHECK(epic.games().name() == "epic");
 
-        // Calls before signing in say so.
         epic.games().unlock({"FIRST_LAP", "", 0});
         std::vector<services::Report> reports = epic.tick();
         REQUIRE(reports.size() == 1);
         CHECK(reports[0].error == "sign the player in with Epic first");
 
-        // Outside the launcher, the login EOS kept signs the player in to the game's services.
         epic.games().sign_in(false);
         reports = epic.tick();
         REQUIRE(reports.size() == 1);
@@ -82,7 +76,6 @@ TEST_CASE("eos: the Epic player, achievements and screens") {
         CHECK(reports[0].player == services::Player{"0002a4f1c8e7b5d3", "Player"});
         CHECK(state.logins == std::vector<std::string>{"PersistentAuth", "Connect id-token"});
 
-        // Achievements go by their ids; progress shows as steps.
         const std::vector<services::AchievementUnit> units{
             {"FIRST_LAP", "", 0}, {"TEN_LAPS", "", 10}, {"NO_SUCH", "", 0}};
         epic.games().load_achievements(units);
@@ -94,7 +87,6 @@ TEST_CASE("eos: the Epic player, achievements and screens") {
         CHECK(reports[1].achievements == std::vector<services::AchievementProgress>{
                                              {"FIRST_LAP", 0, true}, {"TEN_LAPS", 3, false}});
 
-        // Steps go to the stat named like the achievement, and all of them unlock it.
         epic.games().set_steps(units[1], 4);
         epic.games().set_steps(units[1], 10);
         CHECK(epic.tick().empty());
@@ -107,7 +99,6 @@ TEST_CASE("eos: the Epic player, achievements and screens") {
         CHECK(reports[0].kind == Kind::AchievementFailed);
         CHECK(reports[1].error.find("no stat \"NO_STAT\"") != std::string::npos);
 
-        // EOS has no screens of its own, so they close at once.
         epic.games().show_achievements();
         reports = epic.tick();
         REQUIRE(reports.size() == 1);
@@ -124,8 +115,6 @@ TEST_CASE("eos: signing in a new player, through the portal") {
     state.new_player = true;
     {
         const Epic epic;
-        // Without a kept login, a quiet sign-in fails; asked by the game, Epic's portal opens,
-        // and a player new to the game gets a product user.
         epic.games().sign_in(false);
         std::vector<services::Report> reports = epic.tick();
         REQUIRE(reports.size() == 1);
@@ -140,7 +129,6 @@ TEST_CASE("eos: signing in a new player, through the portal") {
                                                        "CreateUser"});
     }
 
-    // Exported without the game's ids, EOS doesn't start, and every call says why.
     fake_eos::reset();
     state.configured = false;
     const Epic offline;
@@ -173,7 +161,6 @@ TEST_CASE("eos: leaderboards rank the stats scores go to") {
     CHECK(reports[0].score == 850);
     CHECK(state.stats["best_lap"] == 850);
 
-    // The best, with the player's own even when it isn't among them.
     epic.games().load_scores(best, {services::TimeSpan::AllTime, services::Collection::Global, 1});
     reports = epic.tick();
     REQUIRE(reports.size() == 1);
@@ -185,7 +172,6 @@ TEST_CASE("eos: leaderboards rank the stats scores go to") {
     CHECK(top.player->rank == 2);
     CHECK(top.total == 3);
 
-    // What Epic can't do.
     epic.games().load_scores(best, {services::TimeSpan::Week, services::Collection::Global, 10});
     epic.games().load_scores(best,
                              {services::TimeSpan::AllTime, services::Collection::Friends, 10});
@@ -213,7 +199,6 @@ namespace {
 
 using OnlineKind = services::OnlineReport::Kind;
 
-// The package's backends as a game starts them, with the online reports of each tick.
 struct EpicOnline {
     std::shared_ptr<services::Reports> reports = std::make_shared<services::Reports>();
     std::shared_ptr<services::OnlineReports> online_reports =
@@ -229,8 +214,6 @@ struct EpicOnline {
         backends.online->start(online_reports);
     }
     services::OnlineBackend& online() const { return *backends.online; }
-    // Ticks until EOS has nothing left to call back, as frames would: the games backend polls
-    // first, so it ticks the platform.
     std::vector<services::OnlineReport> tick() const {
         for (int i = 0; i < 8; ++i) {
             backends.games->poll();
@@ -240,7 +223,7 @@ struct EpicOnline {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("eos: the player creates a lobby with a voice room") {
     fake_eos::reset();
@@ -253,7 +236,6 @@ TEST_CASE("eos: the player creates a lobby with a voice room") {
     CHECK(reports[0].player_id == "0002a4f1c8e7b5d3");
     CHECK(reports[0].name == "Player");
 
-    // The lobby gets its attributes, and the player shows their name in it.
     services::LobbySpec spec;
     spec.bucket = "race:eu";
     spec.max_members = 3;
@@ -276,7 +258,6 @@ TEST_CASE("eos: the player creates a lobby with a voice room") {
                                                               "set track=canyon",
                                                               "member name=Player"});
 
-    // Another player joins and talks.
     fake_eos::join("eos-lobby-1", "00ana", "Ana");
     reports = epic.tick();
     REQUIRE(reports.size() == 1);
@@ -292,7 +273,6 @@ TEST_CASE("eos: the player creates a lobby with a voice room") {
     CHECK(reports[0].player_id == "00ana");
     CHECK(reports[0].talking);
 
-    // Mutes go to the voice room.
     epic.online().set_player_muted("eos-lobby-1", "00ana", true);
     epic.online().set_input_muted("eos-lobby-1", true);
     reports = epic.tick();
@@ -304,7 +284,6 @@ TEST_CASE("eos: the player creates a lobby with a voice room") {
     CHECK(fake_eos::voice.calls == std::vector<std::string>{"receive room-eos-lobby-1 00ana off",
                                                             "send room-eos-lobby-1 disabled"});
 
-    // The owner changes the lobby and removes Ana.
     epic.online().set_lobby_attribute("eos-lobby-1", "track", slash::json::Value("coast"));
     epic.online().set_lobby_attribute("eos-lobby-1", "laps", slash::json::Value(3));
     reports = epic.tick();
@@ -320,7 +299,6 @@ TEST_CASE("eos: the player creates a lobby with a voice room") {
     CHECK(reports.back().lobby.members.size() == 1);
     CHECK(reports.back().lobby.attributes.size() == 1);
 
-    // Leaving leaves the voice room too.
     epic.online().leave_lobby("eos-lobby-1");
     reports = epic.tick();
     REQUIRE(reports.size() == 1);
@@ -358,7 +336,6 @@ TEST_CASE("eos: the player finds lobbies others host and joins one") {
                                  hosted("host-3", "00ola", "Ola", 4, "coast"), invite_only};
     REQUIRE(epic.tick().size() == 1);
 
-    // Full and invite-only lobbies aren't found.
     services::LobbyQuery query;
     query.bucket = "race:eu";
     query.attributes = {{"track", slash::json::Value("canyon")}};
@@ -379,7 +356,6 @@ TEST_CASE("eos: the player finds lobbies others host and joins one") {
     CHECK(reports[0].lobby.members.size() == 2);
     CHECK(reports[0].lobby.members[1].name == "Player");
 
-    // A member changes only their own attributes.
     epic.online().set_lobby_attribute("host-1", "track", slash::json::Value("x"));
     epic.online().set_member_attribute("host-1", "car", slash::json::Value("red"));
     epic.online().join_lobby("host-2");
@@ -390,7 +366,6 @@ TEST_CASE("eos: the player finds lobbies others host and joins one") {
     CHECK(reports[2].lobby_id == "host-2");
     CHECK(reports[2].error == "the lobby is full");
 
-    // The owner closes the lobby.
     fake_eos::notify_status("host-1", "00kim", EOS_LMS_CLOSED);
     reports = epic.tick();
     REQUIRE(reports.size() == 1);
@@ -403,8 +378,6 @@ TEST_CASE("eos: the games sign-in logs the online service in, and with no ids no
     fake_eos::state.kept_login = false;
     {
         const EpicOnline epic;
-        // No kept login: the quiet login fails, and Epic's portal, opened when the game signs
-        // the player in, logs the online service in too.
         std::vector<services::OnlineReport> reports = epic.tick();
         REQUIRE(reports.size() == 1);
         CHECK(reports[0].kind == OnlineKind::LoginFailed);

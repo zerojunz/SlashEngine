@@ -31,29 +31,20 @@
 #include <utility>
 #include <vector>
 
-// face.check, face.generate and face.portrait, over .face.json files and the faces of
-// .character.json recipes (slash/world/face.hpp). Built with -ffp-contract=off, so measures and
-// generated faces are the same everywhere.
 namespace slash::command {
 namespace {
 
-// Faces whose surfaces are this far apart where they differ most, in percent of the head's
-// size, tell two faces apart where no face_rules entry asks more.
 constexpr real_t kDefaultShape = 0.5F;
 constexpr float kPi = std::numbers::pi_v<float>;
 constexpr std::string_view kRulesKind = "face_rules/";
-// The rays a face's front is measured along: latitudes from under the chin to the forehead and
-// longitudes from ear to ear.
 constexpr std::size_t kLatitudes = 30;
 constexpr std::size_t kLongitudes = 33;
-constexpr float kLatitudeLow = -75.0F; // degrees
+constexpr float kLatitudeLow = -75.0F;
 constexpr float kLatitudeSpan = 140.0F;
 constexpr float kLongitudeLow = -80.0F;
 constexpr float kLongitudeSpan = 160.0F;
-// The rows the side profile's front is measured along, from under the chin to the crown.
 constexpr std::size_t kProfileRows = 96;
 
-// Project files as faces read them: a missing one is an error.
 world::FileReader reader_of(Session& session) {
     return [&session](std::string_view path) -> Result<std::string> {
         auto text = session.read_project_file(path);
@@ -76,8 +67,6 @@ std::string text_of(const json::Value& value, std::string_view name) {
     return found != nullptr && found->is_string() ? found->as_string() : std::string();
 }
 
-// ---- Measuring a face ----
-
 Vec3 cross(Vec3 a, Vec3 b) {
     return {(a.y * b.z) - (a.z * b.y), (a.z * b.x) - (a.x * b.z), (a.x * b.y) - (a.y * b.x)};
 }
@@ -86,8 +75,6 @@ real_t dot(Vec3 a, Vec3 b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
 }
 
-// The directions a face's front is measured along, in the head's own proportions (a unit
-// sphere for an ellipsoid head): from 75 degrees under it to 65 above, 80 to either side.
 const std::vector<Vec3>& ray_directions() {
     static const std::vector<Vec3> directions = [] {
         std::vector<Vec3> out;
@@ -109,9 +96,6 @@ const std::vector<Vec3>& ray_directions() {
     return directions;
 }
 
-// What face.check and face.generate compare: how far the head's surface is from its center
-// along each of ray_directions (in its half sizes, -1 where no skin is), and how far forward its
-// side profile's front reaches on each row (in its half depth, -1 where it doesn't reach).
 struct Measures {
     std::vector<real_t> depth;
     std::vector<real_t> profile;
@@ -130,8 +114,6 @@ std::vector<real_t> surface_depths(const world::SculptedHead& sculpt, Vec3 radii
     for (const Vec3 p : sculpt.positions) {
         places.push_back({p.x / radii.x, p.y / radii.y, p.z / radii.z});
     }
-    // Each skin triangle's span of longitudes and latitudes, to skip the rest quickly; those
-    // round the back, which no ray reaches, are left out.
     struct Triangle {
         std::array<std::uint32_t, 3> corners;
         Angles span;
@@ -210,7 +192,6 @@ std::vector<real_t> surface_depths(const world::SculptedHead& sculpt, Vec3 radii
     return out;
 }
 
-// How far forward the profile reaches on each row: its outline's furthest crossing.
 std::vector<real_t> profile_front(const world::FaceProfile& profile, Vec3 radii) {
     std::vector<real_t> out(kProfileRows, -1.0F);
     const std::vector<Vec2>& points = profile.points;
@@ -241,13 +222,10 @@ Measures measure(const world::CharacterFace& face) {
 }
 
 struct Apart {
-    real_t shape = 0.0F;   // percent of the head's size
-    real_t profile = 0.0F; // percent of the head's depth
+    real_t shape = 0.0F;
+    real_t profile = 0.0F;
 };
 
-// Where two measures differ most: the mean of the largest tenth of their differences, in
-// percent, so a nose or a chin counts as much as a whole face's width. Places only one reaches
-// are left out.
 real_t most_apart(const std::vector<real_t>& a, const std::vector<real_t>& b) {
     std::vector<real_t> differences;
     for (std::size_t i = 0; i < a.size() && i < b.size(); ++i) {
@@ -271,11 +249,8 @@ Apart apart(const Measures& a, const Measures& b) {
     return {.shape = most_apart(a.depth, b.depth), .profile = most_apart(a.profile, b.profile)};
 }
 
-// ---- The storyboard's face rules ----
-
 struct Rules {
     std::string id;
-    // A copy: the storyboard it was read from is gone once the rules are loaded.
     json::Value entry;
     real_t shape = kDefaultShape;
     real_t profile = 0.0F;
@@ -300,7 +275,6 @@ std::vector<std::string> texts_of(const json::Value& entry, std::string_view nam
     return out;
 }
 
-// Why a name isn't a sculpt control, with the nearest control if one is close.
 std::string unknown_control_message(std::string_view name) {
     std::vector<std::string_view> names;
     for (const world::FaceControl& control : world::face_controls()) {
@@ -315,7 +289,7 @@ std::string unknown_control_message(std::string_view name) {
 
 struct Storyboard {
     std::vector<Rules> rules;
-    std::vector<json::Value> problems; // in the rules themselves
+    std::vector<json::Value> problems;
 };
 
 Result<Storyboard> load_rules(Session& session) {
@@ -413,10 +387,6 @@ bool in_palette(const Rules& rules, Vec4 color) {
     });
 }
 
-// ---- The cast ----
-
-// A face in the project: a .face.json file, or a character recipe's face. pointer is where the
-// face's fields are in its file ("" for a face file, "/face" for a recipe).
 struct Face {
     std::string path;
     std::string pointer;
@@ -424,8 +394,6 @@ struct Face {
     Measures measures;
 };
 
-// Every .face.json and .character.json file in the project, build/, .slash/ and storyboard/
-// aside.
 Result<std::vector<std::string>> face_files(Session& session) {
     auto listed = platform::list_files(session.options().project_root, [](std::string_view folder) {
         return folder != "build/" && folder != "storyboard/" && folder != ".slash/";
@@ -442,7 +410,6 @@ Result<std::vector<std::string>> face_files(Session& session) {
     return out;
 }
 
-// The faces a face's fields name: what it extends or comes from and what it blends.
 void named_faces(const json::Value& face, std::set<std::string, std::less<>>& named) {
     for (const std::string_view key : {"extends", "from"}) {
         if (const std::string name = text_of(face, key); !name.empty()) {
@@ -458,8 +425,6 @@ void named_faces(const json::Value& face, std::set<std::string, std::less<>>& na
     }
 }
 
-// Whether a recipe's face is designed (from a face file, or with controls, carves or blends of
-// its own), rather than a generated character's few sizes, which character.check tells apart.
 bool designed(const json::Value& face) {
     return std::ranges::any_of(
         std::array<std::string_view, 5>{"from", "controls", "carves", "blend", "style"},
@@ -468,11 +433,9 @@ bool designed(const json::Value& face) {
 
 struct Cast {
     std::vector<Face> faces;
-    std::vector<json::Value> problems; // of face files that don't read
+    std::vector<json::Value> problems;
 };
 
-// The project's faces: every designed one but the presets other faces name (whose fields those
-// faces take), so a character made from a face file isn't measured against it.
 Cast read_cast(Session& session, const std::vector<std::string>& files) {
     const world::FileReader read = reader_of(session);
     struct Read {
@@ -503,7 +466,6 @@ Cast read_cast(Session& session, const std::vector<std::string>& files) {
             found.push_back({.path = path, .pointer = "", .doc = std::move(doc).value()});
             continue;
         }
-        // A recipe: its face as its extends chain leaves it.
         auto resolved = world::resolve_character(doc.value(), read);
         if (!resolved) {
             continue;
@@ -530,7 +492,7 @@ Cast read_cast(Session& session, const std::vector<std::string>& files) {
         } else {
             auto recipe = world::parse_character(item.doc, read);
             if (!recipe) {
-                continue; // character.check reports it
+                continue;
             }
             face = std::move(recipe.value().face);
         }
@@ -543,8 +505,6 @@ Cast read_cast(Session& session, const std::vector<std::string>& files) {
     }
     return out;
 }
-
-// ---- face.check ----
 
 void check_rules(const Face& face, const Rules& rules, std::vector<json::Value>& errors) {
     const world::CharacterFace& f = face.face;
@@ -599,7 +559,6 @@ void check_rules(const Face& face, const Rules& rules, std::vector<json::Value>&
     }
 }
 
-// What the rules covering a path ask: the most of each, and the rule that asks it.
 struct Asked {
     real_t shape = kDefaultShape;
     real_t profile = 0.0F;
@@ -669,7 +628,6 @@ Reply face_check(Session& session, const json::Value& params) {
         }
         const Asked asks = asked(covering);
         for (std::size_t b = 0; b < faces.size(); ++b) {
-            // Each pair once: on the checked face, the later one when both are.
             if (a == b || (mine(faces[b].path) && faces[b].path < faces[a].path)) {
                 continue;
             }
@@ -712,9 +670,6 @@ Reply face_check(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- face.generate ----
-
-// Random numbers from a seed, the same everywhere: splitmix64.
 struct Random {
     std::uint64_t state;
 
@@ -725,7 +680,6 @@ struct Random {
         z = (z ^ (z >> 27U)) * 0x94d049bb133111ebULL;
         return z ^ (z >> 31U);
     }
-    // In [0, 1).
     float unit() { return static_cast<float>(next() >> 40U) / 16777216.0F; }
     float between(float low, float high) { return low + ((high - low) * unit()); }
     std::size_t pick(std::size_t count) {
@@ -738,14 +692,12 @@ struct Lean {
     float value;
 };
 
-// A word that says something of the whole face, and what it leans the face toward.
 struct Trait {
     std::string_view word;
     std::array<Lean, 6> leans;
     float wrinkles = -1.0F;
 };
 
-// The traits a brief may name. Unused leans have an empty control.
 const std::vector<Trait>& traits() {
     static const std::vector<Trait> list = {
         {.word = "old",
@@ -841,7 +793,6 @@ const std::vector<Trait>& traits() {
     return list;
 }
 
-// Other words for the traits.
 const std::map<std::string_view, std::string_view>& trait_words() {
     static const std::map<std::string_view, std::string_view> words = {
         {"old", "old"},       {"elderly", "old"},         {"aged", "old"},
@@ -866,7 +817,6 @@ const std::map<std::string_view, std::string_view>& trait_words() {
     return words;
 }
 
-// How a modifier changes the feature after it: by its size, its width, or another way.
 enum class Change : std::uint8_t {
     Bigger,
     Smaller,
@@ -897,7 +847,6 @@ const std::map<std::string_view, Change>& modifiers() {
     return words;
 }
 
-// What a modifier does to a feature: the controls it leans, or none where it says nothing.
 std::vector<Lean> feature_leans(std::string_view feature, Change change) {
     const float sign =
         (change == Change::Smaller || change == Change::Narrower || change == Change::Lower ||
@@ -1002,7 +951,6 @@ const std::map<std::string_view, std::string_view>& feature_words() {
     return words;
 }
 
-// Words that name a whole feature's shape by themselves.
 const std::map<std::string_view, std::vector<Lean>>& shape_words() {
     static const std::map<std::string_view, std::vector<Lean>> words = {
         {"hooked", {{"nose.hook", 0.75F}, {"nose.length", 0.3F}}},
@@ -1032,14 +980,12 @@ const std::map<std::string_view, std::vector<Lean>>& shape_words() {
     return words;
 }
 
-// Marks, beards, brows and styles a brief may name.
 struct Extra {
     std::string_view word;
     std::string_view mark;
     std::string_view beard;
     std::string_view brows;
     std::string_view style;
-    // A mark's adjective form ("scarred"), which describes the person and is not itself a mark.
     bool adjective = false;
 };
 
@@ -1117,7 +1063,6 @@ const std::vector<Extra>& extras() {
     return list;
 }
 
-// Words a brief may hold that say nothing of a face.
 bool filler(std::string_view word) {
     static constexpr std::array<std::string_view, 32> kWords{
         "a",     "an",     "the",      "and",      "with",   "of",   "in",      "on",
@@ -1127,7 +1072,6 @@ bool filler(std::string_view word) {
     return std::ranges::find(kWords, word) != kWords.end();
 }
 
-// The leans a trait gives.
 void lean_trait(Wish& wish, const Trait& trait) {
     for (const Lean& lean : trait.leans) {
         if (!lean.control.empty()) {
@@ -1136,7 +1080,7 @@ void lean_trait(Wish& wish, const Trait& trait) {
     }
 }
 
-} // namespace
+}
 
 bool is_face_feature_word(std::string_view word) {
     return feature_words().contains(word);
@@ -1174,7 +1118,6 @@ std::vector<std::string> brief_words(std::string_view brief) {
         }
     }
     flush();
-    // "low poly" and "clean shaven" as one word.
     for (std::size_t i = 0; i + 1 < words.size(); ++i) {
         if ((words[i] == "low" && words[i + 1] == "poly") ||
             (words[i] == "clean" && words[i + 1] == "shaven")) {
@@ -1190,7 +1133,6 @@ Wish read_brief(std::string_view brief) {
     Wish wish;
     std::optional<Change> pending;
     std::string pending_word;
-    // A modifier that no feature followed is a trait of the whole face, or is ignored.
     const auto flush_pending = [&] {
         if (!pending) {
             return;
@@ -1227,7 +1169,6 @@ Wish read_brief(std::string_view brief) {
             }
             pending = modifier->second;
             pending_word = w;
-            // "round" and "plump" are traits of the whole face unless a feature follows.
             continue;
         }
         flush_pending();
@@ -1292,7 +1233,6 @@ Wish read_brief(std::string_view brief) {
 
 namespace {
 
-// Where a kind of mark goes on a generated face, and its own look.
 world::FaceMark mark_for(std::string_view kind, Random& random) {
     world::FaceMark mark;
     mark.kind = std::string(kind);
@@ -1341,8 +1281,6 @@ world::FaceMark mark_for(std::string_view kind, Random& random) {
     return mark;
 }
 
-// A candidate face for a wish: each control near what the wish leans it to (anywhere for the
-// rest), within the rules' limits.
 world::CharacterFace candidate(const Wish& wish, const std::vector<const Rules*>& covering,
                                const std::string& style, Random& random,
                                const std::map<std::string, float, std::less<>>& fixed) {
@@ -1357,7 +1295,6 @@ world::CharacterFace candidate(const Wish& wish, const std::vector<const Rules*>
         } else if (const auto lean = wish.controls.find(name); lean != wish.controls.end()) {
             value = lean->second + random.between(-0.15F, 0.15F);
         } else {
-            // The rest vary a little, and those that hardly would are left at 0.
             value = random.between(-0.3F, 0.3F);
             if (std::abs(value) < 0.1F) {
                 value = 0.0F;
@@ -1401,7 +1338,6 @@ world::CharacterFace candidate(const Wish& wish, const std::vector<const Rules*>
     return face;
 }
 
-// A face as a .face.json file: what differs from the defaults.
 json::Value face_json(const world::CharacterFace& face, std::string_view name) {
     json::Value out;
     out["format"] = 1;
@@ -1476,7 +1412,7 @@ json::Value face_json(const world::CharacterFace& face, std::string_view name) {
     return out;
 }
 
-} // namespace
+}
 
 namespace {
 
@@ -1497,7 +1433,6 @@ std::string slug(std::string_view name) {
     return out.empty() ? std::string("face") : out;
 }
 
-// The style a face is made in: asked for, else the brief's, else the first the rules allow.
 std::string style_for(const Wish& wish, const json::Value* given,
                       const std::vector<const Rules*>& covering) {
     if (given != nullptr) {
@@ -1514,7 +1449,6 @@ std::string style_for(const Wish& wish, const json::Value* given,
     return "realistic";
 }
 
-// The wish without the marks the rules don't allow, and with no more than they allow.
 Wish allowed_by(const Wish& wish, const std::vector<const Rules*>& covering) {
     Wish allowed = wish;
     std::erase_if(allowed.marks, [&](const std::string& kind) {
@@ -1587,7 +1521,6 @@ Reply face_generate(Session& session, const json::Value& params) {
     for (std::int64_t k = 0; k < count; ++k) {
         world::CharacterFace face = candidate(allowed, covering, style, random, fixed);
         const Measures measures = measure(face);
-        // How far it is from the nearest other face, in shares of what the rules ask.
         real_t score = cast.faces.empty() ? 0.0F : 1e9F;
         std::size_t nearest = 0;
         Apart nearest_apart;
@@ -1603,7 +1536,6 @@ Reply face_generate(Session& session, const json::Value& params) {
                 nearest_apart = measured;
             }
         }
-        // Past what the rules ask, the one nearest the brief: the first.
         if (score > best_score && (best_score < 1.0F || !have_best)) {
             best_score = score;
             best = std::move(face);
@@ -1654,8 +1586,6 @@ Reply face_generate(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- face.portrait ----
-
 Reply face_portrait(Session& session, const json::Value& params) {
     const std::string& path = params.find("face")->as_string();
     const bool face_file = world::is_face_path(path);
@@ -1668,7 +1598,6 @@ Reply face_portrait(Session& session, const json::Value& params) {
     if (!text) {
         return param_error(code::kNotFound, "/face", text.error().message);
     }
-    // A face file is drawn on a recipe of its own: the face on an average body, bald.
     std::string recipe_path = path;
     std::string recipe_text = text.value();
     if (face_file) {
@@ -1748,13 +1677,11 @@ Reply face_portrait(Session& session, const json::Value& params) {
     const Vec2 viewport{static_cast<real_t>(size[0]), static_cast<real_t>(size[1])};
     const auto build = [&](Session& stage) -> Result<void> {
         if (view == "cutout") {
-            // The head fills about seven tenths of the frame's height, in its middle.
             const real_t ppm = (viewport.y * 0.7F) / (head.radii.y * 2.0F);
             return portrait::stage_2d(stage, recipe_path, static_cast<float>(ppm), false,
                                       expressions, background, viewport,
                                       {head.center.z, head.center.y});
         }
-        // Turned toward the face's left (+x), which the 2D profile shows too.
         float turn = 0.6F;
         if (view == "front") {
             turn = 0.0F;
@@ -1789,7 +1716,7 @@ Reply face_portrait(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-} // namespace
+}
 
 json::Array text_list(const std::vector<std::string>& items) {
     json::Array out;
@@ -1813,8 +1740,6 @@ Result<json::Value> wish_face_json(Session& session, const Wish& wish, std::stri
     json::Value out = face_json(face, "");
     out.as_object().erase("format");
     out.as_object().erase("name");
-    // What the wish names is written even where it is a .face.json file's default, since the
-    // patch goes over a face that may have set it otherwise.
     out["style"] = style;
     if (allowed.beard) {
         out["beard"] = *allowed.beard;
@@ -1920,4 +1845,4 @@ void register_face_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

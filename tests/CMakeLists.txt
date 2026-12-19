@@ -1,5 +1,3 @@
-# A web build (emcmake) has only the drawing tests, run in Node on Dawn's WebGPU by
-# web/run.mjs, so the WebGPU device is held to the software device's pixels as the others are.
 if(EMSCRIPTEN)
     add_executable(slash_web_tests
         test_main.cpp
@@ -37,8 +35,6 @@ if(EMSCRIPTEN)
     target_compile_definitions(slash_web_tests PRIVATE DOCTEST_CONFIG_USE_STD_HEADERS
         SLASH_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
     slash_target_warnings(slash_web_tests)
-    # Reading pixels back waits for the GPU, which takes Asyncify; Node's own files stand in for
-    # Emscripten's, and web/run.mjs starts the module and exits with the tests' code.
     target_link_options(slash_web_tests PRIVATE
         "SHELL:-s MODULARIZE=1"
         "SHELL:-s ASYNCIFY=1"
@@ -298,29 +294,22 @@ add_executable(slash_tests
 target_link_libraries(slash_tests PRIVATE
     slash::ai slash::ai_commands slash::animation slash::asset slash::audio slash::autopilot slash::bench slash::canvas slash::command slash::core slash::debug slash::editor slash::exporter slash::history slash::importer slash::input slash::l10n slash::library slash::library_commands slash::navigation slash::net slash::npc slash::physics2d slash::physics3d slash::plugin
     slash::platform slash::procedural slash::render slash::runtime slash::scene3d slash::server slash::services slash::shader_compiler slash::soundtrack slash::soundtrack_commands slash::storyboard slash::text slash::texture_encoder slash::ui slash::video slash::video_commands slash::video_encoder slash::world slash::xr doctest::doctest SDL3::SDL3-static
-    slash_httplib # a stand-in model server for the AI provider tests
-    webp) # WebP textures for the Godot unpacking tests
-# JPEG files for the image and model tests, made with stb_image_write's encoder.
+    slash_httplib
+    webp)
 add_library(slash_test_jpeg STATIC jpeg_write.c)
 target_include_directories(slash_test_jpeg SYSTEM PRIVATE ${stb_SOURCE_DIR})
 target_compile_options(slash_test_jpeg PRIVATE "$<$<NOT:$<C_COMPILER_ID:MSVC>>:-w;-ffp-contract=off>")
 target_link_libraries(slash_tests PRIVATE slash_test_jpeg)
-# EXR heightmaps for terrain.import's test, written with tinyexr.
 if(TARGET slash_tinyexr)
     target_link_libraries(slash_tests PRIVATE slash_tinyexr)
     target_compile_definitions(slash_tests PRIVATE SLASH_HAS_TINYEXR=1)
 endif()
-# Vulkan's headers, which SDL carries, for the temporal upscaler test's native copy.
 target_include_directories(slash_tests SYSTEM PRIVATE ${SDL3_SOURCE_DIR}/src/video/khronos)
-# doctest forward-declares std::ostream by default, which breaks string_view checks on recent
-# MSVC standard libraries; include the real headers instead.
 target_compile_definitions(slash_tests PRIVATE DOCTEST_CONFIG_USE_STD_HEADERS
     SLASH_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data" SLASH_TEST_CMAKE="${CMAKE_COMMAND}")
 slash_target_warnings(slash_tests)
 slash_gameplay_host(slash_tests)
 
-# The plugins example's plugin, written in C against slash_plugin.h alone, for test_plugin.cpp:
-# loaded as a library where programs load plugins, and linked in as iOS and web exports link one.
 set(orbit_plugin ${PROJECT_SOURCE_DIR}/examples/plugins/addons/orbit/orbit.c)
 add_library(orbit-plugin-linked STATIC ${orbit_plugin})
 target_include_directories(orbit-plugin-linked PRIVATE ${PROJECT_SOURCE_DIR}/engine/plugin/include)
@@ -341,8 +330,6 @@ if(NOT EMSCRIPTEN AND NOT ANDROID AND NOT IOS)
     target_compile_definitions(slash_tests PRIVATE SLASH_TEST_PLUGIN="$<TARGET_FILE:orbit-plugin>")
 endif()
 
-# A stand-in for AssetRipper's web interface, so the Unity build tests and the unpack-unity
-# example run without downloading it.
 add_executable(fake-assetripper fake_assetripper.cpp)
 target_link_libraries(fake-assetripper PRIVATE slash_httplib)
 slash_target_warnings(fake-assetripper)
@@ -350,68 +337,55 @@ add_dependencies(slash_tests fake-assetripper)
 target_compile_definitions(slash_tests PRIVATE
     SLASH_FAKE_ASSETRIPPER="$<TARGET_FILE:fake-assetripper>")
 
-# A stand-in for itch.io's butler, so the publish tests upload nowhere.
 add_executable(fake-butler fake_butler.cpp)
 slash_target_warnings(fake-butler)
 add_dependencies(slash_tests fake-butler)
 target_compile_definitions(slash_tests PRIVATE SLASH_FAKE_BUTLER="$<TARGET_FILE:fake-butler>")
 
-# A stand-in for slash-cli edit, so editor.open opens no window.
 add_executable(fake-editor fake_editor.cpp)
 slash_target_warnings(fake-editor)
 add_dependencies(slash_tests fake-editor)
 target_compile_definitions(slash_tests PRIVATE SLASH_FAKE_EDITOR="$<TARGET_FILE:fake-editor>")
 
-# The steamworks package's glue code, compiled against a stand-in for Valve's SDK.
 target_sources(slash_tests PRIVATE ${PROJECT_SOURCE_DIR}/export/sdks/steamworks/src/steamworks.cpp)
 target_include_directories(slash_tests PRIVATE fake_steamworks/public)
 
-# The eos package's glue code, compiled against a stand-in for Epic's SDK.
 target_sources(slash_tests PRIVATE ${PROJECT_SOURCE_DIR}/export/sdks/eos/src/eos.cpp)
 target_include_directories(slash_tests PRIVATE fake_eos/Include)
 if(WIN32)
-    target_link_libraries(slash_tests PRIVATE shell32) # the eos glue reads the command line
+    target_link_libraries(slash_tests PRIVATE shell32)
 endif()
 
-# The galaxy package's glue code, compiled against a stand-in for GOG's SDK.
 target_sources(slash_tests PRIVATE ${PROJECT_SOURCE_DIR}/export/sdks/galaxy/src/galaxy.cpp)
 target_include_directories(slash_tests PRIVATE fake_galaxy/Include)
 
-# A stand-in for Valve's steamcmd, so the Steam publish tests upload nowhere.
 add_executable(fake-steamcmd fake_steamcmd.cpp)
 slash_target_warnings(fake-steamcmd)
 add_dependencies(slash_tests fake-steamcmd)
 target_compile_definitions(slash_tests PRIVATE SLASH_FAKE_STEAMCMD="$<TARGET_FILE:fake-steamcmd>")
 
-# A stand-in for Epic's BuildPatchTool, so the Epic Games Store publish tests upload nowhere.
 add_executable(fake-build-patch-tool fake_build_patch_tool.cpp)
 slash_target_warnings(fake-build-patch-tool)
 add_dependencies(slash_tests fake-build-patch-tool)
 target_compile_definitions(slash_tests
     PRIVATE SLASH_FAKE_BUILD_PATCH_TOOL="$<TARGET_FILE:fake-build-patch-tool>")
 
-# A stand-in for GOG's Pipeline Builder, so the GOG publish tests upload nowhere.
 add_executable(fake-pipeline-builder fake_pipeline_builder.cpp)
 slash_target_warnings(fake-pipeline-builder)
 add_dependencies(slash_tests fake-pipeline-builder)
 target_compile_definitions(slash_tests
     PRIVATE SLASH_FAKE_PIPELINE_BUILDER="$<TARGET_FILE:fake-pipeline-builder>")
 
-# A stand-in for Blender, so the .blend tests and the blend-models example run without it.
 add_executable(fake-blender fake_blender.cpp)
 slash_target_warnings(fake-blender)
 add_dependencies(slash_tests fake-blender)
 target_compile_definitions(slash_tests PRIVATE SLASH_FAKE_BLENDER="$<TARGET_FILE:fake-blender>")
 
-# A stand-in for Unreal Editor's command-line program, so the Unreal import tests and the
-# import-unreal example run without it.
 add_executable(fake-unreal fake_unreal.cpp)
 slash_target_warnings(fake-unreal)
 add_dependencies(slash_tests fake-unreal)
 target_compile_definitions(slash_tests PRIVATE SLASH_FAKE_UNREAL="$<TARGET_FILE:fake-unreal>")
 
-# A stand-in OpenXR runtime, so the OpenXR tests and the openxr-runtime example run without a
-# headset: the loader finds it through the manifest xr::set_openxr_runtime hands it.
 if(TARGET slash_openxr)
     add_library(fake-openxr MODULE fake_openxr_runtime.cpp)
     target_include_directories(fake-openxr SYSTEM PRIVATE
@@ -421,7 +395,6 @@ if(TARGET slash_openxr)
         $<TARGET_PROPERTY:slash_openxr,INTERFACE_COMPILE_DEFINITIONS>)
     set_target_properties(fake-openxr PROPERTIES CXX_VISIBILITY_PRESET hidden)
     if(APPLE)
-        # Metal sessions' textures, made with Objective-C.
         target_sources(fake-openxr PRIVATE fake_openxr_metal.mm)
         set_source_files_properties(fake_openxr_metal.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         target_link_libraries(fake-openxr PRIVATE "-framework Metal" "-framework Foundation")
@@ -434,8 +407,6 @@ if(TARGET slash_openxr)
         SLASH_FAKE_OPENXR="${CMAKE_CURRENT_BINARY_DIR}/fake_openxr.json")
 endif()
 
-# Gameplay libraries for test_gameplay.cpp, built as cmake/gameplay builds a game's code: with the
-# engine's headers, and its functions left for the program that loads them.
 if(SLASH_GAMEPLAY_HOSTS)
     foreach(variant IN ITEMS v1 v2 v3 duplicate engine_component engine_system no_entry bad_abi
             other_compiler)
@@ -454,15 +425,6 @@ if(SLASH_GAMEPLAY_HOSTS)
         SLASH_TEST_CXX_COMPILER="${CMAKE_CXX_COMPILER}")
 endif()
 
-# The unit tests run as eight ctest tests, by the first letters of the file after "test_", so each
-# has its own time limit: on Windows runners, which have no GPU, and on macOS runners, where the
-# Metal tests are slow, they take many times longer than on Linux. test_spatial_shader.cpp
-# alone takes eleven minutes on a macOS runner, so "spa" has a shard to itself. The last takes
-# every file the others don't (the s names no other shard lists: "sp" names other than spa, spl
-# and spr, then "ss" on, then t to z), so a new test file always runs.
-# retry_stuck.cmake runs a shard once more when test_main.cpp's watchdog stops a stuck test case,
-# so a shard's time limit holds a run up to the stuck case, the watchdog's eight minutes and a
-# whole second run: 40 minutes covers shards of up to 16 (the longest, on macOS, take 13).
 set(unit_shards "a b c d e f g" "h i j k l m n o" "p q r" "sa sb sc sd se sf sg sh"
     "si sj sk sl sm sn so" "spa" "spl spr sq sr")
 set(unit_args "")
@@ -485,8 +447,6 @@ foreach(args IN LISTS unit_args)
     set_tests_properties(unit_${unit_index} PROPERTIES TIMEOUT 2400)
 endforeach()
 
-# The compiled shaders committed in engine/render/src match their HLSL; see
-# cmake/compile_shaders.cmake.
 foreach(shader IN ITEMS sprite material mesh mesh_clustered mesh_normal mesh_motion mesh_plain
         shadow shadow_plain post
         forward_post ssao ssr ssr_trace sky radiance taa particles_process particles_emit
@@ -507,14 +467,11 @@ foreach(shader IN ITEMS ray_shadows ray_light lightmap_light)
             -P ${PROJECT_SOURCE_DIR}/cmake/compile_ray_shaders.cmake)
 endforeach()
 
-# Every dependency this build fetched is pinned in cmake/dependencies.json with an allowed license
-# and the license text that was reviewed; see cmake/check_licenses.cmake.
 set(license_args "")
 foreach(dependency IN LISTS SLASH_DEPENDENCIES)
     list(APPEND license_args "-DSOURCE_${dependency}=${${dependency}_SOURCE_DIR}")
 endforeach()
 list(JOIN SLASH_DEPENDENCIES "|" fetched_dependencies)
-# Exports can copy every fetched dependency's license file into a game's data.
 get_property(notice_sources GLOBAL PROPERTY SLASH_DEPENDENCY_SOURCES)
 list(JOIN notice_sources "|" notice_sources)
 add_test(NAME export_notices
@@ -536,9 +493,6 @@ if(TARGET slash_accesskit)
             -DCRATE_MANIFEST=${accesskit-c_SOURCE_DIR}/Cargo.toml "-DCRATE_TARGETS=${crate_targets}"
             -P ${PROJECT_SOURCE_DIR}/cmake/check_licenses.cmake)
 endif()
-# Orca's view of a game, through AT-SPI's bus under a D-Bus session of its own
-# (tests/test_accesskit.cpp). Linux only, where dbus-run-session and AT-SPI (at-spi2-core) are
-# installed.
 if(TARGET slash_accesskit AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_program(SLASH_DBUS_RUN_SESSION dbus-run-session)
     find_program(SLASH_GDBUS gdbus)
@@ -552,7 +506,6 @@ if(TARGET slash_accesskit AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
             ENVIRONMENT "SLASH_ATSPI_TEST=1;SDL_VIDEO_DRIVER=offscreen")
     endif()
 endif()
-# A fixture that breaks every rule, to show the check catches each one.
 set(license_fixture ${CMAKE_CURRENT_SOURCE_DIR}/data/licenses)
 add_test(NAME licenses_fixture
     COMMAND ${CMAKE_COMMAND} -DROOT=${license_fixture}
@@ -585,20 +538,16 @@ if(SLASH_BUILD_TOOLS)
     set_tests_properties(cli_run_bad_vsync PROPERTIES WILL_FAIL TRUE)
     add_test(NAME cli_run_bad_max_fps COMMAND slash-cli run --headless --ticks 5 --max-fps 1001)
     set_tests_properties(cli_run_bad_max_fps PROPERTIES WILL_FAIL TRUE)
-    # --save makes the folder it saves into, and call warns when its scene file doesn't exist.
     add_test(NAME cli_run_save_makes_folder
         COMMAND slash-cli run --headless --ticks 1 --scene ${scenes}/basic.scene.json
             --save ${CMAKE_CURRENT_BINARY_DIR}/cli_save/$<CONFIG>/new/out.scene.json)
     set_tests_properties(cli_run_save_makes_folder PROPERTIES PASS_REGULAR_EXPRESSION "\"ticks\":1")
-    # The editor (slash-cli edit) with no window: its first argument is the scene, it starts in
-    # edit mode, and run's summary adds editor.state.
     add_test(NAME cli_edit_headless
         COMMAND slash-cli edit ${scenes}/basic.scene.json --headless --ticks 3)
     set_tests_properties(cli_edit_headless PROPERTIES PASS_REGULAR_EXPRESSION
         "\"editor\":{\"entities\":[0-9]+,\"mode\":\"edit\",\"playing\":false,\"selection\":\\[\\],\"tool\":\"select\",\"viewport\":{\"position\":\\[240.0,40.0\\],\"size\":\\[680.0,500.0\\]}}")
     add_test(NAME cli_edit_no_autopilot COMMAND slash-cli edit --headless --ticks 3 --autopilot)
     set_tests_properties(cli_edit_no_autopilot PROPERTIES WILL_FAIL TRUE)
-    # In a window drawn by the GPU where there is one: the game in the viewport's render target.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_test(NAME cli_edit_windowed COMMAND slash-cli edit ${scenes}/basic.scene.json --ticks 30)
         set_tests_properties(cli_edit_windowed PROPERTIES
@@ -611,16 +560,11 @@ if(SLASH_BUILD_TOOLS)
     set_tests_properties(cli_call_missing_scene_warns PROPERTIES
         PASS_REGULAR_EXPRESSION "the scene file doesn't exist")
 
-    # Exercises the real-time windowed loop on machines with no display. SDL's "dummy" video
-    # driver works on every platform; "offscreen" needs EGL, which macOS lacks.
     add_test(NAME cli_run_windowed_dummy_video COMMAND slash-cli run --ticks 30)
     set_tests_properties(cli_run_windowed_dummy_video PROPERTIES
         ENVIRONMENT "SDL_VIDEO_DRIVER=dummy"
         PASS_REGULAR_EXPRESSION "\"headless\":false,\"quit_requested\":false,\"renderer\":\"null\",\"ticks\":30")
 
-    # A window drawn on the GPU, where SDL's offscreen video driver can make a Vulkan surface. CI
-    # sets SLASH_EXPECT_GPU on Linux, where software Vulkan is installed; elsewhere the run may
-    # fall back to the null device.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         if(NOT "$ENV{SLASH_EXPECT_GPU}" STREQUAL "")
             set(windowed_renderer "vulkan")
@@ -641,7 +585,6 @@ if(SLASH_BUILD_TOOLS)
     set_tests_properties(cli_scene_validate PROPERTIES
         PASS_REGULAR_EXPRESSION "{\"entities\":3,\"valid\":true}")
 
-    # Prefabs are read from the project the file is in: the nearest folder with a project.json.
     add_test(NAME cli_scene_validate_prefab
         COMMAND slash-cli scene validate ${scenes}/game/prefabs/marker.prefab.json)
     set_tests_properties(cli_scene_validate_prefab PROPERTIES
@@ -657,7 +600,6 @@ if(SLASH_BUILD_TOOLS)
     add_test(NAME cli_schema_frames COMMAND slash-cli schema frames)
     set_tests_properties(cli_schema_frames PROPERTIES
         PASS_REGULAR_EXPRESSION "\"title\": \"SlashEngine sprite frames\"")
-    # The sprites example's .frames.json file, which must stay valid and canonical.
     add_test(NAME cli_scene_validate_frames
         COMMAND slash-cli scene validate ${PROJECT_SOURCE_DIR}/examples/sprites/hero.frames.json)
     set_tests_properties(cli_scene_validate_frames PROPERTIES
@@ -671,7 +613,6 @@ if(SLASH_BUILD_TOOLS)
     set_tests_properties(cli_scene_validate_invalid_frames PROPERTIES
         PASS_REGULAR_EXPRESSION "\"message\":\"the sheet has 4 frames, numbered from 0\",\"path\":\"/animations/walk/frames/1\"")
 
-    # The models-3d example's glTF model, checked as Model3D loads it.
     add_test(NAME cli_scene_validate_model COMMAND slash-cli scene validate
         ${PROJECT_SOURCE_DIR}/examples/models-3d/models/house.gltf)
     set_tests_properties(cli_scene_validate_model PROPERTIES
@@ -680,7 +621,6 @@ if(SLASH_BUILD_TOOLS)
     add_test(NAME cli_schema_material COMMAND slash-cli schema material)
     set_tests_properties(cli_schema_material PROPERTIES
         PASS_REGULAR_EXPRESSION "\"title\": \"SlashEngine material\"")
-    # The materials example's files, which must stay valid and canonical.
     foreach(material IN ITEMS hit_flash water glow)
         set(material_file ${PROJECT_SOURCE_DIR}/examples/materials/${material}.material.json)
         add_test(NAME cli_scene_validate_material_${material}
@@ -700,7 +640,6 @@ if(SLASH_BUILD_TOOLS)
     add_test(NAME cli_schema_animation COMMAND slash-cli schema animation)
     set_tests_properties(cli_schema_animation PROPERTIES
         PASS_REGULAR_EXPRESSION "\"title\": \"SlashEngine animation library\"")
-    # The keyframe animation example's library, which must stay valid and canonical.
     set(animation_file ${PROJECT_SOURCE_DIR}/examples/keyframe-animation/hero.anim.json)
     add_test(NAME cli_scene_validate_animation COMMAND slash-cli scene validate ${animation_file})
     set_tests_properties(cli_scene_validate_animation PROPERTIES
@@ -717,7 +656,6 @@ if(SLASH_BUILD_TOOLS)
     add_test(NAME cli_schema_tileset COMMAND slash-cli schema tileset)
     set_tests_properties(cli_schema_tileset PROPERTIES
         PASS_REGULAR_EXPRESSION "\"title\": \"SlashEngine tile set\"")
-    # The tile maps example's tile set and scene, which must stay valid and canonical.
     set(tilemaps ${PROJECT_SOURCE_DIR}/examples/tilemaps)
     add_test(NAME cli_scene_validate_tileset
         COMMAND slash-cli scene validate ${tilemaps}/ground.tileset.json)
@@ -731,8 +669,6 @@ if(SLASH_BUILD_TOOLS)
         COMMAND slash-cli scene validate ${scenes}/invalid.tileset.json)
     set_tests_properties(cli_scene_validate_invalid_tileset PROPERTIES
         PASS_REGULAR_EXPRESSION "\"message\":\"no terrain set has a terrain named \\\\\"gras\\\\\"; did you mean \\\\\"grass\\\\\"[?]\",\"path\":\"/sources/ground/tiles/0,0/terrain\"")
-    # Scenes: each layer's legend and rows are checked against its tile set, read from the
-    # project folder (here, the working directory).
     add_test(NAME cli_scene_validate_tile_layers
         COMMAND slash-cli scene validate ${tilemaps}/main.scene.json
         WORKING_DIRECTORY ${tilemaps})
@@ -747,8 +683,6 @@ if(SLASH_BUILD_TOOLS)
     add_test(NAME cli_schema_font COMMAND slash-cli schema font)
     set_tests_properties(cli_schema_font PROPERTIES
         PASS_REGULAR_EXPRESSION "\"title\": \"SlashEngine font\"")
-    # The UI example's font settings and scene, which must stay valid and canonical. Its scene
-    # names a font file the example writes when it runs, so only its form is checked here.
     set(ui_example ${PROJECT_SOURCE_DIR}/examples/ui-and-text)
     add_test(NAME cli_scene_validate_font
         COMMAND slash-cli scene validate ${ui_example}/fonts/title.font.json)
@@ -766,7 +700,6 @@ if(SLASH_BUILD_TOOLS)
         COMMAND slash-cli scene validate ${scenes}/invalid.font.json)
     set_tests_properties(cli_scene_validate_invalid_font PROPERTIES
         PASS_REGULAR_EXPRESSION "\"message\":\"expected a .ttf or .otf file\",\"path\":\"/font\"")
-    # Scenes: controls must lay out as written.
     add_test(NAME cli_scene_validate_invalid_ui
         COMMAND slash-cli scene validate ${scenes}/invalid_ui.scene.json
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
@@ -776,8 +709,6 @@ if(SLASH_BUILD_TOOLS)
     add_test(NAME cli_schema_theme COMMAND slash-cli schema theme)
     set_tests_properties(cli_schema_theme PROPERTIES
         PASS_REGULAR_EXPRESSION "\"title\": \"SlashEngine theme\"")
-    # The containers example's theme and scene, which must stay valid and canonical. Its scene
-    # names textures the example writes when it runs, so only its form is checked here.
     set(containers_example ${PROJECT_SOURCE_DIR}/examples/ui-containers)
     add_test(NAME cli_scene_validate_theme
         COMMAND slash-cli scene validate ${containers_example}/ui/game.theme.json)
@@ -802,7 +733,6 @@ if(SLASH_BUILD_TOOLS)
     add_test(NAME cli_schema_bus_layout COMMAND slash-cli schema bus_layout)
     set_tests_properties(cli_schema_bus_layout PROPERTIES
         PASS_REGULAR_EXPRESSION "\"title\": \"SlashEngine bus layout\"")
-    # The audio example's bus layout and randomizer, which must stay valid and canonical.
     set(audio_example ${PROJECT_SOURCE_DIR}/examples/audio)
     add_test(NAME cli_scene_validate_bus_layout
         COMMAND slash-cli scene validate ${audio_example}/audio/default.bus_layout.json)
@@ -833,7 +763,6 @@ if(SLASH_BUILD_TOOLS)
     set_tests_properties(cli_schema_storyboard PROPERTIES
         PASS_REGULAR_EXPRESSION "\"title\": \"SlashEngine storyboard file\"")
 
-    # On a copy: a call records the project's history, which must not land in the source tree.
     set(storyboard_game ${CMAKE_CURRENT_BINARY_DIR}/storyboard_game)
     add_test(NAME cli_storyboard_copy
         COMMAND ${CMAKE_COMMAND} -E copy_directory ${scenes}/game ${storyboard_game})
@@ -854,7 +783,6 @@ if(SLASH_BUILD_TOOLS)
     set_tests_properties(cli_scene_format_check PROPERTIES
         PASS_REGULAR_EXPRESSION "{\"canonical\":true}")
 
-    # Load a scene, tick it headless, save it, and check the saved file matches the original.
     add_test(NAME cli_run_scene_save
         COMMAND slash-cli run --headless --ticks 10 --scene ${scenes}/basic.scene.json
             --save ${CMAKE_CURRENT_BINARY_DIR}/roundtrip.scene.json)
@@ -866,7 +794,6 @@ if(SLASH_BUILD_TOOLS)
             ${scenes}/basic.scene.json ${CMAKE_CURRENT_BINARY_DIR}/roundtrip.scene.json)
     set_tests_properties(cli_run_scene_roundtrip PROPERTIES FIXTURES_REQUIRED roundtrip_scene)
 
-    # Record a headless run into a project, check the file, then play it back to the same end.
     set(replay_project ${CMAKE_CURRENT_BINARY_DIR}/cli_replay_project)
     add_test(NAME cli_run_record
         COMMAND slash-cli run --headless --ticks 90 --scene ${scenes}/basic.scene.json
@@ -890,7 +817,6 @@ if(SLASH_BUILD_TOOLS)
     set_tests_properties(cli_call_replay_run PROPERTIES
         PASS_REGULAR_EXPRESSION "{\"end\":90,\"matched\":true,\"start\":0,\"tick\":90}"
         FIXTURES_REQUIRED recorded_run)
-    # A path relative to the current folder, whose folder doesn't exist yet.
     add_test(NAME cli_run_record_relative
         COMMAND slash-cli run --headless --ticks 3 --record runs/relative.replay.json
         WORKING_DIRECTORY ${replay_project})
@@ -907,7 +833,6 @@ if(SLASH_BUILD_TOOLS)
     set_tests_properties(cli_schema_test PROPERTIES
         PASS_REGULAR_EXPRESSION "\"title\": \"SlashEngine tests\"")
 
-    # slash-cli test prints only the checks that failed, and exits 1 when one did.
     add_test(NAME cli_test_failed
         COMMAND slash-cli test failing.test.json --project ${scenes})
     set_tests_properties(cli_test_failed PROPERTIES
@@ -918,7 +843,6 @@ if(SLASH_BUILD_TOOLS)
     set_tests_properties(cli_test_validate PROPERTIES
         PASS_REGULAR_EXPRESSION "{\"tests\":1,\"valid\":true}")
 
-    # One-shot engine commands.
     add_test(NAME cli_call_describe COMMAND slash-cli call engine.describe)
     set_tests_properties(cli_call_describe PROPERTIES
         PASS_REGULAR_EXPRESSION "\"name\":\"SlashEngine\"")
@@ -926,7 +850,6 @@ if(SLASH_BUILD_TOOLS)
     add_test(NAME cli_call_unknown_command COMMAND slash-cli call world.qurey)
     set_tests_properties(cli_call_unknown_command PROPERTIES WILL_FAIL TRUE)
 
-    # Create a scene with one batch call, save it, then check the file.
     set(call_project ${CMAKE_CURRENT_BINARY_DIR}/call_project)
     add_test(NAME cli_call_clean COMMAND ${CMAKE_COMMAND} -E rm -rf ${call_project})
     set_tests_properties(cli_call_clean PROPERTIES FIXTURES_SETUP call_clean)
@@ -944,7 +867,6 @@ if(SLASH_BUILD_TOOLS)
         FIXTURES_REQUIRED call_saved
         PASS_REGULAR_EXPRESSION "{\"entities\":2,\"valid\":true}")
 
-    # JSON-RPC and MCP over stdio.
     set(run_stdio ${CMAKE_CURRENT_SOURCE_DIR}/run_stdio.cmake)
     add_test(NAME cli_rpc_stdio
         COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:slash-cli> -DARGS=rpc
@@ -962,19 +884,16 @@ if(SLASH_BUILD_TOOLS)
         FIXTURES_REQUIRED mcp_saved
         PASS_REGULAR_EXPRESSION "{\"entities\":1,\"valid\":true}")
 
-    # slash-mcp --live with no game running answers with the reason instead of hanging.
     add_test(NAME mcp_live_offline
         COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:slash-mcp> "-DARGS=--live|--project|."
             -DINPUT=${scenes}/mcp_live_offline.jsonl -DEXPECT=${scenes}/mcp_live_offline.expected
             -DWORKDIR=${CMAKE_CURRENT_BINARY_DIR}/live_project -P ${run_stdio})
 
-    # An agent's session through slash-cli rpc, then work restore and work video.
     add_test(NAME cli_work
         COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:slash-cli>
             -DWORKDIR=${CMAKE_CURRENT_BINARY_DIR}/cli_work_project
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cli_work.cmake)
 
-    # The wayland-scanner Linux exports run through slash-cli and slash-mcp is Wayland 1.18's.
     if(TARGET slash_wayland_scanner)
         add_test(NAME cli_wayland_scanner_version COMMAND slash-cli wayland-scanner --version)
         set_tests_properties(cli_wayland_scanner_version PROPERTIES
@@ -988,7 +907,6 @@ if(SLASH_BUILD_TOOLS)
         endforeach()
     endif()
 
-    # A headless run can serve its world over HTTP while it ticks.
     add_test(NAME cli_run_serve
         COMMAND slash-cli run --headless --ticks 30 --serve
             --project ${CMAKE_CURRENT_BINARY_DIR}/serve_project)
@@ -997,7 +915,6 @@ if(SLASH_BUILD_TOOLS)
     add_test(NAME cli_run_port_needs_serve COMMAND slash-cli run --headless --ticks 1 --port 0)
     set_tests_properties(cli_run_port_needs_serve PROPERTIES WILL_FAIL TRUE)
 
-    # Game projects and the game runtime.
     add_test(NAME cli_schema_project COMMAND slash-cli schema project)
     set_tests_properties(cli_schema_project PROPERTIES
         PASS_REGULAR_EXPRESSION "\"title\": \"SlashEngine project\"")
@@ -1006,7 +923,6 @@ if(SLASH_BUILD_TOOLS)
     add_test(NAME cli_schema_presets COMMAND slash-cli schema presets)
     set_tests_properties(cli_schema_presets PROPERTIES
         PASS_REGULAR_EXPRESSION "\"title\": \"SlashEngine export presets\"")
-    # project validate checks export_presets.json too, and says where secrets go.
     add_test(NAME cli_project_validate_presets
         COMMAND slash-cli project validate ${scenes}/broken_presets)
     set_tests_properties(cli_project_validate_presets PROPERTIES
@@ -1018,7 +934,6 @@ if(SLASH_BUILD_TOOLS)
     add_test(NAME game_headless_needs_ticks COMMAND slash-game --headless --data ${scenes}/game)
     set_tests_properties(game_headless_needs_ticks PROPERTIES WILL_FAIL TRUE)
 
-    # export checks its arguments and the project before building anything.
     add_test(NAME cli_export_unknown_platform COMMAND slash-cli export macso)
     set_tests_properties(cli_export_unknown_platform PROPERTIES
         PASS_REGULAR_EXPRESSION "did you mean \\\\\"macos\\\\\"")
@@ -1047,14 +962,12 @@ if(SLASH_BUILD_TOOLS)
     set_tests_properties(cli_export_invalid_prefab PROPERTIES
         FIXTURES_REQUIRED broken_game
         PASS_REGULAR_EXPRESSION "\"file\":\"prefabs/bad\\.prefab\\.json\",\"message\":\"expected array, got string\",\"path\":\"/components/Transform2D/scale\"")
-    # A folder export didn't make is never replaced.
     add_test(NAME cli_export_keeps_other_folders
         COMMAND slash-cli export ${host_platform} --project ${broken_game} --out ${broken_game}/scenes)
     set_tests_properties(cli_export_keeps_other_folders PROPERTIES
         FIXTURES_REQUIRED broken_game
         PASS_REGULAR_EXPRESSION "was not made by slash-cli export")
 
-    # init writes the agent configs and a valid empty scene, and keeps existing files.
     set(init_project ${CMAKE_CURRENT_BINARY_DIR}/init_project)
     add_test(NAME cli_init COMMAND slash-cli init ${init_project} --force)
     set_tests_properties(cli_init PROPERTIES
@@ -1064,7 +977,6 @@ if(SLASH_BUILD_TOOLS)
     set_tests_properties(cli_init_keeps_files PROPERTIES
         FIXTURES_REQUIRED init_project
         PASS_REGULAR_EXPRESSION "\"created\":\\[\\],\"skipped\":\\[\"project\\.json\",\"AGENTS\\.md\".*\"\\.gitignore\"\\]")
-    # An existing .gitignore gains the lines it lacks instead of being replaced.
     add_test(NAME cli_init_gitignore_copy
         COMMAND ${CMAKE_COMMAND} -E copy ${scenes}/existing.gitignore ${init_project}/.gitignore)
     set_tests_properties(cli_init_gitignore_copy PROPERTIES
@@ -1085,8 +997,6 @@ if(SLASH_BUILD_TOOLS)
     set_tests_properties(cli_init_workflow PROPERTIES
         FIXTURES_REQUIRED init_project
         PASS_REGULAR_EXPRESSION "SLASHENGINE_REF: ([0-9a-f]+|v[0-9.]+)\n")
-    # opencode's project config, and the entries Hermes Agent and OpenClaw take in their user
-    # configs, which name the project in full since those agents start servers anywhere.
     add_test(NAME cli_init_opencode COMMAND ${CMAKE_COMMAND} -E cat ${init_project}/opencode.json)
     set_tests_properties(cli_init_opencode PROPERTIES
         FIXTURES_REQUIRED init_project
@@ -1096,8 +1006,6 @@ if(SLASH_BUILD_TOOLS)
     set_tests_properties(cli_init_openclaw PROPERTIES
         FIXTURES_REQUIRED init_project
         PASS_REGULAR_EXPRESSION "^{\"args\":\\[\"--project\",\"[^\"]*init_project\",\"--scene\",\"scenes/main\\.scene\\.json\"\\],\"command\":\"slash-mcp\"}")
-    # Antigravity's workspace config names the project in full, so .gitignore leaves it out, and
-    # its skills folder gets the same skill as Claude Code's.
     add_test(NAME cli_init_antigravity
         COMMAND ${CMAKE_COMMAND} -E cat ${init_project}/.agents/mcp_config.json)
     set_tests_properties(cli_init_antigravity PROPERTIES
@@ -1118,19 +1026,14 @@ if(SLASH_BUILD_TOOLS)
     set_tests_properties(cli_init_scene_valid PROPERTIES
         FIXTURES_REQUIRED init_project
         PASS_REGULAR_EXPRESSION "{\"entities\":0,\"valid\":true}")
-    # The starter storyboard passes its own checks.
     add_test(NAME cli_init_project_valid COMMAND slash-cli project validate ${init_project})
     set_tests_properties(cli_init_project_valid PROPERTIES
         FIXTURES_REQUIRED init_project
         PASS_REGULAR_EXPRESSION "^{\"valid\":true}")
-    # Its starter test passes.
     add_test(NAME cli_init_tests_pass COMMAND slash-cli test --project ${init_project})
     set_tests_properties(cli_init_tests_pass PROPERTIES
         FIXTURES_REQUIRED init_project
         PASS_REGULAR_EXPRESSION "^{\"failed\":\\[\\],\"passed\":1,\"tests\":1}")
-    # The benchmark's tasks still do what they say, and cost no more than bench/baseline.json.
-    # After a change that makes them cheaper or dearer on purpose, run
-    # slash-cli bench --baseline bench/baseline.json --update and commit the file.
     add_test(NAME cli_bench
         COMMAND slash-cli bench --tasks ${PROJECT_SOURCE_DIR}/bench/tasks
             --work ${CMAKE_CURRENT_BINARY_DIR}/bench
@@ -1138,20 +1041,15 @@ if(SLASH_BUILD_TOOLS)
     add_test(NAME cli_schema_bench COMMAND slash-cli schema bench)
     set_tests_properties(cli_schema_bench PROPERTIES
         PASS_REGULAR_EXPRESSION "\"title\": \"SlashEngine benchmark task\"")
-    # Every component, field, command and param the tools register has a description, so the
-    # reference slash-cli docs writes has no holes. It prints what lacks one.
     add_test(NAME cli_docs_strict
         COMMAND slash-cli docs --strict --out ${CMAKE_CURRENT_BINARY_DIR}/api-docs)
 
-    # slash-cli history: snapshot, change, restore and read the log in a project of its own.
     add_test(NAME cli_history
         COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:slash-cli>
             -DWORKDIR=${CMAKE_CURRENT_BINARY_DIR}/history_project
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cli_history.cmake)
 endif()
 
-# No test writes the person's own ~/.slash (the machine's history ID): SLASH_HOME points into the
-# build tree for every test here.
 get_property(slash_home_tests DIRECTORY PROPERTY TESTS)
 if(slash_home_tests)
     set_property(TEST ${slash_home_tests} APPEND PROPERTY ENVIRONMENT

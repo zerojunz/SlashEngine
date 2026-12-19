@@ -11,10 +11,8 @@
 #include <string_view>
 #include <vector>
 
-// What the WebRTC backends (native, and the browser's) share with the classes in webrtc.hpp.
 namespace slash::net {
 
-// Sends and closes a data channel's messages for the connection it belongs to.
 class DataChannelBackend {
 public:
     DataChannelBackend() = default;
@@ -28,7 +26,6 @@ public:
     buffered_amount(const WebRtcDataChannel::State& channel) const = 0;
 };
 
-// The largest message a data channel sends or takes, as the SDP's max-message-size says.
 inline constexpr std::size_t kMaxDataChannelMessage = 262144;
 
 struct WebRtcDataChannel::State {
@@ -48,9 +45,7 @@ struct WebRtcDataChannel::State {
     };
     std::deque<Message> incoming;
     Message current;
-    // The connection's, while it lasts.
     DataChannelBackend* backend = nullptr;
-    // A backend's own handle for the channel (the browser's).
     int handle = 0;
 
     void receive(std::vector<std::uint8_t> bytes, bool text) {
@@ -58,7 +53,6 @@ struct WebRtcDataChannel::State {
     }
 };
 
-// What a WebRtcPeerConnection does, on each backend.
 struct WebRtcPeerConnection::Impl {
     Impl() = default;
     Impl(const Impl&) = delete;
@@ -84,10 +78,8 @@ struct WebRtcPeerConnection::Impl {
     DataChannelCallback on_data_channel;
 };
 
-// This build's backend: native, the browser's, or one that fails every call.
 std::unique_ptr<WebRtcPeerConnection::Impl> make_webrtc_backend();
 
-// Checks a channel's options as RTCPeerConnection.createDataChannel does.
 Result<void> check_data_channel_options(std::string_view label, const DataChannelOptions& options);
 
-} // namespace slash::net
+}

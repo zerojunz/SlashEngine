@@ -157,9 +157,8 @@ const Command* Registry::find(std::string_view name) const {
     if (const Command* found = at(name); found != nullptr) {
         return found;
     }
-    // A command's old name finds it by its current one.
     const std::string_view current = world::current_command_name(name);
     return current != name ? at(current) : nullptr;
 }
 
-} // namespace slash::command
+}

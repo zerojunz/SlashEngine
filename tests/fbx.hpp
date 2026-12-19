@@ -14,18 +14,13 @@
 #include <variant>
 #include <vector>
 
-// FBX 7.4 files written in tests, as ASCII or binary, so tests make the models they read rather
-// than commit them.
 namespace slash::test {
 
-// One record of an FBX file: its name, its properties and the records inside it.
 struct FbxNode {
-    // An object's name, which ASCII files write "Kind::name" and binary ones "name\0\1Kind".
     struct Name {
         std::string kind;
         std::string name;
     };
-    // Bytes, such as an image a file carries; binary files only.
     struct Raw {
         std::string bytes;
     };
@@ -36,14 +31,12 @@ struct FbxNode {
     std::vector<Property> properties;
     std::vector<FbxNode> children;
 
-    // Adds a record inside this one. The reference lasts until the next one is added.
     FbxNode& add(std::string child, std::vector<Property> values = {}) {
         children.push_back({std::move(child), std::move(values), {}});
         return children.back();
     }
 };
 
-// A property of a Properties70 record: P: "name", "type", "label", "flags", values...
 inline void fbx_property(FbxNode& properties, std::string name, std::string type,
                          const std::vector<FbxNode::Property>& values, std::string flags = "A") {
     std::vector<FbxNode::Property> all{std::move(name), std::move(type), std::string(),
@@ -52,9 +45,7 @@ inline void fbx_property(FbxNode& properties, std::string name, std::string type
     properties.add("P", std::move(all));
 }
 
-// An FBX file a test writes: its settings, objects and the connections between them.
 struct Fbx {
-    // GlobalSettings: the up and front axes (0 x, 1 y, 2 z) and signs, and centimeters per unit.
     std::int64_t up_axis = 1;
     std::int64_t up_sign = 1;
     std::int64_t front_axis = 2;
@@ -69,7 +60,6 @@ struct Fbx {
                                              std::move(subclass)});
     }
 
-    // Puts child under parent (0 for the scene's root), or on parent's property if one is named.
     void connect(std::int64_t child, std::int64_t parent, std::string property = "") {
         if (property.empty()) {
             connections.add("C", {std::string("OO"), child, parent});
@@ -78,9 +68,6 @@ struct Fbx {
         }
     }
 
-    // A mesh's corners: positions, and each polygon's corners with the last one written -1 - i.
-    // Normals, texture coordinates and colors are per corner of each polygon when given, and
-    // materials per polygon (one for all of them when there's one).
     FbxNode& geometry(std::int64_t id, std::string name, std::vector<double> positions,
                       std::vector<std::int32_t> polygons, std::vector<double> normals = {},
                       std::vector<double> uvs = {}, std::vector<double> colors = {},
@@ -130,7 +117,6 @@ struct Fbx {
         return node;
     }
 
-    // A node of the scene: its translation, rotation in degrees and scale.
     FbxNode& model(std::int64_t id, std::string name, std::vector<double> translation = {},
                    std::vector<double> rotation = {}, std::vector<double> scaling = {}) {
         FbxNode& node = object("Model", id, "Model", std::move(name), "Mesh");
@@ -147,8 +133,6 @@ struct Fbx {
         return node;
     }
 
-    // A material of the given shading model ("lambert" or "phong"); its properties go in the
-    // Properties70 record it returns.
     FbxNode& material(std::int64_t id, std::string name, std::string shading = "lambert") {
         FbxNode& node = object("Material", id, "Material", std::move(name));
         node.add("Version", {std::int64_t{102}});
@@ -156,8 +140,6 @@ struct Fbx {
         return node.add("Properties70");
     }
 
-    // A texture of a file, as exporters write one: FileName as it was on the machine that wrote
-    // it, RelativeFilename relative to the model.
     FbxNode& texture(std::int64_t id, std::string name, std::string file, std::string relative) {
         FbxNode& node = object("Texture", id, "Texture", std::move(name));
         node.add("Type", {std::string("TextureVideoClip")});
@@ -166,7 +148,6 @@ struct Fbx {
         return node;
     }
 
-    // The image a texture carries inside the file, as a video clip connected to it.
     FbxNode& video(std::int64_t id, std::int64_t texture, std::string file, std::string content) {
         FbxNode& node = object("Video", id, "Video", file, "Clip");
         node.add("Type", {std::string("Clip")});
@@ -177,7 +158,6 @@ struct Fbx {
         return objects.children.back();
     }
 
-    // A bone: a LimbNode model with the node attribute that makes it one.
     FbxNode& bone(std::int64_t id, std::int64_t attribute, std::string name,
                   std::vector<double> translation = {}) {
         object("NodeAttribute", attribute, "NodeAttribute", name, "LimbNode")
@@ -188,7 +168,6 @@ struct Fbx {
         return node;
     }
 
-    // A skin deforming a geometry.
     void skin(std::int64_t id, std::int64_t geometry, std::string name) {
         FbxNode& node = object("Deformer", id, "Deformer", std::move(name), "Skin");
         node.add("Version", {std::int64_t{101}});
@@ -196,9 +175,6 @@ struct Fbx {
         connect(id, geometry);
     }
 
-    // A cluster of a skin: the vertices a bone moves and how much, with the mesh in the bone's
-    // space and the bone in the world's when they were bound (4x4 matrices, a column at a time),
-    // as Blender's exporter writes them.
     void cluster(std::int64_t id, std::int64_t skin, std::int64_t bone,
                  std::vector<std::int32_t> indexes, std::vector<double> weights,
                  std::vector<double> transform, std::vector<double> link) {
@@ -213,10 +189,8 @@ struct Fbx {
         connect(bone, id);
     }
 
-    // FBX's time unit: ticks a second.
     static constexpr std::int64_t kTicks = 46186158000;
 
-    // An animation stack from start to stop seconds, with one layer.
     void animation_stack(std::int64_t id, std::int64_t layer, std::string name, double start,
                          double stop) {
         FbxNode& properties =
@@ -232,15 +206,12 @@ struct Fbx {
         connect(layer, id);
     }
 
-    // Animates a model's property ("Lcl Translation", "Lcl Rotation" in degrees or
-    // "Lcl Scaling") in a layer: a curve node holding its value, and for each axis given ("X",
-    // "Y" or "Z") a linear curve through values at times in seconds.
     void animate(
         std::int64_t id, std::int64_t layer, std::int64_t model, std::string property,
         const std::vector<double>& value,
         const std::vector<std::pair<std::string, std::vector<std::pair<double, double>>>>& curves) {
         FbxNode& properties =
-            object("AnimationCurveNode", id, "AnimCurveNode", property.substr(4, 1)) // T, R or S
+            object("AnimationCurveNode", id, "AnimCurveNode", property.substr(4, 1))
                 .add("Properties70");
         fbx_property(properties, "d|X", "Number", {value.at(0)});
         fbx_property(properties, "d|Y", "Number", {value.at(1)});
@@ -261,7 +232,7 @@ struct Fbx {
             curve.add("KeyVer", {std::int64_t{4009}});
             curve.add("KeyTime", {std::move(times)});
             curve.add("KeyValueFloat", {std::move(values)});
-            curve.add("KeyAttrFlags", {std::vector<std::int32_t>{4}}); // linear
+            curve.add("KeyAttrFlags", {std::vector<std::int32_t>{4}});
             curve.add("KeyAttrDataFloat", {std::vector<std::int32_t>{0, 0, 0, 0}});
             curve.add("KeyAttrRefCount",
                       {std::vector<std::int32_t>{static_cast<std::int32_t>(keys.size())}});
@@ -380,9 +351,9 @@ private:
 
     static void write_binary(const FbxNode& node, std::string& out) {
         const std::size_t start = out.size();
-        word(out, 0); // where the record ends
+        word(out, 0);
         word(out, static_cast<std::uint32_t>(node.properties.size()));
-        word(out, 0); // the properties' size
+        word(out, 0);
         out.push_back(static_cast<char>(node.name.size()));
         out += node.name;
         const std::size_t properties = out.size();
@@ -442,11 +413,6 @@ private:
     }
 };
 
-// The arm of tests/gltf.hpp as an FBX file, with y up and units_per_meter units to a meter (100
-// for centimeters, as Blender writes): a strip from y 0 to 2 meters, half a meter either side of
-// x 0, whose bottom row follows the bone "Upper" (at the origin), its top row the bone "Lower" (at
-// y 1) and its middle row both, half each. Its animation stacks are "Bend", which turns Lower a
-// quarter turn about z over a second, and "Idle-loop", which raises Upper by 0.25 and back.
 inline Fbx fbx_arm(double units_per_meter = 1.0) {
     const double u = units_per_meter;
     Fbx file;
@@ -478,4 +444,4 @@ inline Fbx fbx_arm(double units_per_meter = 1.0) {
     return file;
 }
 
-} // namespace slash::test
+}

@@ -33,8 +33,6 @@ namespace {
 
 constexpr std::size_t kHashDigits = 16;
 
-// Commands a recording leaves out: they drive the host or the recording rather than the world,
-// change only project files, or run tests in sessions of their own.
 constexpr std::array<std::string_view, 9> kUnrecorded = {
     "replay.record", "replay.stop", "replay.run",      "replay.seek", "play",
     "pause",         "display.set", "storyboard.edit", "test.run"};
@@ -43,7 +41,6 @@ bool unrecorded(std::string_view name) {
     return std::ranges::find(kUnrecorded, name) != kUnrecorded.end();
 }
 
-// FNV-1a 64 over the compact text of a world's entities, as 16 hex digits.
 std::string world_hash(const json::Value& scene) {
     constexpr std::uint64_t kOffset = 14695981039346656037ULL;
     constexpr std::uint64_t kPrime = 1099511628211ULL;
@@ -81,9 +78,6 @@ std::uint64_t tick_of(const json::Value& value, std::string_view key = "tick") {
     return found != nullptr ? static_cast<std::uint64_t>(found->as_int()) : 0;
 }
 
-// ---- Recording ----
-
-// The ticks the host stepped from outside commands, in runs of the same length.
 struct Run {
     std::uint64_t tick = 0;
     std::uint64_t count = 0;
@@ -101,7 +95,7 @@ struct Recording {
     std::uint64_t start_tick = 0;
     std::uint64_t next_id = 1;
     Vec2 start_viewport;
-    Vec2 viewport; // as last recorded
+    Vec2 viewport;
     json::Value start;
     json::Object prefabs;
     std::vector<Run> runs;
@@ -111,7 +105,6 @@ struct Recording {
     std::size_t inputs = 0;
 };
 
-// In the world's context, so the recording lives as long as the world it listens to.
 struct RecordingHolder {
     std::unique_ptr<Recording> active;
 };
@@ -121,8 +114,6 @@ Recording* active_recording(const world::World& world) {
     return holder != nullptr ? holder->active.get() : nullptr;
 }
 
-// Keeps a copy of each prefab the entities extend. One whose file changed since the recording
-// first kept it goes in the entry's own "prefabs".
 void keep_prefabs(Recording& recording, const world::PrefabLinks& links, json::Value& entry) {
     for (const auto& [id, link] : links) {
         if (link.base == nullptr) {
@@ -137,7 +128,6 @@ void keep_prefabs(Recording& recording, const world::PrefabLinks& links, json::V
     }
 }
 
-// The host sets the viewport to the window's size, which decides where clicks land.
 void note_viewport(Recording& recording, const world::World& world, std::uint64_t tick) {
     const Vec2 viewport = ui::settings(world).viewport;
     if (viewport == recording.viewport) {
@@ -151,21 +141,19 @@ void note_viewport(Recording& recording, const world::World& world, std::uint64_
 }
 
 enum class Kept : std::uint8_t {
-    No,      // left out
-    Command, // run again
-    World,   // what it made is put back
+    No,
+    Command,
+    World,
 };
 
 Kept kept_as(const Session& session, std::string_view name, const json::Value& params) {
     if (name == "asset.reload") {
-        return Kept::World; // the files may have changed again
+        return Kept::World;
     }
     const Command* command = session.commands().find(name);
     if (command == nullptr || unrecorded(name)) {
         return Kept::No;
     }
-    // Undo, redo and restoring a snapshot depend on the session's history; opening a scene
-    // depends on its file.
     if (command->effect == Effect::History || command->effect == Effect::Replace ||
         name == "world.restore") {
         return Kept::World;
@@ -198,7 +186,7 @@ void listen(Session& session, Recording& recording) {
     world::World& world = session.world();
     world.set_step_listener([&session, &recording](world::World& stepped, double seconds) {
         if (session.depth() > 0) {
-            return; // the command is recorded instead
+            return;
         }
         const std::uint64_t tick = stepped.tick();
         note_viewport(recording, stepped, tick);
@@ -216,7 +204,7 @@ void listen(Session& session, Recording& recording) {
     });
     input::set_recorder(world, [&session, &recording](const input::Recorded& input) {
         if (session.depth() > 0) {
-            return; // input.inject is recorded instead
+            return;
         }
         const std::uint64_t tick = session.world().tick();
         note_viewport(recording, session.world(), tick);
@@ -327,8 +315,6 @@ Result<std::string> replay_file(const Session& session, std::string_view path) {
     return session.resolve_path(path);
 }
 
-// ---- Schema ----
-
 json::Value tick_schema(std::string_view description) {
     json::Value schema = property("integer", description);
     schema["minimum"] = 0;
@@ -350,8 +336,6 @@ json::Value hash_schema(std::string_view description) {
     schema["maxLength"] = static_cast<std::int64_t>(kHashDigits);
     return schema;
 }
-
-// ---- Validation ----
 
 void add_error(std::vector<json::ValidationError>& errors, std::string path, std::string message) {
     errors.push_back({std::move(path), std::move(message)});
@@ -451,11 +435,8 @@ void validate_timeline(const json::Array& timeline, std::uint64_t start, std::ui
     }
 }
 
-// ---- Playback ----
-
 using SharedPrefabs = std::map<std::string, std::shared_ptr<const json::Value>, std::less<>>;
 
-// The prefab each entity of a recorded world extends, from the replay's copies.
 Result<world::PrefabLinks> links_for(const json::Value& scene, const json::Value* own,
                                      const SharedPrefabs& prefabs, std::string_view where) {
     world::PrefabLinks links;
@@ -484,7 +465,6 @@ Result<world::PrefabLinks> links_for(const json::Value& scene, const json::Value
     return links;
 }
 
-// Puts back a world the replay holds.
 Result<void> put_back(Session& session, const json::Value& holder, const SharedPrefabs& prefabs,
                       std::string_view where) {
     const json::Value& scene = *holder.find("world");
@@ -505,7 +485,6 @@ Reply nested(std::string_view name) {
     return Reply::failure(code::kInvalidArgument, std::string(name) + " can't run inside a batch");
 }
 
-// Reads a replay file named by params' path.
 Result<std::string> read_replay(const Session& session, const std::string& path, Reply& failure) {
     auto file = replay_file(session, path);
     if (!file) {
@@ -521,7 +500,6 @@ Result<std::string> read_replay(const Session& session, const std::string& path,
     return std::move(contents).value();
 }
 
-// Parses and checks a replay file's text.
 Result<json::Value> parse_replay(const std::string& path, const std::string& text, Reply& failure) {
     auto doc = json::parse(text);
     if (!doc) {
@@ -554,11 +532,9 @@ Result<json::Value> parse_replay(const std::string& path, const std::string& tex
     return std::move(doc).value();
 }
 
-// A replay being played back. The session keeps the last one between calls, so replay.seek can
-// go on from where it stopped.
 struct Playback {
     std::string path;
-    std::string text; // the file as read, to notice when it changes
+    std::string text;
     json::Value replay;
     SharedPrefabs prefabs;
     std::vector<Run> runs;
@@ -566,18 +542,16 @@ struct Playback {
     std::uint64_t first = 0;
     std::uint64_t last = 0;
 
-    // How far it got.
     std::size_t next_entry = 0;
     std::size_t next_run = 0;
     std::size_t next_check = 0;
-    bool going = true;  // false once a command failed or the ticks went another way
-    bool ended = false; // compared with the recording's end
+    bool going = true;
+    bool ended = false;
     std::optional<std::uint64_t> diverged;
     json::Value failed;
-    json::Value changes; // what differs at the end
+    json::Value changes;
 
-    // The session as the playback left it, to tell whether anything else ran since.
-    bool intact = true; // false after a dry run, which put back the components but not the rest
+    bool intact = true;
     std::uint64_t tick = 0;
     std::uint64_t revision = 0;
     std::size_t queued = 0;
@@ -590,7 +564,6 @@ struct Playback {
     }
 };
 
-// In the world's context, beside the world it plays.
 struct PlaybackHolder {
     std::unique_ptr<Playback> kept;
 };
@@ -618,8 +591,6 @@ void keep_playback(Session& session, std::unique_ptr<Playback> playback) {
     holder.kept = std::move(playback);
 }
 
-// Whether the world is as the playback left it: nothing else has run since (the call running
-// now counts once), and the host has neither stepped, queued input nor resized.
 bool resumable(const Session& session, const Playback* playback) {
     const world::World& world = session.world();
     return playback != nullptr && playback->intact && world.tick() == playback->tick &&
@@ -628,7 +599,6 @@ bool resumable(const Session& session, const Playback* playback) {
            ui::settings(world).viewport == playback->viewport;
 }
 
-// The playback of a replay file's text.
 Result<std::unique_ptr<Playback>> new_playback(const std::string& path, std::string text,
                                                Reply& failure) {
     auto replay = parse_replay(path, text, failure);
@@ -657,8 +627,6 @@ Result<std::unique_ptr<Playback>> new_playback(const std::string& path, std::str
     return playback;
 }
 
-// The replay file at path, as the kept playback if the file is the same (fresh is left empty)
-// or as a new one in fresh. Changes nothing.
 Result<Playback*> open_playback(Session& session, const std::string& path,
                                 std::unique_ptr<Playback>& fresh, Reply& failure) {
     auto text = read_replay(session, path, failure);
@@ -677,7 +645,6 @@ Result<Playback*> open_playback(Session& session, const std::string& path,
     return fresh.get();
 }
 
-// Puts the start back, as a new world would play it.
 Result<void> begin(Session& session, Playback& playback) {
     const json::Value& start = *playback.replay.find("start");
     world::World& world = session.world();
@@ -703,7 +670,6 @@ Result<void> begin(Session& session, Playback& playback) {
     return {};
 }
 
-// Does what happened at the world's tick, which comes before the step from it.
 Result<void> settle(Session& session, Playback& playback) {
     world::World& world = session.world();
     const json::Array& timeline = playback.replay.find("timeline")->as_array();
@@ -715,7 +681,6 @@ Result<void> settle(Session& session, Playback& playback) {
             break;
         }
         if (tick < world.tick()) {
-            // A command stepped past it, which it didn't when recorded.
             playback.differ(tick);
             playback.going = false;
             break;
@@ -763,7 +728,6 @@ Result<void> settle(Session& session, Playback& playback) {
     return {};
 }
 
-// Compares the world with the recording's hash at its tick, if it took one there.
 void compare(Playback& playback, const world::World& world) {
     const std::uint64_t tick = world.tick();
     std::vector<Check>& checks = playback.checks;
@@ -778,7 +742,6 @@ void compare(Playback& playback, const world::World& world) {
     }
 }
 
-// Steps one tick as the host did.
 bool step(Playback& playback, world::World& world) {
     const std::uint64_t tick = world.tick();
     std::vector<Run>& runs = playback.runs;
@@ -787,8 +750,6 @@ bool step(Playback& playback, world::World& world) {
         ++playback.next_run;
     }
     if (playback.next_run == runs.size() || runs[playback.next_run].tick > tick) {
-        // The recording reached this tick inside a command, which stepped a different number of
-        // ticks this time.
         playback.differ(tick);
         playback.going = false;
         return false;
@@ -797,7 +758,6 @@ bool step(Playback& playback, world::World& world) {
     return true;
 }
 
-// Plays on to tick stop, or to the first tick found() holds at. Returns whether it found one.
 Result<bool> play_to(Session& session, Playback& playback, std::uint64_t stop,
                      const std::function<bool()>& found = {}) {
     world::World& world = session.world();
@@ -878,9 +838,6 @@ std::optional<Reply> refuse(const Session& session, std::string_view name) {
     return std::nullopt;
 }
 
-// Keeps the playback for replay.seek. A dry run puts the world back to where it was before the
-// call, but not contacts and other state outside the components, so after one the next seek
-// plays from the start.
 Reply finish(Session& session, std::unique_ptr<Playback> playback, json::Value result,
              std::uint64_t tick_before) {
     Playback& kept = *playback;
@@ -892,7 +849,6 @@ Reply finish(Session& session, std::unique_ptr<Playback> playback, json::Value r
     return Reply::success(std::move(result));
 }
 
-// For a call that fails before changing anything: the kept playback stays resumable if it was.
 Reply untouched(Session& session, bool could_resume, Reply failure) {
     if (Playback* kept = kept_playback(session.world()); kept != nullptr && could_resume) {
         kept->revision = session.revision();
@@ -900,7 +856,6 @@ Reply untouched(Session& session, bool could_resume, Reply failure) {
     return failure;
 }
 
-// The playback to change the world with: the kept one, or the fresh one in its place.
 std::unique_ptr<Playback> commit(world::World& world, std::unique_ptr<Playback> fresh) {
     std::unique_ptr<Playback> kept = take_playback(world);
     return fresh != nullptr ? std::move(fresh) : std::move(kept);
@@ -992,7 +947,6 @@ Reply replay_seek(Session& session, const json::Value& params) {
         return fail(std::move(failure));
     }
     const Playback& file = *opened.value();
-    // Where the playback is: where it left off in the same file, else the start.
     const bool same = fresh == nullptr;
     const std::uint64_t position = same ? file.tick : file.first;
     const auto out_of_range = [&](std::string_view param) {
@@ -1022,8 +976,6 @@ Reply replay_seek(Session& session, const json::Value& params) {
         }
     }
 
-    // Going on from where it stopped is exact. Going back plays the run again from its start,
-    // since contacts and other state outside the components can't be put back.
     std::unique_ptr<Playback> playback = commit(world, std::move(fresh));
     if (!same || !could_resume || first_stop < world.tick()) {
         if (auto begun = begin(session, *playback); !begun) {
@@ -1052,7 +1004,7 @@ Reply replay_seek(Session& session, const json::Value& params) {
     return finish(session, std::move(playback), std::move(result), tick_before);
 }
 
-} // namespace
+}
 
 json::Value replay_schema() {
     json::Value schema;
@@ -1209,8 +1161,6 @@ Result<json::Value> start_recording(Session& session, std::string path) {
                           "tests don't write files, so a test can't record a replay");
     }
     world::World& world = session.world();
-    // Start afresh, with the entities stored as a replay puts them back, so playing it back
-    // begins alike.
     session.restore(session.save());
     world.reset_state();
 
@@ -1345,4 +1295,4 @@ void register_replay_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

@@ -11,7 +11,7 @@ struct Cloth2DSourceHolder {
     Cloth2DSource source;
 };
 
-} // namespace
+}
 
 int cloth_columns(const Cloth2D& cloth) {
     return std::clamp(cloth.columns, 2, 64);
@@ -48,7 +48,6 @@ std::vector<float> cloth_shares_2d(const Cloth2D& cloth) {
     if (cloth.max_distance_map != "gradient") {
         return out;
     }
-    // Along gradient across the sheet at rest, in its own space.
     const std::vector<Vec2> rest = cloth_rest_2d(cloth, Affine2D{});
     std::vector<real_t> along(rest.size());
     real_t low = 0.0F;
@@ -126,4 +125,4 @@ const ClothPoints2D* cloth_points_2d(const World& world, entt::entity entity) {
     return holder->source(world, entity);
 }
 
-} // namespace slash::world
+}

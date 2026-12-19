@@ -20,14 +20,12 @@ namespace {
 
 using detail::EnumName;
 
-// The largest texture every GPU takes, as render::decode_image allows.
 constexpr std::int64_t kMaxSize = 16384;
 
 constexpr std::string_view kNoiseType = "noise";
 constexpr std::string_view kGradient1DType = "gradient_1d";
 constexpr std::string_view kGradient2DType = "gradient_2d";
 
-// The type names files written before the rename use, and the names they load as.
 std::string_view current_type(std::string_view name) {
     if (name == "NoiseTexture2D") {
         return kNoiseType;
@@ -51,8 +49,6 @@ constexpr std::array<EnumName<GradientRepeat>, 3> kRepeats{{
     {GradientRepeat::Repeat, "repeat"},
     {GradientRepeat::Mirror, "mirror"},
 }};
-
-// ---- Schemas ----
 
 json::Value base_schema(std::string_view type, std::string_view description) {
     json::Value schema;
@@ -121,22 +117,17 @@ json::Value gradient_2d_schema() {
     return schema;
 }
 
-// ---- Noise images (modules/noise/noise.cpp) ----
-
-// Noise::_alpha_blend<uint8_t>.
 std::uint8_t alpha_blend(std::uint8_t bg, std::uint8_t fg, int alpha) {
     const int a = alpha + 1;
     const int inverse = 256 - alpha;
     return static_cast<std::uint8_t>((a * fg + inverse * bg) >> 8);
 }
 
-// Math::smoothstep(float, float, float).
 float smoothstep(float from, float to, float s) {
     const float t = std::clamp((s - from) / (to - from), 0.0F, 1.0F);
     return t * t * (3.0F - 2.0F * t);
 }
 
-// Noise::img_buff: an array indexer with offsets and a second modulo.
 struct Buffer {
     std::uint8_t* img = nullptr;
     int width = 0;
@@ -156,7 +147,6 @@ struct Buffer {
     }
 };
 
-// Noise::_get_image for one slice.
 std::vector<std::uint8_t> gray_image(const Noise& noise, int width, int height, bool invert,
                                      bool in_3d_space, bool normalize) {
     const std::vector<float> values = noise.get_values(width, height, in_3d_space);
@@ -186,8 +176,6 @@ std::vector<std::uint8_t> gray_image(const Noise& noise, int width, int height, 
     return out;
 }
 
-// Noise::_generate_seamless_image for one slice: the quadrants of a larger image swapped so the
-// edges match, then its skirt blended over the seams through the middle.
 std::vector<std::uint8_t> seamless_image(std::vector<std::uint8_t> source, int width, int height,
                                          int skirt_width, int skirt_height) {
     const int src_width = width + skirt_width;
@@ -202,7 +190,6 @@ std::vector<std::uint8_t> seamless_image(std::vector<std::uint8_t> source, int w
     const Buffer src{source.data(), src_width, src_height, half_width, half_height, width, height};
     const Buffer out{dest.data(), width, height, 0, 0, 0, 0};
 
-    // Swap the quadrants to make the edges seamless.
     for (int y = 0; y < height; y++) {
         for (int x = 0; x < width; x++) {
             out(x, y) = src(x, y, Buffer::AltXY);
@@ -213,19 +200,16 @@ std::vector<std::uint8_t> seamless_image(std::vector<std::uint8_t> source, int w
             255 * (1 - smoothstep(0.1F, 0.9F,
                                   static_cast<float>(at - edge) / static_cast<float>(skirt))));
     };
-    // Blend the vertical skirt over the middle seam.
     for (int x = half_width; x < skirt_edge_x; x++) {
         const int alpha = weight(x, half_width, skirt_width);
         for (int y = 0; y < height; y++) {
             if (y == half_height) {
-                // Skip the center square.
                 y = skirt_edge_y - 1;
             } else {
                 out(x, y) = alpha_blend(out(x, y), src(x, y, Buffer::AltY), alpha);
             }
         }
     }
-    // Blend the horizontal skirt over the middle seam.
     for (int y = half_height; y < skirt_edge_y; y++) {
         const int alpha = weight(y, half_height, skirt_height);
         for (int x = 0; x < width; x++) {
@@ -236,7 +220,6 @@ std::vector<std::uint8_t> seamless_image(std::vector<std::uint8_t> source, int w
             }
         }
     }
-    // Fill in the center square.
     for (int y = half_height; y < skirt_edge_y; y++) {
         for (int x = half_width; x < skirt_edge_x; x++) {
             const int xpos = weight(x, half_width, skirt_width);
@@ -251,12 +234,10 @@ std::vector<std::uint8_t> seamless_image(std::vector<std::uint8_t> source, int w
     return dest;
 }
 
-// A color stored as RGBA8: truncated.
 std::uint8_t set_byte(float value) {
     return static_cast<std::uint8_t>(std::clamp(static_cast<double>(value) * 255.0, 0.0, 255.0));
 }
 
-// Color::get_r8 and its kin: rounded.
 std::uint8_t round_byte(float value) {
     return static_cast<std::uint8_t>(std::clamp(std::round(value * 255.0F), 0.0F, 255.0F));
 }
@@ -286,7 +267,6 @@ render::Image noise_texture_image(const NoiseTexture2D& texture) {
     render::Image image = rgba_image(texture.width, texture.height);
     for (std::size_t i = 0; i < gray.size(); ++i) {
         if (texture.color_ramp) {
-            // NoiseTexture2D::_modulate_with_gradient: the gray pixel's luminance picks the color.
             const auto l = static_cast<float>(gray[i] / 255.0);
             const float luminance = 0.2126F * l + 0.7152F * l + 0.0722F * l;
             put_color(image, i, texture.color_ramp->color_at(luminance), false);
@@ -323,7 +303,6 @@ float dot(Vec2 a, Vec2 b) {
     return a.x * b.x + a.y * b.y;
 }
 
-// GradientTexture2D::_get_gradient_offset_at.
 float gradient_offset(const GradientTexture2D& t, int x, int y) {
     if (t.fill_to == t.fill_from) {
         return 0.0F;
@@ -337,7 +316,6 @@ float gradient_offset(const GradientTexture2D& t, int x, int y) {
         pos.y = static_cast<float>(y) / static_cast<float>(t.height - 1);
     }
     if (t.fill == GradientFill::Linear) {
-        // Geometry2D::get_closest_point_to_segment_uncapped.
         Vec2 closest = t.fill_from;
         const Vec2 p = pos - t.fill_from;
         const Vec2 n = t.fill_to - t.fill_from;
@@ -418,7 +396,7 @@ void write_gradient(json::Value& out, std::string_view key, const Gradient& grad
     }
 }
 
-} // namespace
+}
 
 json::Value texture_schema() {
     json::Value schema;
@@ -435,7 +413,6 @@ std::vector<json::ValidationError> validate_texture(const json::Value& doc) {
     if (!doc.is_object()) {
         return {{"", "expected an object"}};
     }
-    // Each type is checked against its own schema, so errors name its fields.
     const json::Value* type = doc.find("type");
     if (type == nullptr || !type->is_string()) {
         return {{"/type", R"(expected "noise", "gradient_1d", "gradient_2d" or "graph")"}};
@@ -443,7 +420,6 @@ std::vector<json::ValidationError> validate_texture(const json::Value& doc) {
     const std::string& name = type->as_string();
     const std::string_view current = current_type(name);
     if (current != name) {
-        // A file written with the old type name: check it as if it had the new one.
         json::Value upgraded = doc;
         upgraded["type"] = std::string(current);
         return validate_texture(upgraded);
@@ -565,7 +541,6 @@ std::vector<std::uint8_t> noise_image(const Noise& noise, int width, int height,
     if (!seamless) {
         return gray_image(noise, width, height, invert, in_3d_space, normalize);
     }
-    // Noise::_get_seamless_image: a larger image, by the skirt, made seamless.
     const int skirt_width =
         static_cast<int>(std::max(1.0F, static_cast<float>(width) * blend_skirt));
     const int skirt_height =
@@ -581,7 +556,6 @@ void bump_to_normal_map(render::Image& image, float bump_scale) {
     if (width == 0 || height == 0) {
         return;
     }
-    // Image::convert(FORMAT_RF): the red channel as a float.
     std::vector<float> heights(static_cast<std::size_t>(width) * static_cast<std::size_t>(height));
     for (std::size_t i = 0; i < heights.size(); ++i) {
         heights[i] = static_cast<float>(image.pixels[i * 4] / 255.0);
@@ -603,12 +577,10 @@ void bump_to_normal_map(render::Image& image, float bump_scale) {
             const float here = at(tx, ty);
             const float to_right = at(px, ty);
             const float above = at(tx, py);
-            // across (1, 0, dx) crossed with up (0, 1, dy), as Vector3::cross.
             const Vec3 up{0.0F, 1.0F, (here - above) * bump_scale};
             const Vec3 across{1.0F, 0.0F, (to_right - here) * bump_scale};
             Vec3 normal{across.y * up.z - across.z * up.y, across.z * up.x - across.x * up.z,
                         across.x * up.y - across.y * up.x};
-            // Vector3::normalize.
             const float length_squared =
                 normal.x * normal.x + normal.y * normal.y + normal.z * normal.z;
             if (length_squared == 0.0F) {
@@ -717,4 +689,4 @@ Result<std::string> make_texture(world::World& world, std::string_view name, ren
     return path;
 }
 
-} // namespace slash::procedural
+}

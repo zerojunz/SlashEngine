@@ -1,11 +1,5 @@
 #pragma once
 
-// A stand-in for the Steamworks SDK's steam_api.h, so the steamworks package's glue code compiles
-// and runs in the tests without Valve's SDK, which sits behind a Steamworks login. It declares
-// only what the glue calls, with the names and shapes Valve's public documentation gives, and
-// plays Steam from fake_steamworks::state: the tests set the player, achievements and
-// leaderboards there, and read back what the glue did.
-
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -109,25 +103,24 @@ struct Player {
 
 struct Leaderboard {
     std::string name;
-    std::vector<std::pair<uint64, int32>> scores; // by player, best first
+    std::vector<std::pair<uint64, int32>> scores;
 };
 
-// What the fake Steam knows and what the glue did.
 struct State {
-    bool running = true; // whether SteamAPI_Init finds Steam
+    bool running = true;
     bool initialized = false;
     uint64 player = 76561197960287930ULL;
     std::map<uint64, Player> players;
-    std::map<std::string, bool> achievements; // by API name: unlocked
-    std::vector<std::string> stored;          // "<name>" set, "<name> <cur>/<max>" progress
-    std::vector<Leaderboard> leaderboards;    // handles are positions + 1
+    std::map<std::string, bool> achievements;
+    std::vector<std::string> stored;
+    std::vector<Leaderboard> leaderboards;
     bool refuse_uploads = false;
-    std::vector<std::string> overlays;                        // dialogs ActivateGameOverlay opened
-    std::deque<std::pair<int, std::vector<uint8>>> callbacks; // posted callbacks
-    std::map<SteamAPICall_t, std::pair<int, std::vector<uint8>>> results; // finished calls
+    std::vector<std::string> overlays;
+    std::deque<std::pair<int, std::vector<uint8>>> callbacks;
+    std::map<SteamAPICall_t, std::pair<int, std::vector<uint8>>> results;
     SteamAPICall_t next_call = 1;
     std::map<SteamLeaderboardEntries_t, std::vector<LeaderboardEntry_t>> downloads;
-    std::vector<uint8> last; // the callback GetNextCallback handed out
+    std::vector<uint8> last;
 };
 
 inline State state;
@@ -139,7 +132,6 @@ void post(const T& value) {
     state.callbacks.emplace_back(T::k_iCallback, std::move(bytes));
 }
 
-// Finishes an API call with result, as Steam does a frame later.
 template <typename T>
 SteamAPICall_t finish(const T& result) {
     const SteamAPICall_t call = state.next_call++;
@@ -158,7 +150,7 @@ inline void reset() {
     state = State{};
 }
 
-} // namespace fake_steamworks
+}
 
 class ISteamUser {
 public:

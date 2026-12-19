@@ -27,8 +27,6 @@ void record(Fields& fields, std::string_view pointer, const json::Value* before,
     fields[std::string(pointer)] = json::Value(std::move(entry));
 }
 
-// Diffs two objects key by key, recursing when both sides hold an object. A key missing on one
-// side is absent from that side's value (the default), so only the other side is recorded.
 void diff_objects(const json::Object& before, const json::Object& after, const std::string& prefix,
                   Fields& fields) {
     std::set<std::string, std::less<>> keys;
@@ -91,7 +89,7 @@ void diff_entity(const json::Value& before_entity, const json::Value& after_enti
             diff_component(*before_component, *after_component, fields);
         }
         if (!fields.empty()) {
-            json::Value& slot = components[name]; // inserts null if missing
+            json::Value& slot = components[name];
             if (!slot.is_object()) {
                 slot = json::Object{};
             }
@@ -101,7 +99,6 @@ void diff_entity(const json::Value& before_entity, const json::Value& after_enti
         }
     }
 
-    // The entity's keys other than "components" (such as "extends") diff under "$entity".
     json::Object before_other;
     json::Object after_other;
     for (const auto& [key, value] : before_entity.as_object()) {
@@ -137,7 +134,7 @@ const json::Value* entity_of(const json::Value& scene, const std::string& id) {
     return entity != nullptr && entity->is_object() ? entity : nullptr;
 }
 
-} // namespace
+}
 
 bool WorldChange::empty() const {
     return changed.size() == 0 && added.size() == 0 && removed.size() == 0;
@@ -191,7 +188,6 @@ WorldChange diff_worlds(const json::Value& before, const json::Value& after,
             }
         }
     } else {
-        // Null compares every entity in either scene.
         for (const auto& [id, value] : entities_of(before)) {
             changed_ids.insert(id);
         }
@@ -239,4 +235,4 @@ WorldChange diff_worlds(const json::Value& before, const json::Value& after,
     return change;
 }
 
-} // namespace slash::history
+}

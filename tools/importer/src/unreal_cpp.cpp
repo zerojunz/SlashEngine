@@ -1,5 +1,3 @@
-// Reads an Unreal C++ class's declarations, as the skeleton of a script: its header's UCLASS and
-// the functions its source file defines.
 
 #include "common.hpp"
 
@@ -35,9 +33,6 @@ std::string_view trimmed(std::string_view text) {
     return text;
 }
 
-// text with its comments and the insides of its string and character literals made spaces (the
-// literals stay with keep_strings), so braces and semicolons in them don't count; newlines stay,
-// so offsets and lines match.
 std::string code_of(std::string_view text, bool keep_strings = false) {
     std::string out(text);
     for (std::size_t i = 0; i < out.size(); ++i) {
@@ -72,7 +67,6 @@ std::string code_of(std::string_view text, bool keep_strings = false) {
     return out;
 }
 
-// The offset of the bracket closing the one at open, or kNone.
 std::size_t closing(std::string_view code, std::size_t open) {
     const char opener = code[open];
     char closer = '>';
@@ -100,7 +94,6 @@ std::size_t closing(std::string_view code, std::size_t open) {
     return kNone;
 }
 
-// Whether a word starts at an offset, on its own.
 bool word_at(std::string_view code, std::size_t at, std::string_view word) {
     return code.substr(at, word.size()) == word && (at == 0 || !is_identifier_char(code[at - 1])) &&
            (at + word.size() >= code.size() || !is_identifier_char(code[at + word.size()]));
@@ -115,7 +108,6 @@ std::size_t find_word(std::string_view code, std::string_view word, std::size_t 
     return kNone;
 }
 
-// Runs of whitespace as one space.
 std::string one_line(std::string_view text) {
     std::string out;
     bool space = false;
@@ -133,7 +125,6 @@ std::string one_line(std::string_view text) {
     return out;
 }
 
-// The pieces of a list split at its top-level commas.
 std::vector<std::string_view> split_top(std::string_view text) {
     std::vector<std::string_view> out;
     int depth = 0;
@@ -159,7 +150,6 @@ std::size_t line_of(std::string_view text, std::size_t offset) {
     return static_cast<std::size_t>(std::count(text.begin(), text.begin() + offset, '\n')) + 1;
 }
 
-// The comment right above a declaration, without its markers: /** ... */ blocks and // lines.
 std::string doc_before(std::string_view text, std::size_t at) {
     std::size_t end = at;
     while (end > 0 && is_space(text[end - 1])) {
@@ -191,7 +181,6 @@ std::string doc_before(std::string_view text, std::size_t at) {
             start = stop + 1;
         }
     } else {
-        // // lines, each on its own line right above.
         std::size_t stop = end;
         while (stop > 0) {
             const std::size_t start = text.rfind('\n', stop - 1);
@@ -214,15 +203,12 @@ std::string doc_before(std::string_view text, std::size_t at) {
     return join(lines, " ");
 }
 
-// --- Types ---
-
 struct Mapped {
-    std::string type; // in C++
+    std::string type;
     FieldKind kind = FieldKind::Value;
     std::string comment{}; // NOLINT(readability-redundant-member-init): what C++ doesn't say
 };
 
-// "TObjectPtr<AActor>" -> "AActor*", "const FString&" -> "FString", and no "class " marks.
 std::string plain_type(std::string_view type) {
     std::string out;
     std::string text = one_line(type);
@@ -253,7 +239,6 @@ std::string plain_type(std::string_view type) {
     return out;
 }
 
-// The types inside a template's angle brackets.
 std::vector<std::string> template_args(std::string_view type) {
     const std::size_t open = type.find('<');
     if (open == kNone || !type.ends_with('>')) {
@@ -266,7 +251,6 @@ std::vector<std::string> template_args(std::string_view type) {
     return out;
 }
 
-// Unreal's classes of assets, which a property holds the path of.
 bool is_asset_class(std::string_view name) {
     static constexpr std::array<std::string_view, 24> kAssets{
         "UStaticMesh",        "USkeletalMesh",
@@ -392,7 +376,6 @@ public:
     }
 };
 
-// A parameter's C++ type: strings, lists and JSON by const reference.
 std::string parameter_type(const std::string& type) {
     if (type == "std::string" || type.starts_with("std::vector<") ||
         type.starts_with("std::map<") || type == "slash::json::Value") {
@@ -401,7 +384,6 @@ std::string parameter_type(const std::string& type) {
     return type;
 }
 
-// A member's name in C++: bIsDead -> is_dead, MaxHP -> max_hp.
 std::string member_name(std::string_view name) {
     if (name.size() > 1 && name[0] == 'b' && name[1] >= 'A' && name[1] <= 'Z') {
         name.remove_prefix(1);
@@ -409,13 +391,12 @@ std::string member_name(std::string_view name) {
     return cpp_identifier(snake_case(name));
 }
 
-// A type and a name, split: "const FHitResult& Hit" -> ("const FHitResult&", "Hit").
 std::pair<std::string, std::string> type_and_name(std::string_view text) {
     if (const std::size_t equals = text.find('='); equals != kNone) {
         text = trimmed(text.substr(0, equals));
     }
     std::size_t end = text.size();
-    while (end > 0 && text[end - 1] == ']') { // C arrays
+    while (end > 0 && text[end - 1] == ']') {
         end = text.rfind('[', end - 1);
         if (end == kNone) {
             return {std::string(text), {}};
@@ -431,8 +412,6 @@ std::pair<std::string, std::string> type_and_name(std::string_view text) {
             std::string(text.substr(start, end - start))};
 }
 
-// A C++ default value as the field's initializer, when it is a plain one: numbers, booleans,
-// strings and the file's enums' values.
 std::string initializer(std::string_view value, const std::string& type,
                         const std::set<std::string>& enums) {
     std::string text = one_line(value);
@@ -485,8 +464,6 @@ std::string initializer(std::string_view value, const std::string& type,
     return {};
 }
 
-// What Unreal calls on an actor or a component, whose parameters the system can't pass but the
-// other actor's.
 bool keeps_other_actor_only(std::string_view name) {
     return name == "NotifyActorBeginOverlap" || name == "NotifyActorEndOverlap" ||
            name == "NotifyHit";
@@ -619,7 +596,6 @@ private:
         }
     }
 
-    // The class's body's opening brace, or kNone.
     std::size_t find_class() {
         for (std::size_t at = header_code_.find("UCLASS("); at != kNone;
              at = header_code_.find("UCLASS(", at + 1)) {
@@ -671,11 +647,10 @@ private:
         return types_;
     }
 
-    // The class's members, from after its opening brace to its closing one.
     void read_members(std::size_t from, std::size_t end) {
         const std::string_view code = header_code_;
-        std::string macro;            // the UPROPERTY or UFUNCTION before the declaration
-        std::size_t macro_at = kNone; // where it starts
+        std::string macro;
+        std::size_t macro_at = kNone;
         std::size_t at = from;
         while (at < end) {
             while (at < end && is_space(code[at])) {
@@ -684,7 +659,6 @@ private:
             if (at >= end) {
                 break;
             }
-            // Access specifiers and the generated body.
             bool skipped = false;
             for (const std::string_view access : {"public:", "protected:", "private:"}) {
                 if (code.substr(at, access.size()) == access) {
@@ -704,13 +678,12 @@ private:
                     return;
                 }
                 if (!code.substr(at).starts_with("GENERATED_")) {
-                    macro = std::string(header_.substr(at, close + 1 - at)); // with its strings
+                    macro = std::string(header_.substr(at, close + 1 - at));
                     macro_at = at;
                 }
                 at = close + 1;
                 continue;
             }
-            // A declaration: to its ';', or a function's body.
             std::size_t stop = at;
             std::size_t body = kNone;
             for (; stop < end; ++stop) {
@@ -734,7 +707,7 @@ private:
                         stop = close;
                         break;
                     }
-                    stop = close; // a brace initializer
+                    stop = close;
                 } else if (c == ';') {
                     break;
                 }
@@ -754,7 +727,6 @@ private:
 
     void declaration(std::string_view statement, const std::string& macro, std::size_t start,
                      std::size_t at, std::size_t body) {
-        // An elaborated type, "class USphereComponent* Trigger", names the type that follows.
         for (const std::string_view keyword : {"class ", "struct ", "enum ", "union "}) {
             if (body == kNone && statement.starts_with(keyword) &&
                 trimmed(statement.substr(keyword.size())).find_first_of(" *&") != kNone) {
@@ -779,7 +751,6 @@ private:
         }
     }
 
-    // The '(' of a function's parameters, past any macro's parentheses: kNone for a variable.
     static std::size_t find_paren(std::string_view statement) {
         const std::size_t equals = statement.find('=');
         const std::size_t brace = statement.find('{');
@@ -844,7 +815,7 @@ private:
             function.params.push_back(std::move(made));
         }
         if (name == "TickComponent" && function.params.size() > 1) {
-            function.params.resize(1); // the tick's seconds, which the system passes
+            function.params.resize(1);
         }
         function.body =
             body != kNone ? lines(header_, header_code_, body) : defined_body(name, params.size());
@@ -862,7 +833,6 @@ private:
         });
     }
 
-    // The lines between a body's braces, one indent less, tabs as four spaces.
     static std::vector<std::string> lines(std::string_view text, std::string_view code,
                                           std::size_t open) {
         const std::size_t close = closing(code, open);
@@ -911,8 +881,6 @@ private:
         return out;
     }
 
-    // The body the source file defines for a function of the class, the first with as many
-    // parameters when it is overloaded.
     [[nodiscard]] std::vector<std::string> defined_body(const std::string& name,
                                                         std::size_t count) const {
         const std::string qualified = class_name_ + "::" + name;
@@ -935,7 +903,6 @@ private:
             }
             const std::size_t params =
                 split_top(std::string_view(source_code_).substr(open + 1, close - open - 1)).size();
-            // The body, past a constructor's initializers.
             std::size_t brace = close + 1;
             while (brace < source_code_.size() && source_code_[brace] != '{' &&
                    source_code_[brace] != ';') {
@@ -977,7 +944,6 @@ private:
                 }
             }
         }
-        // Its value: after '=', or in braces.
         std::string_view value;
         std::string_view declared = text;
         if (const std::size_t equals = text.find('='); equals != kNone) {
@@ -988,7 +954,6 @@ private:
             value = trimmed(text.substr(brace + 1, text.size() - brace - 2));
             declared = trimmed(text.substr(0, brace));
         }
-        // A bit field: "uint8 bDead : 1".
         if (const std::size_t colon = declared.find(" :"); colon != kNone) {
             declared = trimmed(declared.substr(0, colon));
         }
@@ -996,7 +961,6 @@ private:
         if (name.empty() || type.empty()) {
             return;
         }
-        // The statement and its value as written, with their strings.
         const auto written = [&](std::string_view part) {
             return part.empty()
                        ? part
@@ -1021,7 +985,6 @@ private:
             return;
         }
         const std::string plain = plain_type(type);
-        // A delegate the class broadcasts is a signal.
         if (types_.delegates.contains(plain)) {
             const auto found = std::ranges::find_if(
                 delegates_, [&](const Delegate& delegate) { return delegate.name == plain; });
@@ -1054,7 +1017,6 @@ private:
                          macro.find("EditInstanceOnly") != std::string::npos;
         field.min = meta_number(macro, "ClampMin");
         field.max = meta_number(macro, "ClampMax");
-        // Names fields take apart from the script's, as two Unreal names can snake alike.
         while (std::ranges::any_of(
             script_.fields, [&](const ScriptField& other) { return other.name == field.name; })) {
             field.name += "_";
@@ -1062,7 +1024,6 @@ private:
         script_.fields.push_back(std::move(field));
     }
 
-    // A number a UPROPERTY's meta gives: ClampMin = "0" or ClampMin = 0.
     static std::optional<double> meta_number(std::string_view macro, std::string_view key) {
         const std::size_t at = macro.find(key);
         if (at == kNone) {
@@ -1096,7 +1057,7 @@ private:
 
     std::string_view header_;
     std::string header_code_;
-    std::string header_strings_; // header_code_ with its string literals kept
+    std::string header_strings_;
     std::string_view source_;
     std::string source_code_;
     std::string class_name_;
@@ -1106,11 +1067,11 @@ private:
     std::vector<Delegate> delegates_;
 };
 
-} // namespace
+}
 
 Script read_unreal_class(std::string_view path, std::string_view header, std::string_view source,
                          std::string_view class_name) {
     return UnrealReader(path, header, source, class_name).read();
 }
 
-} // namespace slash::importer
+}

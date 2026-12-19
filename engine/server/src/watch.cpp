@@ -33,7 +33,6 @@ Result<std::unique_ptr<Watched>> Watched::start(command::Session& session, std::
     ServerOptions options;
     options.watch_only = true;
     options.watch_session = id;
-    // The person's editor may attach and edit with the agent (slash-cli edit --attach).
     options.edit_token = random_token();
     auto server = Server::start(session, options);
     if (!server) {
@@ -76,8 +75,6 @@ std::string new_history_session() {
     return command::work::make_session_id(now);
 }
 
-// `slash-cli call`'s writer: the session call-writer.json names, under call-writer.lock, which
-// the recorder keeps while it lives. nullopt when another call holds the lock.
 struct CallWriter {
     std::string session;
     platform::FileLock lock;
@@ -102,7 +99,6 @@ Result<std::optional<CallWriter>> take_call_writer(std::string_view project_root
             writer.session = json::string_at(parsed.value(), "session");
         }
     }
-    // Opening a writer reads its whole log, so one grown long is left for a new one.
     if (!writer.session.empty()) {
         const std::string log = std::string(project_root) + "/" + settings.dir + "/logs/" +
                                 machine + "/" + writer.session + ".jsonl";
@@ -125,13 +121,11 @@ Result<std::optional<CallWriter>> take_call_writer(std::string_view project_root
     return std::optional<CallWriter>(std::move(writer));
 }
 
-} // namespace
+}
 
 Result<std::unique_ptr<history::Recorder>> open_history_recorder(std::string_view project_root,
                                                                  std::string_view session,
                                                                  HistoryWriter writer) {
-    // Only a project has a history: a folder with no project.json (a home folder `slash-cli call`
-    // was run in) has none, and recording it would copy every file under it.
     if (!platform::exists(std::string(project_root) + "/project.json")) {
         return std::unique_ptr<history::Recorder>{};
     }
@@ -142,9 +136,6 @@ Result<std::unique_ptr<history::Recorder>> open_history_recorder(std::string_vie
     if (settings.value().mode == history::Settings::Mode::Off) {
         return std::unique_ptr<history::Recorder>{};
     }
-    // The machine's ID lives in ~/.slash (SLASH_HOME), shared by its projects. Where that can't
-    // be read or made (a sandbox that lets only the project be written), the project keeps one,
-    // so history still records.
     const std::string home = platform::slash_home();
     Result<std::string> machine =
         make_error(ErrorCode::PlatformFailure, "no home folder (set HOME or SLASH_HOME)");
@@ -212,7 +203,6 @@ Work::Work(std::string project_root, std::string host)
 }
 
 Work::~Work() {
-    // The server first, as it runs requests on the session the journal belongs to.
     watched_.reset();
     journal_.reset();
     history_.reset();
@@ -392,7 +382,6 @@ Follower::Update Follower::poll(std::chrono::milliseconds refresh) {
         update.ended = true;
         return update;
     }
-    // The journal, read again when its files grow.
     std::uint64_t bytes = 0;
     for (const command::work::JournalFile& file : command::work::list_journals(project_root_)) {
         if (file.id == id_) {
@@ -422,11 +411,9 @@ Follower::Update Follower::poll(std::chrono::milliseconds refresh) {
         }
     }
     if (!entry_ && update.lines.empty()) {
-        // The process ended without its last line, or the session never served.
         ended_ = true;
     }
 
-    // The world: the answer to the last request, then another if one is due.
     if (fetcher_.joinable()) {
         std::optional<std::string> body;
         bool done = false;
@@ -473,4 +460,4 @@ Follower::Update Follower::poll(std::chrono::milliseconds refresh) {
     return update;
 }
 
-} // namespace slash::server
+}

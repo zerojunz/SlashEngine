@@ -44,7 +44,6 @@ bool contains(std::string_view text, std::string_view part) {
     return text.find(part) != std::string_view::npos;
 }
 
-// The message of the error at path in an sdk.json, or "" if there is none.
 std::string error_at(std::string_view sdk, std::string_view path) {
     for (const auto& error : exporter::validate_sdk(parse(sdk))) {
         if (error.path == path) {
@@ -59,7 +58,6 @@ void write(const fs::path& path, std::string_view text) {
     REQUIRE(slash::platform::write_file(path.string(), text).ok());
 }
 
-// Problems as "<sdk> <path>: <message>", sorted.
 std::vector<std::string> describe(const std::vector<exporter::SdkProblem>& problems) {
     std::vector<std::string> out;
     for (const exporter::SdkProblem& problem : problems) {
@@ -69,7 +67,6 @@ std::vector<std::string> describe(const std::vector<exporter::SdkProblem>& probl
     return out;
 }
 
-// An environment variable set for one test.
 struct ScopedVariable {
     std::string name;
     ScopedVariable(std::string variable, const std::string& value) : name(std::move(variable)) {
@@ -82,15 +79,14 @@ struct ScopedVariable {
     ~ScopedVariable() { SDL_unsetenv_unsafe(name.c_str()); }
 };
 
-// The first bytes of an x86-64 ELF shared object, enough for is_shared_library.
 std::string elf_shared_object() {
     std::string bytes(64, '\0');
     bytes.replace(0, 4,
                   "\x7f"
                   "ELF");
-    bytes[4] = 2;  // 64-bit
-    bytes[5] = 1;  // little-endian
-    bytes[16] = 3; // ET_DYN
+    bytes[4] = 2;
+    bytes[5] = 1;
+    bytes[16] = 3;
     return bytes;
 }
 
@@ -130,7 +126,7 @@ struct Engine {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("sdk.json files are checked against the schema and the rules it can't express") {
     CHECK(exporter::validate_sdk(parse(kHello)).empty());
@@ -138,7 +134,6 @@ TEST_CASE("sdk.json files are checked against the schema and the rules it can't 
     CHECK(contains(
         error_at(R"({"format": 1, "name": "Hello", "version": "1", "license": "MIT"})", "/name"),
         "lowercase letters"));
-    // Placeholders and keys must exist, with the closest one suggested.
     constexpr std::string_view kTypos = R"({"format": 1, "name": "hello", "version": "1",
         "license": "MIT", "downloads": {"vendor": {"path": "v"}}, "keys": {"APP_ID": {}},
         "platforms": {"linux": {"include": ["{vendr}/include"], "defines": ["ID=${APP_IDS}"],
@@ -148,12 +143,10 @@ TEST_CASE("sdk.json files are checked against the schema and the rules it can't 
     CHECK(error_at(kTypos, "/platforms/linux/defines/0") ==
           "${APP_IDS} is not one of the package's keys; did you mean ${APP_ID}? (add it to "
           "\"keys\")");
-    // {build} only exists when the package builds a CMake project.
     CHECK(
         contains(error_at(kTypos, "/platforms/linux/libraries/0"), "{build} is not a placeholder"));
     CHECK(error_at(kTypos, "/platforms/linux/libraries/1") == "paths can't use \"..\"");
 
-    // Fields belong to the platforms that have them.
     constexpr std::string_view kWrongPlatform = R"({"format": 1, "name": "hello", "version": "1",
         "license": "MIT", "platforms": {"linux": {"plist": {"A": "b"}},
                                         "ios": {"permissions": ["android.permission.INTERNET"]},
@@ -164,7 +157,6 @@ TEST_CASE("sdk.json files are checked against the schema and the rules it can't 
                    "expected an XML element"));
     CHECK(contains(error_at(kWrongPlatform, "/platforms/android/defines/0"), "NAME or NAME=value"));
 
-    // Downloads are pinned by SHA-256 and fetched over https.
     constexpr std::string_view kDownloads = R"({"format": 1, "name": "hello", "version": "1",
         "license": "MIT", "downloads": {
           "plain": {"url": "http://example.com/a.zip", "sha256": "ABC"},
@@ -177,7 +169,6 @@ TEST_CASE("sdk.json files are checked against the schema and the rules it can't 
     CHECK(contains(error_at(kDownloads, "/downloads/both"), "either a \"url\""));
     CHECK(contains(error_at(kDownloads, "/downloads/build"), "not sdk, build or arch"));
 
-    // The schema itself: unknown fields and platforms are refused.
     CHECK_FALSE(error_at(R"({"format": 1, "name": "hello", "version": "1", "license": "MIT",
                              "platforms": {"switch": {}}})",
                          "/platforms/switch")
@@ -189,7 +180,7 @@ TEST_CASE("projects list SDK packages and presets pick which ones they link") {
     const fs::path folder = fs::absolute("sdk_project_list");
     fs::remove_all(folder);
     write(folder / "sdks" / "hello" / "sdk.json", kHello);
-    write(folder / "sdks" / "copy" / "sdk.json", kHello); // the same name again
+    write(folder / "sdks" / "copy" / "sdk.json", kHello);
     write(folder / "sdks" / "broken" / "sdk.json", R"({"format": 1, "name": "broken"})");
     write(folder / "sdks" / "ads" / "sdk.json", R"({"format": 1, "name": "ads", "version": "1",
         "license": "MIT", "platforms": {"android": {}, "ios": {}}})");
@@ -205,14 +196,12 @@ TEST_CASE("projects list SDK packages and presets pick which ones they link") {
     const std::vector<std::string> found = describe(problems);
     INFO(found.size());
     REQUIRE(found.size() == 4);
-    // The broken package lacks its version and license.
     CHECK(contains(found[0], "sdks/broken "));
     CHECK(contains(found[1], "sdks/broken "));
     CHECK(found[2] == "sdks/copy /name: \"hello\" is also the name of sdks/hello");
     CHECK(contains(found[3], "sdks/missing : "));
     CHECK(contains(found[3], "is not a folder"));
 
-    // A preset links every package with its platform, or the ones it names.
     exporter::Preset linux_preset = exporter::find_preset({}, "linux").value();
     problems.clear();
     std::vector<const exporter::Sdk*> linked =
@@ -235,7 +224,6 @@ TEST_CASE("projects list SDK packages and presets pick which ones they link") {
     CHECK(preset_problems[1] ==
           "sdks/ads /platforms: preset \"linux\" links it, but it has no section for linux");
 
-    // {arch} follows each platform's builds.
     CHECK(exporter::sdk_archs(exporter::find_preset({}, "linux").value()) ==
           std::vector<std::string>{exporter::find_preset({}, "linux").value().linux_options.arch});
     CHECK(exporter::sdk_archs(exporter::find_preset({}, "macos").value()) ==
@@ -293,17 +281,14 @@ TEST_CASE("SDK targets resolve their placeholders, keys and files for each build
     CHECK(linux_sdk.defines == std::vector<std::string>{"HELLO_APP_ID=\"id<&>\"\""});
     CHECK(linux_sdk.license_file == (vendor / "LICENSE.txt").generic_string());
 
-    // A file that isn't there is a problem at its pointer, for that {arch}.
     (void)exporter::resolve_sdk(sdk.value(), "linux", "arm64", places, true, problems);
     REQUIRE(problems.size() == 1);
     CHECK(problems[0].path == "/platforms/linux/libraries/0");
     CHECK(contains(problems[0].message, "lib/linux-arm64/libhello.so does not exist"));
     problems.clear();
-    // Unless paths aren't checked, as when a package's files come from a build not run yet.
     (void)exporter::resolve_sdk(sdk.value(), "linux", "arm64", places, false, problems);
     CHECK(problems.empty());
 
-    // Android's XML gets the keys escaped; the permission is listed once however many ask.
     const exporter::ResolvedSdk android =
         exporter::resolve_sdk(sdk.value(), "android", "arm64-v8a", places, false, problems);
     REQUIRE(android.application.size() == 1);
@@ -314,7 +299,6 @@ TEST_CASE("SDK targets resolve their placeholders, keys and files for each build
           cmake.rfind("<uses-permission android:name=\"android.permission.INTERNET\" />"));
     CHECK(contains(cmake, "string(APPEND SLASH_SDK_ANDROID_APPLICATION"));
 
-    // Windows links the import library and ships the DLL; a DLL in "libraries" is a mistake.
     const exporter::ResolvedSdk windows =
         exporter::resolve_sdk(sdk.value(), "windows", "x86_64", places, true, problems);
     CHECK(problems.empty());
@@ -326,14 +310,12 @@ TEST_CASE("SDK targets resolve their placeholders, keys and files for each build
     CHECK(contains(problems[0].message, "hello.dll is a DLL: link its import library"));
     problems.clear();
 
-    // A {build} path waits for the package's CMake project to be built.
     exporter::Sdk built = sdk.value();
     built.platforms["linux"].libraries = {"{build}/lib/libhello.a"};
     CHECK(
         exporter::resolve_sdk(built, "linux", "x86_64", places, true, problems).libraries.empty());
     CHECK(problems.empty());
 
-    // Info.plist entries take the keys and merge across packages; a clash is a problem.
     const exporter::ResolvedSdk ios =
         exporter::resolve_sdk(sdk.value(), "ios", "simulator", places, true, problems);
     CHECK(ios.plist.find("HelloAppID")->as_string() == "id<&>\"");
@@ -367,7 +349,6 @@ TEST_CASE("the CMake that links SDK packages names each library, framework and f
     CHECK(exporter::is_shared_library(folder / "libshared.so"));
     CHECK_FALSE(exporter::is_shared_library(folder / "libstatic.a"));
     CHECK(exporter::is_shared_library(folder / "app.dll"));
-    // Before a build, the file name decides.
     CHECK(exporter::is_shared_library(folder / "missing.dylib"));
     CHECK_FALSE(exporter::is_shared_library(folder / "missing.a"));
 
@@ -386,7 +367,6 @@ TEST_CASE("the CMake that links SDK packages names each library, framework and f
     plist["HelloAppID"] = "abc";
     const std::string cmake = exporter::sdk_cmake({resolved}, plist);
     INFO(cmake);
-    // Bracket arguments, with '='s enough that a value can't close its own.
     CHECK(contains(cmake, "slash_game_sdk([[hello-kit]]\n"));
     CHECK(contains(cmake, "    DEFINES\n        [[SLASH_SDK_HELLO_KIT]]\n"
                           "        [=[HELLO_ID=\"]]\"]=]\n        [=[TRAILING=]]=]\n"));
@@ -436,12 +416,10 @@ TEST_CASE("SDK glue code: sources, Java, backends by class name and a register f
     CHECK(contains(error_at(kWrong, "/platforms/macos/backends/analytics/0"),
                    "Objective-C class's name"));
     CHECK(contains(error_at(kWrong, "/register"), "expected a C++ function's name"));
-    // The function must be defined somewhere.
     CHECK(error_at(R"({"format": 1, "name": "hello", "version": "1", "license": "MIT",
                        "register": "register_hello", "platforms": {"linux": {}}})",
                    "/register") == "no platform has \"sources\" to define it in");
 
-    // Folders of sources resolve to their files for the platform, in order.
     const fs::path folder = fs::absolute("sdk_glue");
     fs::remove_all(folder);
     write(folder / "sdk.json", kGlue);
@@ -468,12 +446,10 @@ TEST_CASE("SDK glue code: sources, Java, backends by class name and a register f
     CHECK(android.java ==
           std::vector<std::string>{glue + "/android", (folder / "Extra.java").generic_string()});
     CHECK(android.backends.ads == "com.example.hello.HelloAds");
-    // Exports only call the function where the package's code is compiled in.
     exporter::Sdk no_sources = sdk.value();
     no_sources.platforms["linux"].sources.clear();
     CHECK(exporter::resolve_sdk(no_sources, "linux", "x86_64", {}, true, problems)
               .register_function.empty());
-    // A folder with no sources for the platform is a mistake.
     fs::create_directories(folder / "empty");
     no_sources.platforms["linux"].sources = {"empty"};
     (void)exporter::resolve_sdk(no_sources, "linux", "x86_64", {}, true, problems);
@@ -490,7 +466,6 @@ TEST_CASE("SDK glue code: sources, Java, backends by class name and a register f
     CHECK(contains(cmake, "slash_game_sdk_register([[/build/sdk_register.cpp]])\n"));
     CHECK_FALSE(contains(exporter::sdk_cmake({android}, json::Object{}), "register"));
 
-    // The register code calls each package's function and makes its classes' backends.
     const std::string source = exporter::sdk_register_source({linux_sdk}, problems);
     INFO(source);
     CHECK(contains(source, "namespace hello {\n"
@@ -518,10 +493,8 @@ TEST_CASE("SDK glue code: sources, Java, backends by class name and a register f
     CHECK(contains(ios_source,
                    "        added.games = slash::services::objc_games_backend(\"HelloGames\");\n"));
     CHECK(problems.empty());
-    // Nothing to register, no file.
     CHECK(exporter::sdk_register_source({}, problems).empty());
 
-    // Two packages can't both give the game's ads.
     exporter::Sdk other_sdk = sdk.value();
     other_sdk.name = "other";
     other_sdk.location = "sdks/other";
@@ -560,7 +533,6 @@ TEST_CASE("sdk.check reports every problem with the project's packages") {
     REQUIRE(checked.find("sdks")->as_array().size() == 2);
     const json::Value& pinned = checked.find("sdks")->as_array()[1];
     CHECK(pinned.find("name")->as_string() == "pinned");
-    // Downloads not fetched yet aren't fetched to be checked unless asked.
     CHECK(*pinned.find("unchecked") == json::Value(json::Array{"kit"}));
     std::vector<std::string> problems;
     for (const json::Value& problem : checked.find("problems")->as_array()) {
@@ -579,11 +551,9 @@ TEST_CASE("sdk.check reports every problem with the project's packages") {
     CHECK(contains(problems[2], "sdks/hello /platforms/linux/libraries/0: "));
     CHECK(contains(problems[2], "libhello.so does not exist"));
 
-    // Without keys, as project validate checks: only what is in the project.
     const json::Value files_only = exporter::check_sdks(folder, "linux", false, false);
     CHECK(files_only.find("problems")->as_array().size() == 2);
 
-    // The command reports the same, and fetching needs the build capability.
     command::SessionOptions options;
     options.project_root = folder.string();
     options.capabilities = {command::Capability::Read, command::Capability::Filesystem};
@@ -623,7 +593,6 @@ TEST_CASE("sdk.add lists a package in project.json, copying it in from elsewhere
         return sdks != nullptr ? *sdks : json::Value(json::Array{});
     };
 
-    // A folder in the project is listed where it is.
     exporter::AddSdkOptions options;
     options.project = folder;
     options.source = (folder / "vendor" / "greeter").string();
@@ -639,11 +608,9 @@ TEST_CASE("sdk.add lists a package in project.json, copying it in from elsewhere
     CHECK_FALSE(added.value().find("copied")->as_bool());
     CHECK(*added.value().find("keys") == json::Value(json::Array{"GREETER_KEY"}));
     CHECK(listed() == json::Value(json::Array{"vendor/greeter"}));
-    // Adding it again lists it once.
     REQUIRE(exporter::add_sdk(options).ok());
     CHECK(listed().as_array().size() == 1);
 
-    // A folder elsewhere is copied into sdks/<name>.
     options.source = (elsewhere / "kit").string();
     added = exporter::add_sdk(options);
     REQUIRE(added.ok());
@@ -658,13 +625,11 @@ TEST_CASE("sdk.add lists a package in project.json, copying it in from elsewhere
     CHECK_FALSE(exporter::add_sdk(options).ok());
     options.name.clear();
 
-    // http:// is never used, and a folder without sdk.json is refused.
     options.source = "http://example.com/kit.zip";
     CHECK(contains(exporter::add_sdk(options).error().message, "never http://"));
     options.source = elsewhere.string();
     CHECK(contains(exporter::add_sdk(options).error().message, "sdk.json"));
 
-    // The command adds folders of the project; paths can't leave it, and URLs need "build".
     command::SessionOptions session_options;
     session_options.project_root = folder.string();
     session_options.capabilities = {command::Capability::Read, command::Capability::Filesystem};
@@ -685,7 +650,6 @@ TEST_CASE("sdk.add lists a package in project.json, copying it in from elsewhere
 }
 
 TEST_CASE("the engine's store packages: StoreKit and Google Play Billing") {
-    // Both ship with the engine, are valid packages and give the game its purchases backend.
     const auto storekit_folder = exporter::builtin_sdk("storekit");
     const auto billing_folder = exporter::builtin_sdk("play-billing");
     REQUIRE(storekit_folder);
@@ -713,7 +677,6 @@ TEST_CASE("the engine's store packages: StoreKit and Google Play Billing") {
     CHECK(billing.value().platforms.at("android").maven ==
           std::vector<std::string>{"com.android.billingclient:billing:8.0.0"});
 
-    // sdk.add takes them by name and copies them into the project.
     const fs::path folder = fs::absolute("sdk_store_project");
     fs::remove_all(folder);
     write(folder / "project.json",
@@ -732,7 +695,6 @@ TEST_CASE("the engine's store packages: StoreKit and Google Play Billing") {
     REQUIRE_MESSAGE(reply.ok, json::write(reply.data));
     CHECK(reply.value.find("folder")->as_string() == "sdks/play-billing");
 
-    // Play Billing's library is Google's, so the package needs locking before Android exports.
     const json::Value checked = exporter::check_sdks(folder, "android", false);
     INFO(json::write(checked));
     bool needs_lock = false;
@@ -750,7 +712,6 @@ TEST_CASE("the engine's Steamworks package links the developer's own SDK") {
     REQUIRE_MESSAGE(sdk.ok(), (sdk.ok() ? std::string() : sdk.error().message));
     CHECK(sdk.value().platforms.size() == 3);
 
-    // The SDK is the developer's copy, wherever STEAMWORKS_SDK says it is.
     const fs::path steam = fs::absolute("sdk_steamworks_copy");
     fs::remove_all(steam);
     write(steam / "public" / "steam" / "steam_api.h", "");
@@ -792,8 +753,6 @@ TEST_CASE("the engine's EOS package links the developer's own SDK with the game'
     REQUIRE_MESSAGE(sdk.ok(), (sdk.ok() ? std::string() : sdk.error().message));
     CHECK(sdk.value().platforms.size() == 3);
 
-    // The SDK is the developer's copy, wherever EOS_SDK says it is; the ids come from the
-    // environment at export time.
     const fs::path eos = fs::absolute("sdk_eos_copy");
     fs::remove_all(eos);
     write(eos / "Include" / "eos_sdk.h", "");
@@ -911,14 +870,12 @@ TEST_CASE("SDK downloads are fetched once, checked against their SHA-256 and unp
     REQUIRE_MESSAGE(fetched.ok(), (fetched.ok() ? std::string() : fetched.error().message));
     CHECK(fetched.value() == exporter::download_location(download, folder, dir));
     CHECK(fs::is_regular_file(fetched.value() / "include" / "kit.h"));
-    // Once fetched, the URL isn't asked again.
     exporter::SdkDownload moved = download;
     moved.url = "file://" + (folder / "missing.tar.gz").generic_string();
     auto again = exporter::fetch_download(moved, folder, dir);
     REQUIRE(again.ok());
     CHECK(again.value() == fetched.value());
 
-    // A local path, with an environment variable.
     exporter::SdkDownload local;
     local.id = "local";
     local.path = "${SLASH_TEST_SDK_ROOT}/kit-1.0";
@@ -931,7 +888,6 @@ TEST_CASE("SDK downloads are fetched once, checked against their SHA-256 and unp
         CHECK(found.value() == folder / "src" / "kit-1.0");
     }
 
-    // sdk add takes the archive too, checked against the hash given.
     write(folder / "game" / "project.json",
           R"({"format": 1, "name": "Game", "main_scene": "main.scene.json"})");
     exporter::AddSdkOptions options;
@@ -944,7 +900,6 @@ TEST_CASE("SDK downloads are fetched once, checked against their SHA-256 and unp
     REQUIRE_MESSAGE(added.ok(), (added.ok() ? std::string() : added.error().message));
     CHECK(added.value().find("folder")->as_string() == "sdks/kit");
     CHECK(fs::is_regular_file(folder / "game" / "sdks" / "kit" / "include" / "kit.h"));
-    // Nothing is left in the project's work folder.
     CHECK(std::distance(fs::directory_iterator(folder / "game" / ".slash" / "sdk-add"),
                         fs::directory_iterator()) == 0);
     fs::remove_all(folder);
@@ -954,7 +909,7 @@ TEST_CASE("SDK downloads are fetched once, checked against their SHA-256 and unp
 #ifndef _WIN32
 TEST_CASE("sdk.add leaves nothing behind when copying the package fails") {
     if (geteuid() == 0) {
-        return; // root reads files whatever their mode
+        return;
     }
     const fs::path folder = fs::absolute("sdk_add_copy_fails_project");
     const fs::path elsewhere = fs::absolute("sdk_add_copy_fails_elsewhere");

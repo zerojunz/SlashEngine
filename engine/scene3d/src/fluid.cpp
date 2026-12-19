@@ -1,4 +1,3 @@
-// Fluids drawn as discs facing the camera (slash/scene3d/fluid.hpp).
 #include "slash/scene3d/fluid.hpp"
 
 #include "small_helpers.hpp"
@@ -31,7 +30,6 @@ Vec3f unit3(Vec3f v, Vec3f fallback) {
     return n > 1e-9F ? v * (1.0F / n) : fallback;
 }
 
-// How much particle i foams: none below 40 radii a second, all at twice it, as fluid_color.
 float foam_of(const world::FluidRecipe& recipe, const world::FluidParticles& particles,
               std::size_t i) {
     const Vec3f v = particles.velocity[i];
@@ -39,11 +37,10 @@ float foam_of(const world::FluidRecipe& recipe, const world::FluidParticles& par
     return std::clamp((std::sqrt(dot3(v, v)) - calm) / calm, 0.0F, 1.0F);
 }
 
-// The most texels a surface's image takes across or down; past it, texels grow.
 constexpr int kMaxSurfaceTexels = 192;
 constexpr float kEmpty = 3.0e38F;
 
-} // namespace
+}
 
 render::Image fluid_disc_image() {
     constexpr std::uint32_t kSize = 64;
@@ -58,7 +55,6 @@ render::Image fluid_disc_image() {
             const float v =
                 ((static_cast<float>(y) + 0.5F) / static_cast<float>(kSize) * 2.0F) - 1.0F;
             const float r2 = (u * u) + (v * v);
-            // Solid to half way, then falling smoothly to nothing at the rim.
             const float edge = std::clamp((1.0F - r2) / 0.75F, 0.0F, 1.0F);
             const std::size_t at = ((static_cast<std::size_t>(y) * kSize) + x) * 4;
             image.pixels[at + 3] = to_byte(edge * edge * (3.0F - (2.0F * edge)));
@@ -93,7 +89,6 @@ void fluid_quads(const world::FluidRecipe& recipe, const world::FluidParticles& 
             render::Vertex3D vertex;
             const Vec3f at = middle + (right * (cx * half)) + (up * (cy * half));
             vertex.position = {at.x, at.y, at.z};
-            // A bulge: halfway between facing and out along the corner.
             Vec3f normal = facing + (((right * cx) + (up * cy)) * (recipe.gas ? 0.0F : 0.7F));
             normal = unit3(normal, facing);
             vertex.normal = {normal.x, normal.y, normal.z};
@@ -123,10 +118,8 @@ void fluid_surface(const world::FluidRecipe& recipe, const world::FluidParticles
     const Vec3f ex = unit3(to_float(eye.eye.x), {1.0F, 0.0F, 0.0F});
     const Vec3f ey = unit3(to_float(eye.eye.y), {0.0F, 1.0F, 0.0F});
     const Vec3f ez = unit3(to_float(eye.eye.z), {0.0F, 0.0F, 1.0F});
-    // Each particle splats a sphere a little past its radius, so neighbors two radii apart join.
     const float big = recipe.radius * 1.6F;
 
-    // Where each particle is on the screen (normalized device coordinates) and how far.
     struct Seen {
         float sx = 0.0F;
         float sy = 0.0F;
@@ -153,7 +146,7 @@ void fluid_surface(const world::FluidRecipe& recipe, const world::FluidParticles
         const float vz = dot3(d, ez);
         const float w = (m[3] * vx) + (m[7] * vy) + (m[11] * vz) + m[15];
         if (w <= 1e-4F || -vz < big) {
-            continue; // behind the camera, or too near it to splat
+            continue;
         }
         Seen s;
         s.sx = ((m[0] * vx) + (m[4] * vy) + (m[8] * vz) + m[12]) / w;
@@ -164,7 +157,7 @@ void fluid_surface(const world::FluidRecipe& recipe, const world::FluidParticles
         s.foam = foam_of(recipe, particles, i);
         if (s.sx + s.rx < -1.0F || s.sx - s.rx > 1.0F || s.sy + s.ry < -1.0F ||
             s.sy - s.ry > 1.0F) {
-            continue; // off the screen
+            continue;
         }
         low_x = std::min(low_x, s.sx - s.rx);
         low_y = std::min(low_y, s.sy - s.ry);
@@ -181,7 +174,6 @@ void fluid_surface(const world::FluidRecipe& recipe, const world::FluidParticles
     low_y = std::max(low_y, -1.0F);
     high_x = std::min(high_x, 1.0F);
     high_y = std::min(high_y, 1.0F);
-    // Texels a little smaller than the nearest sphere, fewer when it covers a large part.
     float cell_x = least_rx * 0.7F;
     float cell_y = least_ry * 0.7F;
     cell_x = std::max(cell_x, (high_x - low_x) / static_cast<float>(kMaxSurfaceTexels));
@@ -199,7 +191,6 @@ void fluid_surface(const world::FluidRecipe& recipe, const world::FluidParticles
     std::vector<float> thickness(texels, 0.0F);
     std::vector<float> foam(texels, 0.0F);
     std::vector<float> weight(texels, 0.0F);
-    // Splat: the nearest sphere's front at each texel, and how much liquid lies along it.
     for (const Seen& s : seen) {
         const int x0 = std::max(static_cast<int>(std::floor((s.sx - s.rx - low_x) / cell_x)), 0);
         const int x1 =
@@ -224,8 +215,6 @@ void fluid_surface(const world::FluidRecipe& recipe, const world::FluidParticles
             }
         }
     }
-    // Smooth the depths among neighbors near in depth, so the spheres melt into one surface
-    // and its edges and the gaps between near and far liquid stay.
     const float edge = big * 2.0F;
     std::vector<float> next(texels);
     constexpr std::array<float, 3> kTaps{1.0F, 2.0F, 1.0F};
@@ -261,7 +250,6 @@ void fluid_surface(const world::FluidRecipe& recipe, const world::FluidParticles
         }
         depth.swap(next);
     }
-    // A vertex back in the world at each covered texel.
     std::vector<std::uint32_t> index_of(texels, 0xFFFFFFFFU);
     std::vector<Vec3f> place(texels);
     for (int y = 0; y < rows; ++y) {
@@ -303,7 +291,6 @@ void fluid_surface(const world::FluidRecipe& recipe, const world::FluidParticles
             normal = unit3(normal, unit3(origin - p, ez));
             const float frothy = weight[k] > 0.0F ? foam[k] / weight[k] : 0.0F;
             Vec4 color = mix4(recipe.color, recipe.foam, frothy * 0.8F);
-            // Shallow liquid shows what is behind it; the rim, half as much again.
             const float deep = 1.0F - slash::exp(-thickness[k] / std::max(recipe.depth, 1e-6F));
             color.w *= std::clamp(deep, 0.15F, 1.0F);
             if (!near(x + 1, y) || !near(x - 1, y) || !near(x, y + 1) || !near(x, y - 1)) {
@@ -320,7 +307,6 @@ void fluid_surface(const world::FluidRecipe& recipe, const world::FluidParticles
             vertices.push_back(vertex);
         }
     }
-    // Triangles between neighbors near in depth.
     for (int y = 0; y + 1 < rows; ++y) {
         for (int x = 0; x + 1 < columns; ++x) {
             const std::array<std::size_t, 4> k{at(x, y), at(x + 1, y), at(x + 1, y + 1),
@@ -412,20 +398,16 @@ void fluid_surface_2d(const world::FluidRecipe& recipe, const world::FluidPartic
             }
         }
     }
-    // The surface is where the field crosses this: about a particle's edge.
     constexpr float kIso = 0.4F;
     const auto node_color = [&](std::size_t k) {
         const float f = field[k];
         Vec4 color = mix4(recipe.color, recipe.foam, f > 0.0F ? (foam[k] / f) * 0.8F : 0.0F);
-        // Deeper inside, as the field is fuller, the color's own alpha.
         color.w *= std::clamp(0.55F + (0.45F * f), 0.0F, 1.0F);
         return color;
     };
-    // Where the surface crosses an edge, lighter, as light catches the surface.
     const Vec4 rim = mix4(recipe.color, recipe.foam, 0.45F);
     for (int y = 0; y + 1 < rows; ++y) {
         for (int x = 0; x + 1 < columns; ++x) {
-            // The cell's corners round it, top left first (y is down the screen).
             const std::array<std::pair<int, int>, 4> c{
                 {{x, y}, {x + 1, y}, {x + 1, y + 1}, {x, y + 1}}};
             std::array<std::size_t, 4> k{};
@@ -439,8 +421,6 @@ void fluid_surface_2d(const world::FluidRecipe& recipe, const world::FluidPartic
             if (count == 0) {
                 continue;
             }
-            // The polygon of the cell's inside: its inside corners and, between a corner in and
-            // one out, where the field crosses (marching squares, saddles joined).
             std::array<FluidCorner2D, 8> polygon{};
             std::size_t sides = 0;
             for (std::size_t j = 0; j < 4; ++j) {
@@ -472,4 +452,4 @@ void fluid_surface_2d(const world::FluidRecipe& recipe, const world::FluidPartic
     }
 }
 
-} // namespace slash::scene3d
+}

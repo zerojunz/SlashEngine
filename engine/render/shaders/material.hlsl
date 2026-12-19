@@ -7,7 +7,6 @@
 #include "canvas.hlsl"
 #include "material_ops.hlsl"
 
-// Slot 0 is the draw's texture; the material binds 1 to 3.
 Texture2D<float4> texture0 : register(t0, space2);
 Texture2D<float4> texture1 : register(t1, space2);
 Texture2D<float4> texture2 : register(t2, space2);
@@ -28,8 +27,6 @@ VertexOutput vs_main(VertexInput input) {
 
 static float4 registers[32];
 
-// An operand: a register (0 to 31) or constant (32 to 63) in bits 0 to 7, then two bits for each
-// component, picking x, y, z or w.
 float4 fetch(uint operand) {
     uint index = operand & 0xFFu;
     float4 value;
@@ -43,8 +40,6 @@ float4 fetch(uint operand) {
                   value[(pick >> 6u) & 3u]);
 }
 
-// There are no mipmaps, so level 0 is what Sample would read, and an explicit level is allowed in
-// the loop's flow control.
 float4 sample_slot(uint slot, float2 uv) {
     if (slot == 0u) {
         return texture0.SampleLevel(sampler0, uv, 0.0);
@@ -58,9 +53,6 @@ float4 sample_slot(uint slot, float2 uv) {
     return texture3.SampleLevel(sampler3, uv, 0.0);
 }
 
-// MSDF text: coverage from the median distance of the field's three channels, sharp at any scale.
-// uv_dx and uv_dy are how the texture coordinate changes across one pixel. Keep it in step with
-// distance_field_coverage in src/device.cpp.
 float field_coverage(float4 t, float2 uv_dx, float2 uv_dy) {
     float2 dest_size = 1.0 / max(abs(uv_dx) + abs(uv_dy), float2(1.0e-8, 1.0e-8));
     float px_size = max(0.5 * dot(field.x * texel.xy, dest_size), 1.0);

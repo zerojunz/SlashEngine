@@ -20,7 +20,7 @@ std::vector<json::ValidationError> check(const std::string& instance, const std:
     return json::validate(parse(instance), parse(schema));
 }
 
-} // namespace
+}
 
 TEST_CASE("type mismatches name the expected and actual types") {
     auto errors = check(R"({"hp": "full"})",
@@ -112,13 +112,12 @@ TEST_CASE("$ref resolves definitions in the same schema") {
     REQUIRE(errors.size() == 1);
     CHECK(errors[0].message == R"(schema error: cannot resolve $ref "#/$defs/missing")");
 
-    CHECK(check("1", R"({"$ref": "#"})").size() == 1); // a cycle ends with an error
+    CHECK(check("1", R"({"$ref": "#"})").size() == 1);
 }
 
 TEST_CASE("combinators") {
     CHECK(check("1", R"({"anyOf": [{"type": "string"}, {"type": "integer"}]})").empty());
     CHECK(check("1.5", R"({"anyOf": [{"type": "string"}, {"type": "integer"}]})").size() == 1);
-    // When only one option takes the value's type, its errors say what is wrong.
     const std::string nullable =
         R"({"anyOf": [{"type": "null"}, {"type": "object", "properties": {"a": {"type": "integer"}},
                                          "additionalProperties": false}]})";
@@ -154,7 +153,6 @@ TEST_CASE("an anyOf whose options are told apart by one property reports that op
     const auto missing = check(R"({"radius": 1})", shapes);
     REQUIRE(missing.size() == 1);
     CHECK(missing[0].message == "missing required property \"kind\"");
-    // Where the property is optional, leaving it out falls back to trying every option.
     CHECK(check(R"({"radius": 1})", R"({"anyOf": [
         {"properties": {"kind": {"const": "circle"}}},
         {"properties": {"kind": {"const": "square"}}}]})")

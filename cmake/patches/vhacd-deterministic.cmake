@@ -1,11 +1,3 @@
-# Makes V-HACD 4.1 decompose a mesh into the same hulls on every platform (engine/scene3d builds it
-# through src/vhacd_build.cpp). Its hulls are kept in a std::map rather than an unordered_map,
-# whose order each standard library sets its own way and which decides the order merge costs are
-# queued in and hulls come out in; pairs whose merges cost the same are taken by their hulls' IDs,
-# where each library's heap would pick its own; and the one pow call, whose last bits differ
-# between C libraries, goes through VHACD_POW, which the build sets to the engine's own.
-# slash_add_dependency(vhacd) runs it in V-HACD's source folder as the patch step. A script rather
-# than a patch file: it works with either line ending and on a folder it already changed.
 
 set(file include/VHACD.h)
 file(READ ${file} text)

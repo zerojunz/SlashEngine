@@ -16,7 +16,6 @@ using slash::Expression;
 
 namespace {
 
-// The value text runs to, reading names from values; an error's message as a string.
 json::Value run(std::string_view text, const std::map<std::string, json::Value>& values = {}) {
     auto parsed = Expression::parse(text);
     REQUIRE_MESSAGE(parsed.ok(), (parsed.ok() ? std::string() : parsed.error().message));
@@ -36,16 +35,16 @@ std::string parse_error(std::string_view text) {
     return parsed.error().message;
 }
 
-} // namespace
+}
 
 TEST_CASE("expressions bind operators") {
     CHECK(run("1 + 2 * 3") == json::Value(7));
     CHECK(run("(1 + 2) * 3") == json::Value(9));
-    CHECK(run("2 ** 3 ** 2") == json::Value(64)); // left to right
-    CHECK(run("-2 ** 2") == json::Value(-4));     // ** binds tighter than unary minus
+    CHECK(run("2 ** 3 ** 2") == json::Value(64));
+    CHECK(run("-2 ** 2") == json::Value(-4));
     CHECK(run("10 - 4 - 3") == json::Value(3));
     CHECK(run("1 << 4 | 1") == json::Value(17));
-    CHECK(run("6 & 3 ^ 1") == json::Value(3)); // & before ^
+    CHECK(run("6 & 3 ^ 1") == json::Value(3));
     CHECK(run("not 1 == 2") == json::Value(true));
     CHECK(run("!true or true") == json::Value(true));
     CHECK(run("true or false and false") == json::Value(true));
@@ -58,7 +57,6 @@ TEST_CASE("expressions bind operators") {
 }
 
 TEST_CASE("expression values follow the Variant rules for numbers, booleans and strings") {
-    // Integers divide and take remainders as integers; floats as floats.
     CHECK(run("7 / 2") == json::Value(3));
     CHECK(run("-7 / 2") == json::Value(-3));
     CHECK(run("-7 % 3") == json::Value(-1));
@@ -68,8 +66,7 @@ TEST_CASE("expression values follow the Variant rules for numbers, booleans and 
     CHECK(std::isinf(run("1.0 / 0").as_double()));
     CHECK(run("2 ** -1") == json::Value(0));
     CHECK(run("2.0 ** -1") == json::Value(0.5));
-    CHECK(run("9223372036854775807 + 1") == json::Value(INT64_MIN)); // wraps
-    // Numbers compare by value, whatever their kind; other kinds compare only with their own.
+    CHECK(run("9223372036854775807 + 1") == json::Value(INT64_MIN));
     CHECK(run("1 == 1.0") == json::Value(true));
     CHECK(run("\"b\" > \"a\"") == json::Value(true));
     CHECK(run("'a' + \"b\" == 'ab'") == json::Value(true));
@@ -79,7 +76,6 @@ TEST_CASE("expression values follow the Variant rules for numbers, booleans and 
     CHECK(run("x != null", {{"x", 0}}) == json::Value(true));
     CHECK(run("NAN == NAN") == json::Value(false));
     CHECK(run("NAN != NAN") == json::Value(true));
-    // "and" and "or" take any values by whether they count as true.
     CHECK(run("1 and 'x'") == json::Value(true));
     CHECK(run("0.0 or ''") == json::Value(false));
     CHECK(run("0x1F + 0b101 + 1_000") == json::Value(1036));

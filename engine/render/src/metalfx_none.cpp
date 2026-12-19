@@ -1,4 +1,3 @@
-// MetalFX off Apple's platforms: there is none (metalfx.hpp).
 #include "metalfx.hpp"
 
 namespace slash::render::detail {
@@ -19,7 +18,7 @@ Result<void> none() {
     return make_error(ErrorCode::InvalidArgument, "MetalFX is only on Apple's platforms");
 }
 
-} // namespace
+}
 
 Result<void> encode_metalfx_spatial(SDL_GPUDevice* /*device*/, SDL_GPUCommandBuffer* /*commands*/,
                                     MetalFxScalerPtr& /*scaler*/, SDL_GPUTexture* /*color*/,
@@ -33,4 +32,4 @@ Result<void> encode_metalfx_temporal(SDL_GPUDevice* /*device*/, SDL_GPUCommandBu
     return none();
 }
 
-} // namespace slash::render::detail
+}

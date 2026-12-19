@@ -14,7 +14,7 @@ public:
 private:
     float position_ = 0.0F;
     int health_ = 3;
-    const Player* target_ = nullptr; // the player it chases; left dangling when they leave
+    const Player* target_ = nullptr;
 };
 
-} // namespace cave
+}

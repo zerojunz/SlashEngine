@@ -10,7 +10,6 @@ namespace slash::canvas {
 
 namespace {
 
-// The software device and renderer captures draw with, kept between captures.
 struct Capturer {
     asset::Assets* assets = nullptr;
     std::unique_ptr<render::RenderDevice> device;
@@ -20,10 +19,9 @@ struct Capturer {
     std::uint32_t height = 0;
 };
 
-// Copies of a world's context hold this, so it is shared rather than copied.
 using CapturerHandle = std::shared_ptr<Capturer>;
 
-} // namespace
+}
 
 void set_settings(world::World& world, const Settings& settings) {
     world.ecs().ctx().insert_or_assign(settings);
@@ -123,4 +121,4 @@ Result<Capture> capture(world::World& world, asset::Assets& assets, const Captur
                        options.path_trace ? capturer.device->path_samples(capturer.target) : 0};
 }
 
-} // namespace slash::canvas
+}

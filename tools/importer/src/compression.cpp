@@ -12,14 +12,12 @@
 namespace slash::importer {
 namespace {
 
-// Decompressed files over this are refused rather than filling memory.
 constexpr std::size_t kMaxOutput = std::size_t{1} << 31;
 
 Error corrupt(std::string_view what) {
     return Error{.code = ErrorCode::InvalidArgument, .message = std::string(what)};
 }
 
-// Deflate's bits, least significant first, buffered 64 at a time.
 class Bits {
 public:
     explicit Bits(std::string_view in) : in_(in) {}
@@ -46,10 +44,8 @@ public:
         return value;
     }
 
-    // Skips to the next whole byte, as a stored block starts on one.
     void align() { drop(held_ % 8); }
 
-    // Copies bytes after align(): those still buffered, then the rest straight from the input.
     bool copy(std::size_t count, std::string& out) {
         while (count > 0 && held_ >= 8) {
             out.push_back(static_cast<char>(buffer_ & 0xFFU));
@@ -66,7 +62,6 @@ public:
     }
 
     [[nodiscard]] bool overrun() const noexcept { return overrun_; }
-    // The input bytes used so far, counting a partly used last byte.
     [[nodiscard]] std::size_t consumed() const noexcept {
         return next_ - (static_cast<std::size_t>(held_) / 8);
     }
@@ -89,12 +84,10 @@ private:
 constexpr int kMaxBits = 15;
 constexpr int kFastBits = 9;
 
-// A canonical Huffman code: how many codes each length has, the symbols in code order, and a
-// table that decodes codes of up to kFastBits bits in one look.
 struct Huffman {
     std::array<std::uint16_t, kMaxBits + 1> count{};
     std::array<std::uint16_t, 288> symbol{};
-    std::array<std::uint16_t, std::size_t{1} << kFastBits> fast{}; // symbol << 4 | length
+    std::array<std::uint16_t, std::size_t{1} << kFastBits> fast{};
 };
 
 std::uint32_t reverse(std::uint32_t code, int length) {
@@ -105,9 +98,6 @@ std::uint32_t reverse(std::uint32_t code, int length) {
     return out;
 }
 
-// Builds a code from each symbol's length. Fails if the lengths make too many codes; an
-// incomplete code is allowed, as deflate's lone distance code is, and a code it lacks fails
-// when decoded.
 bool build(Huffman& code, const std::uint8_t* lengths, int symbols) {
     code.count.fill(0);
     for (int i = 0; i < symbols; ++i) {
@@ -147,13 +137,11 @@ bool build(Huffman& code, const std::uint8_t* lengths, int symbols) {
     return true;
 }
 
-// The next symbol, or -1 for a code the table lacks.
 int decode(Bits& in, const Huffman& code) {
     if (const std::uint16_t entry = code.fast.at(in.peek(kFastBits)); entry != 0) {
         in.drop(entry & 15);
         return entry >> 4;
     }
-    // Longer codes, a bit at a time, as zlib's puff decodes them.
     int bits = 0;
     int first = 0;
     int index = 0;
@@ -183,7 +171,6 @@ constexpr std::array<std::uint8_t, 30> kDistanceExtra{0, 0, 0,  0,  1,  1,  2,  
                                                       4, 4, 5,  5,  6,  6,  7,  7,  8,  8,
                                                       9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
 
-// One block's literals and matches, up to its end code.
 Result<void> codes(Bits& in, const Huffman& lengths, const Huffman& distances, std::string& out) {
     for (;;) {
         const int symbol = decode(in, lengths);
@@ -218,7 +205,7 @@ Result<void> codes(Bits& in, const Huffman& lengths, const Huffman& distances, s
         out.resize(start + length);
         char* data = out.data();
         for (std::size_t i = 0; i < length; ++i) {
-            data[start + i] = data[start - distance + i]; // overlapping copies repeat
+            data[start + i] = data[start - distance + i];
         }
     }
 }
@@ -226,7 +213,6 @@ Result<void> codes(Bits& in, const Huffman& lengths, const Huffman& distances, s
 Result<void> fixed_block(Bits& in, std::string& out) {
     static const auto tables = [] {
         std::array<std::uint8_t, 288> lengths{};
-        // RFC 1951's fixed code lengths: 8 bits, then 9 from 144, 7 from 256 and 8 from 280.
         lengths.fill(8);
         std::fill(lengths.begin() + 144, lengths.begin() + 256, std::uint8_t{9});
         std::fill(lengths.begin() + 256, lengths.begin() + 280, std::uint8_t{7});
@@ -306,7 +292,7 @@ std::uint32_t read_u32_le(std::string_view bytes, std::size_t at) {
     return value;
 }
 
-} // namespace
+}
 
 std::uint32_t crc32(std::string_view bytes) {
     static const auto table = [] {
@@ -376,11 +362,11 @@ Result<std::string> gunzip(std::string_view bytes) {
             if (out.empty()) {
                 return corrupt("not gzip data");
             }
-            break; // padding after the last member
+            break;
         }
         const auto flags = static_cast<std::uint8_t>(member[3]);
         std::size_t start = 10;
-        if ((flags & 0x04U) != 0) { // FEXTRA
+        if ((flags & 0x04U) != 0) {
             if (start + 2 > member.size()) {
                 return corrupt("bad gzip data: it ends early");
             }
@@ -388,8 +374,7 @@ Result<std::string> gunzip(std::string_view bytes) {
                 2 + (static_cast<std::uint8_t>(member[start]) |
                      (static_cast<std::size_t>(static_cast<std::uint8_t>(member[start + 1])) << 8));
         }
-        for (const std::uint8_t text :
-             {std::uint8_t{0x08}, std::uint8_t{0x10}}) { // FNAME, FCOMMENT
+        for (const std::uint8_t text : {std::uint8_t{0x08}, std::uint8_t{0x10}}) {
             if ((flags & text) != 0) {
                 const std::size_t end = member.find('\0', start);
                 if (end == std::string_view::npos) {
@@ -398,7 +383,7 @@ Result<std::string> gunzip(std::string_view bytes) {
                 start = end + 1;
             }
         }
-        if ((flags & 0x02U) != 0) { // FHCRC
+        if ((flags & 0x02U) != 0) {
             start += 2;
         }
         if (start > member.size()) {
@@ -457,4 +442,4 @@ Result<std::string> unbrotli(std::string_view bytes) {
     return out;
 }
 
-} // namespace slash::importer
+}

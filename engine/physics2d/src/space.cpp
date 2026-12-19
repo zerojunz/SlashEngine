@@ -35,13 +35,9 @@ using world::TrackJoint2D;
 using world::Transform2D;
 using world::Zone2D;
 
-// Box2D substeps per tick, as its documentation recommends.
-// Joint motors push as hard as it takes.
 constexpr float kMaxMotorTorque = 1.0e9F;
-// Box2D's revolute limits stop just short of half a turn.
 constexpr float kMaxJointAngle = 0.99F * std::numbers::pi_v<float>;
 
-// Two objects collide when either one's mask shares a bit with the other's layer.
 bool should_collide(b2ShapeId a, b2ShapeId b, void* /*context*/) {
     const ShapeInfo* first = info_of(a);
     const ShapeInfo* second = info_of(b);
@@ -51,7 +47,6 @@ bool should_collide(b2ShapeId a, b2ShapeId b, void* /*context*/) {
     return (first->layer & second->mask) != 0U || (second->layer & first->mask) != 0U;
 }
 
-// A one-way shape only stops what comes from its up side and isn't already deep inside it.
 bool one_way_allows(b2ShapeId shape, const ShapeInfo& info, b2Vec2 normal,
                     const b2Manifold& manifold) {
     const b2Vec2 up = b2RotateVector(b2Body_GetRotation(b2Shape_GetBody(shape)), info.one_way_up);
@@ -66,7 +61,6 @@ bool one_way_allows(b2ShapeId shape, const ShapeInfo& info, b2Vec2 normal,
 }
 
 bool pre_solve(b2ShapeId a, b2ShapeId b, b2Manifold* manifold, void* /*context*/) {
-    // The normal points from a to b.
     const ShapeInfo* first = info_of(a);
     if (first != nullptr && first->one_way &&
         !one_way_allows(a, *first, manifold->normal, *manifold)) {
@@ -77,9 +71,6 @@ bool pre_solve(b2ShapeId a, b2ShapeId b, b2Manifold* manifold, void* /*context*/
            one_way_allows(b, *second, b2Neg(manifold->normal), *manifold);
 }
 
-// Splits a Box2D task's items into ranges, one per thread of the pool at most, as Box2D's samples
-// do with enkiTS. Even a task of one item goes to a worker: the solver's are, and they wait for
-// each other. A thread's number in the pool is the worker index Box2D keeps its scratch space by.
 void* enqueue_task(b2TaskCallback* task, int item_count, int min_range, void* task_context,
                    void* user_context) {
     auto& tasks = *static_cast<Tasks*>(user_context);
@@ -104,8 +95,6 @@ void finish_task(void* user_task, void* user_context) {
     tasks.pool->wait_for_group_task_completion(*static_cast<const jobs::GroupId*>(user_task));
 }
 
-// Box2D takes no negative friction or bounce, so a rough or absorbent material's sign goes in
-// its shapes' material ID.
 constexpr int kRough = 1;
 constexpr int kAbsorbent = 2;
 
@@ -113,8 +102,6 @@ int material_id(float friction, float bounce) {
     return (friction < 0.0F ? kRough : 0) | (bounce < 0.0F ? kAbsorbent : 0);
 }
 
-// How two bodies' materials combine: the smaller computed friction without its sign (a rough one
-// wins), the sum of computed bounces (an absorbent one takes away) from 0 to 1.
 float combine_friction(float a, int material_a, float b, int material_b) {
     const float signed_a = (material_a & kRough) != 0 ? -a : a;
     const float signed_b = (material_b & kRough) != 0 ? -b : b;
@@ -127,7 +114,6 @@ float combine_bounce(float a, int material_a, float b, int material_b) {
     return std::clamp(signed_a + signed_b, 0.0F, 1.0F);
 }
 
-// The physics material file a body names, or an empty one.
 std::string_view material_path(const entt::registry& registry, entt::entity entity, Kind kind) {
     switch (kind) {
     case Kind::Rigid:
@@ -143,7 +129,6 @@ std::string_view material_path(const entt::registry& registry, entt::entity enti
     return {};
 }
 
-// The kind of body an entity is, by the component it has; the first wins if it has two.
 std::optional<Kind> kind_of(const entt::registry& registry, entt::entity entity) {
     if (registry.all_of<RigidBody2D>(entity)) {
         return Kind::Rigid;
@@ -168,7 +153,6 @@ bool has_any(const entt::registry& registry) {
     return (!registry.view<Components>().empty() || ...);
 }
 
-// Where an entity is after its parents: bodies, areas and joints are placed by it.
 Transform2D transform_of(const world::Tree2D& tree, entt::entity entity) {
     return tree.global(entity);
 }
@@ -183,7 +167,6 @@ struct BodyFields {
     bool overrides = false;
 };
 
-// Whether an area changes the gravity or damping of the bodies in it.
 bool overrides_space(const Zone2D& area) {
     return area.gravity_mode != "disabled" || area.linear_damp_mode != "disabled" ||
            area.angular_damp_mode != "disabled";
@@ -246,8 +229,6 @@ ShapeKey shape_key_of(const entt::registry& registry, const world::Tree2D& tree,
         }
     };
     add(entity, std::nullopt);
-    // A body takes the shapes of its Collider2D and PolygonCollider2D children: child entities with
-    // shapes and no body of their own, placed by their own transforms.
     if (const auto* transform = registry.try_get<Transform2D>(entity);
         transform != nullptr && tree.nested()) {
         for (const entt::entity child : transform->children) {
@@ -293,7 +274,6 @@ RigidKey rigid_key_of(const RigidBody2D& rigid, const Settings& settings) {
             .center = rigid.center_of_mass};
 }
 
-// A static or animatable body's constant velocities; none for others.
 std::pair<Vec2, float> constant_velocity_of(const entt::registry& registry, entt::entity entity,
                                             Kind kind) {
     if (kind == Kind::Static) {
@@ -315,8 +295,6 @@ bool carries(const Body& body) {
     return carries(body.constant_linear_velocity, body.constant_angular_velocity);
 }
 
-// Box2D's type for a kind of body. A static body that carries what touches it is kinematic in
-// Box2D, since only moving bodies' velocities reach Box2D's contact solver.
 b2BodyType type_of(Kind kind, bool carrying) {
     switch (kind) {
     case Kind::Rigid:
@@ -350,8 +328,6 @@ bool wake_dynamic(b2ShapeId shape, void* context) {
     return true;
 }
 
-// Wakes the rigid bodies near a box: Box2D leaves sleeping bodies asleep when what they rest on
-// is moved or changed.
 void wake_near(b2WorldId world, b2BodyId self, b2AABB box) {
     constexpr float kGrow = 4.0F * kLinearSlop;
     box.lowerBound = b2Sub(box.lowerBound, {kGrow, kGrow});
@@ -360,7 +336,6 @@ void wake_near(b2WorldId world, b2BodyId self, b2AABB box) {
                         wake_dynamic, &self);
 }
 
-// Wakes what rests on a body's shapes and destroys them; true when it had any.
 bool clear_shapes(b2WorldId world, Body& body) {
     const bool rebuilt = !body.shapes.empty();
     if (rebuilt) {
@@ -375,7 +350,6 @@ bool clear_shapes(b2WorldId world, Body& body) {
     return rebuilt;
 }
 
-// Wakes what rests on shapes that were rebuilt.
 void wake_rebuilt(b2WorldId world, const Body& body, bool rebuilt) {
     if (rebuilt && !body.shapes.empty()) {
         wake_near(world, body.id, b2Body_ComputeAABB(body.id));
@@ -391,7 +365,6 @@ std::vector<b2Vec2> to_corners(const Polygon& polygon) {
     return corners;
 }
 
-// Adds a convex polygon shape; false when Box2D cannot make one of the points.
 bool add_convex(Body& body, const b2ShapeDef& def, std::span<const b2Vec2> points) {
     if (points.size() < 3 || points.size() > B2_MAX_POLYGON_VERTICES) {
         return false;
@@ -405,8 +378,6 @@ bool add_convex(Body& body, const b2ShapeDef& def, std::span<const b2Vec2> point
     return true;
 }
 
-// Box2D keeps its worlds in one array that creating and destroying a world searches and
-// changes, so worlds stepped on different threads, as playtest.run's are, take turns at it.
 std::mutex& worlds_mutex() {
     static std::mutex mutex;
     return mutex;
@@ -417,7 +388,7 @@ void destroy_world(b2WorldId world) {
     b2DestroyWorld(world);
 }
 
-} // namespace
+}
 
 Space* find_space(world::World& world) {
     auto* handle = world.ecs().ctx().find<std::shared_ptr<Space>>();
@@ -474,7 +445,6 @@ void Space::set_settings(const Settings& settings) {
             }
         }
     }
-    // Rigid bodies pick up the new damping at the next sync.
     for (auto& [entity, body] : bodies_) {
         body->rigid_key.linear_damping = -1.0F;
     }
@@ -513,8 +483,6 @@ void Space::create_world(jobs::Pool& pool) {
     def.hitEventThreshold = settings_.hit_event_threshold;
     def.enableSleep = settings_.allow_sleep;
     def.enableContinuous = settings_.enable_continuous;
-    // On the job system's threads and the one stepping the world, which Box2D steps the same
-    // with any number of them.
     if (pool.thread_count() > 0) {
         tasks_.pool = &pool;
         def.workerCount = pool.thread_count() + 1;
@@ -574,14 +542,11 @@ void Space::build_shapes(world::World& world, Body& body, const ShapeKey& key) {
         def.material.userMaterialId = material_id(key.friction, key.bounce);
         def.density = 1.0F;
         def.isSensor = area;
-        // Areas that change gravity or damping need their overlaps even when they monitor
-        // nothing.
         def.enableSensorEvents = !area || key.monitoring || key.monitorable || key.overrides;
         def.updateBodyMass = false;
         def.enableHitEvents = key.hits && !area;
         def.filter.categoryBits = key.layer | kShapeBit;
         def.filter.maskBits = ~std::uint64_t{0};
-        // Areas ignore one_way_collision.
         if (one_way && !area) {
             info.one_way = true;
             info.one_way_margin = margin;
@@ -689,7 +654,6 @@ void Space::build_shapes(world::World& world, Body& body, const ShapeKey& key) {
                     warn_shape(world, source.entity, pieces.error().message);
                 } else {
                     for (const Polygon& piece : pieces.value()) {
-                        // Slivers too thin for Box2D are left out; their neighbors cover them.
                         add_polygon(to_corners(piece), def);
                     }
                 }
@@ -698,7 +662,7 @@ void Space::build_shapes(world::World& world, Body& body, const ShapeKey& key) {
     }
 
     if (body.kind == Kind::Rigid) {
-        body.rigid_key.mass = -1.0F; // set the mass again from the new shapes
+        body.rigid_key.mass = -1.0F;
     }
     wake_rebuilt(world_, body, rebuilt);
 }
@@ -708,7 +672,6 @@ void Space::sync_body(world::World& world, const world::Tree2D& tree, entt::enti
     entt::registry& registry = world.ecs();
     const Transform2D transform = transform_of(tree, entity);
     ShapeKey shape_key = shape_key_of(registry, tree, entity, kind);
-    // A physics material overrides the body's own friction and bounce.
     std::optional<world::PhysicsMaterial> made_of;
     if (const std::string_view path = material_path(registry, entity, kind); !path.empty()) {
         made_of = material(world, std::string(path));
@@ -741,7 +704,7 @@ void Space::sync_body(world::World& world, const world::Tree2D& tree, entt::enti
             body->angular_velocity = rigid.angular_velocity;
             body->sleeping = rigid.sleeping;
             body->rigid_key.type = b2_dynamicBody;
-            body->rigid_key.mass = -1.0F; // set below
+            body->rigid_key.mass = -1.0F;
         }
         body->id = b2CreateBody(world_, &def);
         body->position = transform.position;
@@ -772,12 +735,8 @@ void Space::sync_body(world::World& world, const world::Tree2D& tree, entt::enti
             b2Body_SetBullet(body.id, key.bullet);
             b2Body_EnableSleep(body.id, key.sleep_enabled);
             if (key.type == b2_dynamicBody) {
-                // Box2D finds the center and inertia from the shapes at density 1; the mass
-                // scales them.
                 b2Body_ApplyMassFromShapes(body.id);
                 const b2MassData shapes = b2Body_GetMassData(body.id);
-                // A material's density weighs the shapes' area, in square meters of
-                // kPixelsPerMeter pixels a side.
                 const float weight =
                     key.density > 0.0F && shapes.mass > 0.0F
                         ? key.density * shapes.mass / (kPixelsPerMeter * kPixelsPerMeter)
@@ -790,7 +749,6 @@ void Space::sync_body(world::World& world, const world::Tree2D& tree, entt::enti
                         shapes.mass > 0.0F ? shapes.rotationalInertia * weight / shapes.mass : 0.0F;
                 }
                 if (key.custom_center) {
-                    // Box2D's inertia is about the center: move it there by parallel axes.
                     const b2Vec2 to = to_b2(key.center);
                     const float dx = to.x - mass.center.x;
                     const float dy = to.y - mass.center.y;
@@ -822,8 +780,6 @@ void Space::sync_body(world::World& world, const world::Tree2D& tree, entt::enti
     }
 
     if (kind == Kind::Static || kind == Kind::Animatable) {
-        // A body that starts or stops carrying what touches it: Box2D's static bodies have no
-        // velocity, so it becomes kinematic, and it never sleeps, since a sleeping body has none.
         body.constant_linear_velocity = constant_linear;
         body.constant_angular_velocity = constant_angular;
         const bool carrying = carries(body);
@@ -834,7 +790,6 @@ void Space::sync_body(world::World& world, const world::Tree2D& tree, entt::enti
         if (b2Body_IsSleepEnabled(body.id) == carrying) {
             b2Body_EnableSleep(body.id, !carrying);
         }
-        // An animatable body that jumps where it goes keeps no velocity once it stops carrying.
         if (!carrying && kind == Kind::Animatable &&
             !registry.get<MovingBody2D>(entity).sync_to_physics &&
             (b2LengthSquared(b2Body_GetLinearVelocity(body.id)) > 0.0F ||
@@ -846,7 +801,6 @@ void Space::sync_body(world::World& world, const world::Tree2D& tree, entt::enti
 
     const bool moved = transform.position != body.position || transform.rotation != body.rotation;
     if (kind == Kind::Animatable && registry.get<MovingBody2D>(entity).sync_to_physics) {
-        // Moved during the step (step sets the target), so it pushes what is in its way.
         return;
     }
     if (moved) {
@@ -865,7 +819,6 @@ void Space::sync_body(world::World& world, const world::Tree2D& tree, entt::enti
 
 void Space::sync_joints(world::World& world, const world::Tree2D& tree) {
     entt::registry& registry = world.ecs();
-    // Joints whose entity is gone.
     joints_.erase_if([&](entt::entity entity, const Joint& joint) {
         if (world.valid(entity) &&
             registry.any_of<PinJoint2D, SpringJoint2D, TrackJoint2D>(entity)) {
@@ -904,7 +857,7 @@ void Space::sync_joints(world::World& world, const world::Tree2D& tree) {
             joints_.erase(entity);
         }
         if (B2_IS_NULL(body_a) || B2_IS_NULL(body_b) || B2_ID_EQUALS(body_a, body_b)) {
-            return; // the next sync tries again, once both bodies exist
+            return;
         }
         Joint joint{.id = b2_nullJointId,
                     .key = key,
@@ -912,7 +865,6 @@ void Space::sync_joints(world::World& world, const world::Tree2D& tree) {
                     .rotation = own.rotation,
                     .body_a = body_a,
                     .body_b = body_b};
-        // Points along the joint's y axis in its own space, after its parents'.
         const world::Affine2D global = tree.global_affine(entity);
         const b2Vec2 origin = to_b2(global.origin);
         const auto along = [&](float distance) { return to_b2(global.apply({0.0F, distance})); };
@@ -933,8 +885,6 @@ void Space::sync_joints(world::World& world, const world::Tree2D& tree) {
             def.collideConnected = !pin->disable_collision;
             joint.id = b2CreateRevoluteJoint(world_, &def);
         } else if (const auto* spring = std::get_if<SpringJoint2D>(&key); spring != nullptr) {
-            // The stiffness and damping, as Box2D's frequency and damping ratio for the bodies'
-            // masses.
             const float mass_a = b2Body_GetMass(body_a);
             const float mass_b = b2Body_GetMass(body_b);
             float mass = mass_a > 0.0F && mass_b > 0.0F ? (mass_a * mass_b) / (mass_a + mass_b)
@@ -955,7 +905,6 @@ void Space::sync_joints(world::World& world, const world::Tree2D& tree) {
             def.collideConnected = !spring->disable_collision;
             joint.id = b2CreateDistanceJoint(world_, &def);
         } else if (const auto* groove = std::get_if<TrackJoint2D>(&key); groove != nullptr) {
-            // A wheel joint without its spring: node_b slides along the axis and turns freely.
             b2WheelJointDef def = b2DefaultWheelJointDef();
             def.bodyIdA = body_a;
             def.bodyIdB = body_b;
@@ -997,7 +946,6 @@ void Space::sync_joints(world::World& world, const world::Tree2D& tree) {
         const auto& groove = registry.get<TrackJoint2D>(entity);
         place(entity, groove, groove.body_a, groove.body_b);
     }
-    // Past a limit a pin's motor stops pushing, so it can't drive through the limit.
     for (const entt::entity entity : registry.view<PinJoint2D>()) {
         const auto& pin = registry.get<PinJoint2D>(entity);
         const Joint* joint = joints_.find(entity);
@@ -1019,7 +967,7 @@ void Space::build_tile_shapes(world::World& world, Body& body, TileShapes tiles,
     body.tiles = std::move(tiles);
     body.shape_key.scale = scale;
     body.info.clear();
-    body.info.reserve(body.tiles->size()); // Box2D's shapes point into it
+    body.info.reserve(body.tiles->size());
     bool warned = false;
     for (const TileShape& tile : *body.tiles) {
         ShapeInfo& info = body.info.emplace_back(ShapeInfo{.entity = body.entity,
@@ -1057,7 +1005,6 @@ void Space::build_tile_shapes(world::World& world, Body& body, TileShapes tiles,
             continue;
         }
         for (const Polygon& piece : pieces.value()) {
-            // A sliver too thin for Box2D is left out; its neighbors cover it.
             add_convex(body, def, to_corners(piece));
         }
     }
@@ -1089,7 +1036,6 @@ void Space::sync_tiles(world::World& world, const world::Tree2D& tree) {
                 layers.emplace_back(entity, std::move(shapes));
             }
         }
-        // Foliage2Ds whose instances block are static bodies the same way, after the layers.
         for (const entt::entity entity : registry.view<world::Foliage2D>()) {
             if (registry.all_of<TileLayer2D>(entity)) {
                 continue;
@@ -1163,8 +1109,6 @@ void Space::sync(world::World& world, const world::Tree2D& tree) {
         create_world(world.pool());
     }
     remove_stale(world);
-    // New bodies are made in the same order on every machine: by kind, then in each
-    // component's storage order.
     const auto each = [&]<typename Component>(Kind kind) {
         for (const entt::entity entity : registry.view<Component>()) {
             if (kind_of(registry, entity) == kind) {
@@ -1190,7 +1134,6 @@ void Space::read_back(world::World& world, const world::Tree2D& tree) {
         moves.push_back(&events.moveEvents[i]);
     }
     if (tree.nested()) {
-        // Parents first, so a body inside another is placed in its parent's new space.
         const auto depth = [&](const b2BodyMoveEvent* event) {
             const auto* body = static_cast<const Body*>(event->userData);
             std::size_t count = 0;
@@ -1217,9 +1160,6 @@ void Space::read_back(world::World& world, const world::Tree2D& tree) {
             transform.position = position;
             transform.rotation = rotation;
         } else {
-            // The body's own transform is what puts it there. The body keeps the global transform
-            // that comes back, rounding and all, so the next sync doesn't take the rounding for a
-            // move.
             tree.set_global_position(world, body->entity, position);
             tree.set_global_rotation(world, body->entity, rotation);
             const Transform2D placed = tree.global(body->entity);
@@ -1247,8 +1187,6 @@ void Space::move_characters(world::World& world, const world::Tree2D& tree, floa
         }
         Body& body = **found;
         auto& own = registry.get_or_emplace<Transform2D>(entity);
-        // A character inside another entity moves in the world, then is put back in its
-        // parent's space.
         const bool nested = tree.parent(entity) != entt::null;
         Transform2D placed = nested ? tree.global(entity) : Transform2D{};
         Transform2D& transform = nested ? placed : own;
@@ -1256,7 +1194,7 @@ void Space::move_characters(world::World& world, const world::Tree2D& tree, floa
         move_character(world_, body, transform, character, seconds);
         if (nested) {
             tree.set_global_position(world, entity, placed.position);
-            placed.position = tree.global(entity).position; // as the next sync will see it
+            placed.position = tree.global(entity).position;
         }
         if (transform.position != body.position || transform.rotation != body.rotation) {
             b2Body_SetTransform(body.id, to_b2(transform.position), b2MakeRot(transform.rotation));
@@ -1268,7 +1206,6 @@ void Space::move_characters(world::World& world, const world::Tree2D& tree, floa
 
 namespace {
 
-// The entities a body touches, by its contacts.
 void touching_bodies(b2BodyId body, std::vector<entt::entity>& out) {
     const int capacity = b2Body_GetContactCapacity(body);
     if (capacity == 0) {
@@ -1283,7 +1220,7 @@ void touching_bodies(b2BodyId body, std::vector<entt::entity>& out) {
             separation = std::min(separation, contact.manifold.points[point].separation);
         }
         if (separation > kLinearSlop) {
-            continue; // only near: Box2D keeps contacts a little ahead
+            continue;
         }
         const bool mine = B2_ID_EQUALS(b2Shape_GetBody(contact.shapeIdA), body);
         const ShapeInfo* other = info_of(mine ? contact.shapeIdB : contact.shapeIdA);
@@ -1293,8 +1230,6 @@ void touching_bodies(b2BodyId body, std::vector<entt::entity>& out) {
     }
 }
 
-// What an area's shapes overlap: its mask has the other's layer, and another area must be
-// monitorable.
 void area_overlaps(const Body& area, std::vector<std::pair<entt::entity, bool>>& out) {
     for (const b2ShapeId shape : area.shapes) {
         const int capacity = b2Shape_GetSensorCapacity(shape);
@@ -1319,11 +1254,10 @@ void area_overlaps(const Body& area, std::vector<std::pair<entt::entity, bool>>&
     }
 }
 
-} // namespace
+}
 
 namespace {
 
-// Normalized, unchanged when zero.
 Vec2 normalized(Vec2 v) {
     const float length_squared = (v.x * v.x) + (v.y * v.y);
     if (length_squared == 0.0F) {
@@ -1333,8 +1267,6 @@ Vec2 normalized(Vec2 v) {
     return {v.x / length, v.y / length};
 }
 
-// An area's gravity at a point: along its direction, or toward its center, falling off with
-// distance squared past a unit distance.
 Vec2 area_gravity(const world::Tree2D& tree, entt::entity entity, const Zone2D& area,
                   Vec2 position) {
     if (!area.gravity_point) {
@@ -1352,12 +1284,11 @@ Vec2 area_gravity(const world::Tree2D& tree, entt::entity entity, const Zone2D& 
     return normalized(to_center) * area.gravity;
 }
 
-// A body's damping with its own, by the area's damp modes.
 float with_own(float total, const std::string& mode, float own) {
     return mode == "replace" ? own : total + own;
 }
 
-} // namespace
+}
 
 Space::AreaLists Space::area_lists(const world::World& world) const {
     const entt::registry& registry = world.ecs();
@@ -1379,7 +1310,6 @@ Space::AreaLists Space::area_lists(const world::World& world) const {
             }
         }
     }
-    // Highest priority first, then in the order the areas were made.
     for (auto& [entity, list] : lists) {
         std::ranges::stable_sort(list, std::greater<>(), [&](const Body* area) {
             return registry.get<Zone2D>(area->entity).priority;
@@ -1396,7 +1326,6 @@ AreaForces Space::forces(const world::World& world, const world::Tree2D& tree, c
     bool gravity_done = false;
     bool linear_done = false;
     bool angular_done = false;
-    // The override modes, each from the highest priority down.
     const auto apply = [](const std::string& mode, auto value, auto& total, bool& done) {
         if (done || mode == "disabled") {
             return false;
@@ -1430,7 +1359,6 @@ AreaForces Space::forces(const world::World& world, const world::Tree2D& tree, c
             out.areas.push_back(area_body->entity);
         }
     }
-    // Then the project's, as the default area.
     if (!gravity_done) {
         out.gravity = out.gravity + (settings_.gravity_vector * settings_.gravity);
     }
@@ -1466,8 +1394,6 @@ void Space::apply_areas(world::World& world, const world::Tree2D& tree) {
                                 .linear_damping = key.linear_damping,
                                 .angular_damping = key.angular_damping,
                                 .pull = {}};
-        // A body in no area keeps Box2D's gravity, as before areas: the same calls, the same
-        // results.
         if (const auto found = lists.find(entity); found != lists.end()) {
             const AreaForces area = forces(world, tree, *body, &found->second);
             const auto& rigid = registry.get<RigidBody2D>(entity);
@@ -1491,7 +1417,6 @@ void Space::apply_areas(world::World& world, const world::Tree2D& tree) {
             if (environment.angular_damping != was.angular_damping) {
                 b2Body_SetAngularDamping(body->id, environment.angular_damping);
             }
-            // What it rests in changed, so it may not rest any more.
             if (!b2Body_IsAwake(body->id)) {
                 b2Body_SetAwake(body->id, true);
             }
@@ -1517,10 +1442,6 @@ void Space::step(world::World& world, float seconds) {
     world::PhysicsDebug* debug = world::physics_debug(world);
     debug_ = debug != nullptr ? &debug->add(world.tick(), 2) : nullptr;
 
-    // Animatable bodies move to their Transform2D during the step, pushing what is in the way.
-    // Bodies with constant velocities move at them too, from half a step behind where they are
-    // to half a step ahead, so what touches them moves as if they moved; after the step they go
-    // back.
     std::vector<Body*> carriers;
     for (auto& [entity, body] : bodies_) {
         const bool animated =
@@ -1541,7 +1462,6 @@ void Space::step(world::World& world, float seconds) {
         const bool moving = animated && (transform.position != body->position ||
                                          transform.rotation != body->rotation);
         if (carrying) {
-            // The constant velocities plus the move, as for kinematic bodies.
             Vec2 linear = body->constant_linear_velocity;
             float angular = body->constant_angular_velocity;
             if (moving) {
@@ -1569,7 +1489,6 @@ void Space::step(world::World& world, float seconds) {
     apply_fields(world, tree, seconds);
     apply_water(world, seconds);
 
-    // Constant forces every tick, and impulses queued since the last.
     for (auto& [entity, body] : bodies_) {
         if (body->kind != Kind::Rigid) {
             continue;
@@ -1670,7 +1589,6 @@ void Space::emit_events(world::World& world) {
         return back(id) || back(other);
     };
     for (const auto& pair : touching_) {
-        // Nothing reports for an entity that is gone.
         if (!now.contains(pair) && !replaced(pair) && world.find(std::get<0>(pair)) != entt::null) {
             emit(pair, false);
         }
@@ -1686,14 +1604,11 @@ void Space::emit_events(world::World& world) {
 
 world::MemoryPart Space::memory() const {
     world::MemoryPart part{"physics2d", 0, {}, {}};
-    // Bodies and joints are the entities'; Box2D's own counts add the ground joints hold on to.
     part.counts = {{"bodies", bodies_.size() + tiles_.size()},
                    {"contacts", 0},
                    {"joints", joints_.size()},
                    {"shapes", 0}};
     if (B2_IS_NON_NULL(world_)) {
-        // byteCount counts what Box2D allocated for every world in the process; a session or
-        // game has one.
         const b2Counters counters = b2World_GetCounters(world_);
         const auto count = [](int n) { return static_cast<std::uint64_t>(std::max(n, 0)); };
         part.bytes = count(counters.byteCount);
@@ -1702,7 +1617,6 @@ world::MemoryPart Space::memory() const {
     }
     part.bytes += ((bodies_.size() + tiles_.size()) * (sizeof(Body) + sizeof(void*))) +
                   (joints_.size() * sizeof(EntityMap<Joint>::Entry));
-    // Cloth2Ds' sheets, counted only in worlds that have them.
     std::uint64_t points = 0;
     for (const auto& [entity, cloth] : cloths_) {
         points += cloth->points.current.size();
@@ -1759,4 +1673,4 @@ Contacts Space::contacts(const world::World& world, entt::entity entity) const {
     return out;
 }
 
-} // namespace slash::physics2d::detail
+}

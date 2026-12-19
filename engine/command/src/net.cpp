@@ -27,10 +27,9 @@ constexpr std::int64_t kMaxPort = 65535;
 constexpr std::int64_t kMaxClients = 4095;
 constexpr std::int64_t kMaxLatency = 600;
 
-// The transport the world's multiplayer runs on, kept beside it for net.state.
 struct Network {
     std::string transport = "offline";
-    int port = 0; // a server's
+    int port = 0;
     std::weak_ptr<net::ENetPeer> enet;
 };
 
@@ -81,7 +80,6 @@ const char* status_name(net::ConnectionStatus status) {
     return "disconnected";
 }
 
-// Puts the world's multiplayer on a peer, closing the one before.
 Reply use_peer(world::World& world, std::shared_ptr<net::Peer> peer, Network info) {
     net::Multiplayer& multiplayer = net::multiplayer(world);
     multiplayer.peer().close();
@@ -99,7 +97,6 @@ Reply use_peer(world::World& world, std::shared_ptr<net::Peer> peer, Network inf
     return Reply::success(std::move(out));
 }
 
-// A PEM file in the project, for TLS.
 Result<std::string> read_pem(const Session& session, std::string_view path) {
     auto file = session.resolve_path(path);
     if (!file) {
@@ -258,7 +255,6 @@ Reply net_close(Session& session, const json::Value& params) {
     return Reply::success(std::move(out));
 }
 
-// The fakes a session answers HTTP requests from, kept beside the world.
 struct SessionHttp {
     net::HttpFakes fakes;
 };
@@ -336,7 +332,6 @@ Reply net_http_fake(Session& session, const json::Value& params) {
             }
         }
         if (const json::Value* body = params.find("body"); body != nullptr) {
-            // Text as it is; any other JSON as JSON, with its content type.
             if (body->is_string()) {
                 fake.body = body->as_string();
             } else {
@@ -460,7 +455,6 @@ Reply net_rpc(Session& session, const json::Value& params) {
     return Reply::success(json::Object{});
 }
 
-// net.input: an input for an entity this peer predicts, as game code's Multiplayer::input.
 Reply net_input(Session& session, const json::Value& params) {
     world::World& world = session.world();
     net::Multiplayer& multiplayer = net::multiplayer(world);
@@ -498,7 +492,6 @@ Reply net_input(Session& session, const json::Value& params) {
     return Reply::success(std::move(out));
 }
 
-// net.rewind: a read command run with every NetRewind put back where a peer saw it.
 Reply net_rewind(Session& session, const json::Value& params) {
     world::World& world = session.world();
     net::Multiplayer& multiplayer = net::multiplayer(world);
@@ -534,11 +527,10 @@ Reply net_rewind(Session& session, const json::Value& params) {
     return Reply::success(std::move(out));
 }
 
-} // namespace
+}
 
 void install_session_http(world::World& world, net::HttpSender network) {
     auto http = std::make_shared<SessionHttp>();
-    // The fakes live as long as the world, which keeps the sender that reads them.
     net::install_http(world,
                       [http, sender = http->fakes.sender(std::move(network))](
                           net::HttpRequest request, std::function<void(net::HttpReply)> done) {
@@ -699,4 +691,4 @@ void register_net_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

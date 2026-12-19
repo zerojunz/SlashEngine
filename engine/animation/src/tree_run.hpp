@@ -2,10 +2,6 @@
 
 #pragma once
 
-// One tick of an animation tree's nodes:
-// each node works out its inputs' weights and times and passes them on, down to the animations,
-// which the mixer then blends (tree_system.cpp).
-
 #include "internal.hpp"
 
 #include "slash/animation/tree.hpp"
@@ -21,28 +17,24 @@
 
 namespace slash::animation::detail {
 
-// What a node is played with.
 struct PlaybackInfo {
     double time = 0.0;
     double delta = 0.0;
     double start = 0.0;
     double end = 0.0;
     bool seeked = false;
-    bool external = false; // is_external_seeking
+    bool external = false;
     LoopedFlag looped = LoopedFlag::None;
     float weight = 0.0F;
 };
 
-// An animation the tree plays this tick: how far in
-// it is and how much each of the tree's tracks counts.
 struct AnimationInstance {
-    std::string name; // in the tree: "Walk", or "library/Walk"
+    std::string name;
     const Animation* animation = nullptr;
     PlaybackInfo info;
     std::vector<float> track_weights;
 };
 
-// The animation_started and animation_finished signals a tick emits, in order.
 struct TreeSignal {
     std::string kind;
     std::string animation;
@@ -51,11 +43,9 @@ struct TreeSignal {
 struct TreeTick {
     std::vector<AnimationInstance> instances;
     std::vector<TreeSignal> signals;
-    std::string invalid; // why the tree plays nothing this tick; "" when it plays
+    std::string invalid;
 };
 
-// A tree's parameters as it plays: those callers set (AnimationGraph.parameters) and those it
-// keeps (AnimationGraph.state), each left out while it has its default value.
 class TreeParameters {
 public:
     TreeParameters(const std::vector<TreeParameter>& list, json::Object& inputs,
@@ -72,21 +62,15 @@ private:
 
 struct TreeContext {
     const AnimationTreeResource& tree;
-    // The animation a name in the tree stands for, or null.
     std::function<const Animation*(const std::string& name)> animation;
     std::size_t track_count = 0;
-    // For each node, the tracks its filters name, by index.
     const std::vector<std::vector<int>>& filters;
-    // Mixed into OneShot's random restart delays, so each entity's differ but runs repeat.
     std::uint64_t seed = 0;
 };
 
-// Processes a tree for one tick of delta seconds;
-// started seeks every node to its start, as the first tick after the tree is turned on does.
 [[nodiscard]] TreeTick run_tree(const TreeContext& context, TreeParameters& parameters,
                                 double delta, bool started);
 
-// A TreeCurve's value at an offset from 0 to 1.
 [[nodiscard]] double sample_curve(const TreeCurve& curve, double offset);
 
-} // namespace slash::animation::detail
+}

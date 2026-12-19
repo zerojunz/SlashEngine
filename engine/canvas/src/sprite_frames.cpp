@@ -10,10 +10,8 @@
 namespace slash::canvas {
 namespace {
 
-// A frame is at least a pixel, and a texture at most 16384 pixels on a side.
 constexpr std::int64_t kMaxFrames = 16384;
 
-// Most frames a sheet that leaves out "frames" may have, each made as its own entry.
 constexpr std::int64_t kMaxSheetFrames = 65536;
 
 json::Value integer(std::string_view description, std::int64_t minimum, std::int64_t fallback) {
@@ -39,7 +37,7 @@ std::string path_error() {
            "\"..\" parts";
 }
 
-} // namespace
+}
 
 json::Value sprite_frames_schema() {
     json::Value frame;
@@ -204,4 +202,4 @@ Result<SpriteFrames> parse_sprite_frames(const json::Value& doc) {
     return out;
 }
 
-} // namespace slash::canvas
+}

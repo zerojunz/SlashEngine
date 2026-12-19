@@ -146,4 +146,4 @@ bool skipped_folder(const fs::path& name) {
     return text.starts_with(".") || text == "build" || text == "game";
 }
 
-} // namespace slash::exporter::detail
+}

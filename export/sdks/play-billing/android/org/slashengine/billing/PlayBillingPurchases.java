@@ -26,28 +26,16 @@ import org.json.JSONObject;
 import org.slashengine.services.PurchasesBackend;
 import org.slashengine.services.Reports;
 
-/**
- * The purchases backend over Google Play Billing:
- * product details for the products, the billing flow for purchases, consuming consumables and
- * acknowledging the rest when the game finishes them, and the purchases Play holds for restore.
- * Transactions and receipts are Play's purchase tokens, which the game's server checks with the
- * Google Play Developer API. Everything runs on the UI thread, where Play calls back.
- */
 public final class PlayBillingPurchases implements PurchasesBackend, PurchasesUpdatedListener {
     private Activity activity;
     private Reports reports;
     private BillingClient client;
-    // What runs once the client is connected, and what runs if it can't connect.
     private final List<Runnable[]> waiting = new ArrayList<>();
     private boolean connecting;
-    // Why the client couldn't connect, the last time it didn't.
     private String lastError = "";
-    // The game's products: their types, and what Play said about each, by ID.
     private final Map<String, String> types = new HashMap<>();
     private final Map<String, ProductDetails> details = new HashMap<>();
-    // Purchases the game hasn't finished, by purchase token.
     private final Map<String, Purchase> purchases = new HashMap<>();
-    // The product of the billing flow on screen, for a cancel that names none.
     private String buying;
 
     @Override
@@ -71,10 +59,6 @@ public final class PlayBillingPurchases implements PurchasesBackend, PurchasesUp
                                         .build());
     }
 
-    /**
-     * Runs work on the UI thread once the client is connected, connecting it if it isn't, or
-     * failed with why it couldn't connect (lastError).
-     */
     private void whenReady(Runnable work, Runnable failed) {
         activity.runOnUiThread(
                 () -> {
@@ -96,7 +80,6 @@ public final class PlayBillingPurchases implements PurchasesBackend, PurchasesUp
 
                                 @Override
                                 public void onBillingServiceDisconnected() {
-                                    // The next call connects again.
                                 }
                             });
                 });
@@ -152,7 +135,6 @@ public final class PlayBillingPurchases implements PurchasesBackend, PurchasesUp
         }
         whenReady(
                 () -> {
-                    // Play takes one product type a query.
                     List<ProductDetails> found = new ArrayList<>();
                     int[] left = {(inapp.isEmpty() ? 0 : 1) + (subs.isEmpty() ? 0 : 1)};
                     String[] failure = {null};
@@ -200,7 +182,6 @@ public final class PlayBillingPurchases implements PurchasesBackend, PurchasesUp
                 () -> reports.productsFailed(lastError));
     }
 
-    /** What Play said about the products, as Reports.products takes it. */
     private String productsJson(List<ProductDetails> found) {
         JSONArray out = new JSONArray();
         try {
@@ -230,12 +211,10 @@ public final class PlayBillingPurchases implements PurchasesBackend, PurchasesUp
                 }
             }
         } catch (JSONException error) {
-            // put only throws for numbers that aren't finite.
         }
         return out.toString();
     }
 
-    /** A subscription's base plan, the offer with no offer ID, or else its first offer. */
     private static ProductDetails.SubscriptionOfferDetails basePlan(ProductDetails product) {
         List<ProductDetails.SubscriptionOfferDetails> offers =
                 product.getSubscriptionOfferDetails();
@@ -250,7 +229,6 @@ public final class PlayBillingPurchases implements PurchasesBackend, PurchasesUp
         return offers.get(0);
     }
 
-    /** The price a subscription's base plan renews at: its last pricing phase. */
     private static ProductDetails.PricingPhase recurringPhase(ProductDetails product) {
         ProductDetails.SubscriptionOfferDetails plan = basePlan(product);
         if (plan == null) {
@@ -260,7 +238,6 @@ public final class PlayBillingPurchases implements PurchasesBackend, PurchasesUp
         return phases.isEmpty() ? null : phases.get(phases.size() - 1);
     }
 
-    /** Reports the purchases Play holds that the game hasn't finished. */
     private void deliverUnfinished() {
         queryPurchases(
                 (purchase, type) -> {
@@ -278,7 +255,6 @@ public final class PlayBillingPurchases implements PurchasesBackend, PurchasesUp
         void visit(Purchase purchase, String type);
     }
 
-    /** Visits what Play holds of both product types, then runs done with an error or null. */
     private void queryPurchases(PurchaseVisitor visitor, ErrorCallback done) {
         String[] queries = {BillingClient.ProductType.INAPP, BillingClient.ProductType.SUBS};
         int[] left = {queries.length};

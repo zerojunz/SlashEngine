@@ -42,8 +42,6 @@ namespace world = slash::world;
 namespace fs = std::filesystem;
 using slash::Vec3;
 
-// A world with the built-in components and the canvas asset types, seeing the 3D world through a
-// camera at the origin, looking down -z.
 struct Scene {
     std::map<std::string, std::string, std::less<>> files;
     asset::Assets assets{asset::FileSource{
@@ -98,7 +96,6 @@ render::Vertex3D corner(float x, float y) {
     return vertex;
 }
 
-// A unit quad facing +z in two materials' surfaces, each with a one-triangle LOD.
 std::shared_ptr<const scene3d::Model> quads() {
     scene3d::Model model;
     model.materials.resize(2);
@@ -120,7 +117,6 @@ std::shared_ptr<const scene3d::Model> quads() {
     return std::make_shared<const scene3d::Model>(std::move(model));
 }
 
-// The way a merged triangle faces, by its winding: + for +z.
 float facing(const scene3d::ModelSurface& surface, std::size_t triangle) {
     const auto& a = surface.vertices[surface.indices[triangle * 3]].position;
     const auto& b = surface.vertices[surface.indices[(triangle * 3) + 1]].position;
@@ -155,7 +151,7 @@ constexpr std::string_view kVillage = R"({"format": 1, "entities": {
                              "Model3D": {"mesh": "models/house.model.json"}}}
 }})";
 
-} // namespace
+}
 
 TEST_CASE("VisibilityRange3D hides meshes out of range, and children while their stand-in is far") {
     Scene scene;
@@ -169,7 +165,6 @@ TEST_CASE("VisibilityRange3D hides meshes out of range, and children while their
     CHECK(captured.meshes == 1);
     CHECK(captured.out_of_range == 2);
 
-    // A stand-in at 40 that takes over from 50: it hides, and its child draws.
     const entt::entity proxy =
         scene.create("proxy", R"({"Transform3D": {"position": [0, 0, -40]}, "Model3D": {},
                                   "BoxGeometry": {}, "VisibilityRange3D": {"begin": 50}})");
@@ -181,14 +176,11 @@ TEST_CASE("VisibilityRange3D hides meshes out of range, and children while their
     captured = scene.capture();
     CHECK(captured.meshes == 2);
     CHECK(captured.out_of_range == 3);
-    // Nearer the stand-in than 30, it takes over: the child hides.
     scene.world.ecs().get<world::VisibilityRange3D>(proxy).begin = 30.0F;
     captured = scene.capture();
     CHECK(captured.meshes == 2);
     CHECK(captured.out_of_range == 3);
     scene.world.ecs().get<world::Transform3D>(scene.world.find("camera")).position = {0, 0, -35};
-    // Now 5 from the stand-in, which hides, and the child draws; near (30 away) and far (5 away)
-    // are in range, between (20 away) is out.
     captured = scene.capture();
     CHECK(captured.out_of_range == 2);
 }
@@ -208,12 +200,10 @@ TEST_CASE("an HLOD merges its sources' surfaces by material at a coarser LOD") {
     const scene3d::Hlod& hlod = full.value();
     CHECK(hlod.source_triangles == 8);
     CHECK(hlod.triangles == 8);
-    // One surface per material, both sources in each.
     REQUIRE(hlod.model.meshes.size() == 1);
     REQUIRE(hlod.model.meshes[0].surfaces.size() == 2);
     CHECK(hlod.model.materials.size() == 2);
     CHECK(hlod.model.parts.size() == 1);
-    // Around the middle of x 10 to 14, y 0 to 1.
     CHECK(hlod.center.x == doctest::Approx(12.0));
     CHECK(hlod.center.y == doctest::Approx(0.5));
     const scene3d::ModelSurface& red = hlod.model.meshes[0].surfaces[0];
@@ -221,13 +211,11 @@ TEST_CASE("an HLOD merges its sources' surfaces by material at a coarser LOD") {
     CHECK(red.indices.size() == 12);
     CHECK(red.vertices.size() == 8);
     CHECK(red.vertices[0].position[0] == doctest::Approx(-2.0F));
-    // The mirrored copy's triangles still face +z, as its normals do.
     for (std::size_t triangle = 0; triangle < 4; ++triangle) {
         CHECK(facing(red, triangle) > 0.0F);
     }
     CHECK(red.vertices[4].normal[2] == doctest::Approx(1.0F));
 
-    // At half the detail, each surface's one-triangle LOD.
     auto coarse = scene3d::build_hlod(sources, 0.5F);
     REQUIRE(coarse.ok());
     CHECK(coarse.value().triangles == 4);
@@ -267,8 +255,6 @@ TEST_CASE("hlod.build writes a stand-in for a group and swaps it in far away") {
     CHECK(built["sources"] == parse(R"(["house_1", "house_2", "house_3"])"));
     CHECK(built["materials"] == 2);
     CHECK(built["triangles"].as_int() < built["source_triangles"].as_int());
-    // Four times the radius of a group 10.6 wide, 3.5 high and 2.6 deep, measured at full detail
-    // so it does not move with the coarse surfaces' rounding.
     CHECK(built["distance"] == 23);
     CHECK(fs::exists(root / "main.village_hlod.glb"));
 
@@ -283,12 +269,10 @@ TEST_CASE("hlod.build writes a stand-in for a group and swaps it in far away") {
     for (const char* house : {"house_1", "house_2", "house_3"}) {
         CHECK((world.ecs().get<world::VisibilityRange3D>(world.find(house)).parent == hlod));
     }
-    // The stand-in reads back as a model of the merged triangles.
     json::Value inspected = call("model.inspect", R"({"path": "main.village_hlod.glb"})");
     REQUIRE(inspected["meshes"].as_array().size() == 1);
     CHECK(inspected["meshes"].as_array()[0]["triangles"] == built["triangles"]);
 
-    // Built again, it updates the same stand-in; undo takes it all back.
     call("hlod.build", R"({"ids": ["house_1", "house_2"], "id": "village_hlod", "distance": 60})");
     CHECK(world.ecs().get<world::VisibilityRange3D>(hlod).begin == doctest::Approx(60.0F));
     call("undo", "{}");
@@ -299,7 +283,6 @@ TEST_CASE("hlod.build writes a stand-in for a group and swaps it in far away") {
     CHECK_FALSE(world.ecs().all_of<world::VisibilityRange3D>(world.find("house_1")));
     CHECK_FALSE(fs::exists(root / "main.village_hlod.glb"));
 
-    // Errors name the parameter.
     command::Reply reply = session.call("hlod.build", parse(R"({"ids": ["village"]})"));
     REQUIRE_FALSE(reply.ok);
     CHECK(reply.message.starts_with("/ids/0:"));

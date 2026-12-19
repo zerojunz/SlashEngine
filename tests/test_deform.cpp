@@ -1,5 +1,3 @@
-// Damage that doesn't break: dents, holes and carves in 3D meshes and 2D outlines, craters in
-// terrain, tile maps losing cells, and cloth tearing in 2D and 3D.
 
 #include "slash/asset/assets.hpp"
 #include "slash/canvas/canvas.hpp"
@@ -52,7 +50,6 @@ world::DamageProfile profile_of(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// A world with files in memory, drawing (for the cuts), both physics and its events.
 struct Scene {
     std::map<std::string, std::string, std::less<>> files;
     asset::Assets assets{asset::FileSource{
@@ -104,7 +101,6 @@ struct Scene {
             events, [&](const world::Event& event) { return event.kind == kind; }));
     }
 
-    // Damage that a profile turns into dealt damage of a kind, for amounts that deal it.
     [[nodiscard]] float amount_for(std::string_view profile, std::string_view kind,
                                    float dealt) const {
         const world::DamageProfile p = profile_of(files.at(std::string(profile)));
@@ -146,7 +142,7 @@ const std::vector<Vec2>& outline(const Scene& scene, entt::entity entity) {
     return shape->polygon;
 }
 
-} // namespace
+}
 
 TEST_CASE("deform: materials say how damage that doesn't break changes their shape") {
     const world::DamageProfile metal = profile_of(R"({"format": 1, "material": "metal"})");
@@ -159,7 +155,7 @@ TEST_CASE("deform: materials say how damage that doesn't break changes their sha
         R"({"format": 1, "material": "wood", "deform": {"hole": 0.01, "max_hole": 0.05}})");
     CHECK(custom.deform.hole == doctest::Approx(0.01));
     CHECK(custom.deform.max_hole == doctest::Approx(0.05));
-    CHECK(custom.deform.carve > 0.0F); // wood's, kept
+    CHECK(custom.deform.carve > 0.0F);
     CHECK_FALSE(world::validate_damage(parse(R"({"format": 1, "deform": {"dnet": 1}})")).empty());
 }
 
@@ -184,7 +180,6 @@ TEST_CASE("deform: a blow dents a 3D plate, a shot holes it and a blast carves i
     REQUIRE_MESSAGE(piece.ok(), (piece.ok() ? "" : piece.error().message));
     CHECK(piece.value()->volume < 2.0 * 2.0 * 0.3);
     CHECK(piece.value()->mesh.triangles > 12);
-    // Dents don't change what it collides as.
     CHECK(scene.world.ecs().get<const world::Collider3D>(plate).shape == "box");
 
     auto holed = physics3d::damage_body(scene.world, plate, 30.0F, "pierce", Vec3{0.5F, 1, 0.15F},
@@ -192,7 +187,6 @@ TEST_CASE("deform: a blow dents a 3D plate, a shot holes it and a blast carves i
     REQUIRE(holed.ok());
     CHECK(holed.value().deformed == "hole");
     REQUIRE(destructible.carves.size() == 1);
-    // A holed static body collides as its triangles, so things go through the hole.
     CHECK(scene.world.ecs().get<const world::Collider3D>(plate).shape == "concave_polygon");
     const double after_hole = scene3d::damaged_piece_of(scene.world, plate).value()->volume;
 
@@ -247,7 +241,7 @@ TEST_CASE("deform: a blast digs a crater in an Terrain3D made of soil") {
     const auto& terrain = scene.world.ecs().get<const world::Terrain3D>(ground);
     REQUIRE(terrain.craters.size() == 1);
     const world::TerrainCrater& crater = terrain.craters[0];
-    CHECK(crater.radius == doctest::Approx(2.0)); // 100 x 0.02 meters, a meter a cell
+    CHECK(crater.radius == doctest::Approx(2.0));
     const auto data = scene3d::terrain_data(scene.world, ground);
     REQUIRE(data != nullptr);
     const auto height = [&](int x, int z) {
@@ -255,9 +249,8 @@ TEST_CASE("deform: a blast digs a crater in an Terrain3D made of soil") {
     };
     CHECK(height(16, 16) == doctest::Approx(-0.8));
     CHECK(height(17, 16) < 0.0F);
-    CHECK(height(18, 16) > 0.0F); // the rim
+    CHECK(height(18, 16) > 0.0F);
     CHECK(height(4, 4) == doctest::Approx(0.0));
-    // A blast high above the ground doesn't reach it.
     CHECK(physics3d::damage_area(scene.world, Vec3{8, 10, 8}, 5.0F, blast, "explosive").empty());
 }
 
@@ -269,7 +262,6 @@ TEST_CASE("deform: 2D outlines are carved, holed and dented, and cut-off parts f
     const entt::entity crate = scene.create("crate", kCrate2D);
     scene.step(1);
 
-    // A blast at its right edge takes a round bite out of it: 20 pixels across.
     const float bite = scene.amount_for("crate.damage.json", "explosive", 20.0F / (0.004F * 64.0F));
     auto carved = physics2d::damage_body_2d(scene.world, crate, bite, "explosive", Vec2{32, 0});
     REQUIRE(carved.ok());
@@ -279,7 +271,6 @@ TEST_CASE("deform: 2D outlines are carved, holed and dented, and cut-off parts f
     CHECK(polygon_area(outline(scene, crate)) == doctest::Approx(4096.0 - half_disc).epsilon(0.03));
     CHECK(scene.world.ecs().get<const world::Polygon2D>(crate).polygon.size() > 4);
 
-    // A shot from the left leaves a round hole just inside, opened to the edge by a slot.
     const float shot = scene.amount_for("crate.damage.json", "pierce", 5.0F / (0.003F * 64.0F));
     auto holed = physics2d::damage_body_2d(scene.world, crate, shot, "pierce", Vec2{-32, 0}, 0.0F,
                                            Vec2{1, 0});
@@ -289,14 +280,12 @@ TEST_CASE("deform: 2D outlines are carved, holed and dented, and cut-off parts f
     CHECK(polygon_area(outline(scene, crate)) ==
           doctest::Approx(4096.0 - half_disc - disc).epsilon(0.03));
 
-    // A blow on top dents it in.
     const double before_dent = polygon_area(outline(scene, crate));
     auto dented = physics2d::damage_body_2d(scene.world, crate, 2000.0F, "blunt", Vec2{0, -32});
     REQUIRE(dented.ok());
     CHECK(dented.value().deformed == "dent");
     CHECK(polygon_area(outline(scene, crate)) < before_dent - 10.0);
 
-    // A blast through the middle of a bar cuts it in two: one part falls away.
     const entt::entity bar = scene.create("bar", R"({"Transform2D": {"position": [200, 0]},
         "StaticBody2D": {}, "Collider2D": {"shape": "rectangle", "size": [128, 16]},
         "Polygon2D": {"polygon": [[-64, -8], [64, -8], [64, 8], [-64, 8]]},
@@ -327,7 +316,6 @@ TEST_CASE("deform: a blast takes the cells it reaches out of a destructible tile
                  "rrrrrrrr", "rrrrrrrr", "rrrrrrrr", "rrrrrrrr"]},
         "Destructible2D": {"profile": "ground.damage.json"}})");
     scene.step(1);
-    // 20 pixels of reach: the four cells round (64, 64).
     const float blast =
         scene.amount_for("ground.damage.json", "explosive", 20.0F / (0.02F * 64.0F));
     const auto hurt =
@@ -358,13 +346,11 @@ TEST_CASE("deform: 2D cloth tears where it is cut, and the part torn off falls")
     const std::vector<bool> drawn = world::cloth_triangles_2d(grid);
     CHECK(std::ranges::count(drawn, false) > 0);
     CHECK(std::ranges::count(drawn, true) > 0);
-    // Nothing joins the bottom half to the held top any more: it falls past its max distance.
     scene.step(60);
     const world::ClothPoints2D* points = world::cloth_points_2d(scene.world, cape);
     REQUIRE(points != nullptr);
     CHECK(points->current.back().y > 300.0F);
     CHECK(points->current.front().y == doctest::Approx(0.0));
-    // Tearing again where it is already torn tears nothing more.
     CHECK(physics2d::tear_cloth_2d(scene.world, cape, Vec2{0, 48}, 1.0F).empty());
 }
 
@@ -376,7 +362,6 @@ TEST_CASE("deform: 2D cloth pulled past its tear_stretch tears by itself") {
     scene.step(60);
     CHECK_FALSE(scene.world.ecs().get<const world::Cloth2D>(sheet).torn.empty());
     CHECK(scene.count("torn") > 0);
-    // Without a limit it only stretches.
     Scene loose;
     const entt::entity whole = loose.create("sheet", R"({"Transform2D": {},
         "Cloth2D": {"size": [48, 96], "columns": 4, "rows": 8, "stiffness": 0.05, "long_range_attachment": false,
@@ -400,7 +385,6 @@ TEST_CASE("deform: a 3D soft body tears where it is cut and is made again withou
     const auto pose = scene3d::soft_body_pose(scene.world, flag);
     REQUIRE(pose != nullptr);
     CHECK(pose->torn == torn);
-    // Its points are where they were: it hangs on, falling no faster.
     const auto points = physics3d::soft_body_points(scene.world, flag);
     REQUIRE(points.has_value());
     CHECK(points->points.size() == 25);

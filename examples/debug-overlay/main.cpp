@@ -1,12 +1,3 @@
-// The debug overlay and collision shapes: what a person watching a running game sees, and what
-// an agent sees of the same shapes in a captured frame.
-//
-// The scene has ground, a hill whose outline is a concave PolygonCollider2D, a one-way ledge, a
-// crate that falls onto it, a coin (an area) and a disabled gate. An agent first captures a frame
-// with the shapes drawn, as frame.capture's "collisions" draws them. Then a person runs the game
-// as slash-cli run --debug-overlay shows it: the host hands each input event to the overlay
-// first, runs the overlay each tick before the game, and draws its panel over the frame. The
-// person moves the mouse over the crate, pauses, steps twice, turns the shapes on and plays on.
 
 #include "slash/canvas/canvas.hpp"
 #include "slash/command/builtin.hpp"
@@ -40,8 +31,6 @@ using slash::Vec2;
 
 constexpr double kTick = 1.0 / 60.0;
 
-// A running game, as slash-cli run has it: the session with play and pause, a canvas (on the
-// null device, which counts what it would draw) and the overlay.
 struct Host {
     world::ComponentRegistry components;
     command::Registry commands;
@@ -62,7 +51,6 @@ struct Host {
         debug::register_commands(commands, *overlay);
     }
 
-    // Prints the call as an agent would make it, then the reply.
     void call(std::string_view name, std::string_view params) const {
         const json::Value value = json::parse(params).value();
         std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -75,14 +63,12 @@ struct Host {
 
     [[nodiscard]] Vec2 viewport() const { return ui::settings(session->world()).viewport; }
 
-    // A window event: the overlay sees it first, and the game gets what it doesn't take.
     void send(const input::Event& event) const {
         if (!overlay->handle(event)) {
             input::push(session->world(), event);
         }
     }
 
-    // One tick of the host's loop and the frame after it.
     void frame() const {
         overlay->update(*session, {.fps = 60.0, .frame_ms = 16.7, .tick_seconds = kTick}, *renderer,
                         viewport());
@@ -101,7 +87,6 @@ struct Host {
         }
     }
 
-    // The mouse moving to a point.
     void move(Vec2 to) const {
         input::Event motion;
         motion.type = input::EventType::MouseMotion;
@@ -109,7 +94,6 @@ struct Host {
         send(motion);
     }
 
-    // A click on one of the panel's buttons, where it is on screen.
     void click(std::string_view button) const {
         const world::World& panel = *overlay->world();
         const ui::Layout placed = ui::layout(panel, *ui::fonts(panel), viewport());
@@ -134,7 +118,6 @@ struct Host {
         send(event);
     }
 
-    // What the panel shows.
     void print_panel() const {
         for (const std::string& line : overlay->lines()) {
             std::printf("  | %s\n", line.c_str());
@@ -142,7 +125,7 @@ struct Host {
     }
 };
 
-} // namespace
+}
 
 int main() {
     const Host host;
@@ -151,8 +134,6 @@ int main() {
     std::puts("-- an agent looks at the collision shapes in a captured frame");
     host.call("step", R"({"ticks": 45})");
     host.call("frame.capture", R"({"points": [[360, 204], [600, 40]]})");
-    // The crate on the ledge, the ledge's one-way arrow, the hill, the coin, the disabled gate
-    // and the sky.
     host.call("frame.capture", R"({"collisions": true,
                                    "points": [[360, 204], [360, 236], [480, 300], [240, 260],
                                               [600, 280], [600, 40]]})");

@@ -22,8 +22,6 @@
 
 #include "fsr3.hlsl"
 
-// The prepare inputs pass's motion vectors and luma, the prepare reactivity pass's masks and the
-// lumas the frame before kept.
 Texture2D<float4> dilated_motion : register(t0, space2);
 Texture2D<float4> reactive_masks : register(t1, space2);
 Texture2D<float4> current_luma : register(t2, space2);
@@ -67,7 +65,6 @@ LumaInstabilityFactorData ComputeLumaInstabilityFactor(LumaInstabilityFactorData
         }
         fLumaInstability = float(fMaxSimilarity > fSimilarity0);
     }
-    // Shift the history.
     data.fLumaHistory = float4(fCurrentFrameLuma, data.fLumaHistory.xyz);
     data.fLumaHistory /= Exposure();
     data.fLumaInstabilityFactor = fLumaInstability * float(data.fLumaHistory[N_MINUS_4] != 0.0);

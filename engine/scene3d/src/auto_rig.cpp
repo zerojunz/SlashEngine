@@ -13,14 +13,9 @@
 #include <string_view>
 #include <vector>
 
-// A humanoid skeleton fitted to a mesh by its proportions, the rigging a service such as Meshy's
-// does with a model of the body: no code of anyone's, only the averages of a standing figure.
 namespace slash::scene3d {
 namespace {
 
-// A bone of the fitted skeleton: its profile name, its parent (an index into the list, before
-// it) and where its head is, as fractions of the figure: x from the middle across the width, y
-// up from the floor and z forward from the middle, each times the height.
 struct Placed {
     std::string_view name;
     int parent;
@@ -40,7 +35,6 @@ Vec3 normalized(Vec3 v) {
     return l > 0.0F ? v * (1.0F / l) : v;
 }
 
-// How far p is from the segment from a to b.
 float to_segment(Vec3 p, Vec3 a, Vec3 b) {
     const Vec3 ab = b - a;
     const float span = dot(ab, ab);
@@ -48,8 +42,6 @@ float to_segment(Vec3 p, Vec3 a, Vec3 b) {
     return length(p - (a + (ab * t)));
 }
 
-// The side a bone is on: 1 for the figure's left (+x, as the profile faces +z), -1 for its
-// right, 0 for the middle.
 int side_of(std::string_view name) {
     if (name.starts_with("Left")) {
         return 1;
@@ -63,13 +55,12 @@ world::Affine3D translation(Vec3 at) {
     return out;
 }
 
-} // namespace
+}
 
 Result<Model> rig_humanoid(const Model& model) {
     if (!model.skins.empty()) {
         return make_error(ErrorCode::InvalidArgument, "the model is rigged already");
     }
-    // The figure's bounds, its parts placed.
     Vec3 low{std::numeric_limits<float>::max(), std::numeric_limits<float>::max(),
              std::numeric_limits<float>::max()};
     Vec3 high = low * -1.0F;
@@ -92,13 +83,10 @@ Result<Model> rig_humanoid(const Model& model) {
     const Vec3 middle{(low.x + high.x) * 0.5F, low.y, (low.z + high.z) * 0.5F};
     const float half_width = (high.x - low.x) * 0.5F;
 
-    // Where the arms reach: the hands a little in from the widest point, at the height of what
-    // is out there (level in a T-pose, lower in an A-pose), or hanging an arm's length below the
-    // shoulders when nothing reaches past the body.
     constexpr float kShoulder = 0.81F;
     constexpr float kUpperArm = 0.11F;
     constexpr float kArm = 0.34F;
-    constexpr float kBody = 0.2F; // half a figure's width without its arms
+    constexpr float kBody = 0.2F;
     const float spread = half_width / height;
     const float hand_x = std::clamp(spread - 0.04F, kUpperArm + 0.04F, kUpperArm + kArm);
     float hand_y = kShoulder - kArm;
@@ -149,8 +137,6 @@ Result<Model> rig_humanoid(const Model& model) {
     }
     const auto place = [&](Vec3 fraction) { return middle + (fraction * height); };
 
-    // Each bone's segment, from its head to its child's (or on past its end for the last of a
-    // chain), which vertices are weighted by their distance from.
     std::vector<std::array<Vec3, 2>> segments(bones.size());
     for (std::size_t i = 0; i < bones.size(); ++i) {
         const Vec3 head = place(bones[i].head);
@@ -199,8 +185,6 @@ Result<Model> rig_humanoid(const Model& model) {
     }
     out.skins.push_back(std::move(skin));
 
-    // The parts, placed in the model's space, each weighted to its two nearest bones on its side
-    // of the figure by the inverse of the square of how far they are.
     const float margin = 0.02F * height;
     const float soft = (0.01F * height) * (0.01F * height);
     for (const ModelPart& part : model.parts) {
@@ -256,7 +240,6 @@ Result<Model> rig_humanoid(const Model& model) {
                 weights.weights[1] = 1.0F - weights.weights[0];
             }
         }
-        // Node names are unique in a model, so a part named as a bone is renamed.
         std::string name = part.node.empty() ? std::string("Body") : part.node;
         for (int suffix = 2; std::ranges::any_of(
                  out.nodes, [&](const ModelNode& other) { return other.name == name; });
@@ -277,4 +260,4 @@ Result<Model> rig_humanoid(const Model& model) {
     return out;
 }
 
-} // namespace slash::scene3d
+}

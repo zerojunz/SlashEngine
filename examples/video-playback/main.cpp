@@ -1,8 +1,3 @@
-// Plays a video in a control and on a sprite. The clip is made here with the engine's own AV1
-// encoder: four colors, a quarter of a second each, with a white bar that moves across. The
-// Video "tv" plays it at its own size in the top left corner, and the sprite
-// "screen" shows the same frames at half size through the texture "video:tv". The output is
-// the colors frame.capture sees as it plays, pauses, seeks, finishes and loops.
 #include "slash/command/builtin.hpp"
 #include "slash/command/session.hpp"
 #include "slash/platform/file.hpp"
@@ -24,7 +19,6 @@ namespace {
 constexpr std::array<std::array<std::uint8_t, 3>, 4> kColors{
     {{200, 40, 40}, {40, 160, 60}, {40, 70, 200}, {230, 190, 40}}};
 
-// The clip: 64x32 frames, four a second, each a color with a white bar at its index.
 std::vector<render::Image> clip_frames() {
     std::vector<render::Image> frames;
     for (std::size_t i = 0; i < kColors.size(); ++i) {
@@ -71,12 +65,10 @@ struct Game {
         return std::move(reply.value);
     }
 
-    // Steps ticks of 1/20 s.
     void step(int ticks) const {
         (void)ok("step", R"({"ticks": )" + std::to_string(ticks) + R"(, "tick_seconds": 0.05})");
     }
 
-    // A pixel's color as 0..255, from the frame drawn on the CPU.
     [[nodiscard]] std::string color_at(int x, int y) const {
         const json::Value captured = ok("frame.capture", R"({"points": [[)" + std::to_string(x) +
                                                              ", " + std::to_string(y) + "]]}");
@@ -94,7 +86,6 @@ struct Game {
         const json::Value& player = *got.find("components")->find("Video");
         const json::Value* position = player.find("stream_position");
         const json::Value* playing = player.find("playing");
-        // The bar is in one of four places along the bottom of the video.
         int bar = -1;
         for (int i = 0; i < 4; ++i) {
             if (color_at(16 + (16 * i), 36) == "255 255 255") {
@@ -109,7 +100,7 @@ struct Game {
     }
 };
 
-} // namespace
+}
 
 int main() {
     const auto clip = video::encode_ivf(clip_frames(), 4);

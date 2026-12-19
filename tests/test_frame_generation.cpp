@@ -27,8 +27,6 @@ using render::Vertex3D;
 
 namespace {
 
-// A gray value for the point (x, y) of a blocky pattern of 4 x 4 pixel cells, from an integer
-// hash, so every block of 8 x 8 pixels looks unlike its neighbors.
 std::uint8_t pattern(int x, int y) {
     const auto cell_x = static_cast<std::uint32_t>(x >> 2);
     const auto cell_y = static_cast<std::uint32_t>(y >> 2);
@@ -39,7 +37,6 @@ std::uint8_t pattern(int x, int y) {
     return static_cast<std::uint8_t>(h & 0xFFU);
 }
 
-// The pattern moved right by dx and down by dy, as RGBA.
 std::vector<std::uint8_t> moved_pattern(std::uint32_t width, std::uint32_t height, int dx, int dy) {
     std::vector<std::uint8_t> rgba(std::size_t{width} * height * 4);
     for (std::uint32_t y = 0; y < height; ++y) {
@@ -64,7 +61,6 @@ int difference(const Image& a, const Image& b) {
     return worst;
 }
 
-// How many of the channels of a and b differ by more than by.
 std::size_t differing(const Image& a, const Image& b, int by) {
     std::size_t count = 0;
     for (std::size_t i = 0; i < a.pixels.size(); ++i) {
@@ -73,7 +69,6 @@ std::size_t differing(const Image& a, const Image& b, int by) {
     return count;
 }
 
-// The mean x of the pixels whose red is over half.
 double bright_x(const Image& image) {
     double sum = 0.0;
     double count = 0.0;
@@ -88,7 +83,6 @@ double bright_x(const Image& image) {
     return count > 0.0 ? sum / count : -1.0;
 }
 
-// A square facing +Z, one unit across, its corners clockwise from the front.
 std::vector<Vertex3D> square() {
     const auto corner = [](float cx, float cy) {
         return Vertex3D{.position = {cx * 0.5F, cy * 0.5F, 0.0F},
@@ -104,8 +98,6 @@ std::array<float, 16> moved_to(float x) {
     return {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 0, 0, 1};
 }
 
-// Draws a white square at x over a dark red background into target, seen in an orthogonal
-// projection three units across, its motion from previous when there is one.
 void draw_square_frame(RenderDevice& device, TextureId target, render::MeshId mesh, float x,
                        const std::optional<float>& previous, bool generation) {
     render::Scene3D scene;
@@ -125,7 +117,6 @@ void draw_square_frame(RenderDevice& device, TextureId target, render::MeshId me
     REQUIRE(device.end_frame().ok());
 }
 
-// Draws the pattern moved right by dx into target, as 2D draws with no scene.
 void draw_pattern_frame(RenderDevice& device, TextureId target, TextureId texture, float dx) {
     REQUIRE(device.begin_frame({.target = target, .clear = {0.0F, 0.0F, 0.0F, 1.0F}}).ok());
     const std::array<render::Vertex2D, 6> quad{
@@ -145,7 +136,7 @@ Image read(RenderDevice& device, TextureId texture) {
     return image.value();
 }
 
-} // namespace
+}
 
 TEST_CASE("The optical flow finds where each block of a moving picture was") {
     constexpr std::uint32_t kWidth = 96;
@@ -156,8 +147,6 @@ TEST_CASE("The optical flow finds where each block of a moving picture was") {
 
     detail::OpticalFlowHistory history;
     detail::OpticalFlow flow;
-    // It moves 3 pixels right and 2 down a frame. The first frames count as scene changes, so
-    // the search starts once there are frames enough.
     for (int frame = 0; frame < 8; ++frame) {
         const std::vector<std::uint8_t> rgba = moved_pattern(kWidth, kHeight, frame * 3, frame * 2);
         flow = detail::run_optical_flow(rgba, kWidth, kHeight, frame == 0, history);
@@ -165,7 +154,6 @@ TEST_CASE("The optical flow finds where each block of a moving picture was") {
     REQUIRE(flow.width == 12);
     REQUIRE(flow.height == 8);
     REQUIRE(flow.vectors.size() == std::size_t{12} * 8 * 2);
-    // The blocks away from the edges were 3 left and 2 up in the frame before.
     std::map<std::pair<int, int>, int> votes;
     for (std::uint32_t y = 1; y + 1 < flow.height; ++y) {
         for (std::uint32_t x = 1; x + 1 < flow.width; ++x) {
@@ -175,10 +163,8 @@ TEST_CASE("The optical flow finds where each block of a moving picture was") {
     }
     const int inner = 10 * 6;
     CHECK(votes[{-3, -2}] > inner * 3 / 4);
-    // No scene change since the first frames.
     CHECK((flow.scene_history & 0xFU) == 0);
 
-    // A different picture is a scene change.
     std::vector<std::uint8_t> other = moved_pattern(kWidth, kHeight, 0, 0);
     for (std::size_t i = 0; i < other.size(); i += 4) {
         for (std::size_t c = 0; c < 3; ++c) {
@@ -198,12 +184,10 @@ TEST_CASE("Frame generation on the software device puts a moving square halfway"
     REQUIRE(into.ok());
     REQUIRE(mesh.ok());
 
-    // A first frame has nothing to generate from, so it gives the frame as it is.
     draw_square_frame(*device, target.value(), mesh.value(), -0.75F, std::nullopt, true);
     REQUIRE(device->generate_frame(target.value(), into.value()).ok());
     CHECK(difference(read(*device, into.value()), read(*device, target.value())) == 0);
 
-    // It moves 8 pixels right a frame (three eighths of a unit, at 64 pixels for 3 units).
     float x = -0.75F;
     Image before = read(*device, target.value());
     Image generated;
@@ -220,7 +204,6 @@ TEST_CASE("Frame generation on the software device puts a moving square halfway"
         CHECK(std::abs(bright_x(now) - bright_x(before) - 8.0) < 0.5);
         before = now;
     }
-    // It is the square drawn halfway, near enough.
     const float last = x;
     x += 0.375F;
     draw_square_frame(*device, target.value(), mesh.value(), x, last, true);
@@ -233,11 +216,9 @@ TEST_CASE("Frame generation on the software device puts a moving square halfway"
     CHECK(differing(generated, expected, 60) < 16);
     CHECK(differing(generated, read(*device, target.value()), 60) > 40);
 
-    // Generating again from the same frame has no frame before to generate from.
     REQUIRE(device->generate_frame(target.value(), into.value()).ok());
     CHECK(difference(read(*device, into.value()), read(*device, target.value())) == 0);
 
-    // The same frames twice make the same frame.
     const auto again = render::create_software_device();
     auto target2 = again->create_texture({.width = 64, .height = 64, .render_target = true});
     auto into2 = again->create_texture({.width = 64, .height = 64, .render_target = true});
@@ -263,9 +244,6 @@ TEST_CASE("Frame generation follows 2D draws by their optical flow") {
     REQUIRE(target.ok());
     REQUIRE(into.ok());
     REQUIRE(halfway.ok());
-    // The picture moves 4 pixels right a frame, with no depth or motion vectors to go by. As
-    // AMD's, it goes by the game's vectors (none here) until ten frames after the optical flow's
-    // first frames, which count as scene changes, so it draws a while first.
     for (int frame = 0; frame < 24; ++frame) {
         draw_pattern_frame(*device, target.value(), texture.value(),
                            static_cast<float>(frame * 4) - 96.0F);
@@ -300,13 +278,11 @@ TEST_CASE("Frame generation refuses what it can't generate from") {
     REQUIRE(device->begin_frame({.target = target.value(), .clear = {}}).ok());
     CHECK_FALSE(device->generate_frame(small.value(), small.value()).ok());
     REQUIRE(device->end_frame().ok());
-    // Devices that don't generate frames say so.
     const auto null = render::create_null_device();
     CHECK_FALSE(null->generates_frames());
     CHECK(device->generates_frames());
     CHECK_FALSE(null->generate_frame(TextureId{1}, TextureId{2}).ok());
 
-    // Only clustered-renderer frames that aren't captures or path traced keep their prepass for it.
     render::Scene3D scene;
     scene.frame_generation = true;
     CHECK(detail::uses_frame_generation(scene));
@@ -319,8 +295,6 @@ TEST_CASE("Frame generation refuses what it can't generate from") {
 
 namespace {
 
-// The frames generated after each of frames frames of the square sliding right (3D, with motion
-// vectors) or the picture sliding right (2D, by the optical flow alone), on a device.
 std::vector<Image> generated_frames(RenderDevice& device, bool three_d, int frames) {
     auto target = device.create_texture({.width = 64, .height = 64, .render_target = true});
     auto into = device.create_texture({.width = 64, .height = 64, .render_target = true});
@@ -351,7 +325,7 @@ std::vector<Image> generated_frames(RenderDevice& device, bool three_d, int fram
     return out;
 }
 
-} // namespace
+}
 
 TEST_CASE("GPUs generate frames as the software device does") {
     auto gpu = slash::test::gpu_device();

@@ -30,7 +30,7 @@ std::string compact(const json::Value& value) {
     return json::write(value, json::Style::Compact);
 }
 
-} // namespace
+}
 
 TEST_CASE("plan drafts a cue for each scene, beat and state with no music") {
     const json::Object entries = parse(R"({
@@ -55,7 +55,6 @@ TEST_CASE("plan drafts a cue for each scene, beat and state with no music") {
         {.path = "scenes/Boss Room.scene.json", .story_ids = {}},
         {.path = "scenes/docks.scene.json", .story_ids = {"beat/arrival"}},
         {.path = "scenes/menu.scene.json", .story_ids = {}},
-        // Mira lives in the docks, so the place's theme comes before hers.
         {.path = "scenes/roof.scene.json", .story_ids = {"character/mira"}},
         {.path = "scenes/title.scene.json", .story_ids = {"character/vex"}},
     };
@@ -83,10 +82,8 @@ TEST_CASE("plan drafts a cue for each scene, beat and state with no music") {
             R"({"id":"cue/combat","set":{"name":"Combat","states":["combat"],)"
             R"("summary":"Plays in the combat state."},"version":null})",
         });
-    // Nothing stands for the tower, where the duel happens.
     CHECK(plan.unthemed == std::vector<std::string>{"place/tower"});
 
-    // A character's own theme plays when nothing about where the scene is set has one.
     json::Object homeless = entries;
     homeless["character/mira"] = parse(R"({"name": "Mira"})");
     const soundtrack::Plan hers = soundtrack::plan_cues(
@@ -161,7 +158,6 @@ TEST_CASE("soundtrack.plan drafts edits storyboard.edit applies, after which not
     REQUIRE_MESSAGE(reply.ok, reply.message);
     CHECK(reply.value["edits"].as_array().empty());
 
-    // The open scene counts as it is now, before it is saved.
     reply = call("scene.new", R"({"path": "scenes/cellar.scene.json"})");
     REQUIRE_MESSAGE(reply.ok, reply.message);
     reply = call("soundtrack.plan", "{}");
@@ -169,7 +165,6 @@ TEST_CASE("soundtrack.plan drafts edits storyboard.edit applies, after which not
     REQUIRE(reply.value["edits"].as_array().size() == 1);
     CHECK(reply.value["edits"].as_array()[0]["id"].as_string() == "cue/cellar");
 
-    // A storyboard that doesn't load plans nothing.
     write("storyboard/music.json", R"({"format": 1, "entries": {"cue/x": {"plays": "twice"}}})");
     reply = call("soundtrack.plan", "{}");
     REQUIRE_FALSE(reply.ok);

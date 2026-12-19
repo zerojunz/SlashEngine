@@ -22,9 +22,7 @@ using Point = std::array<float, 2>;
 constexpr float kTwoPi = 2.0F * std::numbers::pi_v<float>;
 constexpr auto kColumns = static_cast<std::int32_t>(render::kShadowMapWidth);
 constexpr float kNone = std::numeric_limits<float>::infinity();
-// The default light's image size.
 constexpr std::uint32_t kDefaultImageSize = 128;
-// The 20 render layers.
 constexpr std::uint32_t kMaskBits = (1U << 20U) - 1U;
 
 float cross(Point u, Point v) {
@@ -39,7 +37,6 @@ float length(Point u) {
     return std::sqrt((u[0] * u[0]) + (u[1] * u[1]));
 }
 
-// The distance from p to the segment from a to b.
 float distance_to(Point p, const OccluderEdge& edge) {
     const Point e = minus(edge.b, edge.a);
     const float size = (e[0] * e[0]) + (e[1] * e[1]);
@@ -56,7 +53,6 @@ Point place(const world::Transform2D& transform, float x, float y) {
     const float sy = y * transform.scale.y;
     const float cos_r = std::cos(transform.rotation);
     const float sin_r = std::sin(transform.rotation);
-    // The y axis's angle: skew leans it from square.
     const float cos_k =
         transform.skew == 0.0F ? cos_r : std::cos(transform.rotation + transform.skew);
     const float sin_k =
@@ -90,7 +86,6 @@ struct Occluder {
     Cull cull = Cull::Disabled;
 };
 
-// The fields lights of both kinds share.
 template <typename LightComponent>
 std::optional<std::string> fill_common(const LightComponent& component, render::Light& light) {
     const auto blend = light_blend(component.blend_mode);
@@ -120,8 +115,6 @@ std::optional<std::string> fill_common(const LightComponent& component, render::
     return std::nullopt;
 }
 
-// The edges that cast shadows from a light: from occluders its mask takes, facing it as their
-// cull modes allow, and for a point light, within its reach.
 std::vector<OccluderEdge> edges_for(const render::Light& light, std::uint32_t shadow_mask,
                                     std::span<const Occluder> occluders) {
     std::vector<OccluderEdge> edges;
@@ -131,7 +124,6 @@ std::vector<OccluderEdge> edges_for(const render::Light& light, std::uint32_t sh
             continue;
         }
         for (const OccluderEdge& edge : occluder.edges) {
-            // Positive turns clockwise on screen, with y down.
             float turn = 0.0F;
             if (point) {
                 turn = cross(minus(edge.a, light.position), minus(edge.b, light.position));
@@ -151,7 +143,6 @@ std::vector<OccluderEdge> edges_for(const render::Light& light, std::uint32_t sh
     return edges;
 }
 
-// A transform as render::Shading::to_lights holds it.
 std::array<float, 6> rows_of(const world::Affine2D& m) {
     return {static_cast<float>(m.x.x), static_cast<float>(m.y.x), static_cast<float>(m.origin.x),
             static_cast<float>(m.x.y), static_cast<float>(m.y.y), static_cast<float>(m.origin.y)};
@@ -162,12 +153,9 @@ Point moved(const world::Affine2D& m, Point p) {
     return {static_cast<float>(out.x), static_cast<float>(out.y)};
 }
 
-// Moves a light from its canvas's coordinates into the lights', through m, as the viewport places a
-// light by its canvas's transform.
 void move_light(render::Light& light, const world::Affine2D& m) {
     if (light.kind == render::LightKind::Point) {
         light.position = moved(m, light.position);
-        // The texture's coordinates from the light's: first back through m.
         const world::Affine2D back = m.inverse();
         const std::array<float, 6> t = light.texture_transform;
         light.texture_transform = {
@@ -177,7 +165,6 @@ void move_light(render::Light& light, const world::Affine2D& m) {
             to_float((t[3] * back.x.x) + (t[4] * back.x.y)),
             to_float((t[3] * back.y.x) + (t[4] * back.y.y)),
             static_cast<float>((t[3] * back.origin.x) + (t[4] * back.origin.y) + t[5])};
-        // A light's height scales to the canvas.
         light.height *= (length({static_cast<float>(m.x.x), static_cast<float>(m.x.y)}) +
                          length({static_cast<float>(m.y.x), static_cast<float>(m.y.y)})) *
                         0.5F;
@@ -190,7 +177,7 @@ void move_light(render::Light& light, const world::Affine2D& m) {
     }
 }
 
-} // namespace
+}
 
 const render::Image& default_light_image() {
     static const render::Image image = [] {
@@ -218,7 +205,6 @@ cast_shadows(render::Light& light, std::span<const OccluderEdge> edges, float ma
     if (light.kind == render::LightKind::Point) {
         const Point center = light.position;
         for (const OccluderEdge& edge : edges) {
-            // An edge through the light hides nothing it can be seen from.
             if (distance_to(center, edge) < 1.0e-4F) {
                 continue;
             }
@@ -236,7 +222,6 @@ cast_shadows(render::Light& light, std::span<const OccluderEdge> edges, float ma
                 const float angle =
                     (((static_cast<float>(column) + 0.5F) / kColumns) - 0.5F) * kTwoPi;
                 const Point ray{std::cos(angle), std::sin(angle)};
-                // Where the ray through the column's middle meets the edge, or the nearer end.
                 const float denominator = cross(ray, e);
                 float s = length(da) <= length(db) ? 0.0F : 1.0F;
                 if (std::abs(denominator) > 1.0e-12F) {
@@ -269,7 +254,6 @@ cast_shadows(render::Light& light, std::span<const OccluderEdge> edges, float ma
         if (edges.empty()) {
             s_min = s_max = t_min = t_max = 0.0F;
         }
-        // A pixel of room each side, so edges at the ends land inside the row.
         s_min -= 1.0F;
         s_max += 1.0F;
         const float span = s_max - s_min;
@@ -321,12 +305,10 @@ SceneLighting collect_lighting(const world::World& world, const LightImage& imag
         }
         return placed;
     };
-    // In the order their entities were made, as sprites draw.
     const auto in_order = [](auto view) {
         return in_creation_order(std::vector<entt::entity>(view.begin(), view.end()));
     };
 
-    // The canvases, and how each one's coordinates go into the world canvas's.
     out.canvases.resize(canvases != nullptr ? canvases->all().size() : 1);
     std::vector<std::optional<world::Affine2D>> to_world(out.canvases.size());
     std::vector<bool> shown(out.canvases.size(), true);
@@ -367,7 +349,6 @@ SceneLighting collect_lighting(const world::World& world, const LightImage& imag
         out.canvases[canvas].ambient = {color.x, color.y, color.z, color.w};
         out.canvases[canvas].lit = true;
     }
-    // Lights the canvases whose layer is in a light's range.
     const auto light_canvases = [&](int layer_min, int layer_max) {
         for (CanvasLighting& canvas : out.canvases) {
             canvas.lit = canvas.lit || (canvas.layer >= layer_min && canvas.layer <= layer_max);
@@ -406,8 +387,6 @@ SceneLighting collect_lighting(const world::World& world, const LightImage& imag
         }
         occluders.push_back(std::move(occluder));
     }
-    // Each cell's occluders, at its center, made while the layer shows. A tile set that doesn't
-    // load is the renderer's to report.
     for (const entt::entity entity :
          tile_sets ? in_order(ecs.view<const world::TileLayer2D>()) : std::vector<entt::entity>{}) {
         const auto& layer = ecs.get<world::TileLayer2D>(entity);
@@ -436,7 +415,6 @@ SceneLighting collect_lighting(const world::World& world, const LightImage& imag
                 occluder.mask = set.value()
                                     ->occlusion_layers[static_cast<std::size_t>(polygon.layer)]
                                     .light_mask;
-                // TileCull and Cull list the same modes in the same order.
                 occluder.cull = static_cast<Cull>(static_cast<std::uint8_t>(polygon.cull));
                 std::vector<Point> points;
                 points.reserve(polygon.points.size());
@@ -494,7 +472,6 @@ SceneLighting collect_lighting(const world::World& world, const LightImage& imag
                     height = static_cast<float>(image.value()->height);
                 }
             }
-            // Scrolled by whole texels, wrapping, so the atlas holds a copy for each step.
             const std::array<double, 2> scroll{double{point->texture_scroll.x},
                                                double{point->texture_scroll.y}};
             for (std::size_t k = 0; k < 2; ++k) {
@@ -519,9 +496,7 @@ SceneLighting collect_lighting(const world::World& world, const LightImage& imag
             light.position = {static_cast<float>(placed.position.x),
                               static_cast<float>(placed.position.y)};
             light.height = point->height;
-            // In the canvas's coordinates first; move_light takes it into the lights'.
             const Point center = light.position;
-            // World to the light's own space, then to its texture: u = (local x - left) / width.
             const float cos_r = std::cos(placed.rotation);
             const float sin_r = std::sin(placed.rotation);
             const float left = point->offset.x - (width / 2.0F);
@@ -563,7 +538,6 @@ SceneLighting collect_lighting(const world::World& world, const LightImage& imag
                 continue;
             }
             light.kind = render::LightKind::Directional;
-            // Down the screen, turned clockwise by the rotation.
             light.position = {-std::sin(placed.rotation), std::cos(placed.rotation)};
             light.height = std::clamp(sun.height, 0.0F, 1.0F);
             if (to_world[canvas]) {
@@ -672,7 +646,6 @@ Result<render::Image> pack_light_atlas(std::vector<SceneLight>& lights, const Li
         placed.emplace(key, entry);
         order.push_back(key);
     }
-    // Shelves, tallest first, a pixel apart.
     std::ranges::stable_sort(order, std::greater<>(), [&](const std::string& path) {
         return placed.at(path).image->height;
     });
@@ -713,7 +686,6 @@ Result<render::Image> pack_light_atlas(std::vector<SceneLight>& lights, const Li
     for (const auto& [path, entry] : placed) {
         const render::Image& image = *entry.image;
         for (std::uint32_t row = 0; row < image.height; ++row) {
-            // The texture moved by its roll: each atlas texel takes the one roll further on.
             const std::uint32_t from_row = (row + entry.roll[1]) % image.height;
             for (std::uint32_t column = 0; column < image.width; ++column) {
                 const std::uint32_t from_column = (column + entry.roll[0]) % image.width;
@@ -725,7 +697,6 @@ Result<render::Image> pack_light_atlas(std::vector<SceneLight>& lights, const Li
             }
         }
     }
-    // Texel middles at the edges, so filtering never reads a neighbor.
     const auto w = static_cast<float>(width);
     const auto h = static_cast<float>(height);
     for (SceneLight& light : lights) {
@@ -741,4 +712,4 @@ Result<render::Image> pack_light_atlas(std::vector<SceneLight>& lights, const Li
     return atlas;
 }
 
-} // namespace slash::canvas
+}

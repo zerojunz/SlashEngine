@@ -22,10 +22,9 @@ namespace slash::scene3d {
 namespace {
 
 constexpr float kPi = std::numbers::pi_v<float>;
-constexpr float kCmpEpsilon = 0.00001F;                   // the epsilon for approximate comparisons
-constexpr float kCmpEpsilon2 = kCmpEpsilon * kCmpEpsilon; // and CMP_EPSILON2
+constexpr float kCmpEpsilon = 0.00001F;
+constexpr float kCmpEpsilon2 = kCmpEpsilon * kCmpEpsilon;
 
-// A Vector3 as a hash map key: equal when each part is, so 0 and -0 are one key.
 struct PositionHash {
     std::size_t operator()(const std::array<float, 3>& p) const noexcept {
         std::size_t hash = 0;
@@ -37,7 +36,6 @@ struct PositionHash {
     }
 };
 
-// Math::is_equal_approx.
 bool equal_approx(float a, float b) {
     if (a == b) {
         return true;
@@ -66,7 +64,7 @@ float dot(const std::array<float, 3>& a, const std::array<float, 3>& b) {
     return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]);
 }
 
-} // namespace
+}
 
 void generate_lods(ModelSurface& surface, std::span<const world::Affine3D> bones,
                    float normal_merge_angle) {
@@ -79,8 +77,6 @@ void generate_lods(ModelSurface& surface, std::span<const world::Affine3D> bones
         return;
     }
 
-    // A skinned surface is simplified as its skin's rest pose places it (VERTEX_SKIN_FUNC): each
-    // position by its bones' transforms, weighted. Normals stay as they are.
     std::vector<std::array<float, 3>> positions(vertex_count);
     const bool deformable = !surface.weights.empty();
     for (std::size_t j = 0; j < vertex_count; ++j) {
@@ -102,13 +98,10 @@ void generate_lods(ModelSurface& surface, std::span<const world::Affine3D> bones
                         static_cast<float>(skinned.z)};
     }
 
-    // Colors are kept only where the file has them; a surface all white has none.
     const bool colors = std::ranges::any_of(vertices, [](const render::Vertex3D& v) {
         return v.rgba != std::array<std::uint8_t, 4>{255, 255, 255, 255};
     });
 
-    // Corners at one position merge when they agree on everything else that shows, so the
-    // simplifier sees one vertex there.
     const float normal_merge_threshold = cos_sin(normal_merge_angle * (kPi / 180.0F)).x;
     std::unordered_map<std::array<float, 3>, std::vector<std::pair<std::uint32_t, std::uint32_t>>,
                        PositionHash>
@@ -134,7 +127,6 @@ void generate_lods(ModelSurface& surface, std::span<const world::Affine3D> bones
             if (is_uvs_close && is_uv2s_close && is_normals_close && is_tang_aligned &&
                 is_col_close) {
                 vertex_remap.push_back(first);
-                // The normal of the corner merged into, again.
                 for (std::size_t c = 0; c < 3; ++c) {
                     merged_normals[first].at(c) += other.normal.at(c);
                 }
@@ -168,7 +160,6 @@ void generate_lods(ModelSurface& surface, std::span<const world::Affine3D> bones
     const float scale = meshopt_simplifyScale(merged_vertices.front().data(), merged_vertex_count,
                                               sizeof(float) * 3);
 
-    // Normals weigh in, and colors where the surface has them.
     constexpr std::size_t kAttribCount = 6;
     std::array<float, kAttribCount> attrib_weights{1.0F, 1.0F, 1.0F, 0.0F, 0.0F, 0.0F};
     if (colors) {
@@ -188,8 +179,6 @@ void generate_lods(ModelSurface& surface, std::span<const world::Affine3D> bones
         }
     }
 
-    // Each LOD halves the last one's triangles, until the simplifier can't or the error grows
-    // past what an LOD could be picked at.
     constexpr float kMaxMeshError = 1.0F;
     constexpr std::size_t kMinTargetIndices = 12;
     std::vector<std::uint32_t> current_indices = merged_indices;
@@ -200,14 +189,12 @@ void generate_lods(ModelSurface& surface, std::span<const world::Affine3D> bones
         const std::size_t target_index_count =
             std::max(((current_index_count / 3) / 2) * 3, kMinTargetIndices);
         std::vector<std::uint32_t> new_indices(current_index_count);
-        // Sparse doesn't change the result but speeds up later steps; the border is locked in
-        // case the mesh is one of several material subsets.
         unsigned int options = meshopt_SimplifySparse | meshopt_SimplifyLockBorder;
         if (allow_prune) {
-            options |= meshopt_SimplifyPrune; // small disconnected parts go
+            options |= meshopt_SimplifyPrune;
         }
         if (deformable) {
-            options |= meshopt_SimplifyRegularize; // more regular triangles deform better
+            options |= meshopt_SimplifyRegularize;
         }
         float step_error = 0.0F;
         const std::size_t new_index_count = meshopt_simplifyWithAttributes(
@@ -216,11 +203,9 @@ void generate_lods(ModelSurface& surface, std::span<const world::Affine3D> bones
             merged_attribs.data(), sizeof(float) * kAttribCount, attrib_weights.data(),
             kAttribCount, nullptr, target_index_count, kMaxMeshError, options, &step_error);
         if (new_index_count == 0 && allow_prune) {
-            // Pruning took everything; without it there may still be one coarser LOD.
             allow_prune = false;
             continue;
         }
-        // The error only grows, by at least half each step, which limits how far LODs pop.
         current_error = std::max(current_error * 1.5F, step_error);
         new_indices.resize(new_index_count);
         current_indices = new_indices;
@@ -253,4 +238,4 @@ std::uint32_t pick_lod(std::span<const SurfaceLod> lods, float model_scale, floa
     return current;
 }
 
-} // namespace slash::scene3d
+}

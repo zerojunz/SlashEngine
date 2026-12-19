@@ -52,7 +52,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// Files in memory, for textures.
 struct MemoryFiles {
     std::map<std::string, std::string, std::less<>> files;
 
@@ -76,7 +75,6 @@ struct MemoryFiles {
     }
 };
 
-// A world with the built-in components and the canvas asset types, in a viewport of 64x64.
 struct Scene {
     MemoryFiles files;
     asset::Assets assets{files.source()};
@@ -131,8 +129,6 @@ bool near(Vec3 a, Vec3 b) {
            std::abs(a.z - b.z) < 1e-5F;
 }
 
-// How many of a mesh's triangles around the origin wind clockwise seen from outside, as
-// front faces do, and how many the other way; triangles with no area count as neither.
 std::pair<std::size_t, std::size_t> windings(const scene3d::MeshData& mesh) {
     std::size_t clockwise = 0;
     std::size_t counter = 0;
@@ -153,13 +149,12 @@ std::pair<std::size_t, std::size_t> windings(const scene3d::MeshData& mesh) {
     return {clockwise, counter};
 }
 
-} // namespace
+}
 
 TEST_CASE("primitive meshes have their corners, normals, texture coordinates and winding") {
     const scene3d::MeshData box = scene3d::box_mesh({});
     CHECK(box.vertices.size() == 24);
     CHECK(box.indices.size() == 36);
-    // The first corners: the front's top left, then the back's.
     CHECK(near(vec(box.vertices[0].position), {-0.5F, 0.5F, 0.5F}));
     CHECK(near(vec(box.vertices[0].normal), {0.0F, 0.0F, 1.0F}));
     CHECK(box.vertices[0].tangent == std::array<float, 4>{1.0F, 0.0F, 0.0F, 1.0F});
@@ -182,8 +177,6 @@ TEST_CASE("primitive meshes have their corners, normals, texture coordinates and
     CHECK(near(vec(plane.vertices[0].position), {1.0F, 0.0F, 1.0F}));
     CHECK(plane.vertices[0].uv == std::array<float, 2>{1.0F, 1.0F});
 
-    // Closed meshes around their centers face out: every triangle with an area winds clockwise
-    // seen from outside, and its corners' normals point out.
     for (const auto& [name, mesh] :
          {std::pair{"box", box}, std::pair{"sphere", sphere}, std::pair{"cylinder", cylinder},
           std::pair{"capsule", scene3d::capsule_mesh({})},
@@ -197,7 +190,6 @@ TEST_CASE("primitive meshes have their corners, normals, texture coordinates and
         }
     }
 
-    // flip_faces turns them inside out.
     const scene3d::MeshData inside = scene3d::sphere_mesh({.flip_faces = true});
     const auto [clockwise, counter] = windings(inside);
     CHECK(clockwise == 0);
@@ -223,7 +215,6 @@ TEST_CASE("Transform3D trees place, hide and order entities") {
     world::Tree3D tree(scene.world);
     CHECK(tree.parent(child) == parent);
     CHECK(tree.order() == std::vector<entt::entity>{parent, child, other});
-    // Turned a quarter about y, the parent's -z is the world's -x.
     CHECK(near(tree.global(child).origin, {0.0F, 0.0F, 0.0F}));
     CHECK(near(tree.global(child).z, {1.0F, 0.0F, 0.0F}));
 
@@ -234,14 +225,11 @@ TEST_CASE("Transform3D trees place, hide and order entities") {
     CHECK_FALSE(world::Tree3D(scene.world).visible(child));
     CHECK(world::Tree3D(scene.world).visible(other));
 
-    // A cycle is broken at the entity made first.
     scene.transform(child).children = {parent};
     world::Tree3D cycle(scene.world);
     CHECK(cycle.parent(child) == entt::entity{entt::null});
     CHECK(cycle.parent(parent) == child);
 
-    // Euler angles turn z first, then x, then y: turned 90 degrees about x and y, the z axis
-    // points down. The basis is the quaternion's.
     world::Transform3D turned;
     turned.rotation = {kHalfPi, kHalfPi, 0.0F};
     const world::Affine3D basis = world::affine(turned);
@@ -262,13 +250,11 @@ TEST_CASE("the current camera, its view and the Environment3D") {
     scene.world.ecs().get<world::Camera3D>(second).current = false;
     CHECK(scene3d::current_camera(scene.world, tree) == first);
 
-    // Perspective: fov across the height, and the camera's inverse as the view.
     const world::Camera3D lens{.fov = 60.0F};
     const scene3d::CameraView view =
         scene3d::camera_view(lens, world::Tree3D(scene.world).global(second), 2.0F);
     CHECK(view.projection == render::perspective(60.0F, 2.0F, 0.05F, 4000.0F));
     CHECK(view.view[14] == doctest::Approx(-5.0));
-    // keep_aspect width: 60 degrees across a target twice as wide as high is about 32.2 high.
     const scene3d::CameraView wide =
         scene3d::camera_view({.keep_aspect = "width", .fov = 60.0F}, {}, 2.0F);
     const float fov_y = std::atan(std::tan(30.0F * std::numbers::pi_v<float> / 180.0F) / 2.0F) *
@@ -281,12 +267,10 @@ TEST_CASE("the current camera, its view and the Environment3D") {
         scene3d::camera_view({.projection = "orthogonal", .size = 4.0F}, {}, 1.0F);
     CHECK(flat.projection == render::orthogonal(4.0F, 1.0F, 0.05F, 4000.0F));
 
-    // No Environment3D: the clear color and no ambient light.
     const render::Color clear{.r = 0.1F, .g = 0.2F, .b = 0.3F, .a = 1.0F};
     scene3d::Environment env = scene3d::environment(scene.world, clear);
     CHECK(env.background.g == doctest::Approx(0.2));
     CHECK(env.ambient == std::array<float, 3>{0.0F, 0.0F, 0.0F});
-    // A color background lights what it surrounds, as the ambient source "background".
     scene.create("env", R"({"Environment3D": {"background_mode": "color",
         "background_color": [0, 0, 1, 1], "background_energy_multiplier": 0.5}})");
     env = scene3d::environment(scene.world, clear);
@@ -314,7 +298,6 @@ TEST_CASE("lights shine from their entities down their -z, in tree order, and fr
     CHECK(lights[1].range == 3.0F);
     CHECK(lights[1].energy == -1.0F);
 
-    // Halfway between ticks, the lamp is halfway along its move.
     const auto device = render::create_null_device();
     scene3d::Renderer renderer(*device, nullptr);
     scene.create("camera", R"({"Transform3D": {}, "Camera3D": {}})");
@@ -341,8 +324,6 @@ TEST_CASE("a frame takes 8 directional lights first, then 512 omni and spot ligh
     const auto lights = scene3d::lights(scene.world, tree,
                                         [&](entt::entity entity) { return tree.global(entity); });
     REQUIRE(lights.size() == render::kMaxDirectionalLights3D + render::kMaxClusteredLights3D);
-    // The first 8 suns, so Compatibility's first 64 lights keep them all, then the lamp and
-    // the first 511 candles.
     for (std::size_t i = 0; i < render::kMaxDirectionalLights3D; ++i) {
         CHECK(lights[i].type == render::LightType::Directional);
         CHECK(lights[i].energy == static_cast<float>(i));
@@ -370,8 +351,6 @@ TEST_CASE("meshes of equal settings share one on the device, and unused meshes g
     (void)renderer.prepare(scene.world, 64.0F, 64.0F, 1.0, {});
     CHECK(renderer.meshes_kept() == 2);
 
-    // Hidden, or on a layer the camera doesn't see and casting no shadow: not drawn, and its
-    // mesh goes.
     scene.transform(a).visible = false;
     (void)renderer.prepare(scene.world, 64.0F, 64.0F, 1.0, {});
     CHECK(renderer.meshes() == 1);
@@ -408,7 +387,6 @@ TEST_CASE("lights cast shadows and meshes cast them as their fields say") {
     CHECK(lights[0].shadow_splits[0] == 0.2F);
     CHECK(lights[0].shadow_max_distance == 40.0F);
     CHECK(lights[0].shadow_blend_splits);
-    // Turned down by 45 degrees, its +Y leans the other way.
     CHECK(near(vec(lights[0].up), {0.0F, 0.70710677F, -0.70710677F}));
     CHECK(lights[1].shadow);
     CHECK(lights[1].shadow_reverse_cull_face);
@@ -416,8 +394,6 @@ TEST_CASE("lights cast shadows and meshes cast them as their fields say") {
     CHECK_FALSE(lights[2].shadow);
     CHECK(lights[2].shadow_bias == doctest::Approx(0.03));
 
-    // Meshes the camera doesn't see still cast, as shadows-only draws; ones that cast nothing
-    // aren't drawn.
     scene.create("camera", R"({"Transform3D": {"position": [0, 0, 3]},
                                "Camera3D": {"cull_mask": 1}})");
     scene.create("seen", R"({"Transform3D": {}, "Model3D": {}, "BoxGeometry": {}})");
@@ -438,7 +414,6 @@ TEST_CASE("lights cast shadows and meshes cast them as their fields say") {
         device->begin_frame({.target = target.value(), .clear = {}, .scene = frame->scene}).ok());
     REQUIRE(renderer.draw().ok());
     REQUIRE(device->end_frame().ok());
-    // Both draws reach the device, which counts them.
     CHECK(device->stats().draws == 2);
     device->destroy_texture(target.value());
 }
@@ -467,7 +442,6 @@ TEST_CASE("meshes that can't draw are reported, in the world and in scene files"
     CHECK(problems[3].message ==
           "an entity draws one mesh, but it has PlaneGeometry and PrismGeometry");
 
-    // Drawing also reports the missing texture, and draws the quad without it.
     const auto device = render::create_null_device();
     canvas::CanvasRenderer renderer(*device, scene.assets);
     canvas::FrameContents contents;
@@ -490,7 +464,6 @@ TEST_CASE("a soft body's mesh draws where its points are") {
     scene.create("camera", R"({"Transform3D": {"position": [0, 0, 3]}, "Camera3D": {}})");
     scene.create("env", R"({"Environment3D": {"background_mode": "color",
                                                  "background_color": [0, 0, 1, 1]}})");
-    // Out of sight where its transform puts it.
     const entt::entity sheet = scene.create("sheet", R"({"Transform3D": {"position": [50, 0, 0]},
         "Model3D": {}, "QuadGeometry": {}, "SoftBody3D": {},
         "Surface3D": {"shading_mode": "unshaded", "albedo_color": [1, 0, 0, 1]}})");
@@ -499,10 +472,8 @@ TEST_CASE("a soft body's mesh draws where its points are") {
         REQUIRE(captured.ok());
         return pixel(captured.value().image, 32, 32);
     };
-    // With no physics, it draws as a Model3D.
     CHECK(centre() == Rgba{0, 0, 255, 255});
 
-    // Physics gives each vertex a place in the world: here, in front of the camera.
     const auto mesh = scene3d::make_mesh(world::QuadGeometry{});
     REQUIRE(mesh.ok());
     auto pose = std::make_shared<scene3d::SoftBodyPose>();
@@ -521,7 +492,6 @@ TEST_CASE("a soft body's mesh draws where its points are") {
     CHECK(asked > 0);
     CHECK(scene3d::soft_body_pose(scene.world, sheet) == pose);
 
-    // A pose that doesn't match the mesh is a problem, and nothing draws.
     pose = std::make_shared<scene3d::SoftBodyPose>();
     pose->positions.resize(1);
     pose->normals.resize(1);
@@ -549,10 +519,9 @@ TEST_CASE("the 3D world draws under the canvas, on the software device and every
     REQUIRE(captured.ok());
     const render::Image& image = captured.value().image;
     CHECK(captured.value().meshes == 2);
-    CHECK(pixel(image, 32, 32) == Rgba{255, 0, 0, 255}); // the red cube
-    CHECK(pixel(image, 32, 4) == Rgba{0, 0, 255, 255});  // the background
-    CHECK(pixel(image, 4, 4) == Rgba{0, 255, 0, 255});   // the control, over it all
-    // The small cube faces the sun, lit white, plus the blue background's ambient light.
+    CHECK(pixel(image, 32, 32) == Rgba{255, 0, 0, 255});
+    CHECK(pixel(image, 32, 4) == Rgba{0, 0, 255, 255});
+    CHECK(pixel(image, 4, 4) == Rgba{0, 255, 0, 255});
     const Rgba lit = pixel(image, 50, 32);
     CHECK(lit[0] > 200);
     CHECK(lit[2] >= lit[0]);
@@ -607,8 +576,6 @@ TEST_CASE("the Environment3D's tonemap, glow and adjustments post-process the 3D
                                            .saturation = 0.0F});
     CHECK(read.color_correction == "grade.png");
 
-    // Saturation 0 turns the red cube gray. The texture is missing, so it is reported and left
-    // out.
     auto& settings = scene.world.ecs().get<world::Environment3D>(env);
     settings.tonemap_mode = "linear";
     settings.tonemap_exposure = 1.0F;
@@ -636,7 +603,6 @@ TEST_CASE("the Environment3D's tonemap, glow and adjustments post-process the 3D
     REQUIRE(contents.problems.size() == 1);
     CHECK(contents.problems[0].path == "/components/Environment3D/adjustment_color_correction");
 
-    // A texture of the wrong shape is reported too; a 1D one that maps everything to blue is used.
     const render::Image square{
         .width = 2, .height = 2, .pixels = std::vector<std::uint8_t>(16, 255)};
     scene.files.files["square.png"] = render::encode_png(square).value();
@@ -656,8 +622,6 @@ TEST_CASE("the Environment3D's tonemap, glow and adjustments post-process the 3D
 TEST_CASE("the Environment3D's sky and fog, and the suns its sky shows") {
     Scene scene;
     const render::Color clear{.r = 0.1F, .g = 0.2F, .b = 0.3F, .a = 1.0F};
-    // A sky background with no sky material is the default procedural sky. Ambient light from
-    // it is ambient_light_color, mixed with the sky's light.
     const entt::entity env = scene.create("env", R"({"Environment3D": {
         "background_mode": "sky", "background_energy_multiplier": 2, "sky_custom_fov": 50,
         "sky_rotation": [0, 1.5707964, 0], "ambient_light_color": [0.2, 0.2, 0.2, 1],
@@ -671,12 +635,10 @@ TEST_CASE("the Environment3D's sky and fog, and the suns its sky shows") {
     CHECK(read.ambient_energy == 3.0F);
     CHECK(read.sky_texture_field == "/components/SkyGradient/sky_cover");
     CHECK(read.problems.empty());
-    // Turned a quarter about y, the sky's +x is where the world's -z is.
     const auto& m = read.sky.orientation;
     const Vec3 forward{-m[8], -m[9], -m[10]};
     CHECK(near(forward, {1.0F, 0.0F, 0.0F}));
 
-    // The material on the entity, with its texture by path.
     scene.create("unused", R"({"SkyGradient": {"sky_curve": 0.5}})");
     world::SkyGradient procedural;
     procedural.sky_top_color = {0.0F, 0.0F, 1.0F, 1.0F};
@@ -692,7 +654,6 @@ TEST_CASE("the Environment3D's sky and fog, and the suns its sky shows") {
     CHECK(read.sky_texture == "clouds.png");
     CHECK(read.sky_filter == render::Filter::Linear);
 
-    // A second material draws nothing and is reported.
     scene.world.ecs().emplace<world::SkyScattering>(
         env, world::SkyScattering{.turbidity = 4.0F, .night_sky = "stars.png"});
     read = scene3d::environment(scene.world, clear);
@@ -715,8 +676,6 @@ TEST_CASE("the Environment3D's sky and fog, and the suns its sky shows") {
     CHECK(read.sky.panorama.energy_multiplier == 0.5F);
     CHECK(read.sky_filter == render::Filter::Nearest);
     CHECK(read.sky_texture_field == "/components/SkyPanorama/panorama");
-    // An atmosphere is a sky material too, after the scattering sky and before the panorama; clouds
-    // go over whichever there is.
     scene.world.ecs().emplace<world::SkyAtmosphere>(
         env, world::SkyAtmosphere{.altitude = 2.0F, .mie_anisotropy = 0.7F});
     scene.world.ecs().emplace<world::VolumetricClouds>(
@@ -730,12 +689,10 @@ TEST_CASE("the Environment3D's sky and fog, and the suns its sky shows") {
     CHECK(read.sky.clouds.enabled);
     CHECK(read.sky.clouds.coverage == 0.3F);
     CHECK(read.sky.clouds.wind == std::array<float, 2>{4.0F, -2.0F});
-    CHECK(read.sky.clouds.steps == 128); // at most 128
+    CHECK(read.sky.clouds.steps == 128);
     scene.world.ecs().remove<world::SkyAtmosphere>(env);
     scene.world.ecs().remove<world::VolumetricClouds>(env);
 
-    // Fog, as its fields say. Over a color background it is a sky of that color, which the
-    // background's energy multiplies twice.
     auto& settings = scene.world.ecs().get<world::Environment3D>(env);
     CHECK_FALSE(read.fog.enabled);
     settings.fog_enabled = true;
@@ -761,14 +718,11 @@ TEST_CASE("the Environment3D's sky and fog, and the suns its sky shows") {
     settings.fog_enabled = false;
     CHECK(scene3d::environment(scene.world, clear).sky.kind == render::SkyKind::None);
 
-    // A material's disable_fog.
     std::vector<scene3d::Problem> problems;
     world::Surface3D clear_of_fog;
     clear_of_fog.disable_fog = true;
     CHECK(scene3d::material(clear_of_fog, nullptr, problems).disable_fog);
 
-    // Suns: directional lights whose sky_mode isn't "light_only", in tree order, at most four.
-    // "sky_only" ones light no meshes.
     Scene suns;
     suns.create("sun", R"({"Transform3D": {"rotation": [-1.5707964, 0, 0]},
         "SunLight3D": {"light_color": [1, 0.5, 0, 1], "light_energy": 3,
@@ -803,8 +757,6 @@ TEST_CASE("camera attributes expose the 3D world") {
     CHECK(read.exposure == 1.0F);
     CHECK_FALSE(read.post.auto_exposure);
 
-    // A camera with none uses the Environment3D's. exposure_multiplier brightens the
-    // background and the sky, but not the ambient light from the background.
     const entt::entity env = scene.create("env", R"({"Environment3D": {
         "background_mode": "color", "background_color": [0.5, 0.25, 1, 1],
         "background_energy_multiplier": 2},
@@ -821,14 +773,11 @@ TEST_CASE("camera attributes expose the 3D world") {
     CHECK(read.sky.energy == 1.0F);
     CHECK(read.ambient == std::array<float, 3>{0.5F, 0.25F, 1.0F});
     CHECK(read.ambient_energy == 2.0F);
-    // Auto exposure's sensitivities over the camera's, ISO 100, as luminances.
     CHECK(read.post.auto_exposure);
     CHECK(read.post.auto_exposure_scale == 0.2F);
     CHECK(read.post.auto_exposure_min == 0.0F);
     CHECK(read.post.auto_exposure_max == 2.0F);
     CHECK((scene3d::environment(scene.world, clear).attributes == env));
-    // Fog over the background is a sky the multiplier brightens twice, as the background's
-    // energy.
     auto& settings = scene.world.ecs().get<world::Environment3D>(env);
     settings.fog_enabled = true;
     read = scene3d::environment(scene.world, clear, camera);
@@ -837,7 +786,6 @@ TEST_CASE("camera attributes expose the 3D world") {
     CHECK(read.sky.energy == 1.0F);
     settings.fog_enabled = false;
 
-    // The camera's own come first.
     scene.world.ecs().emplace<world::CameraLens>(camera,
                                                  world::CameraLens{.exposure_sensitivity = 200.0F,
                                                                    .exposure_multiplier = 2.0F,
@@ -853,7 +801,6 @@ TEST_CASE("camera attributes expose the 3D world") {
     REQUIRE(read.problems.size() == 1);
     CHECK(read.problems[0].path == "/components/CameraLens/exposure_sensitivity");
 
-    // Lights and the sky's suns take the multiplier too.
     scene.world.ecs().get<world::CameraLens>(camera).exposure_sensitivity = 100.0F;
     scene.create("lamp", R"({"Transform3D": {}, "PointLight3D": {"light_energy": 3}})");
     const auto device = render::create_null_device();
@@ -863,8 +810,6 @@ TEST_CASE("camera attributes expose the 3D world") {
     REQUIRE(frame->scene.lights.size() == 1);
     CHECK(frame->scene.lights[0].energy == 6.0F);
 
-    // Auto exposure moves auto_exposure_speed (0.5) of the way per second of game time, and starts
-    // over when time goes back, when it follows other attributes and when it turns on again.
     CHECK(frame->scene.post.auto_exposure_adjust == 0.0F);
     const std::uint64_t first = frame->scene.post.auto_exposure_version;
     CHECK(first != 0);
@@ -904,7 +849,6 @@ TEST_CASE("camera attributes blur near and far") {
     CHECK(read.post.dof_near_transition == 0.5F);
     CHECK(read.post.dof_amount == 0.3F);
     CHECK_FALSE(read.post.auto_exposure);
-    // The project's settings shape the blur, and with jitter the game time seeds it.
     const auto device = render::create_null_device();
     scene3d::Renderer renderer(*device, nullptr);
     const render::DepthOfFieldSettings settings{.bokeh_shape = render::BokehShape::Circle,
@@ -933,13 +877,11 @@ TEST_CASE("camera attributes carry the lens effects, and film grain changes each
     CHECK(read.post.lens_flare_halo == 0.3F);
     CHECK(read.post.vignette == 0.25F);
     CHECK(read.post.film_grain == 0.1F);
-    // Lens flares come from glow, so without it they are a problem.
     REQUIRE(read.problems.size() == 1);
     CHECK(read.problems[0].path == "/components/CameraLens/lens_flare");
     scene.create("env", R"({"Environment3D": {"glow_enabled": true}})");
     read = scene3d::environment(scene.world, {}, camera);
     CHECK(read.problems.empty());
-    // The grain's seed is the game time's tick at 60 a second.
     const auto device = render::create_null_device();
     scene3d::Renderer renderer(*device, nullptr);
     auto frame = renderer.prepare(scene.world, 64.0F, 64.0F, 1.0, {}, {}, 2.0);
@@ -957,8 +899,6 @@ TEST_CASE("a captured frame blurs what is past dof_blur_far_distance") {
     scene.create("cube", R"({"Transform3D": {}, "Model3D": {}, "BoxGeometry": {},
         "Surface3D": {"albedo_color": [0, 0, 0, 1], "emission_enabled": true,
         "emission": [1, 0, 0, 1]}})");
-    // The red across the middle row of the frame. The cube's front is 2.5 meters away, and the
-    // black background is at the far plane.
     const auto row = [&] {
         const auto captured = canvas::capture(scene.world, scene.assets, {});
         REQUIRE(captured.ok());
@@ -969,13 +909,12 @@ TEST_CASE("a captured frame blurs what is past dof_blur_far_distance") {
         return red;
     };
     const std::array<int, 64> sharp = row();
-    std::size_t edge = 32; // the first pixel of background right of the cube
+    std::size_t edge = 32;
     while (edge < 63 && sharp.at(edge) > 0) {
         ++edge;
     }
     REQUIRE(sharp.at(edge - 1) == 255);
     REQUIRE(sharp.at(edge + 2) == 0);
-    // Far blur from 1 meter blurs the cube into the background.
     scene.world.ecs().emplace<world::CameraLens>(
         env, world::CameraLens{.dof_blur_far_enabled = true,
                                .dof_blur_far_distance = 1.0F,
@@ -983,8 +922,6 @@ TEST_CASE("a captured frame blurs what is past dof_blur_far_distance") {
     const std::array<int, 64> blurred = row();
     CHECK(blurred.at(edge - 1) < 255);
     CHECK(blurred.at(edge + 2) > 0);
-    // From 5 meters it blurs only the background: the cube stays sharp, and the
-    // background beside it takes a trace of its light.
     scene.world.ecs().get<world::CameraLens>(env).dof_blur_far_distance = 5.0F;
     const std::array<int, 64> behind = row();
     for (std::size_t x = 32; x < edge; ++x) {
@@ -1018,7 +955,6 @@ TEST_CASE("the Environment3D's SSAO fields and the project's settings reach the 
     CHECK(frame->scene.ssao.enabled);
     CHECK(frame->scene.ssao.radius == 2.0F);
     CHECK(frame->scene.ssao.settings == settings);
-    // With ssao_enabled off, the frame has none.
     scene.world.ecs().get<world::Environment3D>(scene.world.find("env")).ssao_enabled = false;
     frame = renderer.prepare(scene.world, 64.0F, 64.0F, 1.0, {}, {}, 0.0, {}, settings);
     CHECK_FALSE(frame->scene.ssao.enabled);
@@ -1033,7 +969,6 @@ TEST_CASE("a captured frame darkens a wall where a slab stands against it, with 
         "ambient_light_energy": 0.5}})");
     scene.create("wall", R"({"Transform3D": {"position": [0, 0, -1]}, "Model3D": {},
         "BoxGeometry": {"size": [8, 8, 0.2]}, "Surface3D": {}})");
-    // A slab 0.3 meters deep, standing against the wall.
     scene.create("slab", R"({"Transform3D": {"position": [0, 0, -0.75]}, "Model3D": {},
         "BoxGeometry": {"size": [1, 1, 0.3]},
         "Surface3D": {"albedo_color": [0.5, 0.5, 0.5, 1]}})");
@@ -1047,7 +982,7 @@ TEST_CASE("a captured frame darkens a wall where a slab stands against it, with 
         return red;
     };
     const std::array<int, 64> plain = row();
-    std::size_t edge = 32; // the first pixel of wall right of the slab
+    std::size_t edge = 32;
     while (edge < 60 && plain.at(edge) == plain.at(32)) {
         ++edge;
     }
@@ -1055,7 +990,6 @@ TEST_CASE("a captured frame darkens a wall where a slab stands against it, with 
     scene.world.ecs().get<world::Environment3D>(env).ssao_enabled = true;
     const std::array<int, 64> occluded = row();
     CHECK(occluded.at(edge + 1) < plain.at(edge + 1) - 4);
-    // Far from the slab the wall keeps its light.
     CHECK(occluded.at(62) >= plain.at(62) - 2);
 }
 
@@ -1077,14 +1011,12 @@ TEST_CASE("a path-traced capture shades a wall darker where a slab stands agains
     REQUIRE(captured.ok());
     CHECK(captured.value().path_samples == 32);
     const auto red = [&](std::uint32_t x) { return pixel(captured.value().image, x, 32)[0]; };
-    // Light from the sky reaches the wall beside the slab only from the side away from it.
-    std::uint32_t edge = 32; // the first pixel of wall right of the slab
+    std::uint32_t edge = 32;
     while (edge < 60 && std::abs(red(edge) - red(32)) < 8) {
         ++edge;
     }
     REQUIRE(edge < 60);
     CHECK(red(edge + 1) + 10 < red(63));
-    // A capture without paths has none.
     const auto drawn = canvas::capture(scene.world, scene.assets, {});
     REQUIRE(drawn.ok());
     CHECK(drawn.value().path_samples == 0);
@@ -1109,7 +1041,6 @@ TEST_CASE("the Environment3D's SSR fields and the project's settings reach the f
     CHECK(frame->scene.ssr.enabled);
     CHECK(frame->scene.ssr.max_steps == 32);
     CHECK(frame->scene.ssr.settings == settings);
-    // With ssr_enabled off, the frame has none.
     scene.world.ecs().get<world::Environment3D>(scene.world.find("env")).ssr_enabled = false;
     frame = renderer.prepare(scene.world, 64.0F, 64.0F, 1.0, {}, {}, 0.0, {}, {}, settings);
     CHECK_FALSE(frame->scene.ssr.enabled);
@@ -1139,7 +1070,6 @@ TEST_CASE("a captured frame reflects a glowing cube in a polished floor, with SS
         return red;
     };
     const std::array<int, 64> plain = column();
-    // The cube's bottom edge: the last red pixel down the middle column.
     std::size_t edge = 63;
     while (edge > 0 && plain.at(edge) < 200) {
         --edge;
@@ -1148,7 +1078,6 @@ TEST_CASE("a captured frame reflects a glowing cube in a polished floor, with SS
     REQUIRE(edge < 56);
     scene.world.ecs().get<world::Environment3D>(env).ssr_enabled = true;
     const std::array<int, 64> reflected = column();
-    // Below the cube the floor shows its reflection, and the cube itself is as it was.
     CHECK(reflected.at(edge + 3) > plain.at(edge + 3) + 40);
     CHECK(reflected.at(edge - 2) == plain.at(edge - 2));
 }
@@ -1174,7 +1103,6 @@ TEST_CASE("ReflectionProbes reach the frame largest first, with cubes in one atl
     REQUIRE(reflections.probes.size() == 2);
     const render::ReflectionProbe3D& large = reflections.probes.at(0);
     const render::ReflectionProbe3D& small = reflections.probes.at(1);
-    // The size is the probe's own: its node's scale is left out.
     CHECK(large.size == std::array{10.0F, 4.0F, 10.0F});
     CHECK(large.origin_offset == std::array{0.0F, 1.0F, 0.0F});
     CHECK(large.blend_distance == 2.0F);
@@ -1190,7 +1118,6 @@ TEST_CASE("ReflectionProbes reach the frame largest first, with cubes in one atl
     CHECK(small.ambient_color == std::array{1.0F, 0.0F, 0.0F});
     CHECK(small.ambient_color_energy == 2.0F);
     CHECK(large.cube != small.cube);
-    // Compatibility draws no probes yet, and an atlas of one cube keeps only the largest.
     frame = renderer.prepare(scene.world, 64.0F, 64.0F, 1.0, {}, {}, 0.0, {}, {}, {}, {},
                              render::RenderMethod::Compatibility);
     CHECK(frame->scene.reflections.probes.empty());
@@ -1198,7 +1125,6 @@ TEST_CASE("ReflectionProbes reach the frame largest first, with cubes in one atl
                              {.reflection_size = 64, .reflection_count = 1});
     REQUIRE(frame->scene.reflections.probes.size() == 1);
     CHECK(frame->scene.reflections.probes.at(0).size == std::array{10.0F, 4.0F, 10.0F});
-    // A shown probe takes part again.
     scene.world.ecs().get<world::Transform3D>(hidden).visible = true;
     frame = renderer.prepare(scene.world, 64.0F, 64.0F, 1.0, {});
     CHECK(frame->scene.reflections.probes.size() == 3);
@@ -1238,8 +1164,6 @@ TEST_CASE("Decals reach the frame in the clustered renderer, their textures by p
                                   render::RenderMethod::ForwardPlus, false, false, std::nullopt,
                                   render::DecalFilter::Nearest);
     REQUIRE(frame.has_value());
-    // The missing texture is reported and its decal left out; the hidden decal and the one on a
-    // layer the camera doesn't see are left out quietly.
     REQUIRE(renderer.problems().size() == 1);
     CHECK(renderer.problems()[0].entity == missing);
     CHECK(renderer.problems()[0].path == "/components/Decal/texture_albedo");
@@ -1259,7 +1183,6 @@ TEST_CASE("Decals reach the frame in the clustered renderer, their textures by p
     CHECK(decal.emission_energy == 2.0F);
     CHECK(decal.modulate == std::array{1.0F, 0.5F, 0.5F, 1.0F});
     CHECK(decal.albedo_mix == 0.5F);
-    // Fades are kept in their ranges.
     CHECK(decal.normal_fade == 1.0F);
     CHECK(decal.upper_fade == 0.0F);
     CHECK(decal.lower_fade == 0.5F);
@@ -1268,11 +1191,9 @@ TEST_CASE("Decals reach the frame in the clustered renderer, their textures by p
     CHECK(decal.distance_fade_length == 5.0F);
     CHECK(decal.cull_mask == 3U);
     CHECK(decal.sorting_offset == 1.5F);
-    // Compatibility draws no decals.
     frame = renderer.prepare(scene.world, 64.0F, 64.0F, 1.0, {}, {}, 0.0, {}, {}, {}, {},
                              render::RenderMethod::Compatibility);
     CHECK(frame->scene.decals.decals.empty());
-    // A shown decal takes part again.
     scene.world.ecs().get<world::Transform3D>(hidden).visible = true;
     frame = renderer.prepare(scene.world, 64.0F, 64.0F, 1.0, {});
     CHECK(frame->scene.decals.decals.size() == 2);
@@ -1291,7 +1212,6 @@ TEST_CASE("decals whose textures overflow the atlas are reported, and those befo
         return it->second;
     };
     scene.create("camera", R"({"Transform3D": {}, "Camera3D": {}})");
-    // Ten decals of four strips 16384 texels across each need more than an atlas holds.
     constexpr std::size_t kDecals = 10;
     constexpr std::uint32_t kWide = 16384;
     for (std::size_t i = 0; i < kDecals; ++i) {
@@ -1340,14 +1260,11 @@ TEST_CASE("FogVolumes reach the frame's volumetric fog in the clustered renderer
     auto frame = renderer.prepare(scene.world, 64.0F, 64.0F, 1.0, {});
     REQUIRE(frame.has_value());
     CHECK(renderer.problems().empty());
-    // The hidden volume and the one on a layer the camera doesn't see are left out.
     const std::vector<render::FogVolume3D>& volumes = frame->scene.volumetric_fog.volumes;
     REQUIRE(volumes.size() == 2);
     CHECK(volumes[0].shape == render::FogVolumeShape::Box);
     CHECK(volumes[0].transform.at(12) == 1.0F);
     CHECK(volumes[0].transform.at(14) == -5.0F);
-    // Sizes and the material's falloff and fade are kept at 0 or more; with no FogVolumeLook,
-    // the default one fills the volume.
     CHECK(volumes[0].size == std::array{4.0F, 0.0F, 2.0F});
     CHECK_FALSE(volumes[0].material);
     CHECK(volumes[1].shape == render::FogVolumeShape::Ellipsoid);
@@ -1357,11 +1274,9 @@ TEST_CASE("FogVolumes reach the frame's volumetric fog in the clustered renderer
     CHECK(volumes[1].emission == std::array{0.0F, 1.0F, 0.0F});
     CHECK(volumes[1].height_falloff == 0.0F);
     CHECK(volumes[1].edge_fade == 0.5F);
-    // Compatibility draws no volumetric fog.
     frame = renderer.prepare(scene.world, 64.0F, 64.0F, 1.0, {}, {}, 0.0, {}, {}, {}, {},
                              render::RenderMethod::Compatibility);
     CHECK(frame->scene.volumetric_fog.volumes.empty());
-    // Past 32 volumes, the rest are reported.
     scene.world.ecs().get<world::Transform3D>(hidden).visible = true;
     for (int i = 0; i < 31; ++i) {
         scene.create("more" + std::to_string(i), R"({"Transform3D": {}, "FogVolume": {}})");
@@ -1404,14 +1319,11 @@ TEST_CASE("a captured frame reflects a glowing cube in a polished floor, with a 
     }
     REQUIRE(edge > 16);
     REQUIRE(edge < 56);
-    // Drawn from halfway up the cube, which the floor's reflections in front of it look toward.
     const entt::entity probe = scene.create("probe", R"({"Transform3D":
         {"position": [0, 0.5, 0]}, "ReflectionProbe": {"size": [8, 4, 8]}})");
     const std::array<int, 64> reflected = column();
-    // Below the cube the floor shows its reflection, and the cube itself is as it was.
     CHECK(reflected.at(edge + 3) > plain.at(edge + 3) + 20);
     CHECK(std::abs(reflected.at(edge - 2) - plain.at(edge - 2)) <= 2);
-    // A floor on a layer the probe's reflection_mask leaves out reflects only the sky.
     scene.world.ecs().get<world::ReflectionProbe>(probe).reflection_mask = 2;
     CHECK(column() == plain);
 }
@@ -1430,21 +1342,17 @@ TEST_CASE("a captured frame adapts to the 3D world's brightness over game time")
         REQUIRE(captured.ok());
         return int{pixel(captured.value().image, 32, 32)[0]};
     };
-    // Emission of 0.2 shows as sRGB 124, and twice as bright with an exposure multiplier of 2.
     CHECK(std::abs(red(0.0) - 124) <= 1);
     scene.world.ecs().emplace<world::CameraLens>(env,
                                                  world::CameraLens{.exposure_multiplier = 2.0F});
     CHECK(std::abs(red(0.0) - 170) <= 1);
 
-    // With auto exposure, the first capture is exposed by the frame's own brightness.
     auto& attributes = scene.world.ecs().get<world::CameraLens>(env);
     attributes.auto_exposure_enabled = true;
     attributes.auto_exposure_scale = 0.02F;
     attributes.auto_exposure_max_sensitivity = 80000.0F;
     const int adapted = red(0.0);
     CHECK(adapted != 170);
-    // A cube ten times as bright saturates until game time passes: at a speed of 0.5 the
-    // brightness moves most of the way in 1.8 seconds, and all of it in the next 2.
     scene.world.ecs().get<world::Surface3D>(cube).emission_energy_multiplier = 2.0F;
     CHECK(red(0.0) == 255);
     const int most = red(1.8);
@@ -1456,7 +1364,6 @@ TEST_CASE("a captured frame adapts to the 3D world's brightness over game time")
 TEST_CASE("the sky lights and is reflected in meshes by the Environment3D's sources") {
     Scene scene;
     const render::Color clear{.r = 0.1F, .g = 0.2F, .b = 0.3F, .a = 1.0F};
-    // A sky background lights and is reflected, as the "background" sources.
     const entt::entity env =
         scene.create("env", R"({"Environment3D": {"background_mode": "sky"}})");
     scene3d::Environment read = scene3d::environment(scene.world, clear);
@@ -1476,8 +1383,6 @@ TEST_CASE("the sky lights and is reflected in meshes by the Environment3D's sour
     CHECK(read.ambient == std::array<float, 3>{0.0F, 0.0F, 0.0F});
     CHECK(read.sky.kind == render::SkyKind::Procedural);
 
-    // The sky's light from the entity's material when the background isn't the sky, which then
-    // draws nothing behind the meshes.
     settings.background_mode = "color";
     settings.ambient_light_source = "sky";
     settings.ambient_light_color = {1.0F, 0.0F, 0.0F, 1.0F};
@@ -1501,7 +1406,6 @@ TEST_CASE("the sky lights and is reflected in meshes by the Environment3D's sour
     CHECK(read.sky.kind == render::SkyKind::Color);
     CHECK(read.radiance.reflections);
 
-    // A size that isn't one of the sizes is reported, and drawn at 256.
     settings.sky_radiance_size = 100;
     read = scene3d::environment(scene.world, clear);
     REQUIRE(read.problems.size() == 1);
@@ -1531,13 +1435,11 @@ TEST_CASE("a sky behind nothing lights the meshes it surrounds, its texture by p
         device->destroy_texture(target.value());
         return std::pair{pixel(image.value(), 32, 32), pixel(image.value(), 2, 2)};
     };
-    // A missing panorama is reported, and its light is black.
     canvas::FrameContents contents;
     auto [box, background] = draw(contents);
     CHECK(box == Rgba{0, 0, 0, 255});
     REQUIRE(contents.problems.size() == 1);
     CHECK(contents.problems[0].path == "/components/SkyPanorama/panorama");
-    // A green one lights the box green, behind a black background.
     const render::Image green{.width = 2, .height = 1, .pixels = {0, 255, 0, 255, 0, 255, 0, 255}};
     scene.files.files["view.png"] = render::encode_png(green).value();
     contents = {};
@@ -1570,7 +1472,6 @@ TEST_CASE("skies and fog draw behind and over the 3D world, their textures by pa
         device->destroy_texture(target.value());
         return pixel(image.value(), 32, 32);
     };
-    // With no meshes, the fogged background is all fog: its light color.
     canvas::FrameContents contents;
     Rgba middle = draw(contents);
     CHECK(std::abs(int{middle[0]} - 132) <= 1);
@@ -1578,7 +1479,6 @@ TEST_CASE("skies and fog draw behind and over the 3D world, their textures by pa
     CHECK(std::abs(int{middle[2]} - 155) <= 1);
     CHECK(contents.problems.empty());
 
-    // A panorama that is missing is reported, and the sky is black; a green one is green.
     auto& settings = scene.world.ecs().get<world::Environment3D>(env);
     settings.background_mode = "sky";
     settings.fog_enabled = false;
@@ -1609,7 +1509,6 @@ TEST_CASE("project.json's rendering.renderer picks how 3D meshes are lit") {
     CHECK(errors.front().path == "/rendering/renderer");
     CHECK(render::parse_render_method("clustered") == render::RenderMethod::ForwardPlus);
     CHECK(render::parse_render_method("compatibility") == render::RenderMethod::Compatibility);
-    // The old names still load.
     CHECK(render::parse_render_method("forward_plus") == render::RenderMethod::ForwardPlus);
     CHECK(render::parse_render_method("gl_compatibility") == render::RenderMethod::Compatibility);
     project["rendering"]["renderer"] = "gl_compatibility";

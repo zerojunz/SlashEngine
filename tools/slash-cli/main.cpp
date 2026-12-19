@@ -1,5 +1,3 @@
-// slash-cli: the command-line entry point agents use to drive SlashEngine.
-// Results go to stdout as JSON; logs go to stderr as JSON lines.
 
 #include "init.hpp"
 
@@ -134,9 +132,7 @@ namespace command = slash::command;
 constexpr int kExitOk = 0;
 constexpr int kExitFailure = 1;
 constexpr int kExitUsage = 2;
-// How often a running game checks for edited asset files: every quarter second at 60 Hz.
 constexpr std::uint64_t kAssetPollTicks = 15;
-// The window the editor lays its panels out in when there is none (edit --headless).
 constexpr slash::Vec2 kEditorHeadlessWindow{1280.0F, 720.0F};
 
 constexpr std::string_view kUsage =
@@ -237,7 +233,6 @@ Usage:
                                      "default" role, or its only provider)
       --max-turns <n>                Replies the model may take per task (default 20)
 )"
-    // Two literals: MSVC takes at most 16 KB in one.
     R"(  slash-cli call <command> [params]  Run one engine command and print its result
                                      params is a JSON object, or - to read it from stdin
       --scene <file>                 Open this scene first (or start a new one saved there)
@@ -449,7 +444,6 @@ bool parse_u64(std::string_view text, std::uint64_t& out) {
     return ec == std::errc() && ptr == end;
 }
 
-// Reads a port number from 0 to 65535.
 bool parse_port(std::string_view text, int& out) {
     std::uint64_t port = 0;
     constexpr std::uint64_t kMaxPort = 65535;
@@ -460,8 +454,6 @@ bool parse_port(std::string_view text, int& out) {
     return true;
 }
 
-// The path of a file relative to the project folder, worked out by its text since the file may not
-// exist yet; empty when it is not inside the folder.
 std::string inside_project(const std::string& file, const std::string& root) {
     std::error_code error;
     const std::filesystem::path full = std::filesystem::absolute(file, error).lexically_normal();
@@ -504,15 +496,12 @@ int cmd_version() {
     return kExitOk;
 }
 
-// Options shared by call and rpc.
 struct SessionArgs {
     command::SessionOptions options;
     std::string scene;
     bool save = false;
 };
 
-// Parses a session option at args[i]. Returns false if args[i] is not one; sets error if it is
-// one but malformed.
 bool parse_session_arg(const std::vector<std::string>& args, std::size_t& i, SessionArgs& out,
                        std::string& error) {
     const std::string& arg = args[i];
@@ -545,8 +534,6 @@ bool parse_session_arg(const std::vector<std::string>& args, std::size_t& i, Ses
     return false;
 }
 
-// Opens --scene's file, or starts a new scene there when there is none, saying so: a command
-// that only reads would otherwise read an empty scene without a word.
 command::Reply open_scene_arg(command::Session& session, const std::string& path) {
     const auto file = session.resolve_path(path);
     if (file && !slash::platform::exists(file.value())) {
@@ -568,14 +555,10 @@ json::Value error_json(const command::Reply& reply) {
     return out;
 }
 
-// The engine's components and commands, and a session over them. A running game leaves out
-// export.run, which would stall its loop for minutes, and adds play and pause.
 struct Engine {
     world::ComponentRegistry components = make_registry();
     command::Registry commands;
-    // The project's own C++ code, from its gameplay library.
     slash::gameplay::Host gameplay;
-    // The project's plugins, loaded before its scenes open.
     slash::plugin::Plugins plugins{components};
     std::unique_ptr<command::Session> session;
 
@@ -599,20 +582,16 @@ struct Engine {
         (void)slash::runtime::load_plugins(plugins, options.project_root);
         session_options.plugins = &plugins;
         session = std::make_unique<command::Session>(components, commands, session_options);
-        // Until the code is built, its components are stand-ins, so its scenes still open.
         slash::runtime::add_stand_ins(gameplay, options.project_root);
     }
 };
 
-// Set by SIGINT and SIGTERM to stop slash-cli serve.
 volatile std::sig_atomic_t g_stop_requested = 0;
 
 void request_stop(int /*signal*/) {
     g_stop_requested = 1;
 }
 
-// Keeps .slash/server.json in the project folder while a server runs, so slash-mcp --live and
-// other tools can find it. Only the owner may read it, because it holds the token.
 class EndpointFile {
 public:
     EndpointFile(const std::string& project, const slash::server::Endpoint& endpoint)
@@ -646,8 +625,6 @@ private:
     std::filesystem::path path_;
 };
 
-// Parses a server option at args[i]. Returns false if args[i] is not one; sets error if it is
-// one but malformed.
 bool parse_server_arg(const std::vector<std::string>& args, std::size_t& i,
                       slash::server::ServerOptions& out, std::string& error) {
     const std::string& arg = args[i];
@@ -846,11 +823,9 @@ int cmd_run(const std::vector<std::string>& args) {
         return usage_error("--autopilot-agent needs --autopilot-run");
     }
     if (autopilot) {
-        // Autopilot plays the game as a player would, at its speed. The built-in agent pauses
-        // the game while it thinks and counts play in game time, so headless runs needn't wait.
         options.real_time = !autopilot_agent.has_value();
         if (autopilot_agent && options.max_ticks == 0) {
-            options.max_ticks = std::numeric_limits<std::uint64_t>::max(); // until the run ends
+            options.max_ticks = std::numeric_limits<std::uint64_t>::max();
         }
         if (!autopilot_kind.empty()) {
             json::Value run;
@@ -884,8 +859,6 @@ int cmd_run(const std::vector<std::string>& args) {
         autopilot_options.share = autopilot_share.value_or(slash::autopilot::default_share());
     }
     if (!record_path.empty()) {
-        // Replays are project files, like the scenes they start from. The file and its folder
-        // may not exist yet, so the path is worked out by its text.
         record_path = inside_project(record_path, session_options.project_root);
         if (record_path.empty()) {
             return usage_error("--record needs a .replay.json file inside the project folder");
@@ -903,11 +876,10 @@ int cmd_run(const std::vector<std::string>& args) {
         }
     }
 
-    // The work journal; a served game also lets watchers read it (slash-cli watch).
     slash::server::Work work(session_options.project_root, "slash-cli run");
     session_options.journal = work.journal();
     session_options.history = work.history();
-    Engine engine(session_options, /*running=*/true);
+    Engine engine(session_options, true);
     if (serve) {
         work.watch(*engine.session);
         if (!editor_mode) {
@@ -927,7 +899,6 @@ int cmd_run(const std::vector<std::string>& args) {
         if (auto loaded = world::load_scene(game, parsed.value()); !loaded) {
             return failure("could not load the scene", loaded.error());
         }
-        // Inside the project, scene.save with no path writes back to the loaded file.
         std::error_code error;
         const std::string relative =
             std::filesystem::relative(scene_path, session_options.project_root, error)
@@ -937,8 +908,6 @@ int cmd_run(const std::vector<std::string>& args) {
         }
     }
 
-    // As a game: the window is made for the driver, which falls back to OpenGL where its GPU
-    // backend doesn't work unless the project's rendering.fallback_to_opengl turns that off.
     const auto project = slash::runtime::load_project(session_options.project_root);
     config.opengl = slash::render::uses_opengl(driver);
     config.opengl_es = driver == "opengl_es";
@@ -946,8 +915,6 @@ int cmd_run(const std::vector<std::string>& args) {
         driver = slash::render::choose_driver(driver, fallback);
         return slash::render::uses_opengl(driver);
     };
-    // Screen readers read and work the controls unless the project turns accessibility off;
-    // the window is made hidden so their adapter attaches first, as Windows needs.
     const bool serve_screen_reader =
         !config.headless && slash::ui::settings(game).accessibility_support != "disabled";
     config.hidden = serve_screen_reader && slash::accessibility::available();
@@ -961,19 +928,15 @@ int cmd_run(const std::vector<std::string>& args) {
             platform.value().window(), project ? project.value().name : std::string("SlashEngine"));
     }
     platform.value().show_window();
-    // The debug panel and collision shapes, for the person watching; debug.overlay lets an agent
-    // show them.
     slash::debug::Overlay overlay(engine.session->assets());
     overlay.set_visible(debug_overlay);
     overlay.set_collisions(debug_collisions);
     slash::debug::register_commands(engine.commands, overlay);
-    // The editor (slash-cli edit): its panels round the game, which starts in edit mode.
     std::unique_ptr<slash::editor::Editor> editor;
     if (editor_mode) {
         editor = std::make_unique<slash::editor::Editor>(*engine.session);
         slash::editor::register_commands(engine.commands, *editor);
     }
-    // Attached, the editor's session mirrors the other's world and sends it every command.
     std::unique_ptr<slash::server::Attached> attached;
     if (attach) {
         auto found = slash::server::Attached::find(session_options.project_root, attach_id);
@@ -984,8 +947,6 @@ int cmd_run(const std::vector<std::string>& args) {
         attached->install(*engine.session);
         editor->set_attached(attached->entry().id);
     }
-    // Keys, the mouse, touches and gamepads, queued for the next tick. Made after the platform,
-    // so it closes the gamepads before SDL quits. The overlay, or the editor, sees them first.
     slash::input::SdlReader input_reader;
     input_reader.set_filter([&](const slash::input::Event& event) {
         return editor ? editor->handle(event) : overlay.handle(event);
@@ -997,9 +958,7 @@ int cmd_run(const std::vector<std::string>& args) {
         }
     });
     if (!config.headless) {
-        // A window never waits on a model: replies arrive at the first tick after they end.
         slash::ai::set_wait(game, false);
-        // LineEdits cut, copy and paste with the system's clipboard.
         slash::ui::set_clipboard_backend(
             game,
             {.get = [&] { return platform.value().clipboard_text(); },
@@ -1011,7 +970,6 @@ int cmd_run(const std::vector<std::string>& args) {
                  .set =
                      [&](const std::string& text) { platform.value().set_clipboard_text(text); }});
         }
-        // The window shows the project's icon.
         const slash::render::Image icon = slash::runtime::window_icon(
             project ? project.value().icon : std::string(), [&](std::string_view path) {
                 return slash::platform::read_file(
@@ -1019,13 +977,11 @@ int cmd_run(const std::vector<std::string>& args) {
             });
         platform.value().set_icon(icon.width, icon.height, icon.pixels);
     }
-    // Sound out of the speakers, made after the platform so it closes before SDL quits.
     std::unique_ptr<slash::audio::SdlOutput> audio_output;
     std::unique_ptr<slash::audio::SdlInput> audio_input;
     if (!config.headless) {
         const slash::audio::Settings sound = slash::audio::settings(game);
         if (sound.enable_input) {
-            // The microphone opens when a microphone player turns input on.
             audio_input = std::make_unique<slash::audio::SdlInput>();
             slash::audio::set_input_device(game, audio_input.get());
         }
@@ -1037,14 +993,12 @@ int cmd_run(const std::vector<std::string>& args) {
             slash::log::warn("no sound", {{"error", opened.error().message}});
         }
     }
-    // Made after the platform, so it lets go of the window before the window closes.
     const std::unique_ptr<slash::render::RenderDevice> renderer =
         config.headless
             ? slash::render::create_null_device()
             : slash::render::create_device_or_null(
                   {.window = platform.value().window(), .driver = driver, .debug = false});
     renderer->set_vsync(vsync);
-    // The pipelines the project's rendering.warm_up lists, made before the first frame.
     if (project) {
         if (auto warmed = slash::runtime::warm_up_pipelines(*renderer, project.value(),
                                                             session_options.project_root);
@@ -1057,11 +1011,7 @@ int cmd_run(const std::vector<std::string>& args) {
     if (!loop) {
         return failure("run failed", loop.error());
     }
-    // Sprites from the project folder, drawn between ticks. The null device draws nothing, so
-    // it gets no frame callback and the loop yields instead.
     slash::canvas::CanvasRenderer canvas(*renderer, engine.session->assets());
-    // Displays, V-Sync, the frame cap, the render scale, path tracing and frame pacing, for
-    // agents driving the game with --serve.
     std::optional<slash::render::PathTrace3D> path_trace;
     command::register_live_commands(engine.commands, {.platform = &platform.value(),
                                                       .loop = &loop.value(),
@@ -1069,8 +1019,6 @@ int cmd_run(const std::vector<std::string>& args) {
                                                       .canvas = &canvas,
                                                       .path_trace = &path_trace});
 
-    // With --serve, requests run on this thread between ticks, so they never race the game, and
-    // pause stops the world while the loop keeps serving.
     engine.session->set_playing(!editor);
     std::unique_ptr<slash::server::Server> server;
     std::optional<EndpointFile> endpoint_file;
@@ -1121,7 +1069,6 @@ int cmd_run(const std::vector<std::string>& args) {
             canvas_options.collisions = overlay.collisions();
             canvas_options.overlay = overlay.world();
             canvas_options.path_trace = path_trace;
-            // A generated frame shows first, as in games (runtime::Game::draw).
             canvas_options.generate = true;
             canvas_options.between_frames = [&](std::uint32_t frames) {
                 const slash::render::VsyncMode mode = renderer->vsync();
@@ -1137,20 +1084,16 @@ int cmd_run(const std::vector<std::string>& args) {
             }
         };
     }
-    // Recording starts at the first tick and is written when the game stops.
     if (!record_path.empty()) {
         if (auto started = command::start_recording(*engine.session, record_path); !started) {
             return failure("could not record", started.error());
         }
     }
-    // Autopilot's agent service, which plays the game: it connects out, and answers and presses
-    // keys between ticks, as --serve's requests run.
     std::unique_ptr<slash::autopilot::Bridge> autopilot_bridge;
     if (autopilot) {
         slash::autopilot::Connector connector =
             slash::autopilot::websocket_connector(autopilot_url, autopilot_token);
         if (autopilot_agent) {
-            // SlashEngine's own agent, in this process, on a model from providers.json.
             auto providers = slash::ai::load_config(session_options.project_root);
             if (!providers) {
                 return failure("could not read providers.json", providers.error());
@@ -1165,7 +1108,6 @@ int cmd_run(const std::vector<std::string>& args) {
             agent.model = opened.value().model;
             agent.project_root = session_options.project_root;
             agent.pictures = autopilot_options.media;
-            // Headless runs wait for each reply, so they repeat; windows keep drawing.
             agent.wait = config.headless;
             if (autopilot_turns > 0) {
                 agent.max_turns = autopilot_turns;
@@ -1180,7 +1122,6 @@ int cmd_run(const std::vector<std::string>& args) {
     const slash::platform::RunStats stats = slash::platform::run(
         loop.value(),
         [&](std::uint64_t tick, double tick_seconds) {
-            // Hot reload: pick up edited assets and prefabs.
             if (tick % kAssetPollTicks == 0) {
                 engine.session->poll_assets();
             }
@@ -1189,11 +1130,9 @@ int cmd_run(const std::vector<std::string>& args) {
             }
             work.poll();
             if (attached) {
-                // The world as the session has it, often while it plays.
                 const slash::server::Attached::Update update = attached->poll(
                     *engine.session, attached->playing() ? std::chrono::milliseconds(100)
                                                          : std::chrono::milliseconds(500));
-                // The agent's commands in the console as they land; the person's are there.
                 for (const slash::json::Value& line : update.lines) {
                     const slash::json::Value* client = line.find("client");
                     if (line.find("command") != nullptr &&
@@ -1218,10 +1157,7 @@ int cmd_run(const std::vector<std::string>& args) {
                     loop.value().request_quit();
                 }
             }
-            // After commands, so a sprite an agent moved jumps there instead of sliding.
             canvas.before_tick(game);
-            // Controls are laid out in the window drawn, so clicks land on what is shown. The
-            // editor lays out its panels, and the game's controls in its viewport.
             if (editor) {
                 const slash::platform::WindowSize window = platform.value().window_size();
                 editor->update(window.width > 0 ? slash::Vec2{static_cast<float>(window.width),
@@ -1233,7 +1169,6 @@ int cmd_run(const std::vector<std::string>& args) {
                 const slash::Vec2 viewport{static_cast<float>(window.width),
                                            static_cast<float>(window.height)};
                 slash::ui::set_viewport(game, viewport);
-                // The panel's buttons pause, play and step through the session.
                 const slash::platform::FrameStats frames = loop.value().frame_stats();
                 overlay.update(*engine.session,
                                {.fps = frames.fps,
@@ -1241,19 +1176,15 @@ int cmd_run(const std::vector<std::string>& args) {
                                 .tick_seconds = tick_seconds},
                                canvas, viewport);
             }
-            // An attached editor shows the session's world as it plays there.
             if (engine.session->playing() && !attach) {
                 game.step(tick_seconds);
             }
-            // Rumbles the tick started or stopped.
             input_reader.update(game);
-            // The input method and on-screen keyboard follow the TextField being edited.
             if (!config.headless) {
                 const bool editing = editor && slash::ui::text_input(editor->ui()).active;
                 input_reader.set_text_input(platform.value().window(),
                                             slash::ui::text_input(editing ? editor->ui() : game));
             }
-            // What screen readers asked, and the controls as they now are.
             if (screen_reader != nullptr) {
                 screen_reader->update(game);
             }
@@ -1271,7 +1202,6 @@ int cmd_run(const std::vector<std::string>& args) {
     slash::audio::set_sink(game, nullptr);
     slash::audio::set_input_device(game, nullptr);
 
-    // An agent may have stopped it already with replay.stop.
     json::Value recorded;
     if (command::recording(*engine.session)) {
         auto stopped = command::stop_recording(*engine.session);
@@ -1283,7 +1213,6 @@ int cmd_run(const std::vector<std::string>& args) {
 
     if (!save_path.empty()) {
         const std::string text = json::write(world::save_scene(game)) + "\n";
-        // Its folder is made as frame.capture makes its file's.
         if (const std::string folder = std::filesystem::path(save_path).parent_path().string();
             !folder.empty()) {
             if (auto made = slash::platform::create_directories(folder); !made) {
@@ -1295,7 +1224,6 @@ int cmd_run(const std::vector<std::string>& args) {
         }
     }
 
-    // The pipelines this run made, added to the file --record-warmup names.
     json::Value pipelines;
     if (!warmup_path.empty()) {
         auto saved =
@@ -1342,7 +1270,6 @@ int cmd_run(const std::vector<std::string>& args) {
     return exit_code;
 }
 
-// The project a file belongs to: the nearest folder above it with a project.json, else ".".
 std::string project_folder(const std::string& file) {
     namespace fs = std::filesystem;
     std::error_code error;
@@ -1359,7 +1286,6 @@ std::string project_folder(const std::string& file) {
     return ".";
 }
 
-// How the CLI converts .blend files: with the artist's Blender, kept in the project.
 slash::scene3d::BlendOptions blend_options(const std::string& file) {
     return {.project_root = project_folder(file),
             .run_blender = true,
@@ -1368,16 +1294,11 @@ slash::scene3d::BlendOptions blend_options(const std::string& file) {
             .timeout_seconds = 600};
 }
 
-// Reads the prefabs a scene or prefab extends from its project, and the models it names, .blend
-// files as their glTF.
 world::FileReader prefab_reader(const std::string& file) {
     return slash::scene3d::with_blender(slash::runtime::folder_reader(project_folder(file)),
                                         blend_options(file));
 }
 
-// Adds the component types of the game's own code to a registry, for checking a file of its
-// project: from its gameplay library if it is built, else stand-ins for what its sources declare;
-// and its plugins' types, loaded into plugins.
 slash::runtime::GameplayTypes add_project_types(world::ComponentRegistry& registry,
                                                 slash::plugin::Plugins& plugins,
                                                 const std::string& file) {
@@ -1390,7 +1311,6 @@ slash::runtime::GameplayTypes add_project_types(world::ComponentRegistry& regist
     return slash::runtime::add_gameplay_types(registry, folder, project.value(), true);
 }
 
-// Errors for StoryRef IDs in a scene or prefab that name no entry in its project's storyboard.
 void check_story_refs(const std::string& file, const json::Value& document,
                       std::vector<json::ValidationError>& errors) {
     const std::string folder = project_folder(file);
@@ -1416,7 +1336,6 @@ void check_story_refs(const std::string& file, const json::Value& document,
     }
 }
 
-// A model's path in its project, which the files it names are relative to.
 std::string project_path(const std::string& file) {
     namespace fs = std::filesystem;
     std::error_code error;
@@ -1425,7 +1344,6 @@ std::string project_path(const std::string& file) {
     return relative.empty() ? file : relative.generic_string();
 }
 
-// Checks a model as Model3D's mesh loads it, and counts what it holds.
 int validate_model(const std::string& path, std::string_view file) {
     const std::string in_project = project_path(path);
     const auto read = prefab_reader(path);
@@ -1656,7 +1574,6 @@ int cmd_scene_validate(const std::string& path) {
         print(result);
         return kExitOk;
     } else if (brain) {
-        // Its goals and actions, and what no plan reaches or uses.
         const auto parsed_brain = slash::npc::parse_brain(parsed.value(), prefab_reader(path));
         result["goals"] = parsed_brain.value().goals.size();
         result["actions"] = parsed_brain.value().actions.size();
@@ -1665,29 +1582,23 @@ int cmd_scene_validate(const std::string& path) {
             result["warnings"] = errors_to_json(warnings);
         }
     } else if (quest) {
-        // Its stages.
         result["stages"] = static_cast<std::int64_t>(
             slash::npc::parse_quest(parsed.value()).value().stages.size());
     } else if (dialogue) {
-        // Its lines.
         result["lines"] = static_cast<std::int64_t>(
             slash::npc::parse_dialogue(parsed.value()).value().lines.size());
     } else if (scatter) {
-        // Its layers.
         result["layers"] = static_cast<std::int64_t>(
             slash::procedural::parse_scatter(parsed.value()).value().layers.size());
     } else if (pcg) {
-        // Its nodes.
         result["nodes"] = static_cast<std::int64_t>(
             slash::procedural::parse_pcg(parsed.value()).value().nodes.size());
     } else if (texture) {
-        // Its size.
         const auto image =
             slash::procedural::make_image(slash::procedural::parse_texture(parsed.value()).value());
         result["width"] = image.width;
         result["height"] = image.height;
     } else if (score) {
-        // Its length, tracks and notes.
         const auto parsed_score = slash::soundtrack::parse_score(parsed.value());
         std::size_t notes = 0;
         for (const auto& track : parsed_score.value().tracks) {
@@ -1697,13 +1608,11 @@ int cmd_scene_validate(const std::string& path) {
         result["tracks"] = parsed_score.value().tracks.size();
         result["notes"] = notes;
     } else if (replay) {
-        // How many ticks it covers.
         const auto tick = [&](std::string_view part) {
             return parsed.value().find(part)->find("tick")->as_int();
         };
         result["ticks"] = tick("end") - tick("start");
     } else if (material) {
-        // How much of the material shader's budget the graph uses; a game's shader has no graph.
         const auto parsed_material = slash::canvas::parse_material(parsed.value());
         if (parsed_material.value().shader.empty()) {
             result["instructions"] = parsed_material.value().program.code.size();
@@ -1711,14 +1620,12 @@ int cmd_scene_validate(const std::string& path) {
     } else {
         const char* counted = "entities";
         if (theme) {
-            // How many types it gives items to.
             const json::Value* types = parsed.value().find("types");
             result["types"] = types != nullptr ? types->size() : 0;
             print(result);
             return kExitOk;
         }
         if (tileset) {
-            // How many tiles its sources cut.
             std::size_t tiles = 0;
             const auto set = slash::canvas::parse_tileset(parsed.value());
             for (const auto& [name, source] : set.value().sources) {
@@ -1729,7 +1636,6 @@ int cmd_scene_validate(const std::string& path) {
             return kExitOk;
         }
         if (tree) {
-            // How many nodes it has, the root and those inside blend trees and spaces.
             result["nodes"] = slash::animation::parse_tree(parsed.value()).value().nodes.size();
             print(result);
             return kExitOk;
@@ -1757,11 +1663,6 @@ int cmd_scene_validate(const std::string& path) {
     return errors.empty() ? kExitOk : kExitFailure;
 }
 
-// A .frames.json, .material.json, .particles.json, .anim.json, .animtree.json,
-// .tileset.json, .font.json,
-// .theme.json, .audio.json, .bus_layout.json, .replay.json or .test.json file in canonical form:
-// checked,
-// then written with sorted keys.
 template <typename Parse>
 slash::Result<std::string> format_checked(std::string_view text, Parse parse) {
     auto parsed = json::parse(text);
@@ -1779,14 +1680,11 @@ int cmd_scene_format(const std::string& path, bool check) {
     if (!text) {
         return failure("could not read the file", text.error());
     }
-    // Formatting loads the file into a world, so it needs the game's code built: stand-ins would
-    // leave its components out.
     world::ComponentRegistry registry = make_registry();
     std::optional<slash::plugin::Plugins> plugins(std::in_place, registry);
     const bool unbuilt =
         add_project_types(registry, *plugins, path) == slash::runtime::GameplayTypes::Declared;
     if (unbuilt) {
-        // Drops the stand-ins and loads the plugins' components again.
         plugins.reset();
         registry = make_registry();
         plugins.emplace(registry);
@@ -2002,7 +1900,6 @@ int cmd_scene(const std::vector<std::string>& args) {
 }
 
 int cmd_schema(std::vector<std::string> args) {
-    // Kinds renamed since ("process_material" is now "particles") still name their schemas.
     if (args.size() == 1) {
         args[0] = std::string(world::current_param_value("schema.get", "kind", args[0]));
     }
@@ -2086,7 +1983,6 @@ int cmd_schema(std::vector<std::string> args) {
     return kExitOk;
 }
 
-// One problem found in a project's files.
 json::Value problem_item(std::string file, std::string path, json::Value message) {
     json::Value item;
     item["file"] = std::move(file);
@@ -2095,7 +1991,6 @@ json::Value problem_item(std::string file, std::string path, json::Value message
     return item;
 }
 
-// Appends every error in one of a project's files, each with the file's name.
 template <typename Validate>
 void validate_file(const std::string& folder, std::string_view file, Validate validate,
                    json::Array& errors) {
@@ -2131,7 +2026,6 @@ int cmd_project(const std::vector<std::string>& args) {
     validate_file(folder, slash::runtime::kProjectFile, slash::runtime::validate_project, errors);
     validate_file(folder, slash::exporter::kPresetsFile, slash::exporter::validate_presets, errors);
     validate_file(folder, slash::ai::kConfigFile, slash::ai::check_config, errors);
-    // The project's theme and bus layout.
     if (auto project = slash::runtime::load_project(folder); project) {
         const auto check = [&](const std::string& file, std::string_view at, auto validate) {
             if (file.empty()) {
@@ -2151,7 +2045,6 @@ int cmd_project(const std::vector<std::string>& args) {
         }
         check(project.value().audio.bus_layout, "/audio/bus_layout",
               slash::audio::validate_bus_layout);
-        // The translation files, as games read them.
         const std::vector<std::string>& translations =
             project.value().internationalization.translations;
         for (std::size_t i = 0; i < translations.size(); ++i) {
@@ -2178,7 +2071,6 @@ int cmd_project(const std::vector<std::string>& args) {
                 errors.push_back(problem_item(file, "", std::move(message)));
             }
         }
-        // The icons project.json and the presets name.
         const auto presets = slash::exporter::load_presets(folder);
         std::vector<const slash::exporter::Preset*> preset_list;
         if (presets) {
@@ -2190,8 +2082,6 @@ int cmd_project(const std::vector<std::string>& args) {
              slash::exporter::check_icons(folder, project.value(), preset_list)) {
             errors.push_back(problem_item(problem.file, problem.path, problem.message));
         }
-        // SDK packages: their sdk.json files, the presets' "sdks" and the files in the packages.
-        // Keys and downloads belong to the machine that exports, which sdk check looks at.
         const json::Value sdks = slash::exporter::check_sdks(folder, "", false, false);
         for (const json::Value& problem : sdks.find("problems")->as_array()) {
             const std::string& sdk = problem.find("sdk")->as_string();
@@ -2203,7 +2093,6 @@ int cmd_project(const std::vector<std::string>& args) {
                 at != nullptr ? at->as_string() : std::string(), *problem.find("message")));
         }
     }
-    // The storyboard, and the StoryRef IDs in every scene and prefab.
     command::SessionOptions options;
     options.project_root = folder;
     Engine engine(options);
@@ -2221,7 +2110,6 @@ int cmd_project(const std::vector<std::string>& args) {
             result["warnings"] = std::move(*warnings);
         }
     }
-    // The texture graphs: each bakes, and keeps its expected ranges and the style's palettes.
     command::Reply textures = engine.session->call("texture.check", json::Object{});
     if (!textures.ok) {
         errors.push_back(problem_item("textures", "", textures.message));
@@ -2238,7 +2126,6 @@ int cmd_project(const std::vector<std::string>& args) {
     return result.find("errors") == nullptr ? kExitOk : kExitFailure;
 }
 
-// Runs test.run and exits 1 if a check failed.
 int cmd_test(const std::vector<std::string>& args) {
     command::SessionOptions options;
     json::Array paths;
@@ -2276,7 +2163,6 @@ int cmd_test(const std::vector<std::string>& args) {
     return reply.value.find("failed")->size() == 0 ? kExitOk : kExitFailure;
 }
 
-// slash-cli bench --live: a model does each task, as providers.json's role picks it.
 int run_bench_live(const slash::bench::Options& options, const std::string& providers,
                    const std::string& role, int max_turns) {
     auto text = slash::platform::read_file(providers);
@@ -2389,7 +2275,6 @@ int cmd_bench(const std::vector<std::string>& args) {
                               {{"path", baseline_path}});
             return kExitFailure;
         }
-        // Tasks run on their own (--task) keep the others' numbers.
         json::Value baseline = slash::bench::baseline_of(result);
         if (!names.empty() && slash::platform::exists(baseline_path)) {
             auto text = slash::platform::read_file(baseline_path);
@@ -2474,8 +2359,6 @@ int cmd_call(const std::vector<std::string>& args) {
         params = std::move(parsed).value();
     }
 
-    // Every call appends to one writer per machine and project, so a burst of calls is one
-    // change and the store doesn't gain a log per call.
     std::unique_ptr<slash::history::Recorder> history;
     if (auto opened = slash::server::open_history_recorder(session_args.options.project_root, {},
                                                            slash::server::HistoryWriter::Call);
@@ -2569,7 +2452,6 @@ int cmd_rpc(const std::vector<std::string>& args) {
             return usage_error(error);
         }
     }
-    // The work journal, and the read-only server watchers attach to (slash-cli watch).
     slash::server::Work work(session_args.options.project_root, "slash-cli rpc");
     session_args.options.journal = work.journal();
     session_args.options.history = work.history();
@@ -2583,7 +2465,6 @@ int cmd_rpc(const std::vector<std::string>& args) {
             return kExitFailure;
         }
     }
-    // Watchers are served while the caller thinks, between its messages.
     slash::server::StdinLines input;
     constexpr std::chrono::milliseconds kWatchPoll{50};
     while (!input.ended()) {
@@ -2649,7 +2530,6 @@ int cmd_serve(const std::vector<std::string>& args) {
     return kExitOk;
 }
 
-// Prints a journal line as text, or as it is with --json.
 void print_journal_line(const json::Value& line, bool as_json) {
     if (as_json) {
         print(line);
@@ -2660,9 +2540,6 @@ void print_journal_line(const json::Value& line, bool as_json) {
     std::fputc('\n', stdout);
 }
 
-// The newest lines of a session's journal from line number `after` on, oldest first.
-// The line a watch window's bar shows: the session, its program and client, and the agent's
-// last command.
 std::string watch_status(std::string_view id, const json::Value* start, std::string_view client,
                          std::string_view last, bool ended) {
     std::string text = "Watching " + std::string(id);
@@ -2683,8 +2560,6 @@ std::string watch_status(std::string_view id, const json::Value* start, std::str
     return text;
 }
 
-// slash-cli watch with a window: the session's world as it is now, redrawn whenever the agent
-// changes it, with what each command touched outlined.
 int watch_window(const std::string& project, const std::string& id, bool headless,
                  std::uint64_t ticks, std::string driver) {
     command::SessionOptions session_options;
@@ -2712,7 +2587,6 @@ int watch_window(const std::string& project, const std::string& id, bool headles
                        {.window = platform.value().window(), .driver = driver, .debug = false});
     slash::platform::RunOptions options;
     options.max_ticks = ticks;
-    // Polls go by the clock, headless too.
     options.real_time = true;
     auto loop = slash::platform::Loop::create(platform.value(), options);
     if (!loop) {
@@ -2735,7 +2609,7 @@ int watch_window(const std::string& project, const std::string& id, bool headles
     bool changed = true;
     slash::Vec2 viewport{static_cast<float>(config.width), static_cast<float>(config.height)};
     slash::canvas::FrameContents contents;
-    constexpr std::uint64_t kPollTicks = 6; // ten times a second
+    constexpr std::uint64_t kPollTicks = 6;
 
     slash::platform::FrameFn draw_frame;
     if (renderer->backend() != slash::render::Backend::Null) {
@@ -2779,7 +2653,6 @@ int watch_window(const std::string& project, const std::string& id, bool headles
                     shown.clear();
                     auto loaded = world::load_scene(shown, *update.scene);
                     if (!loaded) {
-                        // Systems may have moved a value outside its range; show it as it is.
                         loaded = world::restore_scene(shown, *update.scene, {});
                     }
                     if (!loaded) {
@@ -2817,7 +2690,6 @@ int watch_window(const std::string& project, const std::string& id, bool headles
     return kExitOk;
 }
 
-// Prints the link to a live session's watch page and, with `open`, opens it in the browser.
 int watch_link(const std::string& project, const std::string& id, bool open) {
     const auto live = command::work::live_sessions(project);
     const auto entry = std::ranges::find_if(
@@ -2914,7 +2786,7 @@ int cmd_watch(const std::vector<std::string>& args) {
         return watch_window(project, id, headless, ticks, driver);
     }
 
-    slash::server::Follower follower(project, id, /*world=*/false);
+    slash::server::Follower follower(project, id, false);
     slash::server::Follower::Update update = follower.poll();
     const std::size_t skip = update.lines.size() > last ? update.lines.size() - last : 0;
     for (std::size_t i = skip; i < update.lines.size(); ++i) {
@@ -2941,7 +2813,6 @@ int cmd_watch(const std::vector<std::string>& args) {
     return kExitOk;
 }
 
-// A PNG's width and height, from its header.
 std::pair<std::uint32_t, std::uint32_t> png_size(std::string_view png) {
     constexpr std::size_t kHeader = 24;
     if (png.size() < kHeader) {
@@ -2957,7 +2828,6 @@ std::pair<std::uint32_t, std::uint32_t> png_size(std::string_view png) {
     return {word(16), word(20)};
 }
 
-// slash-cli work checkpoints, compare, restore and video.
 int cmd_work_checkpoints(const std::vector<std::string>& args) {
     const std::string& what = args[0];
     std::string project = ".";
@@ -3005,9 +2875,6 @@ int cmd_work_checkpoints(const std::vector<std::string>& args) {
                        slash::Error{slash::ErrorCode::NotFound,
                                     "no session has written a work journal in this project"});
     }
-    // Checkpoints are kept in the project history, which a restore writes through a session of its
-    // own, as `slash-cli call` does. What a restore needs is checked before that is opened, since
-    // opening it makes the store.
     command::work::CheckpointSet kept;
     if (what == "checkpoints" || what == "restore" || what == "video") {
         auto read = command::work::read_checkpoints(project, id);
@@ -3136,14 +3003,11 @@ int cmd_work_checkpoints(const std::vector<std::string>& args) {
         print(reply.value);
         return kExitOk;
     }
-    // video: each checkpoint's frame the size of the first, held 1/fps seconds.
     if (out.empty()) {
         return usage_error("work video needs --out <file.ivf>");
     }
     json::Array frames;
     std::pair<std::uint32_t, std::uint32_t> size{0, 0};
-    // The frames are in the history's store; video.encode reads project files, so they are put in
-    // a folder of their own while it runs, and taken out on every way out of here.
     const std::string frames_folder = ".slash/work/video/" + id;
     const std::string frames_dir = project + "/" + frames_folder;
     class FrameCleanup {
@@ -3158,7 +3022,6 @@ int cmd_work_checkpoints(const std::vector<std::string>& args) {
             for (const json::Value& frame : written_) {
                 (void)slash::platform::remove_file(root_ + "/" + frame.as_string());
             }
-            // Only empty folders go.
             (void)slash::platform::remove_file(root_ + "/" + folder_);
             (void)slash::platform::remove_file(root_ + "/.slash/work/video");
         }
@@ -3221,8 +3084,6 @@ int cmd_work_checkpoints(const std::vector<std::string>& args) {
     return kExitOk;
 }
 
-// slash-cli work pause, resume, note and plan: steering a running session through its watch
-// server, as the people watching do.
 int cmd_work_steer(const std::vector<std::string>& args) {
     const std::string& what = args[0];
     std::string project = ".";
@@ -3256,7 +3117,7 @@ int cmd_work_steer(const std::vector<std::string>& args) {
     const command::work::SessionEntry* entry = nullptr;
     for (const command::work::SessionEntry& one : live) {
         if (session.empty() || one.id == session) {
-            entry = &one; // the newest, as they are listed oldest first
+            entry = &one;
         }
     }
     if (entry == nullptr) {
@@ -3369,14 +3230,11 @@ int cmd_work(const std::vector<std::string>& args) {
     return kExitOk;
 }
 
-// What a failed history call prints: the same {"error": {...}} as slash-cli call.
 int print_history_error(const slash::Error& error) {
     print(error_json(command::Reply::failure(error)));
     return kExitFailure;
 }
 
-// slash-cli history log, show, snapshot and restore: the project's history from a terminal, in a
-// session of its own that writes through the machine's call writer, as slash-cli call does.
 int cmd_history(const std::vector<std::string>& args) {
     if (args.empty() ||
         (args[0] != "log" && args[0] != "show" && args[0] != "snapshot" && args[0] != "restore")) {
@@ -3480,7 +3338,6 @@ int cmd_history(const std::vector<std::string>& args) {
             print(error_json(restored));
             return kExitFailure;
         }
-        // A dry run wraps the command's reply in "result".
         const json::Value* result = dry_run ? restored.value.find("result") : &restored.value;
         const json::Value* world = result != nullptr ? result->find("world") : nullptr;
         if (world != nullptr) {
@@ -3594,7 +3451,6 @@ int cmd_build(const std::vector<std::string>& args) {
     json::Value result = built.to_json();
     std::string message = built.message;
     if (built.ok) {
-        // Load it as the tools will, to catch what only loading finds.
         world::ComponentRegistry components = make_registry();
         world::World world(components);
         slash::gameplay::Host host(components, slash::gameplay::library_path(project));
@@ -3773,8 +3629,6 @@ json::Value toolchain_json(const slash::exporter::Toolchain& toolchain) {
     return item;
 }
 
-// The export toolchains this host can install, AssetRipper, which imports Unity builds, and the
-// JDK and command-line tools that install the Android SDK.
 std::vector<slash::exporter::Toolchain> installable_tools() {
     std::vector<slash::exporter::Toolchain> tools = slash::exporter::host_toolchains();
     if (auto assetripper = slash::exporter::assetripper()) {
@@ -3787,7 +3641,6 @@ std::vector<slash::exporter::Toolchain> installable_tools() {
     return tools;
 }
 
-// The Android SDK's entry in toolchain list and install results.
 json::Value android_sdk_json(const slash::exporter::AndroidInstall& install) {
     json::Value item;
     item["name"] = std::string(slash::exporter::kAndroidSdk);
@@ -3839,7 +3692,6 @@ int cmd_toolchain_install(const std::vector<std::string>& names, bool accept_and
         "); once you have read and accepted it, pass --accept-android-sdk-license";
     bool want_android_sdk = false;
     json::Array skipped;
-    // Each name is a toolchain, a platform whose toolchains to install, or "all".
     std::vector<std::string> wanted;
     const auto want = [&wanted](const std::string& name) {
         if (std::find(wanted.begin(), wanted.end(), name) == wanted.end()) {
@@ -3880,7 +3732,7 @@ int cmd_toolchain_install(const std::vector<std::string>& names, bool accept_and
             expanded = exporter::toolchains_for("linux", exporter::kLinuxArm64);
         } else if (std::find(exporter::kPlatforms.begin(), exporter::kPlatforms.end(), name) !=
                    exporter::kPlatforms.end()) {
-            expanded = exporter::toolchains_for(name); // none for platforms built natively
+            expanded = exporter::toolchains_for(name);
         } else {
             return usage_error("unknown toolchain or platform: " + name +
                                " (slash-cli toolchain list shows them)");
@@ -3891,7 +3743,6 @@ int cmd_toolchain_install(const std::vector<std::string>& names, bool accept_and
     const std::filesystem::path dir = exporter::toolchains_dir();
     json::Array installed;
     json::Array already;
-    // Installs one toolchain unless it is there; returns the exit code when that fails.
     const auto install_one = [&](const exporter::Toolchain& toolchain) -> std::optional<int> {
         json::Value item = toolchain_json(toolchain);
         if (const auto folder = exporter::installed_toolchain(toolchain, dir)) {
@@ -3918,10 +3769,9 @@ int cmd_toolchain_install(const std::vector<std::string>& names, bool accept_and
         }
     }
     if (want_android_sdk) {
-        // The JDK and command-line tools first, then the packages sdkmanager installs.
         for (const exporter::Toolchain* toolchain : {&android->jdk, &android->command_line_tools}) {
             if (std::find(wanted.begin(), wanted.end(), toolchain->name) != wanted.end()) {
-                continue; // reported above
+                continue;
             }
             if (const auto code = install_one(*toolchain)) {
                 return *code;
@@ -4053,15 +3903,13 @@ int cmd_init(const std::vector<std::string>& args) {
     return kExitOk;
 }
 
-} // namespace
+}
 
 int main(int argc, char** argv) {
-    slash::server::install_work_forwarder(); // work tools reach other sessions
-    // Linux exports run this program as their wayland-scanner (tools/exporter).
+    slash::server::install_work_forwarder();
     if (argc > 1 && std::string_view(argv[1]) == slash::exporter::kWaylandScanner) {
         return slash::exporter::run_wayland_scanner(argc - 1, argv + 1);
     }
-    // Materials with a game's own shader compile when they first draw or validate.
     slash::shader_compiler::install();
     std::vector<std::string> args(argv + 1, argv + argc);
     if (args.empty() || args[0] == "help" || args[0] == "--help" || args[0] == "-h") {
@@ -4078,7 +3926,6 @@ int main(int argc, char** argv) {
         return cmd_run(args);
     }
     if (name == "edit") {
-        // The editor is run with its panels: a first argument that isn't an option is the scene.
         std::vector<std::string> run_args{"--editor"};
         std::size_t first = 0;
         if (!args.empty() && !args[0].starts_with("-")) {

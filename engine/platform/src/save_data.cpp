@@ -15,8 +15,6 @@
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 
-// Mounts the browser's IndexedDB over the save folder and reads it back, then tells the engine
-// saves are ready (slash_save_data_read).
 // NOLINTBEGIN
 // clang-format off
 EM_JS_DEPS(slash_save_data, "$UTF8ToString,$FS,$IDBFS");
@@ -52,7 +50,6 @@ Process& process() {
     return instance;
 }
 
-// Whether the web's stored saves are in; elsewhere they always are.
 std::atomic<bool>& ready() {
     static std::atomic<bool> instance{true};
     return instance;
@@ -65,7 +62,6 @@ std::string with_separator(std::string path) {
     return path;
 }
 
-// Now, in UTC, as "2026-11-26T20:15:00Z".
 std::string utc_now() {
     const std::time_t now = std::time(nullptr);
     std::tm parts{};
@@ -91,7 +87,6 @@ Error bad_slot(std::string_view slot) {
                           std::string(slot) + "\"");
 }
 
-// A slot's file in store, or an error for a name that isn't one or a store with no folder.
 Result<std::string> slot_file(const SaveStore& store, std::string_view slot) {
     if (!valid_save_slot(slot)) {
         return bad_slot(slot);
@@ -103,7 +98,6 @@ Result<std::string> slot_file(const SaveStore& store, std::string_view slot) {
     return with_separator(store.folder) + std::string(slot) + std::string(kExtension);
 }
 
-// Writes the save folder back to the browser's storage, on the web.
 void keep() {
 #ifdef __EMSCRIPTEN__
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): Emscripten's own macro
@@ -111,7 +105,6 @@ void keep() {
 #endif
 }
 
-// A save file's contents, read: an error where it isn't one.
 Result<SaveFile> parse_save(std::string_view text, std::string_view slot) {
     auto parsed = json::parse(text);
     if (!parsed) {
@@ -142,7 +135,7 @@ Result<SaveFile> parse_save(std::string_view text, std::string_view slot) {
     return out;
 }
 
-} // namespace
+}
 
 void set_save_folder(std::string folder, std::string game_version) {
     const std::string path = with_separator(std::move(folder));
@@ -152,8 +145,6 @@ void set_save_folder(std::string folder, std::string game_version) {
         set.store = {.folder = path, .game_version = std::move(game_version)};
     }
 #ifdef __EMSCRIPTEN__
-    // The browser keeps the folder in IndexedDB: mounted over it, then read back, after which
-    // saves are ready.
     if (path.empty()) {
         return;
     }
@@ -307,10 +298,9 @@ std::vector<SaveSlot> save_slots() {
     return save_slots(save_store());
 }
 
-} // namespace slash::platform
+}
 
 #ifdef __EMSCRIPTEN__
-// Called from JavaScript once the browser's stored saves are read back.
 extern "C" EMSCRIPTEN_KEEPALIVE void slash_save_data_read() {
     slash::platform::ready() = true;
 }

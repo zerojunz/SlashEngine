@@ -25,10 +25,8 @@
 namespace slash::command {
 namespace {
 
-// The longest value a failure's message quotes whole, in bytes.
 constexpr std::size_t kQuoteLength = 60;
 
-// In the world of a session that runs a test, so a test can't run tests.
 struct RunningTest {};
 
 json::Value names_schema(std::string_view description) {
@@ -39,7 +37,6 @@ json::Value names_schema(std::string_view description) {
     return schema;
 }
 
-// A value as a message quotes it: compact JSON, cut short when it is long.
 std::string quote(const json::Value& value) {
     std::string text = json::write(value, json::Style::Compact);
     if (text.size() <= kQuoteLength) {
@@ -47,7 +44,7 @@ std::string quote(const json::Value& value) {
     }
     std::size_t end = kQuoteLength - 3;
     while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0U) == 0x80U) {
-        --end; // not inside a UTF-8 character
+        --end;
     }
     text.resize(end);
     return text + "...";
@@ -57,8 +54,6 @@ std::string items(std::size_t count) {
     return std::to_string(count) + (count == 1 ? " item" : " items");
 }
 
-// Watches the log while tests run: keeps the first warning or error since it was last asked,
-// and passes every line on to the sink it replaced.
 class LogWatch {
 public:
     LogWatch() : previous_(log::sink()) {
@@ -78,7 +73,6 @@ public:
     LogWatch(LogWatch&&) = delete;
     LogWatch& operator=(LogWatch&&) = delete;
 
-    // The first warning or error logged since the last call, if one was.
     std::optional<std::string> take() {
         const std::scoped_lock lock(mutex_);
         return std::exchange(first_, std::nullopt);
@@ -95,7 +89,6 @@ struct TestFile {
     json::Value doc;
 };
 
-// Runs one test in a session of its own. Returns its failed check, if one failed.
 class TestRun {
 public:
     TestRun(const Session& host, const TestFile& file, const std::string& name, LogWatch& watch)
@@ -106,7 +99,6 @@ public:
 
     std::optional<json::Value> run() {
         const json::Value& test = *file_.doc.find("tests")->find(name_);
-        // The test's own scene, else the file's.
         std::string at = base_;
         const json::Value* scene = test.find("scene");
         if (scene != nullptr) {
@@ -157,7 +149,6 @@ private:
         return item;
     }
 
-    // A command that failed, pointed at the bad value in its params when the error names one.
     json::Value command_failure(const std::string& at, const Reply& reply) const {
         if (reply.code == code::kMethodNotFound) {
             return failure(at + "/command", reply.message);
@@ -170,7 +161,6 @@ private:
         if (where == nullptr || !where->is_string()) {
             return failure(at, reply.message);
         }
-        // Errors about params start with where they are, which the failure's path says.
         std::string message = reply.message;
         const std::string prefix =
             (where->as_string().empty() ? std::string("params") : where->as_string()) + ": ";
@@ -204,7 +194,6 @@ private:
     Session session_;
 };
 
-// The .test.json files a test.run call names, or every one in the project.
 Result<std::vector<std::string>> test_files(const Session& session, const json::Value* paths,
                                             Reply& failure) {
     const auto outside_build = [](std::string_view folder) { return folder != "build/"; };
@@ -269,7 +258,6 @@ Result<std::vector<std::string>> test_files(const Session& session, const json::
 
 namespace {
 
-// Runs a check command and adds the errors it reports, or its failure, to `failed`.
 void run_check(Session& session, json::Array& failed, const char* command, const char* file,
                const char* path = "") {
     Reply checked = session.call(command, json::Object{});
@@ -282,7 +270,7 @@ void run_check(Session& session, json::Array& failed, const char* command, const
     }
 }
 
-} // namespace
+}
 
 Reply test_run(Session& session, const json::Value& params) {
     if (session.world().ecs().ctx().contains<RunningTest>()) {
@@ -295,7 +283,6 @@ Reply test_run(Session& session, const json::Value& params) {
         return listing_failure;
     }
 
-    // A test file that can't be read or isn't valid is a failed check, and the rest still run.
     json::Array failed;
     std::vector<TestFile> loaded;
     for (const std::string& path : files.value()) {
@@ -319,7 +306,6 @@ Reply test_run(Session& session, const json::Value& params) {
         }
     }
 
-    // Names to run, each of which must name a test.
     std::vector<std::string> wanted;
     if (const json::Value* names = params.find("tests"); names != nullptr) {
         std::vector<std::string> all;
@@ -354,7 +340,7 @@ Reply test_run(Session& session, const json::Value& params) {
                     continue;
                 }
                 ++ran;
-                (void)watch.take(); // what came before isn't this test's
+                (void)watch.take();
                 if (auto failure_found = TestRun(session, file, name, watch).run()) {
                     failed.push_back(std::move(*failure_found));
                 } else {
@@ -364,12 +350,10 @@ Reply test_run(Session& session, const json::Value& params) {
         }
     }
 
-    // The whole project's run checks the storyboard too.
     if (paths == nullptr && wanted.empty()) {
         run_check(session, failed, "storyboard.check", "storyboard");
     }
 
-    // And the look, held to the storyboard's style references.
     if (paths == nullptr && wanted.empty() && session.commands().find("style.check") != nullptr) {
         Reply checked = session.call("style.check", json::Object{});
         if (!checked.ok) {
@@ -384,7 +368,6 @@ Reply test_run(Session& session, const json::Value& params) {
                                              target + ": " + error->as_string()));
                 }
                 if (const json::Value* over = item.find("over"); over != nullptr) {
-                    // One failure a frame, naming each measure that drifted.
                     std::string message = target + " drifted from its look:";
                     for (const auto& [measure, how] : over->as_object()) {
                         message +=
@@ -396,46 +379,37 @@ Reply test_run(Session& session, const json::Value& params) {
         }
     }
 
-    // And the music, where the soundtrack's commands are registered.
     if (paths == nullptr && wanted.empty() &&
         session.commands().find("soundtrack.check") != nullptr) {
         run_check(session, failed, "soundtrack.check", "soundtrack");
     }
 
-    // And the quests and dialogue: every quest finishes and every line is reached.
     if (paths == nullptr && wanted.empty() && session.commands().find("quest.check") != nullptr) {
         run_check(session, failed, "quest.check", "quests");
     }
 
-    // And the characters: each recipe builds and keeps the storyboard's character rules.
     if (paths == nullptr && wanted.empty() &&
         session.commands().find("character.check") != nullptr) {
         run_check(session, failed, "character.check", "characters");
     }
 
-    // And the faces: each keeps the storyboard's face rules and looks unlike the others.
     if (paths == nullptr && wanted.empty() && session.commands().find("face.check") != nullptr) {
         run_check(session, failed, "face.check", "faces");
     }
 
-    // And the texture graphs: each bakes and keeps its expected ranges and the style's palettes.
     if (paths == nullptr && wanted.empty() && session.commands().find("texture.check") != nullptr) {
         run_check(session, failed, "texture.check", "textures");
     }
 
-    // And the translations, once the project lists some.
     if (paths == nullptr && wanted.empty() &&
         !l10n::settings(session.world()).translations.empty()) {
         run_check(session, failed, "l10n.check", "project.json", "/localization");
     }
 
-    // And, where the asset library's commands are registered and allowed, the files the project
-    // took from the library, recording what it finds as their feedback.
     json::Value assets;
     if (paths == nullptr && wanted.empty() && session.commands().find("asset.check") != nullptr) {
         Reply checked = session.call("asset.check", json::Object{});
         if (checked.ok) {
-            // A model that fails the checks it was kept with fails; the rest is advice.
             if (json::Value* problems = checked.value.find("problems"); problems != nullptr) {
                 for (json::Value& problem : problems->as_array()) {
                     if (const json::Value* check = problem.find("check"); check != nullptr) {
@@ -461,7 +435,7 @@ Reply test_run(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-} // namespace
+}
 
 std::optional<Mismatch> mismatch(const json::Value& expected, const json::Value& actual,
                                  const std::string& path) {
@@ -579,4 +553,4 @@ void register_test_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

@@ -25,7 +25,6 @@
 namespace slash::command {
 namespace {
 
-// The project's rendering.lightmaps: the rays each quality traces and how bakes split them.
 scene3d::LightmappingSettings project_lightmapping(Session& session) {
     auto text = session.read_project_file("project.json");
     if (!text) {
@@ -45,7 +44,6 @@ scene3d::LightmappingSettings project_lightmapping(Session& session) {
                                 : scene3d::LightmappingSettings{};
 }
 
-// The images and models a bake reads, through the session's assets.
 scene3d::LightmapSources sources(asset::Assets& assets) {
     return {
         .images =
@@ -68,7 +66,6 @@ scene3d::LightmapSources sources(asset::Assets& assets) {
     };
 }
 
-// A bake's problems in its result, each with its entity's ID.
 void add_problems(const world::World& world, const std::vector<scene3d::Problem>& found,
                   json::Value& result) {
     if (found.empty()) {
@@ -89,8 +86,6 @@ void add_problems(const world::World& world, const std::vector<scene3d::Problem>
     result["problems"] = std::move(problems);
 }
 
-// Where a BakedLighting3D with no light_data bakes to: beside the scene, named after it, or after
-// the entity when the scene isn't saved.
 std::string default_path(const Session& session, std::string_view id) {
     std::string_view scene = session.scene_path();
     if (scene.ends_with(".scene.json")) {
@@ -100,8 +95,6 @@ std::string default_path(const Session& session, std::string_view id) {
     return std::string(id) + std::string(scene3d::kLightmapSuffix);
 }
 
-// Where a bake with no file of its own goes: beside the scene, named after it and the entity, or
-// after the entity when the scene isn't saved.
 std::string default_bake_path(const Session& session, std::string_view id,
                               std::string_view suffix) {
     std::string_view scene = session.scene_path();
@@ -112,7 +105,6 @@ std::string default_bake_path(const Session& session, std::string_view id,
     return std::string(id) + std::string(suffix);
 }
 
-// The file a bake writes: the call's file, else the component's own, else the default.
 std::string chosen_path(const json::Value& params, const std::string& own, std::string fallback,
                         std::string_view& pointer) {
     if (const json::Value* file = params.find("file")) {
@@ -281,7 +273,6 @@ Reply occluder_bake(Session& session, const json::Value& params) {
         scene3d::bake_occluder(world, entity, sources(session.assets()).models, problems);
     json::Value result;
     add_problems(world, problems, result);
-    // OccluderInstance3D::bake_scene's BAKE_ERROR_NO_MESHES.
     if (baked.vertices.empty() || baked.indices.empty()) {
         std::string message = "no meshes to bake: none is visible, opaque and on a layer of "
                               "bake_mask";
@@ -364,7 +355,7 @@ Reply particles_bake_sdf(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-} // namespace
+}
 
 void register_lightmap_commands(Registry& registry) {
     using enum Capability;
@@ -444,4 +435,4 @@ void register_lightmap_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

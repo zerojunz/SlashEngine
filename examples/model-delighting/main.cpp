@@ -1,13 +1,3 @@
-// Scanned and generated models come with the light they were captured under painted into their
-// albedo textures: the top of a scanned crate is bright, its underside dark, and in a game's own
-// lights it looks lit twice. model.cleanup's "delight" takes that light back out, as Unity's
-// De-Lighting tool does for scans: it works out how much light reached each texel from the
-// model's own shape (the way each surface faces and how much of the sky its corners see), fits
-// the light that best explains the texture, and divides it out, keeping the albedo's pattern.
-//
-// The crate here is a cube whose six faces share one texture, a gray checker lit from above and
-// to the right. Before, its top is nearly twice as bright as its underside; after, every face
-// matches within a code, the checker is kept and the reply names the light it found.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -34,7 +24,6 @@ namespace command = slash::command;
 namespace json = slash::json;
 namespace render = slash::render;
 
-// Prints the call as an agent would make it, then the reply.
 json::Value call(command::Session& session, std::string_view name, std::string_view params) {
     const json::Value value = json::parse(params).value();
     std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -50,7 +39,6 @@ struct Face {
     std::array<float, 3> normal;
 };
 
-// Each face samples a 32 by 32 cell of a 96 by 64 texture: three cells across, two down.
 constexpr std::array<Face, 6> kFaces{{{"right", {1, 0, 0}},
                                       {"left", {-1, 0, 0}},
                                       {"top", {0, 1, 0}},
@@ -64,16 +52,12 @@ std::string number(float value) {
     return text.data();
 }
 
-// A linear value as an sRGB color code, with the engine's own exp and ln so the bytes are the same
-// everywhere.
 std::uint8_t srgb_code(float linear) {
     const float c = linear <= 0.0031308F ? linear * 12.92F
                                          : (1.055F * slash::exp(slash::ln(linear) / 2.4F)) - 0.055F;
     return static_cast<std::uint8_t>(std::floor((c * 255.0F) + 0.5F));
 }
 
-// The scan: a cube one meter across and its texture, the checker lit by an ambient part and
-// light from above and to the right, in linear light as a camera captures it.
 void write_scan() {
     const std::array<float, 3> sun{0.3F, 1.0F, 0.2F};
     const float sun_length = std::sqrt((sun[0] * sun[0]) + (sun[1] * sun[1]) + (sun[2] * sun[2]));
@@ -84,7 +68,6 @@ void write_scan() {
     std::string obj = "mtllib crate.mtl\nusemtl Paint\n";
     for (std::size_t f = 0; f < kFaces.size(); ++f) {
         const auto& n = kFaces[f].normal;
-        // Two axes across the face, so its corners go round it.
         std::array<float, 3> a{n[1] != 0 ? 1.0F : 0.0F, n[1] == 0 ? 1.0F : 0.0F, 0.0F};
         if (n[2] != 0) {
             a = {1.0F, 0.0F, 0.0F};
@@ -98,7 +81,6 @@ void write_scan() {
             obj += "v " + number((n[0] + (a[0] * c[0]) + (b[0] * c[1])) * 0.5F) + " " +
                    number((n[1] + (a[1] * c[0]) + (b[1] * c[1])) * 0.5F) + " " +
                    number((n[2] + (a[2] * c[0]) + (b[2] * c[1])) * 0.5F) + "\n";
-            // OBJ's v runs up the image, so the texture's rows are turned over.
             obj += "vt " + number(u0 + ((c[0] + 1.0F) / 6.0F)) + " " +
                    number(1.0F - (v0 + ((c[1] + 1.0F) / 4.0F))) + "\n";
         }
@@ -130,7 +112,6 @@ void write_scan() {
     (void)slash::platform::write_file("source/crate.png", render::encode_png(texture).value());
 }
 
-// Each face's mean color code away from its edges, and its light and dark checks'.
 void print_faces(const char* title, const render::Image& image) {
     std::printf("%s\n", title);
     for (std::size_t f = 0; f < kFaces.size(); ++f) {
@@ -155,7 +136,6 @@ render::Image read_png(const std::string& path) {
     return render::decode_image(slash::platform::read_file(path).value()).value();
 }
 
-// The albedo texture a .glb file holds inside it.
 render::Image albedo_of(const std::string& path) {
     const std::string glb = slash::platform::read_file(path).value();
     const auto model = slash::scene3d::load_model(glb, path, [](std::string_view file) {
@@ -165,7 +145,7 @@ render::Image albedo_of(const std::string& path) {
     return model.value().images[static_cast<std::size_t>(material.albedo_image)].image;
 }
 
-} // namespace
+}
 
 int main() {
     slash::world::ComponentRegistry components;
@@ -184,12 +164,10 @@ int main() {
 
     print_faces("props/crate.glb's texture, delit:", albedo_of("props/crate.glb"));
 
-    // Half strength takes out half the light, for a texture whose shading is partly the artist's.
     call(session, "model.cleanup",
          R"({"path": "source/crate.obj", "out": "props/crate_half.glb", "delight": 0.5})");
     print_faces("props/crate_half.glb's texture:", albedo_of("props/crate_half.glb"));
 
-    // A texture that isn't there is named, at the param that needed it.
     (void)slash::platform::write_file("source/crate.mtl",
                                       "newmtl Paint\nKd 1 1 1\nmap_Kd missing.png\n");
     call(session, "model.cleanup",

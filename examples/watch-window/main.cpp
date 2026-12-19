@@ -1,13 +1,3 @@
-// Watch window: "slash-cli watch" shows an agent's world as it edits it, with what each command
-// touched outlined, so a person can look over the agent's shoulder whichever vendor's agent it
-// is.
-//
-// An agent's session journals its commands and serves itself read-only to watchers, as
-// slash-mcp's do. A watcher follows it as the watch window does (server::Follower): the
-// journal's new lines, and the world through the session's watch server. It draws that world on
-// the software device with a debug::WatchView over it, and prints the bar and where each outline
-// went: green round the crate the agent made, amber round the floor it moved, fading a few
-// seconds after. Then it reads the same session's watch page, as a browser would.
 
 #include "slash/canvas/canvas.hpp"
 #include "slash/command/builtin.hpp"
@@ -44,7 +34,6 @@ namespace work = slash::command::work;
 
 constexpr slash::Vec2 kViewport{640.0F, 360.0F};
 
-// A session as a host makes one: its components and commands.
 struct Host {
     slash::world::ComponentRegistry components;
     command::Registry commands;
@@ -67,21 +56,19 @@ void call(command::Session& session, std::string_view name, std::string_view par
                 json::write(parsed, json::Style::Compact).c_str(), reply.ok ? "" : "  (failed)");
 }
 
-} // namespace
+}
 
 int main() {
-    // The agent's session, journaled on a fixed clock and served to watchers.
     work::JournalOptions options;
     options.host = "slash-mcp";
     options.id = "20261122-140000-w1n2";
-    auto time = std::make_shared<std::int64_t>(1795356000000); // 2026-11-22T14:00:00Z
+    auto time = std::make_shared<std::int64_t>(1795356000000);
     options.clock = [time] { return *time += 1000; };
     auto journal = work::Journal::open(std::move(options)).value();
     Host agent(journal.get());
     auto watched =
         server::Watched::start(*agent.session, journal->id(), "slash-mcp", journal->path()).value();
 
-    // The watcher: a session of its own to show the world in, the view and a frame to draw on.
     Host watcher;
     slash::world::World& shown = watcher.session->world();
     slash::ui::set_viewport(shown, kViewport);
@@ -93,9 +80,6 @@ int main() {
     server::Follower follower(".", journal->id());
     std::string last;
 
-    // Follows until the world the agent left comes (or, with nothing new, polls once), answering
-    // the watcher between the agent's commands as a host does, then draws and prints what the
-    // window shows at `seconds`.
     const auto watch = [&](double seconds, bool edited) {
         bool changed = false;
         for (int i = 0; i < (edited ? 400 : 1) && !changed; ++i) {
@@ -139,12 +123,9 @@ int main() {
     call(*agent.session, "component.set",
          R"({"id": "floor", "components": {"Transform2D": {"position": [40, 320]}}})");
     watch(2.0, true);
-    // Four seconds on, both outlines are half faded; a second and a half later they are gone.
     watch(6.0, false);
     watch(7.5, false);
 
-    // The same session's watch page, for a browser: "slash-cli watch --browser" opens it. The page
-    // needs no token, since it reads it from the link's fragment; its commands need it.
     const work::SessionEntry entry = work::live_sessions(".").front();
     server::Endpoint endpoint;
     endpoint.host = "127.0.0.1";

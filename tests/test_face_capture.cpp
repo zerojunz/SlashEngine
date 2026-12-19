@@ -37,8 +37,6 @@ std::string read(const std::filesystem::path& path) {
     return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 }
 
-// A project with a face whose blend shapes are named as ARKit's and Unified Expressions' (the
-// test quad's "smile" and "wide" renamed), followed by an XRFace3D.
 struct FaceProject {
     std::filesystem::path root;
     world::ComponentRegistry components;
@@ -97,10 +95,9 @@ struct FaceProject {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("face: names map to face shapes") {
-    // Unified Expressions, ARKit, SRanipal and Meta's names, in any case, underscores ignored.
     CHECK(xr::face_shape_name(shape("JawOpen")) == "JawOpen");
     CHECK(shape("jawOpen") == shape("JawOpen"));
     CHECK(shape("jaw_open") == shape("JawOpen"));
@@ -109,7 +106,6 @@ TEST_CASE("face: names map to face shapes") {
     CHECK(xr::face_shape_parts(shape("JawOpen")).empty());
     CHECK(xr::face_shape_parts(shape("MouthSmile")).size() == 4);
 
-    // A blended shape whose parts the mesh has is left to them, so the face moves once.
     const std::vector<std::string> names{"MouthSmile", "mouthSmileLeft", "mouthSmileRight",
                                          "jawOpen", "smile"};
     const auto mapping = xr::face_blend_mapping(names);
@@ -129,14 +125,12 @@ TEST_CASE("face: shapes a recording gives fill in the shapes they imply") {
     given.at(shape("mouthSmileLeft")) = true;
     given.at(shape("mouthSmileRight")) = true;
     xr::fill_blended_shapes(weights, given);
-    // The parts of each smile take its value, then the whole smile is their mean.
     for (const std::size_t part : xr::face_shape_parts(shape("mouthSmileLeft"))) {
         CHECK(given.at(part));
         CHECK(weights.at(part) == doctest::Approx(0.8));
     }
     CHECK(given.at(shape("MouthSmile")));
     CHECK(weights.at(shape("MouthSmile")) == doctest::Approx(0.6));
-    // Shapes nothing implies stay out.
     CHECK_FALSE(given.at(shape("JawOpen")));
     CHECK_FALSE(given.at(shape("EyeClosed")));
     CHECK(weights.at(shape("EyeClosed")) == 0.0F);
@@ -150,7 +144,6 @@ TEST_CASE("face: XRFace3D drives its mesh's blend shapes from the face tracker")
     project.ok("step", R"({"ticks": 1})");
     CHECK(project.blend_shape("face", "MouthSmile") == doctest::Approx(0.6));
     CHECK(project.blend_shape("face", "jawOpen") == doctest::Approx(0.5));
-    // A modifier drives another entity it names.
     CHECK(project.blend_shape("twin", "jawOpen") == doctest::Approx(0.5));
 
     json::Value state = project.ok("xr.state", R"({"trackers": ["/user/face_tracker"]})");
@@ -158,7 +151,6 @@ TEST_CASE("face: XRFace3D drives its mesh's blend shapes from the face tracker")
     REQUIRE(face != nullptr);
     CHECK(face->find("blend_shapes")->find("JawOpen")->as_double() == doctest::Approx(0.5));
 
-    // Unknown shapes are refused with the closest name.
     const command::Reply wrong = project.call(
         "xr.set", R"({"trackers": {"/user/face_tracker": {"blend_shapes": {"JawOpne": 1}}}})");
     REQUIRE_FALSE(wrong.ok);
@@ -167,8 +159,6 @@ TEST_CASE("face: XRFace3D drives its mesh's blend shapes from the face tracker")
 
 TEST_CASE("face: animation.import_face_capture turns a recording into blend shape tracks") {
     FaceProject project("face_capture_project");
-    // Live Link Face's columns: a timecode at 60 frames a second, a count, ARKit's shapes, then
-    // the head's turn. The jaw opens and closes in a straight line; the smile holds.
     std::string csv = "Timecode,BlendShapeCount,JawOpen,MouthSmileLeft,MouthSmileRight,HeadYaw\n";
     for (int frame = 0; frame <= 30; ++frame) {
         const double jaw = frame <= 15 ? frame / 15.0 : (30 - frame) / 15.0;
@@ -185,7 +175,6 @@ TEST_CASE("face: animation.import_face_capture turns a recording into blend shap
     CHECK(plain.find("tracks")->as_int() == 3);
     CHECK(json::write(*plain.find("skipped"), json::Style::Compact) ==
           R"(["BlendShapeCount","HeadYaw"])");
-    // Without a model, tracks are named as ARKit names its shapes; straight runs keep their ends.
     json::Value file = parse(read(project.root / "talk.anim.json"));
     const json::Value& tracks = *file.find("animations")->find("talk")->find("tracks");
     REQUIRE(tracks.as_array().size() == 3);
@@ -194,7 +183,6 @@ TEST_CASE("face: animation.import_face_capture turns a recording into blend shap
           R"([{"time":0.0,"value":0.0},{"time":0.25,"value":1.0},{"time":0.5,"value":0.0}])");
     CHECK(tracks.as_array()[1].find("keys")->as_array().size() == 1);
 
-    // With a model, each of its shapes the recording drives gets a track, into a library kept.
     std::ofstream(project.root / "face.anim.json")
         << R"({"animations": {"idle": {"length": 1.0, "tracks": []}}, "format": 1})";
     json::Value mapped = project.ok("animation.import_face_capture",
@@ -209,13 +197,11 @@ TEST_CASE("face: animation.import_face_capture turns a recording into blend shap
     CHECK(smile.as_array()[0].find("keys")->as_array()[0].find("value")->as_double() ==
           doctest::Approx(0.6));
 
-    // Undo takes the file back, and redo writes it again.
     project.ok("undo", "{}");
     CHECK(parse(read(project.root / "face.anim.json")).find("animations")->find("smile") ==
           nullptr);
     project.ok("redo", "{}");
 
-    // The animation plays on the face.
     project.ok("scene.open", R"({"path": "main.scene.json"})");
     project.ok("component.set", R"({"id": "face", "components": {"Animator":
         {"library": "face.anim.json", "animation": "smile", "playing": true}}})");
@@ -223,7 +209,6 @@ TEST_CASE("face: animation.import_face_capture turns a recording into blend shap
     CHECK(project.blend_shape("face", "jawOpen") > 0.9);
     CHECK(project.blend_shape("face", "MouthSmile") == doctest::Approx(0.6));
 
-    // Problems name the line.
     std::ofstream(project.root / "bad.csv") << "Timecode,JawOpen\n10:00:00:00,0.1\n10:00:00:01,x\n";
     const command::Reply bad =
         project.call("animation.import_face_capture", R"({"path": "bad.csv"})");
@@ -262,12 +247,10 @@ TEST_CASE("face: xr.set that names an unknown shape changes no tracker") {
     project.ok("xr.set", R"({"trackers": {"/user/face_tracker": {"type": "face",
         "blend_shapes": {"jawOpen": 0.5}}}})");
     project.ok("step", R"({"ticks": 1})");
-    // Trackers apply in name order, so the one that is added comes before the bad one.
     const command::Reply wrong =
         project.call("xr.set", R"({"trackers": {"/user/a_head": {"type": "head"},
             "/user/face_tracker": {"type": "head", "blend_shapes": {"JawOpne": 1}}}})");
     REQUIRE_FALSE(wrong.ok);
-    // The headset hands its trackers to the server as the world steps.
     project.ok("step", R"({"ticks": 1})");
     json::Value state = project.ok("xr.state", "{}");
     const json::Value* trackers = state.find("trackers");

@@ -1,9 +1,3 @@
-// Watch conditions: run a game headless until something happens, instead of stepping and asking.
-//
-// To test gameplay, an agent wants to know when the ball reaches the floor, or whether it ever
-// does. Stepping a tick at a time and querying after each costs a call per tick. run.until steps
-// the world until an entity matches a condition, or until none does, and answers once with the
-// tick and the matching entities.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -27,7 +21,7 @@ struct Body {
 };
 SLASH_COMPONENT(Body, velocity)
 
-} // namespace game
+}
 
 namespace {
 
@@ -35,10 +29,9 @@ namespace command = slash::command;
 namespace json = slash::json;
 namespace world = slash::world;
 
-constexpr float kGravity = 1024.0F;  // pixels per second squared, y down
-constexpr float kDespawnY = 1000.0F; // bodies below this are gone
+constexpr float kGravity = 1024.0F;
+constexpr float kDespawnY = 1000.0F;
 
-// Prints the call as an agent would make it, then the reply.
 void call(command::Session& session, std::string_view name, std::string_view params) {
     const json::Value value = json::parse(params).value();
     std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -48,7 +41,7 @@ void call(command::Session& session, std::string_view name, std::string_view par
                   .c_str());
 }
 
-} // namespace
+}
 
 int main() {
     world::ComponentRegistry components;
@@ -92,17 +85,13 @@ int main() {
             "components": {"Transform2D": {"position": [40, 0]}, "Body": {}}}},
         {"command": "entity.create", "params": {"id": "floor",
             "components": {"Transform2D": {"position": [0, 600]}}}}]})");
-    // When does the ball fall past the floor? Ticks here are 1/64 s; the default is 1/60.
     call(session, "run.until",
          R"({"with": ["Body"], "include": ["Transform2D", "Body"], "omit_defaults": true,
         "where": [{"component": "Transform2D", "field": "position.y", "op": ">", "value": 600}],
         "tick_seconds": 0.015625})");
-    // A condition that never holds stops at the tick limit, and matched says so.
     call(session, "run.until", R"({"with": ["Body"], "ticks": 10, "tick_seconds": 0.015625,
         "where": [{"component": "Transform2D", "field": "position.x", "op": "!=", "value": 40}]})");
-    // "until": "none" waits for the last match to go: here, for every body to despawn.
     call(session, "run.until", R"({"with": ["Body"], "until": "none", "tick_seconds": 0.015625})");
-    // Each run is one undo step, like step: undo brings the ball back.
     call(session, "undo", "{}");
     call(session, "entity.get", R"({"id": "ball", "components": ["Transform2D", "Body"],
         "omit_defaults": true})");

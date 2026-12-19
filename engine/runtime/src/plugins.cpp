@@ -13,4 +13,4 @@ std::map<std::string, std::string, std::less<>> load_plugins(plugin::Plugins& pl
     return plugins.load_project(std::string(folder), project.value().plugins);
 }
 
-} // namespace slash::runtime
+}

@@ -10,7 +10,7 @@ namespace {
 
 constexpr std::size_t kKeyCount = kLegendKeyCharacters.size();
 
-} // namespace
+}
 
 bool valid_legend_key(std::string_view key) {
     return !key.empty() && key.size() <= kMaxLegendKeyLength &&
@@ -44,7 +44,6 @@ std::string new_legend_key(std::string_view name, std::size_t length,
             }
         }
     }
-    // Every key of this length, in kLegendKeyCharacters order.
     std::size_t combinations = 1;
     for (std::size_t i = 0; i < length; ++i) {
         combinations *= kKeyCount;
@@ -64,4 +63,4 @@ std::string new_legend_key(std::string_view name, std::size_t length,
     return key;
 }
 
-} // namespace slash::world
+}

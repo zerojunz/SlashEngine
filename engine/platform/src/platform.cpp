@@ -17,7 +17,7 @@ namespace {
 
 bool g_platform_alive = false;
 
-} // namespace
+}
 
 Result<Platform> Platform::create(const Config& config) {
     if (g_platform_alive) {
@@ -27,8 +27,6 @@ Result<Platform> Platform::create(const Config& config) {
         return make_error(ErrorCode::InvalidArgument, "window width and height must be positive");
     }
 
-    // The drivers apply while SDL starts its video, unless SDL_VIDEO_DRIVER (the environment
-    // variable, or a hint set before) names others.
     const bool drivers_hint =
         !config.video_drivers.empty() && SDL_GetHint(SDL_HINT_VIDEO_DRIVER) == nullptr;
     if (drivers_hint) {
@@ -62,9 +60,6 @@ Result<Platform> Platform::create(const Config& config) {
         const bool opengl_es = config.opengl_es;
 #endif
         if (opengl) {
-            // The context the render device makes first, with nothing but color in the window's
-            // buffer: OpenGL 3.3's core profile, or OpenGL ES 3.0. Some platforms pick a
-            // window's pixel format, or EGL over GLX or WGL, when it is made.
             SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, opengl_es
                                                                  ? SDL_GL_CONTEXT_PROFILE_ES
                                                                  : SDL_GL_CONTEXT_PROFILE_CORE);
@@ -81,7 +76,6 @@ Result<Platform> Platform::create(const Config& config) {
             SDL_Quit();
             return make_error(ErrorCode::PlatformFailure, std::move(message));
         }
-        // Gamepads are optional: a game still runs with the keyboard if they can't start.
         if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
             log::warn("gamepads are unavailable", {{"error", SDL_GetError()}});
         }
@@ -193,7 +187,6 @@ std::vector<Display> Platform::displays() const {
         for (int m = 0; modes != nullptr && m < mode_count; ++m) {
             display.modes.push_back(to_mode(*modes[m]));
         }
-        // The list and its modes are one allocation.
         SDL_free(reinterpret_cast<void*>(modes));
         out.push_back(std::move(display));
     }
@@ -254,7 +247,6 @@ void Platform::set_icon(std::uint32_t width, std::uint32_t height,
     if (surface == nullptr) {
         return;
     }
-    // Phones and the web have no window icons; SDL says so, which is nothing to report.
     if (!SDL_SetWindowIcon(window_, surface)) {
         log::debug("the window icon was not set", {{"error", SDL_GetError()}});
     }
@@ -277,4 +269,4 @@ std::string_view os_name() {
 #endif
 }
 
-} // namespace slash::platform
+}

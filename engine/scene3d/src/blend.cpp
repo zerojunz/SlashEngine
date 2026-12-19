@@ -19,12 +19,10 @@
 namespace slash::scene3d {
 namespace {
 
-// Changes when the script or its options change, so files converted before are converted again.
 constexpr std::string_view kImportVersion = "1";
 constexpr std::string_view kImportFolder = ".slash/imported/";
 constexpr std::string_view kGlbMagic = "glTF";
 
-// The usual places Blender is installed, after PATH.
 #if defined(_WIN32)
 constexpr std::string_view kInstallFolder = "C:/Program Files/Blender Foundation/";
 constexpr std::array<std::string_view, 2> kInstalled = {
@@ -61,7 +59,6 @@ std::string join(std::string_view folder, std::string_view path) {
     return out;
 }
 
-// A Python string literal of text.
 std::string python_string(std::string_view text) {
     std::string out = "'";
     for (const char c : text) {
@@ -86,9 +83,6 @@ std::string python_string(std::string_view text) {
     return out;
 }
 
-// The version a Blender program prints for --version ("Blender 4.2.1 LTS").
-// The glTF exporter's options .blend files are imported with in this version of Blender, as
-// Python dict entries, writing destination.
 std::string gltf_options(const Blender& blender, std::string_view destination) {
     const auto at_least = [&](int major, int minor) {
         return blender.major > major || (blender.major == major && blender.minor >= minor);
@@ -161,7 +155,6 @@ Result<Blender> blender_at(const std::string& program) {
         read = number(blender.minor);
     }
     if (!read) {
-        // The line as printed, without the carriage return Windows ends it with.
         std::string line = output.substr(at, output.find('\n', at) - at);
         if (!line.empty() && line.back() == '\r') {
             line.pop_back();
@@ -178,8 +171,6 @@ Result<Blender> blender_at(const std::string& program) {
     return blender;
 }
 
-// Blender installed in a folder of its version under the installer's folder, newest first, as
-// Windows' installer puts it ("Blender 4.2/blender.exe").
 std::vector<std::string> versioned_installs() {
     std::vector<std::string> out;
 #if defined(_WIN32)
@@ -197,8 +188,6 @@ std::vector<std::string> versioned_installs() {
     return out;
 }
 
-// Removes what Blender made from earlier versions of a .blend file: other files in its folder
-// named after it.
 void remove_stale(const std::string& folder, std::string_view prefix, std::string_view keep) {
     auto files = platform::list_files(folder, [](std::string_view) { return false; });
     if (!files) {
@@ -211,7 +200,6 @@ void remove_stale(const std::string& folder, std::string_view prefix, std::strin
     }
 }
 
-// The last lines of what a program printed, for an error message.
 std::string last_lines(std::string_view output, std::size_t count) {
     std::size_t end = output.size();
     while (end > 0 && (output[end - 1] == '\n' || output[end - 1] == '\r')) {
@@ -226,7 +214,7 @@ std::string last_lines(std::string_view output, std::size_t count) {
     return std::string(output.substr(start, end - start));
 }
 
-} // namespace
+}
 
 Result<Blender> find_blender(std::string_view program) {
     std::string configured(program);
@@ -285,9 +273,6 @@ Result<Blender> find_blender(std::string_view program) {
                           ": install it, or set SLASH_BLENDER_PATH to its program");
 }
 
-// A default import, writing one .glb file rather than a
-// .gltf file and the textures it unpacks beside the .blend file, so a conversion is one file in
-// .slash/imported/ and leaves the project's own folders alone.
 bool converts_with_blender(std::string_view path) {
     if (path.ends_with(kBlendSuffix) || path.ends_with(kAlembicSuffix)) {
         return true;
@@ -308,8 +293,6 @@ std::string_view blender_file_kind(std::string_view path) {
 
 std::string blend_export_script(const Blender& blender, std::string_view source,
                                 std::string_view destination) {
-    // A .blend file opens; USD and Alembic files import into an empty scene, with Blender's
-    // defaults: USD's up axis and meters per unit, and Alembic's frame range set on the scene.
     std::string open = "bpy.ops.wm.open_mainfile(filepath=source)\n";
     if (source.ends_with(kAlembicSuffix)) {
         open = "bpy.ops.wm.read_factory_settings(use_empty=True)\n"
@@ -318,7 +301,6 @@ std::string blend_export_script(const Blender& blender, std::string_view source,
         open = "bpy.ops.wm.read_factory_settings(use_empty=True)\n"
                "bpy.ops.wm.usd_import(filepath=source)\n";
     }
-    // Paths are relative to the project folder, which Blender starts in.
     return "import bpy, os, sys\n"
            "opts = {'path': " +
            python_string(source) + ",'gltf_options': {" + gltf_options(blender, destination) +
@@ -363,17 +345,13 @@ bool is_converted_blend(std::string_view bytes) {
 
 namespace {
 
-// What Blender is doing, for messages: "converting it", "convert it" and "for it".
 struct Task {
     std::string_view doing;
     std::string_view verb;
     std::string_view object;
-    bool glb = true; // whether what it writes is a glTF file; else any file
+    bool glb = true;
 };
 
-// Runs script in Blender in the background in folder, logging to log, and returns the .glb file
-// it writes to part (both relative to folder), which a failure removes. A failure gives the last
-// lines Blender printed and where its log is (as named).
 Result<std::string> run_job(const Blender& blender, const std::string& script,
                             const std::string& folder, const std::string& part,
                             const std::string& log, int timeout_seconds, const Task& task) {
@@ -414,7 +392,7 @@ Result<std::string> run_job(const Blender& blender, const std::string& script,
     return made;
 }
 
-} // namespace
+}
 
 Result<std::string> convert_blend(std::string_view path, std::string_view bytes,
                                   const BlendOptions& options) {
@@ -433,7 +411,7 @@ Result<std::string> convert_blend(std::string_view path, std::string_view bytes,
     if (!blender) {
         return blender.error();
     }
-    const std::string stem = target.substr(0, target.size() - 4); // without ".glb"
+    const std::string stem = target.substr(0, target.size() - 4);
     const std::string part = stem + ".part.glb";
     const std::size_t slash = target.rfind('/');
     const std::string folder = join(options.project_root, target.substr(0, slash));
@@ -457,7 +435,6 @@ Result<std::string> convert_blend(std::string_view path, std::string_view bytes,
 }
 
 std::string blend_nodes_script(std::string_view source, std::string_view destination) {
-    // Paths are relative to the project folder, which Blender starts in.
     return "import bpy, json, os, sys\n"
            "opts = {'path': " +
            python_string(source) + ", 'out': " + python_string(destination) +
@@ -573,4 +550,4 @@ asset::FileSource with_blender(asset::FileSource files, BlendOptions options) {
     return files;
 }
 
-} // namespace slash::scene3d
+}

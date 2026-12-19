@@ -25,11 +25,11 @@ namespace {
 using world::Affine3D;
 using world::VehicleRecipe;
 
-constexpr float kAir = 1.225F;       // kilograms a cubic meter
-constexpr float kPersonMass = 80.0F; // what a character or creature weighs when it says nothing
+constexpr float kAir = 1.225F;
+constexpr float kPersonMass = 80.0F;
 constexpr float kHitRestitution = 0.5F;
-constexpr float kHitCooldown = 0.5F; // seconds before the same vehicle hits the same one again
-constexpr float kReach = 0.4F;       // meters around the body a hit reaches
+constexpr float kHitCooldown = 0.5F;
+constexpr float kReach = 0.4F;
 
 real_t dot(Vec3 a, Vec3 b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
@@ -48,7 +48,6 @@ Vec3 normalized(Vec3 v) {
     return l > 0.0F ? v * (1.0F / l) : v;
 }
 
-// What the system keeps of each vehicle: its recipe as tuned, and when it last hit each one.
 struct Kept {
     std::shared_ptr<const VehicleRecipe> base;
     std::string overrides;
@@ -102,7 +101,6 @@ Result<std::shared_ptr<const VehicleRecipe>> tuned_of(const world::World& world,
     return made;
 }
 
-// An entity named "<base>" if it is free, else made without an ID.
 entt::entity create_named(world::World& world, const std::string& id) {
     if (!id.empty() && world.find(id) == entt::null) {
         if (auto made = world.create(id); made) {
@@ -120,7 +118,6 @@ void set_if_changed(T& field, const T& value, bool& changed) {
     }
 }
 
-// The rigid body as the recipe weighs it.
 void keep_body(entt::registry& ecs, entt::entity entity, const VehicleRecipe& recipe) {
     if (!ecs.all_of<world::RigidBody3D>(entity)) {
         ecs.emplace<world::RigidBody3D>(entity);
@@ -131,7 +128,6 @@ void keep_body(entt::registry& ecs, entt::entity entity, const VehicleRecipe& re
     set_if_changed(body.center_of_mass_mode, std::string("custom"), changed);
     set_if_changed(body.center_of_mass, recipe.physics.center_of_mass, changed);
     set_if_changed(body.can_sleep, false, changed);
-    // Its own drag slows it, not the project's damping on top.
     set_if_changed(body.linear_damp_mode, std::string("replace"), changed);
     set_if_changed(body.linear_damp, 0.0F, changed);
     float angular_damp = 0.0F;
@@ -151,8 +147,6 @@ void keep_body(entt::registry& ecs, entt::entity entity, const VehicleRecipe& re
     }
 }
 
-// The project's gravity, in meters a second squared, which suspensions, hulls and balance are
-// sized to carry.
 real_t gravity_strength(const world::World& world) {
     const Settings settings =
         detail::find_space(world) != nullptr ? detail::find_space(world)->settings() : Settings{};
@@ -190,7 +184,6 @@ bool same_settings(const world::Wheel3D& a, const world::Wheel3D& b) {
            a.suspension_max_force == b.suspension_max_force;
 }
 
-// The wheels' entities: one per recipe wheel under the vehicle, each with a tire to draw.
 std::vector<entt::entity> keep_wheels(world::World& world, entt::entity entity,
                                       const VehicleRecipe& recipe) {
     entt::registry& ecs = world.ecs();
@@ -217,7 +210,6 @@ std::vector<entt::entity> keep_wheels(world::World& world, entt::entity entity,
             ecs.emplace_or_replace<world::Wheel3D>(wheel,
                                                    wheel_settings({}, recipe, made, gravity));
             ecs.get<world::Transform3D>(entity).children.push_back(wheel);
-            // The tire turned so the cylinder's axis is the axle.
             const entt::entity tire = create_named(world, name.empty() ? name : name + "_tire");
             world::Transform3D turned;
             turned.rotation = {0.0F, 0.0F, static_cast<real_t>(1.5707963F)};
@@ -247,7 +239,6 @@ std::vector<entt::entity> keep_wheels(world::World& world, entt::entity entity,
     return wheels;
 }
 
-// Who rides each vehicle, in storage order.
 std::vector<std::pair<entt::entity, world::VehicleRider>> riders_of(const entt::registry& ecs,
                                                                     entt::entity vehicle) {
     std::vector<std::pair<entt::entity, world::VehicleRider>> out;
@@ -272,7 +263,6 @@ const world::VehicleSeat* seat_named(const VehicleRecipe& recipe, std::string_vi
     return recipe.seats.empty() ? nullptr : recipe.seats.data();
 }
 
-// Places an entity at a global transform, through its parent's.
 void place_at(world::World& world, const world::Tree3D& tree, entt::entity entity,
               const Affine3D& global) {
     auto& ecs = world.ecs();
@@ -292,7 +282,6 @@ void place_at(world::World& world, const world::Tree3D& tree, entt::entity entit
     }
 }
 
-// The forces of the water, the air and its own engines and surfaces on a vehicle, in the world.
 struct Push {
     Vec3 force;
     Vec3 torque;
@@ -305,7 +294,6 @@ Push boat_forces(const VehicleRecipe& recipe, const Affine3D& global, Vec3 veloc
     const world::VehicleBody& b = recipe.body;
     const Vec3 com = global.apply(p.center_of_mass);
     const real_t draft = std::max(p.draft, 0.05F);
-    // Each of the hull's four corners floats a quarter of its weight at its draft.
     const real_t spring = p.mass * gravity / (4.0F * draft);
     const real_t damper = 2.0F * std::sqrt(spring * p.mass * 0.25F) * 0.6F;
     real_t submerged = 0.0F;
@@ -330,12 +318,10 @@ Push boat_forces(const VehicleRecipe& recipe, const Affine3D& global, Vec3 veloc
     }
     const Vec3 forward = normalized(global.basis({0.0F, 0.0F, 1.0F}));
     const Vec3 side = normalized(global.basis({1.0F, 0.0F, 0.0F}));
-    // The water holds it back, much harder sideways than along its keel.
     const real_t along = dot(velocity, forward);
     const real_t across = dot(velocity, side);
     out.force = out.force - (forward * (p.water_drag * p.mass * 0.1F * along * submerged)) -
                 (side * (p.water_drag * p.mass * 0.8F * across * submerged));
-    // The propeller pushes along the keel and the rudder turns it, more as it goes faster.
     const Vec3 flat = normalized(Vec3{forward.x, 0.0F, forward.z});
     out.force = out.force +
                 (flat * (p.engine.thrust * std::clamp(controls.throttle, -0.5F, 1.0F) * submerged));
@@ -359,12 +345,10 @@ Push aircraft_forces(const VehicleRecipe& recipe, const Affine3D& global, Vec3 v
     }
     const real_t area = recipe.wing_span * recipe.wing_chord;
     const real_t q = 0.5F * kAir * along * along;
-    // Lift grows with the angle of attack until the wing stalls.
     const real_t attack =
         slash::atan2(static_cast<float>(-dot(velocity, up)), static_cast<float>(along));
     const real_t coefficient = p.lift * std::clamp<real_t>(0.25F + (4.0F * attack), -0.6F, 1.4F);
     out.force = out.force + (up * (q * area * coefficient));
-    // Elevator, ailerons and rudder: nose up turns about -x (its left), banking left about -z.
     const real_t authority = q * area * p.control * 0.02F;
     out.torque = left * (-controls.pitch * authority * recipe.wing_chord * 4.0F);
     out.torque = out.torque - (forward * (controls.steer * authority * recipe.wing_span * 0.5F));
@@ -372,10 +356,6 @@ Push aircraft_forces(const VehicleRecipe& recipe, const Affine3D& global, Vec3 v
     return out;
 }
 
-// Tracks slip sideways as they slew it: a tracked vehicle turns toward a yaw rate of 0.6 times
-// its steering angle (radians, eased and less at speed as a car's wheels turn) a second, so full
-// over at its max_angle of 1 it pivots 0.6 radians a second, as hard as a sixteenth of a second's
-// change of its turning.
 Push slew_forces(const VehicleRecipe& recipe, const Affine3D& global, Vec3 angular, float steer) {
     Push out;
     const world::VehiclePhysics& p = recipe.physics;
@@ -387,7 +367,6 @@ Push slew_forces(const VehicleRecipe& recipe, const Affine3D& global, Vec3 angul
     return out;
 }
 
-// A bike leans back upright.
 Push balance_forces(const VehicleRecipe& recipe, const Affine3D& global, Vec3 angular,
                     real_t gravity) {
     Push out;
@@ -405,7 +384,6 @@ Push balance_forces(const VehicleRecipe& recipe, const Affine3D& global, Vec3 an
     return out;
 }
 
-// Runs into characters and creatures in its way.
 void hit_people(world::World& world, const world::Tree3D& tree, entt::entity vehicle,
                 const VehicleRecipe& recipe, const Affine3D& global, Vec3 velocity, Kept& kept,
                 float seconds) {
@@ -451,8 +429,6 @@ void hit_people(world::World& world, const world::Tree3D& tree, entt::entity veh
         }
         const real_t mass = kPersonMass;
         const real_t reduced = (vehicle_mass * mass) / (vehicle_mass + mass);
-        // kilogram-meters a second, bouncing off as a collision of this restitution would, so
-        // whoever is hit leaves faster than the vehicle and is clear of it
         const real_t impulse = (1.0F + kHitRestitution) * reduced * closing;
         const real_t hurt = impulse * damage.per_impulse;
         kept.hits[target] = kHitCooldown;
@@ -472,7 +448,6 @@ void hit_people(world::World& world, const world::Tree3D& tree, entt::entity veh
         }
         bool knocked = false;
         if (ecs.all_of<world::Ragdoll3D>(target) && impulse >= damage.knockdown) {
-            // The bone nearest the vehicle's middle takes it.
             std::string bone;
             real_t nearest = std::numeric_limits<real_t>::max();
             for (const auto& [name, body] : scene3d::ragdoll_bones(world, target)) {
@@ -519,7 +494,6 @@ void drive_vehicle(world::World& world, const world::Tree3D& tree, entt::entity 
     const world::VehicleControls controls =
         vehicle.enabled ? vehicle.controls : world::VehicleControls{};
 
-    // The drivetrain, from the driven wheels' spin.
     real_t wheel_rpm = 0.0F;
     real_t radius = 0.35F;
     int driven = 0;
@@ -551,7 +525,7 @@ void drive_vehicle(world::World& world, const world::Tree3D& tree, entt::entity 
         world::drive_step(recipe.physics, state, input, static_cast<float>(wheel_rpm),
                           static_cast<float>(speed), static_cast<float>(radius), seconds);
     if (!engine) {
-        out.force = 0.0F; // pulled by thrust, not its wheels
+        out.force = 0.0F;
     }
     vehicle.drive = {.gear = state.gear,
                      .rpm = state.rpm,
@@ -559,8 +533,6 @@ void drive_vehicle(world::World& world, const world::Tree3D& tree, entt::entity 
                      .steer = state.steer,
                      .speed = static_cast<float>(speed)};
 
-    // Each wheel's share: the differential splits the force (a tracked vehicle's wheels don't
-    // steer; its tracks slew it, below), and brakes are impulses a step.
     const bool tracked = recipe.kind == "tracked";
     int front_driven = 0;
     for (const world::VehicleWheel& w : recipe.wheels) {
@@ -601,7 +573,6 @@ void drive_vehicle(world::World& world, const world::Tree3D& tree, entt::entity 
         }
     }
 
-    // The air, the water, wings and balance.
     Push push;
     const world::VehicleBody& b = recipe.body;
     const real_t front_area = b.width * std::max<real_t>(b.height - b.clearance, 0.1F);
@@ -630,7 +601,6 @@ void drive_vehicle(world::World& world, const world::Tree3D& tree, entt::entity 
         ecs.replace<world::Vehicle3D>(entity, vehicle);
     }
 
-    // Its riders go where it will be after the step.
     Affine3D ahead = global;
     ahead.origin = ahead.origin + (velocity * static_cast<real_t>(seconds));
     for (const auto& [rider, ride] : riders_of(ecs, entity)) {
@@ -655,7 +625,7 @@ void drive_vehicle(world::World& world, const world::Tree3D& tree, entt::entity 
     hit_people(world, tree, entity, recipe, global, velocity, kept, seconds);
 }
 
-} // namespace
+}
 
 void add_vehicle_system(world::World& world) {
     world.add_system(
@@ -725,7 +695,6 @@ Result<std::string> enter_vehicle(world::World& world, entt::entity rider, entt:
         }
         chosen = seat;
     } else {
-        // The driver's seat first, then the rest in order.
         for (const bool driver : {true, false}) {
             for (const world::VehicleSeat& s : recipe.value()->seats) {
                 if (chosen.empty() && s.driver == driver && !taken(s.name)) {
@@ -785,7 +754,6 @@ Result<void> exit_vehicle(world::World& world, entt::entity rider) {
                 const real_t side = seat->position.x < 0.0F ? -1.0F : 1.0F;
                 const Vec3 door{side * ((recipe.value()->body.width * 0.5F) + 0.6F), 0.0F,
                                 seat->position.z};
-                // Upright, turned as the vehicle is about y.
                 const Vec3 forward = global.basis({0.0F, 0.0F, 1.0F});
                 world::Transform3D upright;
                 upright.rotation = {
@@ -805,4 +773,4 @@ Result<void> exit_vehicle(world::World& world, entt::entity rider) {
     return {};
 }
 
-} // namespace slash::physics3d
+}

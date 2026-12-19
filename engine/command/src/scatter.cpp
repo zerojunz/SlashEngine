@@ -29,9 +29,6 @@
 #include <utility>
 #include <vector>
 
-// scatter.run: places what .scatter.json rules ask for, as entities under one parent or as a
-// ModelInstances3D a layer. The ground is what navigation bakes read in 3D
-// (navigation::world_geometry) and tile map cells in 2D; procedural::scatter picks the places.
 namespace slash::command {
 namespace {
 
@@ -43,7 +40,6 @@ float length(Vec3 v) {
     return std::sqrt((v.x * v.x) + (v.y * v.y) + (v.z * v.z));
 }
 
-// Whether the entity is one of on or under one of them.
 bool under(const std::set<entt::entity>& on, entt::entity entity,
            const std::function<entt::entity(entt::entity)>& parent) {
     for (entt::entity at = entity; at != entt::null; at = parent(at)) {
@@ -54,9 +50,8 @@ bool under(const std::set<entt::entity>& on, entt::entity entity,
     return false;
 }
 
-} // namespace
+}
 
-// A place in the parent's space, as a Transform3D's fields: the parent's inverse after it.
 world::Transform3D local_3d(const world::Affine3D& to_local, const ScatterPlace& place) {
     world::Transform3D placed;
     placed.position = place.position;
@@ -74,7 +69,6 @@ world::Transform3D local_3d(const world::Affine3D& to_local, const ScatterPlace&
     return out;
 }
 
-// The same in 2D.
 world::Transform2D local_2d(const world::Affine2D& to_local, const ScatterPlace& place) {
     world::Transform2D placed;
     placed.position = {place.position.x, place.position.y};
@@ -83,7 +77,6 @@ world::Transform2D local_2d(const world::Affine2D& to_local, const ScatterPlace&
     return world::parts(to_local * world::affine(placed));
 }
 
-// The rectangle of an area as two triangles, at z 0 in 2D and on y 0 in 3D.
 void add_area(const std::array<float, 4>& area, bool flat, std::vector<ScatterTriangle>& out) {
     const auto at = [flat](float u, float v) { return flat ? Vec3{u, v, 0.0F} : Vec3{u, 0.0F, v}; };
     const Vec3 a = at(area[0], area[1]);
@@ -94,7 +87,6 @@ void add_area(const std::array<float, 4>& area, bool flat, std::vector<ScatterTr
     out.push_back({a, c, d});
 }
 
-// A layer's 3D ground: the geometry of the entities on names and those under them.
 std::vector<ScatterTriangle> ground_3d(const std::vector<navigation::EntityGeometry>& geometry,
                                        const world::Tree3D& tree,
                                        const std::set<entt::entity>& on) {
@@ -117,8 +109,6 @@ std::vector<ScatterTriangle> ground_3d(const std::vector<navigation::EntityGeome
     return out;
 }
 
-// A layer's 2D ground: the rectangles of the cells of the TileMapLayers on names whose key or
-// tile is in tiles (any, when it is empty), in world space.
 Result<std::vector<ScatterTriangle>> ground_2d(Session& session,
                                                const std::vector<std::string>& tiles,
                                                const std::vector<entt::entity>& on,
@@ -152,7 +142,7 @@ Result<std::vector<ScatterTriangle>> ground_2d(Session& session,
                 const std::string key = keys.substr(column * width, width);
                 const auto tile = map->legend.find(key);
                 if (tile == map->legend.end()) {
-                    continue; // empty, or reported by scene validate
+                    continue;
                 }
                 if (!tiles.empty() && std::ranges::find(tiles, key) == tiles.end() &&
                     std::ranges::find(tiles, tile->second) == tiles.end()) {
@@ -178,7 +168,6 @@ Result<std::vector<ScatterTriangle>> ground_2d(Session& session,
     return out;
 }
 
-// The entities under the parent, and theirs, so a run replaces what the one before made.
 void collect_descendants(const world::World& world, entt::entity entity,
                          std::vector<entt::entity>& out) {
     const auto& ecs = world.ecs();
@@ -202,7 +191,6 @@ Reply scatter_run(Session& session, const json::Value& params) {
     world::World& world = session.world();
     entt::registry& ecs = world.ecs();
 
-    // The rules, from a file or given inline.
     const json::Value* path = params.find("path");
     const json::Value* inline_rules = params.find("rules");
     if ((path == nullptr) == (inline_rules == nullptr)) {
@@ -243,7 +231,6 @@ Reply scatter_run(Session& session, const json::Value& params) {
     const bool flat = rules.space == "2d";
     const std::string layers_path = path == nullptr ? "/rules/layers/" : at + " at /layers/";
 
-    // The parent: made if missing, else what it holds is replaced.
     const std::string into = params.find("into")->as_string();
     entt::entity parent = world.find(into);
     if (parent != entt::null) {
@@ -255,7 +242,6 @@ Reply scatter_run(Session& session, const json::Value& params) {
         }
     }
 
-    // Every layer's ground and places, before anything changes.
     struct Layer {
         procedural::ScatterResult result;
     };
@@ -264,7 +250,6 @@ Reply scatter_run(Session& session, const json::Value& params) {
     std::vector<std::string> warnings;
     std::optional<world::Tree3D> tree3d;
     if (!flat) {
-        // What the previous run made isn't ground for this one.
         std::vector<entt::entity> old;
         if (parent != entt::null) {
             collect_descendants(world, parent, old);
@@ -314,7 +299,6 @@ Reply scatter_run(Session& session, const json::Value& params) {
         done.push_back({procedural::scatter(layer, i, rules.seed, flat, ground, avoid)});
     }
 
-    // Names checked before anything is made, so a failure changes nothing.
     for (std::size_t i = 0; i < rules.layers.size(); ++i) {
         const std::string longest =
             into + "_" + rules.layers[i].name +
@@ -328,7 +312,6 @@ Reply scatter_run(Session& session, const json::Value& params) {
         }
     }
 
-    // Out with the old.
     if (parent != entt::null) {
         std::vector<entt::entity> old;
         collect_descendants(world, parent, old);
@@ -361,7 +344,6 @@ Reply scatter_run(Session& session, const json::Value& params) {
         to_local_3d = world::Tree3D(world).global(parent).inverse();
     }
 
-    // In with the new.
     std::vector<entt::entity> children;
     json::Array report;
     for (std::size_t i = 0; i < rules.layers.size(); ++i) {
@@ -466,7 +448,6 @@ std::string short_number(float value) {
     return text.data();
 }
 
-// The foliage commands' common params: the entity, its type and the brush.
 struct Brush {
     entt::entity entity = entt::null;
     bool flat = false;
@@ -485,16 +466,13 @@ float number_or(const json::Value& params, std::string_view key, float fallback)
     return value != nullptr ? static_cast<float>(value->as_double()) : fallback;
 }
 
-// A Foliage3D's or Foliage2D's instance in world space, and its index in the group.
 struct Found {
     std::size_t group = 0;
     std::size_t index = 0;
-    Vec3 position; // world space; 2D in x and y
+    Vec3 position;
     float distance = 0.0F;
 };
 
-// The instances within the brush, nearest first (ties by group and index), of the type given
-// or every type.
 std::vector<Found> instances_in(world::World& world, const Brush& brush, const std::string& type) {
     std::vector<Found> out;
     const auto take = [&](std::size_t g, std::size_t i, Vec3 at) {
@@ -543,8 +521,6 @@ std::vector<Found> instances_in(world::World& world, const Brush& brush, const s
     return out;
 }
 
-// Reads entity, at and radius; the entity must hold a Foliage3D or Foliage2D unless make names
-// the space to give it one in (made with its transform if missing).
 Result<Brush> read_brush(Session& session, const json::Value& params,
                          const std::optional<bool>& make_flat) {
     world::World& world = session.world();
@@ -617,7 +593,6 @@ Reply foliage_paint(Session& session, const json::Value& params) {
     Brush brush = read.value();
     const float strength = std::clamp(number_or(params, "strength", 1.0F), 0.0F, 1.0F);
 
-    // The ground under the brush.
     std::vector<ScatterTriangle> ground;
     std::vector<std::string> warnings;
     const json::Value* on = params.find("on");
@@ -664,11 +639,10 @@ Reply foliage_paint(Session& session, const json::Value& params) {
         }
         ground = ground_3d(geometry, tree, under_names);
         if (ground.empty() && on_entities.empty()) {
-            add_area(square, false, ground); // nothing solid: the ground plane
+            add_area(square, false, ground);
         }
     }
 
-    // Kept apart from this type's instances, and from those that block, nearby.
     std::vector<Vec3> avoid;
     if (brush.entity != entt::null) {
         Brush near = brush;
@@ -690,7 +664,6 @@ Reply foliage_paint(Session& session, const json::Value& params) {
     if (const json::Value* seed = params.find("seed"); seed != nullptr) {
         stroke.seed = static_cast<std::uint32_t>(seed->as_int());
     } else {
-        // Strokes in other places differ; the same stroke again places the same.
         std::uint32_t hash = 2166136261U;
         for (const float v : {brush.center.x, brush.center.y, brush.center.z}) {
             hash = (hash ^ static_cast<std::uint32_t>(std::lround(v * 1000.0F))) * 16777619U;
@@ -700,7 +673,6 @@ Reply foliage_paint(Session& session, const json::Value& params) {
     const procedural::FoliagePainted painted =
         procedural::paint_foliage(*type, stroke, ground, avoid);
 
-    // The entity, made if missing, and the group.
     if (brush.entity == entt::null) {
         auto created = world.create(params.find("entity")->as_string());
         if (!created) {
@@ -768,7 +740,6 @@ Reply foliage_paint(Session& session, const json::Value& params) {
     return Reply::success(std::move(out));
 }
 
-// Removes the instances found, last first so indices stay good.
 void remove_found(world::World& world, const Brush& brush, std::vector<Found> found) {
     std::ranges::sort(found, [](const Found& a, const Found& b) {
         return std::tie(a.group, a.index) > std::tie(b.group, b.index);
@@ -809,7 +780,6 @@ Reply foliage_erase(Session& session, const json::Value& params) {
 }
 
 json::Value point_json(Vec3 at, bool flat) {
-    // Rounded in double, so a thousandth prints as one.
     const auto round = [](float v) { return std::round(static_cast<double>(v) * 1000.0) / 1000.0; };
     json::Array point{round(at.x), round(at.y)};
     if (!flat) {
@@ -857,7 +827,6 @@ Reply foliage_get(Session& session, const json::Value& params) {
     }
     json::Value out;
     out["groups"] = std::move(groups);
-    // Pushed over by characters now.
     std::int64_t pushed = 0;
     for (const procedural::FoliagePush& push : procedural::foliage_pushes(world)) {
         pushed += push.entity == brush.entity ? 1 : 0;
@@ -915,15 +884,12 @@ Reply foliage_harvest(Session& session, const json::Value& params) {
                            " of there");
 }
 
-// ---- foliage.sway ----
-
-// How a foliage type sways in a steady wind, over a row of instances downwind.
 struct Sway {
-    Vec2 along{};  // radians it leans along the wind, least and most
-    Vec2 across{}; // and across it (3D)
+    Vec2 along{};
+    Vec2 across{};
     double mean = 0.0;
-    double neighbors = 0.0; // radians next instances differ by, on average
-    double capped = 0.0;    // the share of the time held at max_bend
+    double neighbors = 0.0;
+    double capped = 0.0;
 };
 
 double round3(double value) {
@@ -933,7 +899,6 @@ double round3(double value) {
 Sway measure_sway(const world::FoliageType& type, double wind, int count, double spacing,
                   double seconds) {
     const bool flat = type.space == "2d";
-    // 2D wind counts in pixels a second, a hundredth of 3D's meters a second.
     const Vec2 blowing{static_cast<real_t>(flat ? wind / 100.0 : wind), 0.0F};
     constexpr double kRate = 30.0;
     const int steps = std::max(1, static_cast<int>(seconds * kRate));
@@ -1034,7 +999,6 @@ Reply foliage_sway(Session& session, const json::Value& params) {
     }
     json::Value file = set != nullptr ? world::merge_patch(doc.value(), *set) : doc.value();
     if (lean != nullptr) {
-        // The mean lean along a steady wind is the wind times bend, as sway rocks either way.
         const double speed = flat ? wind / 100.0 : wind;
         if (speed <= 0.0) {
             return param_error(code::kInvalidParams, "/lean", "needs a wind above 0");
@@ -1069,7 +1033,7 @@ Reply foliage_sway(Session& session, const json::Value& params) {
     return Reply::success(std::move(out));
 }
 
-} // namespace
+}
 
 void register_scatter_commands(Registry& registry) {
     using enum Capability;
@@ -1237,4 +1201,4 @@ void register_scatter_commands(Registry& registry) {
     }
 }
 
-} // namespace slash::command
+}

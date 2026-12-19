@@ -40,7 +40,6 @@ void write(const fs::path& path, std::string_view text) {
     REQUIRE(slash::platform::write_file(path.string(), text).ok());
 }
 
-// An environment variable set for one test.
 struct ScopedVariable {
     std::string name;
     ScopedVariable(std::string variable, const std::string& value) : name(std::move(variable)) {
@@ -53,8 +52,6 @@ struct ScopedVariable {
     ~ScopedVariable() { SDL_unsetenv_unsafe(name.c_str()); }
 };
 
-// A teammate: a project of their own and the library on their machine, under root/name, with
-// providers.json naming the team's library.
 struct Teammate {
     fs::path root;
     slash::world::ComponentRegistry components;
@@ -111,7 +108,7 @@ std::string text_of(const json::Value& value, std::string_view key) {
     return member->as_string();
 }
 
-} // namespace
+}
 
 TEST_CASE("providers.json's library names the team's folder or server") {
     auto config = slash::ai::parse_config(parse(R"({"library": {"team": "https://library.example",
@@ -133,7 +130,6 @@ TEST_CASE("providers.json's library names the team's folder or server") {
     REQUIRE(team.value() != nullptr);
     CHECK(team.value()->where() == "https://library.example");
 
-    // Without the token or the network capability, a server can't be used.
     options.environment = [](const std::string& /*name*/) { return std::string(); };
     CHECK(library::open_team(config.value(), options).error().message ==
           "the team's library server https://library.example needs its token in "
@@ -143,7 +139,6 @@ TEST_CASE("providers.json's library names the team's folder or server") {
     CHECK(library::open_team(config.value(), options).error().message ==
           "the team's library server https://library.example needs the network capability");
 
-    // SLASH_LIBRARY_TEAM wins; a relative folder is the project's, and must exist.
     const fs::path root = fs::absolute("team_open");
     fs::remove_all(root);
     fs::create_directories(root / "project" / "shared");
@@ -161,7 +156,6 @@ TEST_CASE("providers.json's library names the team's folder or server") {
           "the team's library folder \"" + (root / "project" / "unmounted").generic_string() +
               "\" doesn't exist; is the share mounted?");
 
-    // Nothing named, no team.
     options.environment = [](const std::string& /*name*/) { return std::string(); };
     team = library::open_team(slash::ai::Config{}, options);
     REQUIRE(team.ok());
@@ -177,7 +171,6 @@ TEST_CASE("a team folder shares what teammates make, use and say about assets") 
     const Teammate bob(root, "bob", team_providers(shared));
     const library::Library team(shared.string());
 
-    // Alice's generated sprite goes to the team with the request that made it.
     const json::Value made = alice.call("asset.generate", R"({"prompt": "green slime sprite",
         "generator": "test", "width": 32, "tags": ["enemy"]})");
     CHECK(made.find("team_error") == nullptr);
@@ -187,7 +180,6 @@ TEST_CASE("a team folder shares what teammates make, use and say about assets") 
     CHECK_FALSE(team.requests_for(full_slime).empty());
     CHECK(team.requests_for(full_slime) == alice.library().requests_for(full_slime));
 
-    // Bob asks for the same thing and gets hers with no model call; his library keeps a copy.
     const json::Value repeat = bob.call("asset.generate", R"({"prompt": "green slime sprite",
         "generator": "test", "width": 32, "tags": ["enemy"], "path": "art/slime.png"})");
     CHECK(text_of(repeat, "id") == slime);
@@ -197,7 +189,6 @@ TEST_CASE("a team folder shares what teammates make, use and say about assets") 
     CHECK(fs::exists(bob.root / "project" / "art" / "slime.png"));
     CHECK(bob.library().find_request(team.requests_for(full_slime).front()).has_value());
 
-    // Alice's sound is found by Bob's search before it is on his machine, and asset.use brings it.
     alice.call("asset.generate", R"({"prompt": "coin chime", "type": "sound", "generator": "test",
         "seconds": 0.1})");
     const json::Value found = bob.call("asset.search", R"({"text": "coin chime"})");
@@ -208,7 +199,6 @@ TEST_CASE("a team folder shares what teammates make, use and say about assets") 
     CHECK(bob.library().get(coin).ok());
     CHECK(fs::exists(bob.root / "project" / "sfx" / "coin.wav"));
 
-    // An artist's file Alice adds is the team's too, with its license.
     slash::render::Image dot;
     dot.width = 2;
     dot.height = 1;
@@ -219,7 +209,6 @@ TEST_CASE("a team folder shares what teammates make, use and say about assets") 
                                       "id");
     CHECK(team.get(added).value().license == "CC0-1.0");
 
-    // Bob's verdict reaches the team, so Alice's search ranks by it and asset.info shows it.
     const json::Value judged = bob.call(
         "asset.feedback",
         R"({"id": ")" + slime + R"(", "verdict": "rejected", "reason": "too dark at night"})");
@@ -232,12 +221,10 @@ TEST_CASE("a team folder shares what teammates make, use and say about assets") 
     CHECK(info.find("shared")->as_bool());
     CHECK(info.find("feedback")->as_array()[0].find("reason")->as_string() == "too dark at night");
 
-    // A refined version goes to the team with the version it came from.
     const json::Value red =
         bob.call("asset.refine", R"({"id": ")" + slime + R"(", "prompt": "make it red"})");
     CHECK(team.get(text_of(red, "id")).value().parent == full_slime);
 
-    // A teammate who generated before the team was set up shares with asset.sync.
     const Teammate carol(root, "carol", "");
     const json::Value early = carol.call("asset.generate", R"({"prompt": "blue gem",
         "generator": "test", "width": 8, "path": "art/gem.png"})");
@@ -251,12 +238,9 @@ TEST_CASE("a team folder shares what teammates make, use and say about assets") 
           parse(R"({"team": ")" + shared.generic_string() + R"(", "shared": [")" + gem + R"("]})"));
     CHECK(team.get(gem).ok());
     CHECK(carol.call("asset.sync", "{}").find("shared")->as_array().empty());
-    // Bob's exact repeat of Carol's request finds it on the team.
     CHECK(bob.call("asset.generate", R"({"prompt": "blue gem", "generator": "test", "width": 8})")
               .find("team") != nullptr);
 
-    // With the share gone, commands still work on the machine's library and say why the team
-    // was left out.
     fs::remove_all(shared);
     const json::Value alone = alice.call("asset.search", R"({"text": "slime"})");
     CHECK(alone.find("assets")->as_array().size() == 1);
@@ -288,7 +272,6 @@ TEST_CASE("a team folder shares a recipe with the model files it is made of") {
     const std::string crate = text_of(*added.find("model_parts"), "props/crate.model.json");
     CHECK(team.get(stall).value().uses == std::vector{team.get(crate).value().id});
 
-    // Bob's copy brings the crate it is made of from the team too.
     const json::Value used =
         bob.call("asset.use", R"({"id": ")" + stall + R"(", "path": "stall.model.json"})");
     CHECK(used.find("parts")->as_array().size() == 1);
@@ -331,7 +314,6 @@ TEST_CASE("a library server shares assets with teammates who send its token") {
     const json::Value info = alice.call("asset.info", R"({"id": ")" + crate + R"("})");
     CHECK(info.find("shared")->as_bool());
     CHECK(info.find("feedback")->as_array().size() == 1);
-    // A check's result the same as its last is kept once.
     const library::Feedback check{.verdict = "accepted", .reason = "fits", .source = "asset.check"};
     auto team =
         library::open_team(slash::ai::load_config((alice.root / "project").string()).value(),
@@ -342,7 +324,6 @@ TEST_CASE("a library server shares assets with teammates who send its token") {
     CHECK(served.get(crate).value().feedback.size() == 2);
     CHECK_FALSE(team.value()->add_feedback("0123456789ab", check, true).value().has_value());
 
-    // A wrong token, or no network capability, leaves the team out and says why.
     const ScopedVariable wrong("SLASH_TEST_LIBRARY_TOKEN", "guess");
     const json::Value refused = alice.call("asset.search", R"({"text": "crate"})");
     CHECK(text_of(refused, "team_error").find("answered HTTP 401") != std::string::npos);
@@ -368,7 +349,6 @@ TEST_CASE("a library server checks what teammates send it") {
     CHECK(ask("read", R"({"id": "abcdef"})").status == 404);
     CHECK(ask("feedback", R"({"id": "abcdef", "verdict": "maybe"})").status == 400);
 
-    // Bytes the library can't read, or that aren't the format the record says, are refused.
     json::Value put;
     put["record"] =
         parse(R"({"id": "0000000000000000000000000000000000000000000000000000000000000000",

@@ -1,8 +1,3 @@
-// A game's own component and the system that moves it, run headless for one second.
-//
-// Gameplay code is plain C++: a component is a struct reflected with SLASH_COMPONENT, and a
-// system is a function the world runs every tick. Registering the component is what lets scenes
-// save and load it and lets engine.describe and agents see it.
 
 #include "slash/core/json.hpp"
 #include "slash/core/math.hpp"
@@ -21,7 +16,7 @@ struct Velocity {
 };
 SLASH_COMPONENT(Velocity, value)
 
-} // namespace game
+}
 
 int main() {
     using slash::world::ComponentRegistry;
@@ -34,7 +29,6 @@ int main() {
         .set_doc("How fast an entity moves.")
         .describe("value", {.doc = "Pixels per second, as [x, y]."});
 
-    // A scene is data. A game loads it from a .scene.json file; here it is inline.
     auto scene = slash::json::parse(R"({
         "entities": {
             "ball": {"components": {"Transform2D": {}, "Velocity": {"value": [32, -16]}}},
@@ -47,7 +41,6 @@ int main() {
         return 1;
     }
 
-    // Systems run once per tick, lowest priority first.
     world.add_system("movement",
                      [](World& w, double tick_seconds) {
                          const auto seconds = static_cast<float>(tick_seconds);
@@ -58,7 +51,6 @@ int main() {
                      },
                      {.doc = "Moves entities by their velocity."});
 
-    // One second at 64 ticks per second. Headless, a game runs as fast as it can.
     for (int tick = 0; tick < 64; ++tick) {
         world.step(1.0 / 64.0);
     }

@@ -26,7 +26,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// An XROrigin3D with a camera, two controllers and an anchor under it.
 struct Rig {
     world::ComponentRegistry components;
     std::unique_ptr<world::World> world;
@@ -79,7 +78,7 @@ void check_near(Vec3 a, Vec3 b) {
     CHECK(a.z == doctest::Approx(b.z).epsilon(1e-5));
 }
 
-} // namespace
+}
 
 TEST_CASE("xr: the test headset adds its trackers and becomes the primary interface") {
     Rig rig;
@@ -87,7 +86,6 @@ TEST_CASE("xr: the test headset adds its trackers and becomes the primary interf
     CHECK(test.is_initialized());
     CHECK(xr::primary_interface(*rig.world) == &test);
     CHECK(xr::find_interface(*rig.world, "Test") == &test);
-    // The engine's own setup is not news.
     CHECK(rig.take("interface_added").empty());
     CHECK(rig.take("tracker_added").empty());
     CHECK(
@@ -96,17 +94,14 @@ TEST_CASE("xr: the test headset adds its trackers and becomes the primary interf
     const xr::Tracker* left = xr::find_tracker(*rig.world, "left_hand");
     REQUIRE(left != nullptr);
     CHECK(left->hand == xr::Hand::Left);
-    // Poses come with the first process, as a runtime's do.
     CHECK(left->poses.empty());
     CHECK((test.capabilities() & xr::kStereo) != 0U);
     CHECK(test.play_area_mode() == xr::PlayArea::Stage);
 
-    // Without enabled the headset waits to be started.
     Rig off({});
     CHECK_FALSE(off.test().is_initialized());
     CHECK(xr::primary_interface(*off.world) == nullptr);
     CHECK(xr::trackers(*off.world).empty());
-    // Started later, its trackers arrive as events.
     REQUIRE(off.test().initialize(*off.world).ok());
     CHECK(xr::primary_interface(*off.world) == &off.test());
     const auto added = off.take("tracker_added");
@@ -131,7 +126,6 @@ TEST_CASE("xr: XR nodes follow their trackers' poses under the origin") {
 
     CHECK(xr::world_scale(*rig.world) == 2.0F);
     check_near(xr::world_origin(*rig.world).origin, {10.0F, 0.0F, 0.0F});
-    // The adjusted transform: the origin times the world scale.
     const auto& right = ecs.get<world::Transform3D>(rig.right);
     check_near(right.position, {1.0F, 2.0F, -0.5F});
     check_near(right.rotation, {0.0F, 1.5F, 0.0F});
@@ -146,7 +140,6 @@ TEST_CASE("xr: XR nodes follow their trackers' poses under the origin") {
     CHECK(tracking[0].id == "left");
     CHECK(tracking[0].data.find("tracking")->as_bool());
 
-    // A lost pose leaves the node where it was and hides it with show_when_tracked.
     rig.events.clear();
     rig.test().trackers()["right_hand"].poses["default"].tracking = false;
     rig.test().trackers()["right_hand"].poses["default"].transform = {};
@@ -160,7 +153,6 @@ TEST_CASE("xr: XR nodes follow their trackers' poses under the origin") {
     rig.world->step(kTick);
     CHECK(ecs.get<world::Transform3D>(rig.right).visible);
 
-    // A node on a pose its tracker lacks isn't tracked; one on a tracker taken away stops.
     ecs.get<world::XRController3D>(rig.left).pose = "thumb";
     rig.test().trackers().erase("left_hand");
     rig.events.clear();
@@ -181,7 +173,6 @@ TEST_CASE("xr: controllers send their inputs as signals") {
     REQUIRE(pressed.size() == 1);
     CHECK(pressed[0].id == "right");
     CHECK(pressed[0].data.find("name")->as_string() == "ax_button");
-    // A new input that is false is a release.
     REQUIRE(rig.take("button_released").size() == 1);
     const auto floats = rig.take("input_float_changed");
     REQUIRE(floats.size() == 1);
@@ -190,7 +181,6 @@ TEST_CASE("xr: controllers send their inputs as signals") {
     REQUIRE(axes.size() == 1);
     CHECK(axes[0].data.find("value")->as_array()[1].as_double() == 1.0);
 
-    // The conversions between buttons, triggers and thumbsticks.
     CHECK(xr::is_button_pressed(*rig.world, rig.right, "ax_button"));
     CHECK(xr::is_button_pressed(*rig.world, rig.right, "trigger"));
     CHECK_FALSE(xr::is_button_pressed(*rig.world, rig.right, "menu_button"));
@@ -199,10 +189,8 @@ TEST_CASE("xr: controllers send their inputs as signals") {
     CHECK(xr::get_vector2(*rig.world, rig.right, "trigger") == Vec2{0.5F, 0.0F});
     CHECK(xr::get_vector2(*rig.world, rig.right, "primary") == Vec2{0.0F, 1.0F});
     CHECK_FALSE(xr::get_input(*rig.world, rig.right, "grip").has_value());
-    // The other controller heard nothing.
     CHECK_FALSE(xr::is_button_pressed(*rig.world, rig.left, "ax_button"));
 
-    // Unchanged inputs say nothing; changed ones say it once.
     rig.events.clear();
     rig.world->step(kTick);
     CHECK(rig.take("input_float_changed").empty());
@@ -233,8 +221,6 @@ TEST_CASE("xr: center_on_hmd makes the head the play space's center") {
     CHECK(rig.take("reference_frame_changed").size() == 1);
     rig.world->step(kTick);
     const auto& camera = rig.world->ecs().get<world::Transform3D>(rig.camera);
-    // The head stands over the center, its height kept, facing the way the space now faces:
-    // only its tilt is left.
     check_near(camera.position, {0.0F, 1.6F, 0.0F});
     CHECK(camera.rotation.x == doctest::Approx(0.2F).epsilon(1e-4));
     CHECK(camera.rotation.y == doctest::Approx(0.0F).epsilon(1e-4));
@@ -247,12 +233,10 @@ TEST_CASE("xr: center_on_hmd makes the head the play space's center") {
     xr::clear_reference_frame(*rig.world);
     CHECK(xr::reference_frame(*rig.world) == world::Affine3D{});
 
-    // Not in the stage play area, which is the room's own.
     Rig stage;
     stage.test().trackers()["head"].poses["default"].transform = world::affine(head);
     xr::center_on_hmd(*stage.world, xr::RotationMode::ResetFullRotation, true);
     CHECK(xr::reference_frame(*stage.world) == world::Affine3D{});
-    // Its play area is the size given, around the origin.
     const std::vector<Vec3> area = stage.test().play_area(*stage.world);
     REQUIRE(area.size() == 4);
     check_near(area[0], {-1.0F, 0.0F, -1.0F});
@@ -263,19 +247,16 @@ TEST_CASE("xr: each eye's view is the head's moved half the IPD, with its own fi
     Rig rig;
     rig.world->ecs().get<world::Transform3D>(rig.origin).position = {2.0F, 0.0F, 0.0F};
     rig.test().set_ipd(0.06F);
-    rig.world->step(kTick); // the origin reaches the server
+    rig.world->step(kTick);
     const std::vector<xr::View> views = xr::views(*rig.world);
     REQUIRE(views.size() == 2);
-    // The stage's head stands 1.6 m up, under the origin.
     check_near(views[0].transform.origin, {1.97F, 1.6F, 0.0F});
     check_near(views[1].transform.origin, {2.03F, 1.6F, 0.0F});
-    // Each eye sees further out than in, as headsets' canted views do.
     CHECK(-views[0].fov.left > views[0].fov.right);
     CHECK(views[1].fov.right > -views[1].fov.left);
     CHECK(views[0].fov.up == views[1].fov.up);
     CHECK(rig.test().render_target_size() == Vec2i{1024, 1024});
 
-    // A turned head turns the eyes about it.
     world::Transform3D head;
     head.position = {0.0F, 1.6F, 0.0F};
     head.rotation = {0.0F, 1.5707963F, 0.0F};
@@ -283,7 +264,6 @@ TEST_CASE("xr: each eye's view is the head's moved half the IPD, with its own fi
     const std::vector<xr::View> turned = xr::views(*rig.world);
     check_near(turned[0].transform.origin, {2.0F, 1.6F, 0.03F});
 
-    // Mono has one view, at the head; a headset not started has none.
     Rig mono({.enabled = true, .view_configuration = "mono"});
     REQUIRE(xr::views(*mono.world).size() == 1);
     check_near(xr::views(*mono.world)[0].transform.origin, {0.0F, 1.6F, 0.0F});
@@ -328,7 +308,6 @@ TEST_CASE("xr: settings come from project.json's xr") {
     Rig mono(parsed);
     CHECK((mono.test().capabilities() & xr::kMono) != 0U);
     CHECK(mono.test().environment_blend_mode() == xr::BlendMode::AlphaBlend);
-    // A local space starts at the head.
     mono.world->step(kTick);
     check_near(mono.world->ecs().get<world::Transform3D>(mono.camera).position, {});
 }
@@ -380,14 +359,12 @@ TEST_CASE("xr commands: xr.state reports and xr.set moves the test headset") {
     json::Value entity = ok("entity.get", R"({"id": "right", "components": ["Transform3D"]})");
     CHECK(json::write(entity).find("0.3") != std::string::npos);
 
-    // Unknown trackers need a type, with a hint.
     const command::Reply unknown =
         session.call("xr.set", parse(R"({"trackers": {"right_hnd": {"position": [0, 0, 0]}}})"));
     REQUIRE_FALSE(unknown.ok);
     CHECK(unknown.message.find("did you mean \"right_hand\"") != std::string::npos);
     CHECK(unknown.message.starts_with("/trackers/right_hnd: "));
 
-    // An anchor added and a batch that fails leaves the headset as it was.
     ok("xr.set", R"({"trackers": {"table": {"type": "anchor", "position": [1, 0.8, -1]}}})");
     const command::Reply failed = session.call("batch", parse(R"({"commands": [
         {"command": "xr.set", "params": {"trackers": {"table": {"remove": true}}}},
@@ -397,14 +374,11 @@ TEST_CASE("xr commands: xr.state reports and xr.set moves the test headset") {
     state = ok("xr.state", R"({"trackers": ["table"]})");
     CHECK(state.find("trackers")->find("table")->find("type")->as_string() == "anchor");
 
-    // Stopping the headset takes its trackers away.
     ok("xr.set", R"({"initialize": false})");
     state = ok("xr.state", "{}");
     CHECK(state.find("trackers")->as_object().empty());
     CHECK_FALSE(state.find("interfaces")->as_array()[0].find("initialized")->as_bool());
 
-    // A call that would start it and then fails starts nothing: no tracker is announced, and
-    // the trackers it was checked against are the ones it would have started with.
     const json::Value subscribed = ok("events.subscribe", "{}");
     const command::Reply started = session.call(
         "xr.set",
@@ -420,7 +394,6 @@ TEST_CASE("xr commands: xr.state reports and xr.set moves the test headset") {
     REQUIRE(events.ok);
     CHECK(json::write(events.value).find("tracker_added") == std::string::npos);
 
-    // The same call without the misspelling starts it and announces them.
     ok("xr.set", R"({"initialize": true, "trackers": {"right_hand": {"position": [0, 0, 0]}}})");
     const command::Reply announced = session.call("events.read", read);
     REQUIRE(announced.ok);

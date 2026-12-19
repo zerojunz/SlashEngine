@@ -19,7 +19,6 @@ namespace slash::audio {
 
 namespace {
 
-// The next 32-bit value of a xorshift sequence, so shuffles repeat on every platform.
 std::uint32_t next_seed(std::uint32_t& state) {
     state ^= state << 13U;
     state ^= state >> 17U;
@@ -37,8 +36,6 @@ Frame& operator+=(Frame& a, Frame b) {
     return a;
 }
 
-// How long a stream plays in a playlist or before a transition at its end: its beats if it has
-// them, else its length.
 double beat_length(const Stream& stream) {
     const double bpm = stream.bpm();
     const int beat_count = stream.beat_count();
@@ -59,10 +56,6 @@ instantiate_all(const std::vector<std::shared_ptr<const Stream>>& streams, int m
     return playbacks;
 }
 
-// ---- Playlists ----
-
-// A playlist playback: each stream for its length in turn, the one before fading
-// out over the start of the next.
 class PlaylistPlayback final : public Playback {
 public:
     PlaylistPlayback(std::vector<std::shared_ptr<const Stream>> streams,
@@ -83,7 +76,7 @@ public:
         }
         if (from_seconds >= list_length) {
             if (!loop_ || list_length <= 0.0) {
-                return; // No loop, end.
+                return;
             }
             from_seconds = std::fmod(from_seconds, list_length);
         }
@@ -135,7 +128,6 @@ public:
         int done = 0;
         while (done < frames) {
             const int to_mix = std::min(frames - done, kMixBufferSize);
-            // The streams of a playlist play at their own speed.
             static_cast<void>(current().mix(mix_buffer_.data(), 1.0F, to_mix));
             if (fade_index_ != -1) {
                 static_cast<void>(playbacks_[static_cast<std::size_t>(fade_index_)]->mix(
@@ -143,7 +135,6 @@ public:
             }
             offset_ += time_dec * to_mix;
             for (int i = 0; i < to_mix; ++i) {
-                // This frame is the last stream's even when the next starts here.
                 Frame out = mix_buffer_[static_cast<std::size_t>(i)];
                 stream_todo_ -= time_dec;
                 if (stream_todo_ < 0 && !next_stream(i, to_mix)) {
@@ -167,10 +158,9 @@ public:
     }
 
 private:
-    static constexpr int kMixBufferSize = 128; // frames per mix
+    static constexpr int kMixBufferSize = 128;
     static constexpr std::size_t kMaxChanges = 64;
 
-    // Stream index starting, after stream index from (-1 as the playlist starts).
     void record(int index, int from) {
         if (changes_.size() >= kMaxChanges) {
             changes_.erase(changes_.begin());
@@ -200,8 +190,6 @@ private:
         }
     }
 
-    // Moves on to the next stream at frame i of the to_mix frames mixed; false at the end of a
-    // playlist that doesn't loop.
     bool next_stream(int i, int to_mix) {
         const int prev = play_order_[static_cast<std::size_t>(play_index_)];
         ++play_index_;
@@ -218,11 +206,9 @@ private:
         const int idx = play_order_[static_cast<std::size_t>(play_index_)];
         bool restart = true;
         if (prev == idx) {
-            // Back to the same one: it goes on if it loops, else starts over.
             restart = !streams_[static_cast<std::size_t>(prev)]->has_loop();
             fade_index_ = -1;
         } else {
-            // What the last stream mixed after this frame fades out under the next one.
             fade_buffer_[static_cast<std::size_t>(i)] = {};
             std::copy(mix_buffer_.begin() + i + 1, mix_buffer_.begin() + to_mix,
                       fade_buffer_.begin() + i + 1);
@@ -242,7 +228,7 @@ private:
     }
 
     std::vector<std::shared_ptr<const Stream>> streams_;
-    std::vector<std::string> names_; // each stream's path
+    std::vector<std::string> names_;
     bool shuffle_;
     bool loop_;
     float fade_time_;
@@ -293,7 +279,6 @@ public:
         return 0.0;
     }
     [[nodiscard]] bool has_loop() const override { return loop_; }
-    // Music streams keep the default: play() starts them over.
     [[nodiscard]] bool is_monophonic() const override { return true; }
 
 private:
@@ -304,11 +289,6 @@ private:
     float fade_time_;
 };
 
-// ---- Synchronized streams ----
-
-// A synchronized playback: every stream from the same start, each at its volume.
-// A player's stream_<index>_volume_db parameter changes a volume, ramping over a mix step,
-// so a layer fading in doesn't click.
 class SynchronizedPlayback final : public Playback {
 public:
     SynchronizedPlayback(const std::vector<std::shared_ptr<const Stream>>& streams,
@@ -407,9 +387,8 @@ public:
     }
 
 private:
-    static constexpr int kMixBufferSize = 128; // frames per mix
+    static constexpr int kMixBufferSize = 128;
 
-    // The stream a "stream_<index>_volume_db" parameter names.
     [[nodiscard]] std::optional<std::size_t> stream_index(std::string_view name) const {
         constexpr std::string_view kPrefix = "stream_";
         constexpr std::string_view kSuffix = "_volume_db";
@@ -434,7 +413,7 @@ private:
 
     std::vector<std::unique_ptr<Playback>> playbacks_;
     std::vector<float> volumes_db_;
-    std::vector<float> gains_; // each stream's gain at the end of the last mix
+    std::vector<float> gains_;
     std::array<Frame, kMixBufferSize> mix_buffer_{};
     bool active_ = false;
 };
@@ -495,24 +474,18 @@ private:
     std::vector<float> volumes_db_;
 };
 
-// ---- Interactive music ----
-
-// An interactive stream's clips and transitions, shared by its playbacks.
 struct Interactive {
-    std::vector<std::shared_ptr<const Stream>> streams; // one per clip
+    std::vector<std::shared_ptr<const Stream>> streams;
     std::vector<StreamFile::Clip> clips;
     std::vector<StreamFile::Transition> transitions;
     int initial_clip = 0;
 
     [[nodiscard]] StreamFile::Transition transition(int from, int to) const {
         const int index = transition_index(transitions, from, to);
-        // With none, the empty transition, with its defaults.
         return index >= 0 ? transitions[static_cast<std::size_t>(index)] : StreamFile::Transition{};
     }
 };
 
-// An interactive playback: one clip plays, and a switch waits for its transition's
-// time, fades as it says and may play a filler clip between.
 class InteractivePlayback final : public Playback {
 public:
     InteractivePlayback(std::shared_ptr<const Interactive> stream, int mix_rate,
@@ -531,7 +504,7 @@ public:
         }
         const int current = stream_->initial_clip;
         if (current < 0 || current >= clip_count()) {
-            return; // No playback possible.
+            return;
         }
         active_ = true;
         queue(current, false);
@@ -556,13 +529,11 @@ public:
 
     [[nodiscard]] bool is_playing() const override { return active_; }
 
-    // The position of the clip playing, which tells an agent more than a fixed 0.
     [[nodiscard]] double position() const override {
         return playback_current_ >= 0 ? state(playback_current_).playback->position() : 0.0;
     }
 
     int mix(Frame* buffer, float /*rate_scale*/, int frames) override {
-        // A clip asked for before start, or reached since, may be the one it is going to now.
         if (switch_request_ != -1) {
             if (switch_request_ != heading()) {
                 queue(switch_request_, false);
@@ -582,8 +553,6 @@ public:
         return frames;
     }
 
-    // Switches to a clip by name. Switching to the clip it is playing or going to does
-    // nothing.
     void set_parameter(std::string_view name, const json::Value& value) override {
         if (name != "switch_to_clip" || !value.is_string()) {
             return;
@@ -601,8 +570,6 @@ public:
         }
     }
 
-    // The clip asked for, else the one it is going to, else the one playing; the clip a
-    // transition waits for is skipped.
     [[nodiscard]] json::Value parameter(std::string_view name) const override {
         if (name != "switch_to_clip") {
             return {};
@@ -625,26 +592,24 @@ public:
     }
 
 private:
-    static constexpr int kBufferSize = 1024; // frames
-    // Clip changes kept for take_clip_changes; older ones go once there are more.
+    static constexpr int kBufferSize = 1024;
     static constexpr std::size_t kMaxChanges = 64;
 
-    // How a clip waiting to start came to be queued, for the ClipChange it makes.
     struct Pending {
         int from = -1;
         int transition = -1;
         bool filler = false;
         bool automatic = false;
-        std::int64_t asked = 0; // mixed_frames_ when it was queued
+        std::int64_t asked = 0;
     };
 
     struct State {
         const Stream* stream = nullptr;
         std::unique_ptr<Playback> playback;
         bool active = false;
-        double fade_wait = 0; // time to wait until the fade kicks in
+        double fade_wait = 0;
         double fade_volume = 1.0;
-        double fade_speed = 0; // fade speed, negative or positive
+        double fade_speed = 0;
         int auto_advance = -1;
         bool first_mix = true;
         double previous_position = 0;
@@ -667,14 +632,12 @@ private:
     }
     [[nodiscard]] int heading() const { return queued_ != -1 ? queued_ : playback_current_; }
 
-    // Queues a switch to a clip.
     void queue(int to_clip, bool is_auto_advance) {
         if (to_clip < 0 || to_clip >= clip_count()) {
             return;
         }
         queued_ = to_clip;
         if (playback_current_ == -1) {
-            // Nothing to do, start.
             State& start_state = state(to_clip);
             start_state.active = true;
             start_state.fade_wait = 0;
@@ -698,7 +661,6 @@ private:
             }
             State& waiting = state(i);
             if (waiting.active && waiting.fade_wait > 0) {
-                // Waiting to kick in: a change of plans ends it.
                 waiting.playback->stop();
                 waiting.reset_fade();
                 waiting.active = false;
@@ -716,7 +678,6 @@ private:
                               .asked = mixed_frames_};
 
         if (transition.fade_mode == FadeMode::Automatic) {
-            // Adjust automatic mode based on context.
             transition.fade_mode =
                 transition.to_time == TransitionTo::Start ? FadeMode::Out : FadeMode::Cross;
         }
@@ -727,17 +688,14 @@ private:
             }
         }
 
-        // Prepare the fade out.
         const auto current_pos = static_cast<float>(from_state.playback->position());
         float src_fade_wait = 0;
         float dst_seek_to = 0;
         float fade_speed = 0;
         bool src_no_loop = false;
-        // A fade of no beats is as quick as can be.
         const float fade_beats = std::max(transition.fade_beats, 0.001F);
 
         if (from_state.stream->bpm() != 0.0) {
-            // The source has a BPM, so the transition keeps to its beats.
             const float beat_sec = 60 / static_cast<float>(from_state.stream->bpm());
             switch (transition.from_time) {
             case TransitionFrom::Immediate:
@@ -752,7 +710,6 @@ private:
                         beat_sec * static_cast<float>(from_state.stream->bar_beats());
                     src_fade_wait = bar_sec - std::fmod(current_pos, bar_sec);
                 } else {
-                    // No beats per bar: avoid NaN, and play immediately.
                     src_fade_wait = 0;
                 }
                 break;
@@ -761,16 +718,13 @@ private:
                     from_state.stream->beat_count() > 0
                         ? static_cast<float>(from_state.stream->beat_count()) * beat_sec
                         : static_cast<float>(from_state.stream->length());
-                // A stream with no length goes at once.
                 src_fade_wait = end == 0 ? 0 : std::max(end - current_pos, 0.0F);
                 src_no_loop = !from_state.stream->has_loop();
                 break;
             }
             }
-            // The fade keeps to the beats too.
             fade_speed = 1.0F / (fade_beats * beat_sec);
         } else {
-            // The source has no BPM, so just a simple transition.
             if (transition.from_time == TransitionFrom::End && from_state.stream->length() > 0) {
                 src_fade_wait =
                     std::max(static_cast<float>(from_state.stream->length()) - current_pos, 0.0F);
@@ -786,10 +740,9 @@ private:
             dst_seek_to = static_cast<float>(to_state.previous_position);
         } else if (transition.to_time == TransitionTo::SamePosition &&
                    transition.from_time != TransitionFrom::End && to_state.stream->length() > 0.0) {
-            // About the same position as when the fade starts.
             dst_seek_to = current_pos + src_fade_wait;
             if (static_cast<double>(dst_seek_to) > beat_length(*to_state.stream)) {
-                dst_seek_to = 0; // Past the end: back to the beginning.
+                dst_seek_to = 0;
             }
         } else {
             dst_seek_to = 0.0;
@@ -797,16 +750,13 @@ private:
 
         if (transition.fade_mode == FadeMode::Disabled || transition.fade_mode == FadeMode::In) {
             if (src_no_loop) {
-                // With no fade out, a source that doesn't loop plays on to its end.
                 from_state.fade_wait = 0;
                 from_state.fade_speed = 0;
             } else {
-                // Otherwise a very quick fade avoids clicks.
                 from_state.fade_wait = src_fade_wait;
                 from_state.fade_speed = 1.0 / -0.001;
             }
         } else {
-            // A regular fade. The volume stays, since it may have been fading in.
             from_state.fade_wait = src_fade_wait;
             from_state.fade_speed = -fade_speed;
         }
@@ -826,8 +776,6 @@ private:
                 auto_advance_to = next_clip;
             }
         }
-        // The hold is recorded before this check, so a hold_previous transition straight into a
-        // return_to_hold clip, even a one-clip sting, returns to the clip it interrupted.
         if (transition.hold_previous) {
             return_memory_ = playback_current_;
         }
@@ -843,7 +791,6 @@ private:
             State& filler_state = state(transition.filler_clip);
             filler_state.playback->start(0);
             filler_state.active = true;
-            // A filler doesn't fade: bake a fade into its sound if it needs one.
             filler_state.fade_volume = 1.0;
             filler_state.fade_speed = 0.0;
             filler_state.fade_wait = src_fade_wait;
@@ -857,7 +804,6 @@ private:
                 to_state.fade_volume = 0.0;
                 to_state.fade_speed = fade_speed;
             } else {
-                // The filler is the transition, so the next clip starts at full volume.
                 to_state.fade_volume = 1.0;
                 to_state.fade_speed = 0.0;
             }
@@ -915,10 +861,8 @@ private:
         int queue_next = -1;
 
         if (each.first_mix) {
-            // Not mixing yet: wait.
             const double mix_time = frames * frame_inc;
             if (each.fade_wait < mix_time) {
-                // Time to start!
                 from_frame = std::clamp(static_cast<int>(each.fade_wait * mix_rate_), 0, frames);
                 each.fade_wait = 0;
                 if (each.fade_speed == 0.0) {
@@ -934,7 +878,6 @@ private:
                     each.pending.reset();
                 }
             } else {
-                // The new stream waits to fade in.
                 each.fade_wait -= mix_time;
                 return;
             }
@@ -948,7 +891,6 @@ private:
         double frame_fade_inc = each.fade_speed * frame_inc;
         for (int i = from_frame; i < frames; ++i) {
             if (each.fade_wait != 0.0) {
-                // The fade out of the stream playing waits.
                 each.fade_wait -= frame_inc;
                 if (each.fade_wait < 0.0) {
                     each.fade_wait = 0.0;
@@ -966,7 +908,7 @@ private:
                 if (each.fade_volume <= 0.0) {
                     each.fade_speed = 0.0;
                     each.fade_volume = 0.0;
-                    each.playback->stop(); // Faded out: no point mixing on.
+                    each.playback->stop();
                     break;
                 }
             }
@@ -976,7 +918,6 @@ private:
         }
 
         if (!each.playback->is_playing()) {
-            // It reached its end or faded out.
             each.active = false;
         }
         if (queue_next != -1) {
@@ -990,11 +931,11 @@ private:
     std::array<Frame, kBufferSize> mix_buffer_{};
     std::array<Frame, kBufferSize> temp_buffer_{};
     int playback_current_ = -1;
-    int queued_ = -1; // the clip a transition is going to
+    int queued_ = -1;
     bool active_ = false;
     int return_memory_ = -1;
     int switch_request_ = -1;
-    std::int64_t mixed_frames_ = 0; // since the playback was made, for ClipChange::waited
+    std::int64_t mixed_frames_ = 0;
     std::vector<ClipChange> changes_;
 };
 
@@ -1006,7 +947,6 @@ public:
                                                         std::uint32_t random) const override {
         return std::make_unique<InteractivePlayback>(data_, mix_rate, random);
     }
-    // It plays until it is stopped, or a clip that doesn't go on ends.
     [[nodiscard]] double length() const override { return 0.0; }
     [[nodiscard]] bool is_monophonic() const override { return true; }
 
@@ -1014,7 +954,7 @@ private:
     std::shared_ptr<const Interactive> data_;
 };
 
-} // namespace
+}
 
 int transition_index(std::span<const StreamFile::Transition> transitions, int from, int to) {
     for (const auto& [want_from, want_to] :
@@ -1050,4 +990,4 @@ std::shared_ptr<const Stream> interactive_stream(std::vector<std::shared_ptr<con
     return std::make_shared<InteractiveStream>(std::move(data));
 }
 
-} // namespace slash::audio
+}

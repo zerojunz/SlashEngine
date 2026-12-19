@@ -24,7 +24,6 @@ namespace {
 constexpr std::string_view kSight = "sight";
 constexpr std::string_view kHearing = "hearing";
 
-// The noises made since the perception system last ran, in the order they were made.
 struct Noises {
     std::vector<Noise> pending;
 };
@@ -45,11 +44,10 @@ real_t dot(Vec3 a, Vec3 b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
 }
 
-// Where an entity is and which way it faces: 3D's -z, 2D's +x, turned with it.
 struct Place {
     Vec3 at;
     Vec3 forward;
-    bool flat = false; // in 2D
+    bool flat = false;
 };
 
 class Places {
@@ -95,7 +93,6 @@ private:
     std::optional<world::Tree2D> two_d_;
 };
 
-// A PerceptionSource where perceivers look at it.
 struct Source {
     entt::entity entity = entt::null;
     std::string group;
@@ -121,7 +118,6 @@ json::Value point_json(Vec3 p, bool flat) {
     return out;
 }
 
-// Whether nothing physical is between the eye and the point, but the two entities.
 bool clear_between(world::World& world, const Place& eye, Vec3 point, entt::entity perceiver,
                    entt::entity source) {
     if (eye.flat) {
@@ -135,12 +131,10 @@ bool clear_between(world::World& world, const Place& eye, Vec3 point, entt::enti
     return !physics3d::raycast(world, eye.at, point, filter).has_value();
 }
 
-// One perceiver's tick: what it sees and hears, its known list brought up to date, its events.
 void perceive(world::World& world, entt::entity entity, world::Perceiver& perceiver,
               const Place& place, std::span<const Source> sources, std::span<const Noise> heard,
               float seconds) {
     const std::string_view id = world.id_of(entity);
-    // What it saw last tick, before anything ages.
     std::vector<bool> was_seen(perceiver.known.size());
     for (std::size_t i = 0; i < perceiver.known.size(); ++i) {
         const world::Perceived& known = perceiver.known[i];
@@ -205,7 +199,6 @@ void perceive(world::World& world, entt::entity entity, world::Perceiver& percei
             world.emit("perception_seen", id, std::move(data));
         }
     }
-    // What it saw last tick and doesn't now.
     for (std::size_t i = 0; i < was_seen.size(); ++i) {
         const world::Perceived& known = perceiver.known[i];
         if (was_seen[i] && known.age > 0.0F) {
@@ -246,7 +239,6 @@ void perceive(world::World& world, entt::entity entity, world::Perceiver& percei
         world.emit("perception_heard", id, std::move(data));
     }
 
-    // Forgets what is past its memory, and keeps the most recent first.
     std::erase_if(perceiver.known, [&](const world::Perceived& known) {
         return known.age > perceiver.memory ||
                (known.entity != entt::null && !world.valid(known.entity));
@@ -304,7 +296,7 @@ void step(world::World& world, double tick_seconds) {
     }
 }
 
-} // namespace
+}
 
 void make_noise(world::World& world, const Noise& noise) {
     noises(world).pending.push_back(noise);
@@ -357,7 +349,6 @@ SightCheck check_sight(world::World& world, entt::entity perceiver, entt::entity
         const auto cosine = static_cast<float>(dot(way, from->forward) / out.distance);
         out.angle = std::acos(std::clamp(cosine, -1.0F, 1.0F)) * 180.0F / std::numbers::pi_v<float>;
     }
-    // Whether it sees it now: kept in sight out to lose_sight_radius.
     const world::Perceived* known = nullptr;
     for (const world::Perceived& k : senses->known) {
         if (k.entity == target && k.sense == kSight) {
@@ -405,4 +396,4 @@ const world::Perceived* latest(const world::Perceiver& perceiver, std::string_vi
     return nullptr;
 }
 
-} // namespace slash::npc
+}

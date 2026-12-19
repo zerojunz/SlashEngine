@@ -1,6 +1,3 @@
-# glTF models (src/model.cpp; OBJ models are src/obj.cpp, FBX models src/fbx.cpp): cgltf's parser
-# (src/cgltf.c), ufbx and MikkTSpace, which makes the tangents models leave out. All three are C,
-# and built with no fused multiply-adds, so a model's vertices are the same bits on every platform.
 add_library(slash_cgltf STATIC src/cgltf.c ${mikktspace_SOURCE_DIR}/mikktspace.c)
 target_include_directories(slash_cgltf SYSTEM PUBLIC ${cgltf_SOURCE_DIR} ${mikktspace_SOURCE_DIR})
 target_compile_options(slash_cgltf PRIVATE "$<$<NOT:$<C_COMPILER_ID:MSVC>>:-w;-ffp-contract=off>")
@@ -11,19 +8,12 @@ target_include_directories(slash_ufbx SYSTEM PUBLIC ${ufbx_SOURCE_DIR})
 target_compile_options(slash_ufbx PRIVATE "$<$<NOT:$<C_COMPILER_ID:MSVC>>:-w;-ffp-contract=off>")
 target_compile_definitions(slash_ufbx PRIVATE $<$<C_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
 
-# Lightmap UVs (src/lightmap.cpp) are unwrapped with xatlas and lightmap atlases packed with
-# stb_rect_pack (src/lightmapper.cpp), both built through src/xatlas_build.cpp so that their charts
-# and atlases are the same on every platform.
 add_library(slash_xatlas STATIC src/xatlas_build.cpp)
 target_include_directories(slash_xatlas SYSTEM PUBLIC ${xatlas_SOURCE_DIR}/source/xatlas
     ${stb_SOURCE_DIR})
 target_link_libraries(slash_xatlas PRIVATE slash::core)
 target_compile_options(slash_xatlas PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-w;-ffp-contract=off>")
 
-# Mesh LODs (src/lod.cpp) are simplified with meshoptimizer's simplifier, baked occluders
-# points, and virtualized geometry's cluster hierarchies (src/virtual_geometry.cpp) built with its
-# clusterizer and its cluster LOD builder (demo/clusterlod.h, src/clusterlod_build.cpp), with no
-# fused multiply-adds so they are the same on every platform.
 add_library(slash_meshoptimizer STATIC ${meshoptimizer_SOURCE_DIR}/src/allocator.cpp
     ${meshoptimizer_SOURCE_DIR}/src/clusterizer.cpp
     ${meshoptimizer_SOURCE_DIR}/src/indexgenerator.cpp
@@ -36,9 +26,6 @@ target_include_directories(slash_meshoptimizer SYSTEM PUBLIC ${meshoptimizer_SOU
 target_compile_options(slash_meshoptimizer PRIVATE
     "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-w;-ffp-contract=off>")
 
-# Collision hulls (src/collision.cpp) are V-HACD's convex hulls and decompositions, built through
-# src/vhacd_build.cpp on one thread with no fused multiply-adds, its pow the engine's own, so
-# hulls are the same on every platform.
 add_library(slash_vhacd STATIC src/vhacd_build.cpp)
 target_include_directories(slash_vhacd SYSTEM PRIVATE ${vhacd_SOURCE_DIR}/include)
 target_link_libraries(slash_vhacd PRIVATE slash::core)
@@ -109,12 +96,9 @@ add_library(slash_scene3d
 add_library(slash::scene3d ALIAS slash_scene3d)
 
 target_include_directories(slash_scene3d PUBLIC include)
-# CSG shapes (src/csg.cpp) combine on Manifold, built in cmake/Dependencies.cmake.
 target_link_libraries(slash_scene3d PUBLIC slash::asset slash::core slash::render slash::world
     PRIVATE slash::platform slash::procedural slash_cgltf slash_manifold slash_meshoptimizer slash_ufbx slash_vhacd
     slash_xatlas)
 slash_engine_target(slash_scene3d)
-# Meshes and cameras are the same bits on every platform: no fused multiply-adds, which arm64
-# compilers would otherwise emit and x86-64 ones not.
 target_compile_options(slash_scene3d PRIVATE
     $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>)

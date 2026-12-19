@@ -18,20 +18,19 @@ std::string key_of(const world::World& world, entt::entity entity) {
     return id.empty() ? "#" + std::to_string(entt::to_integral(entity)) : std::string(id);
 }
 
-// One Video's playback: its stream, the decoder and the frame it shows.
 struct Player {
     std::string stream;
     asset::Handle<VideoFile> handle;
-    std::shared_ptr<const VideoFile> file; // the version being decoded
+    std::shared_ptr<const VideoFile> file;
     std::uint64_t file_version = 0;
     Decoder decoder;
     render::Image image;
     std::size_t frame = kNoFrame;
     std::uint64_t version = 0;
     std::string error;
-    bool seen = false;        // autoplay has had its chance
-    bool was_playing = false; // playing at the end of the last tick
-    bool fresh = false;       // just started: the first tick shows the frame it starts at
+    bool seen = false;
+    bool was_playing = false;
+    bool fresh = false;
 };
 
 struct VideoSystem {
@@ -69,7 +68,6 @@ struct VideoSystem {
                 open(player, component.stream);
             }
             if (player.handle && player.handle.version() != player.file_version) {
-                // Loaded, or reloaded from an edited file.
                 player.file = player.handle.share();
                 player.file_version = player.handle.version();
                 player.frame = kNoFrame;
@@ -86,7 +84,6 @@ struct VideoSystem {
                 player.fresh = true;
             }
             if (component.playing && !component.paused && player.file) {
-                // No time passes on the first tick.
                 if (!player.fresh) {
                     component.stream_position += tick_seconds * component.speed_scale;
                 }
@@ -143,7 +140,7 @@ const VideoSystem* system_of(const world::World& world) {
     return system != nullptr ? system->get() : nullptr;
 }
 
-} // namespace
+}
 
 void add_asset_types(asset::Assets& assets) {
     assets.add_type<VideoFile>(
@@ -182,7 +179,6 @@ Shown shown(const world::World& world, std::string_view entity) {
     }
     const auto found = system->players.find(entity);
     if (found == system->players.end()) {
-        // A player the system hasn't run yet has nothing to show either.
         const entt::entity id = world.find(entity);
         Shown none;
         none.player = world.valid(id) && world.ecs().all_of<world::Video>(id);
@@ -218,4 +214,4 @@ Playing playing(const world::World& world, std::string_view entity) {
     return {.file = found->second.file, .version = found->second.file_version};
 }
 
-} // namespace slash::video
+}

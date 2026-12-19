@@ -91,7 +91,7 @@ Error bad_file(const std::string& why) {
     return Error{.code = ErrorCode::InvalidArgument, .message = "cluster page file: " + why};
 }
 
-} // namespace
+}
 
 std::vector<std::uint8_t> write_cluster_pages(const ClusterHierarchy& hierarchy) {
     Writer index;
@@ -108,7 +108,6 @@ std::vector<std::uint8_t> write_cluster_pages(const ClusterHierarchy& hierarchy)
         index.i32(cluster.depth);
         index.u32(static_cast<std::uint32_t>(cluster.indices.size()));
     }
-    // Each group's page follows the index in group order, so its offset is known up front.
     std::size_t index_bytes = index.bytes.size();
     for (const ClusterGroup& group : hierarchy.groups) {
         index_bytes += (5 * 4) + 4 + 4 + (group.clusters.size() * 4) + 8 + 4;
@@ -176,7 +175,6 @@ Result<ClusterPageIndex> read_cluster_page_index(const ClusterPageReader& read) 
     ClusterPageIndex out;
     ClusterHierarchy& hierarchy = out.hierarchy;
     const std::uint32_t cluster_count = in.u32();
-    // A cluster takes 64 bytes of the index: more than the index holds is a broken file.
     if (static_cast<std::uint64_t>(cluster_count) * 64 > index_bytes ||
         static_cast<std::uint64_t>(group_count) * 40 > index_bytes) {
         return bad_file("more clusters or groups than its index holds");
@@ -195,8 +193,6 @@ Result<ClusterPageIndex> read_cluster_page_index(const ClusterPageReader& read) 
         cluster.group = in.i32();
         cluster.depth = in.i32();
         out.index_counts[c] = in.u32();
-        // A group is made from groups emitted before it, so a link to itself or to a later one
-        // would be a cycle.
         if (cluster.refined < -1 || std::cmp_greater_equal(cluster.refined, group_count) ||
             (cluster.refined >= 0 && cluster.refined >= cluster.group) || cluster.group < 0 ||
             std::cmp_greater_equal(cluster.group, group_count) || out.index_counts[c] % 3 != 0) {
@@ -267,7 +263,6 @@ Result<ClusterStreamer> ClusterStreamer::open(ClusterPageReader read,
     out.coarser_.resize(groups);
     out.finer_.resize(groups);
     out.wanted_.assign(groups, kNotWanted);
-    // A cluster simplified from group r and placed in group g makes g coarser than r.
     for (const Cluster& cluster : out.index_.hierarchy.clusters) {
         if (cluster.refined < 0) {
             continue;
@@ -280,7 +275,6 @@ Result<ClusterStreamer> ClusterStreamer::open(ClusterPageReader read,
             out.finer_[g].push_back(r);
         }
     }
-    // The coarsest groups stay loaded, whatever the pool's size.
     out.loads_left_ = std::numeric_limits<std::size_t>::max();
     for (std::size_t g = 0; g < groups; ++g) {
         if (out.coarser_[g].empty()) {
@@ -300,9 +294,6 @@ std::vector<std::uint32_t> ClusterStreamer::select(const ClusterView& view) {
     for (const ClusterGroup& group : hierarchy.groups) {
         full.push_back(projected_error(group.simplified, view));
     }
-    // Errors stay monotone with a group not loaded counted as none: what isn't loaded is closed
-    // toward the fine end (a group loads only after the groups coarser than it), so the cut still
-    // covers the surface once.
     std::vector<std::uint32_t> chosen;
     for (std::size_t i = 0; i < hierarchy.clusters.size(); ++i) {
         const Cluster& cluster = hierarchy.clusters[i];
@@ -315,7 +306,6 @@ std::vector<std::uint32_t> ClusterStreamer::select(const ClusterView& view) {
             chosen.push_back(static_cast<std::uint32_t>(i));
             used_[group] = tick_;
         }
-        // The full cut's clusters whose group isn't loaded are asked for.
         const bool wanted = full[group] > view.threshold &&
                             (cluster.refined < 0 ||
                              full[static_cast<std::size_t>(cluster.refined)] <= view.threshold);
@@ -330,7 +320,6 @@ Result<void> ClusterStreamer::load(std::size_t group) {
     if (resident_[group] != 0) {
         return {};
     }
-    // The groups its clusters were simplified into come first, so what is loaded stays closed.
     for (const std::uint32_t up : coarser_[group]) {
         if (resident_[up] == 0) {
             if (auto loaded = load(up); !loaded) {
@@ -340,7 +329,6 @@ Result<void> ClusterStreamer::load(std::size_t group) {
                 return {};
             }
         }
-        // Kept while room is made for this one.
         used_[up] = tick_;
     }
     if (loads_left_ == 0) {
@@ -350,7 +338,7 @@ Result<void> ClusterStreamer::load(std::size_t group) {
     if (settings_.pool_bytes > 0 && !coarser_[group].empty()) {
         while (stats_.resident_bytes + page.bytes > settings_.pool_bytes) {
             if (!evict_one()) {
-                loads_left_ = 0; // no room: nothing more loads until cuts move on
+                loads_left_ = 0;
                 return {};
             }
         }
@@ -380,8 +368,6 @@ Result<void> ClusterStreamer::load(std::size_t group) {
 }
 
 bool ClusterStreamer::evict_one() {
-    // The page no cut used for longest, the finest first among those, then the last made; only
-    // one no loaded finer group needs, and never a coarsest one or one used in this update.
     std::size_t best = index_.pages.size();
     for (std::size_t g = 0; g < index_.pages.size(); ++g) {
         if (resident_[g] == 0 || coarser_[g].empty() || used_[g] >= tick_ ||
@@ -414,7 +400,6 @@ Result<void> ClusterStreamer::update() {
             order.push_back(static_cast<std::uint32_t>(g));
         }
     }
-    // The most visible first, then in the hierarchy's order.
     std::ranges::stable_sort(
         order, [&](std::uint32_t a, std::uint32_t b) { return wanted_[a] > wanted_[b]; });
     loads_left_ = settings_.max_page_loads;
@@ -439,4 +424,4 @@ ClusterStreamingStats ClusterStreamer::stats() const {
     return stats_;
 }
 
-} // namespace slash::scene3d
+}

@@ -154,7 +154,6 @@ void run_compositor(ShaderVm& fragment, const CompositorUniforms& uniforms,
                 if (!inside(px, py)) {
                     continue;
                 }
-                // A pixel that discards keeps its color.
                 out[at(px, py)] = lanes.discarded.at(lane)
                                       ? screen.color[at(px, py)]
                                       : lanes.outputs.at(lane).at(cpu_compositor::kOutColor);
@@ -163,4 +162,4 @@ void run_compositor(ShaderVm& fragment, const CompositorUniforms& uniforms,
     }
 }
 
-} // namespace slash::render::detail
+}

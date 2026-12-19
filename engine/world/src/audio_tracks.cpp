@@ -13,4 +13,4 @@ const AudioTrackSound* audio_track_sound(const World& world) {
     return sound != nullptr && sound->play ? sound : nullptr;
 }
 
-} // namespace slash::world
+}

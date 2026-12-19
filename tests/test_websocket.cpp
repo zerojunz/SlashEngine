@@ -30,7 +30,6 @@ using namespace slash;
 
 namespace {
 
-// Polls until done says so, for up to five seconds of wall time.
 bool poll_until(const std::function<void()>& poll, const std::function<bool()>& done) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (std::chrono::steady_clock::now() < deadline) {
@@ -55,7 +54,7 @@ std::string url_of(const net::WebSocketMultiplayerPeer& server) {
     return "ws://127.0.0.1:" + std::to_string(server.local_port()) + "/game";
 }
 
-} // namespace
+}
 
 TEST_CASE("websocket: a multiplayer peer's server and clients") {
     if (!net::websocket_server_supported()) {
@@ -66,7 +65,7 @@ TEST_CASE("websocket: a multiplayer peer's server and clients") {
     CHECK(server.is_server());
     CHECK(server.unique_id() == 1);
     CHECK(server.local_port() > 0);
-    CHECK_FALSE(server.create_server(0)); // already in use
+    CHECK_FALSE(server.create_server(0));
 
     net::WebSocketMultiplayerPeer a;
     net::WebSocketMultiplayerPeer b;
@@ -88,7 +87,6 @@ TEST_CASE("websocket: a multiplayer peer's server and clients") {
     CHECK(a.take_events() == std::vector<net::PeerEvent>{{net::PeerEvent::Kind::Connected, 1}});
     CHECK(server.peer(a.unique_id())->requested_url().ends_with("/game"));
 
-    // Packets to one client, to all and to all but one.
     server.set_target_peer(a.unique_id());
     REQUIRE(server.put_packet(bytes_of("to a")));
     server.set_target_peer(net::kTargetPeerBroadcast);
@@ -110,14 +108,12 @@ TEST_CASE("websocket: a multiplayer peer's server and clients") {
     CHECK(got_a == std::vector<std::string>{"to a", "to all"});
     CHECK(got_b == std::vector<std::string>{"to all", "not to a"});
 
-    // A client's packet reaches the server with its sender.
     REQUIRE(b.put_packet(bytes_of("from b")));
     REQUIRE(poll_until(poll_all, [&] { return server.available_packet_count() == 1; }));
     CHECK(server.packet_peer() == b.unique_id());
     CHECK(text_of(server.get_packet().value()) == "from b");
 
-    // A client leaving is a peer_disconnected on the server.
-    CHECK(server.take_events().size() == 2); // both joined
+    CHECK(server.take_events().size() == 2);
     const int a_id = a.unique_id();
     a.close();
     CHECK(a.connection_status() == net::ConnectionStatus::Disconnected);
@@ -130,7 +126,6 @@ TEST_CASE("websocket: a multiplayer peer's server and clients") {
     }));
     CHECK(events.front() == net::PeerEvent{net::PeerEvent::Kind::Disconnected, a_id});
 
-    // When the server closes, the client is told.
     server.close();
     REQUIRE(
         poll_until([&] { b.poll(); },
@@ -147,7 +142,6 @@ TEST_CASE("websocket: a peer's text, subprotocols and close codes") {
     server.set_supported_protocols({"chess", "checkers"});
     REQUIRE(server.create_server(0, "127.0.0.1"));
 
-    // A client that speaks no protocol the server does is refused.
     net::WebSocketPeer stranger;
     stranger.set_supported_protocols({"go"});
     REQUIRE(stranger.connect_to_url(url_of(server)));
@@ -158,7 +152,6 @@ TEST_CASE("websocket: a peer's text, subprotocols and close codes") {
         },
         [&] { return stranger.ready_state() == net::WebSocketState::Closed; }));
 
-    // One that does gets its ID in a first binary message.
     net::WebSocketPeer client;
     client.set_supported_protocols({"checkers"});
     REQUIRE(client.connect_to_url(url_of(server)));
@@ -177,7 +170,6 @@ TEST_CASE("websocket: a peer's text, subprotocols and close codes") {
     CHECK(id > 1);
     REQUIRE(server.peer(id) != nullptr);
 
-    // Text arrives as text.
     REQUIRE(client.send_text("king me"));
     REQUIRE(poll_until(poll_both, [&] { return server.available_packet_count() == 1; }));
     CHECK(text_of(server.get_packet().value()) == "king me");
@@ -187,14 +179,12 @@ TEST_CASE("websocket: a peer's text, subprotocols and close codes") {
     CHECK(text_of(client.get_packet().value()) == "ok");
     CHECK(client.was_string_packet());
 
-    // A clean close carries its code and reason both ways.
     client.close(4000, "game over");
     CHECK(client.ready_state() == net::WebSocketState::Closing);
     REQUIRE(
         poll_until(poll_both, [&] { return client.ready_state() == net::WebSocketState::Closed; }));
     CHECK(client.close_code() == 4000);
 
-    // Messages too big for the inbound buffer close the connection.
     net::WebSocketPeer small;
     small.set_supported_protocols({"chess"});
     small.set_inbound_buffer_size(16);
@@ -214,7 +204,7 @@ TEST_CASE("websocket: a peer's text, subprotocols and close codes") {
             small.poll();
         },
         [&] { return small.ready_state() == net::WebSocketState::Closed; }));
-    CHECK(small.close_code() == 1009); // message too big
+    CHECK(small.close_code() == 1009);
 }
 
 TEST_CASE("websocket: wss:// over TLS") {
@@ -232,7 +222,6 @@ TEST_CASE("websocket: wss:// over TLS") {
         0, "127.0.0.1", net::TlsOptions::server(localhost.private_key, localhost.certificate)));
     const std::string url = "wss://127.0.0.1:" + std::to_string(server.local_port()) + "/game";
 
-    // Whether a client with these options gets its ID.
     const auto joins = [&](net::WebSocketPeer& client) {
         const bool open = poll_until(
             [&] {
@@ -246,7 +235,6 @@ TEST_CASE("websocket: wss:// over TLS") {
         return open && client.available_packet_count() == 1;
     };
 
-    // A client that trusts the server's certificate, under the name it carries, talks to it.
     net::WebSocketPeer client;
     REQUIRE(
         client.connect_to_url(url, net::TlsOptions::client(localhost.certificate, "localhost")));
@@ -255,7 +243,7 @@ TEST_CASE("websocket: wss:// over TLS") {
     std::memcpy(&id, client.get_packet().value().data(), 4);
     REQUIRE(server.peer(id) != nullptr);
     CHECK(server.peer(id)->requested_url().ends_with("/game"));
-    REQUIRE(client.send_text(std::string(40000, 's'))); // more than one TLS record
+    REQUIRE(client.send_text(std::string(40000, 's')));
     REQUIRE(poll_until(
         [&] {
             server.poll();
@@ -272,26 +260,22 @@ TEST_CASE("websocket: wss:// over TLS") {
         [&] { return client.available_packet_count() == 1; }));
     CHECK(text_of(client.get_packet().value()) == "sealed");
 
-    // Clients that trust another certificate, or expect another name, are refused.
     const auto other = net::generate_self_signed_certificate("CN=localhost").value();
     net::WebSocketPeer wary;
     REQUIRE(wary.connect_to_url(url, net::TlsOptions::client(other.certificate, "localhost")));
     CHECK_FALSE(joins(wary));
-    net::WebSocketPeer by_address; // the certificate is for localhost, not 127.0.0.1
+    net::WebSocketPeer by_address;
     REQUIRE(by_address.connect_to_url(url, net::TlsOptions::client(localhost.certificate)));
     CHECK_FALSE(joins(by_address));
-    // Unless they take any certificate.
     net::WebSocketPeer careless;
     REQUIRE(careless.connect_to_url(url, net::TlsOptions::client_unsafe()));
     CHECK(joins(careless));
-    // A client without TLS gets nowhere.
     net::WebSocketPeer plain;
     REQUIRE(plain.connect_to_url("ws://127.0.0.1:" + std::to_string(server.local_port())));
     CHECK_FALSE(joins(plain));
     CHECK_FALSE(plain.connect_to_url(
         url, net::TlsOptions::server(localhost.private_key, localhost.certificate)));
 
-    // A multiplayer client joins over it too.
     net::WebSocketMultiplayerPeer player;
     REQUIRE(player.create_client(url, net::TlsOptions::client(localhost.certificate, "localhost")));
     REQUIRE(poll_until(
@@ -353,7 +337,6 @@ TEST_CASE("websocket: a world's multiplayer runs over it") {
             w->step(1.0 / 60.0);
         }
     };
-    // The clients hear of each other through the server, and a call relays between them.
     REQUIRE(poll_until(step, [&] {
         return net::multiplayer(*worlds[1]).peer_ids().size() == 2 &&
                net::multiplayer(*worlds[2]).peer_ids().size() == 2;
@@ -368,8 +351,6 @@ TEST_CASE("websocket: a world's multiplayer runs over it") {
 #if !defined(_WIN32)
 namespace {
 
-// A server that answers a WebSocket upgrade and then sends nothing, so a client sees the
-// connection open and never gets a message. Driven from the test's poll loop.
 class SilentUpgradeServer {
 public:
     SilentUpgradeServer() {
@@ -450,7 +431,7 @@ private:
     std::string request_;
 };
 
-} // namespace
+}
 #endif
 
 TEST_CASE("websocket: a client gives up when the server never sends its peer ID") {
@@ -480,7 +461,6 @@ TEST_CASE("websocket: a peer used again starts with no ping outstanding") {
     net::WebSocketMultiplayerPeer first;
     REQUIRE(first.create_server(0, "127.0.0.1"));
     net::WebSocketPeer client;
-    // Long enough that a busy machine still answers each ping within one.
     client.set_heartbeat_interval(0.2);
     REQUIRE(client.connect_to_url(url_of(first)));
     REQUIRE(poll_until(
@@ -489,8 +469,6 @@ TEST_CASE("websocket: a peer used again starts with no ping outstanding") {
             client.poll();
         },
         [&] { return client.ready_state() == net::WebSocketState::Open; }));
-    // One poll past the interval sends a ping, which the server (no longer polled) never
-    // answers; closing then leaves the client waiting for a pong.
     std::this_thread::sleep_for(std::chrono::milliseconds(250));
     client.poll();
     client.close(1000);
@@ -505,7 +483,6 @@ TEST_CASE("websocket: a peer used again starts with no ping outstanding") {
     };
     REQUIRE(
         poll_until(poll_both, [&] { return client.ready_state() == net::WebSocketState::Open; }));
-    // The new connection pings and gets its pongs, and stays open past two intervals.
     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
     while (std::chrono::steady_clock::now() < until) {
         poll_both();

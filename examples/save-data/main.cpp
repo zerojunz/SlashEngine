@@ -1,10 +1,3 @@
-// Save data for game code (slash/platform/save_data.hpp): named slots of JSON in the game's save
-// folder, written whole and read back with the game version that wrote them.
-//
-// A running game sets the folder when it starts (runtime::Game::start: the player's folder for
-// the game, or the project's .slash/saves/ for a headless run), so game code only names slots.
-// This program starts the game headless from this folder, saves, lists, loads and deletes slots
-// as a game's menus would, then reads the slots as an agent does, with the save.* commands.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -36,7 +29,7 @@ void print_slots() {
     std::printf("\n");
 }
 
-} // namespace
+}
 
 int main() {
     auto game = slash::runtime::Game::start({.data_dir = ".", .headless = true, .max_ticks = 1});
@@ -48,7 +41,6 @@ int main() {
                                     ? ".slash/saves/ (headless)"
                                     : "the player's");
 
-    // The player saves on the first slot, and the game keeps an autosave.
     const json::Value progress =
         parse(R"({"level": 3, "health": 72, "inventory": ["key", "lantern"]})");
     if (auto saved = platform::save_game("slot-1", progress); !saved) {
@@ -58,19 +50,16 @@ int main() {
     (void)platform::save_game("autosave", parse(R"({"level": 3, "health": 80})"));
     print_slots();
 
-    // Continue: load the slot back.
     auto loaded = platform::load_game("slot-1");
     std::printf("slot-1: %s, written by %s\n",
                 json::write(loaded.value().data, json::Style::Compact).c_str(),
                 loaded.value().game_version.c_str());
-    // Names are lowercase letters, digits, '_' and '-'; an empty slot is NotFound.
     std::printf("Slot 2: %s\n", platform::load_game("Slot 2").error().message.c_str());
     std::printf("slot-2: %s\n", platform::load_game("slot-2").error().message.c_str());
 
     (void)platform::delete_save("autosave");
     print_slots();
 
-    // An agent reads and seeds the same slots through the commands.
     slash::world::ComponentRegistry components;
     slash::world::register_builtin_components(components);
     slash::command::Registry commands;

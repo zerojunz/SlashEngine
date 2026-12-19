@@ -36,7 +36,7 @@ json::Value make_schema() {
     return schema;
 }
 
-} // namespace
+}
 
 json::Value current_material_names(const json::Value& doc) {
     if (!doc.is_object()) {
@@ -108,7 +108,7 @@ check_material_textures(const json::Value& fields, const ModelReader& read, std:
         const json::Value* file = fields.find(field);
         if (file == nullptr || !file->is_string() || file->as_string().empty() ||
             asset::is_made_path(file->as_string())) {
-            continue; // nothing to read, or a texture gameplay code makes while the game runs
+            continue;
         }
         std::string where(at);
         where += '/';
@@ -139,4 +139,4 @@ std::vector<json::ValidationError> check_standard_material(std::string_view text
     return check_material_textures(doc.value(), read, "");
 }
 
-} // namespace slash::scene3d
+}

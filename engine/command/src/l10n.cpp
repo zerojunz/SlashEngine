@@ -36,7 +36,6 @@ json::Value strings(const std::vector<std::string>& values) {
     return out;
 }
 
-// What the game would show for one of l10n.state's "tr" entries.
 std::string translate(const world::World& world, const json::Value& entry) {
     if (entry.is_string()) {
         return l10n::tr(world, entry.as_string());
@@ -111,7 +110,6 @@ Reply l10n_set_locale(Session& session, const json::Value& params) {
     if (before != locale) {
         out["was"] = before;
     }
-    // A locale no translation answers shows the fallback's text, or the source's.
     const std::vector<std::string> loaded = l10n::loaded_locales(world);
     bool answered = false;
     for (const std::string& each : loaded) {
@@ -124,7 +122,7 @@ Reply l10n_set_locale(Session& session, const json::Value& params) {
     return Reply::success(std::move(out));
 }
 
-} // namespace
+}
 
 void register_l10n_commands(Registry& registry) {
     using enum Capability;
@@ -166,4 +164,4 @@ void register_l10n_commands(Registry& registry) {
     register_l10n_check(registry);
 }
 
-} // namespace slash::command
+}

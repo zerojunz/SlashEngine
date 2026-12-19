@@ -22,4 +22,4 @@ std::string preferred_locale() {
     return out;
 }
 
-} // namespace slash::platform
+}

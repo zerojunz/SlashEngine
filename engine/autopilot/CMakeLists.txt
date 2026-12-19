@@ -1,7 +1,3 @@
-# Autopilot's game-side plugin (github.com/ramenvr/autopilot, Apache 2.0): a game's link to the
-# agent that plays it to find bugs, verify claims and reach goals, and SlashEngine's own agent,
-# which plays through the same link with a model from providers.json. See
-# docs/reference/autopilot.md.
 add_library(slash_autopilot
     src/agent.cpp
     src/bridge.cpp

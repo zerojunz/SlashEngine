@@ -38,8 +38,6 @@ Vec3 vec(const Point& p) {
     return {p[0], p[1], p[2]};
 }
 
-// A Vector3i from a Vector3: each component truncated toward zero. Values no int holds, which
-// are undefined otherwise, are clamped first.
 int truncate(float v) {
     if (!(std::abs(v) < 1.0e9F)) {
         if (std::isnan(v)) {
@@ -50,9 +48,6 @@ int truncate(float v) {
     return static_cast<int>(v);
 }
 
-// ---- Placing probes: LightmapGI::bake's octree
-
-// LightmapGI::GenProbesOctree: a cube of size cells at offset, its touched children made.
 struct Octree {
     Vec3i offset;
     int size = 0;
@@ -68,7 +63,6 @@ Vec3 to_vec(Vec3i v) {
     return {static_cast<float>(v.x), static_cast<float>(v.y), static_cast<float>(v.z)};
 }
 
-// LightmapGI::_plot_triangle_into_octree.
 void plot_triangle(Octree& cell, float cell_size, const std::array<Vec3, 3>& triangle) {
     const int half_size = cell.size / 2;
     for (int i = 0; i < 8; ++i) {
@@ -103,7 +97,6 @@ struct Vec3iLess {
     }
 };
 
-// LightmapGI::_gen_new_positions_from_octree.
 void new_positions(const Octree& cell, float cell_size, std::span<const Point> user,
                    std::vector<Point>& out, std::map<Vec3i, bool, Vec3iLess>& used,
                    const Box& bounds) {
@@ -127,7 +120,6 @@ void new_positions(const Octree& cell, float cell_size, std::span<const Point> u
 
 // ---- Exact signs, with Jonathan Shewchuk's expansion arithmetic (public domain)
 
-// a + b, exactly, as sum + error.
 void two_sum(double a, double b, double& sum, double& error) {
     sum = a + b;
     const double b_virtual = sum - a;
@@ -135,16 +127,14 @@ void two_sum(double a, double b, double& sum, double& error) {
     error = (a - a_virtual) + (b - b_virtual);
 }
 
-// a + b, exactly, where |a| >= |b|.
 void fast_two_sum(double a, double b, double& sum, double& error) {
     sum = a + b;
     error = b - (sum - a);
 }
 
-// a * b, exactly, as product + error (Dekker's split: nothing here may be fused).
 void two_product(double a, double b, double& product, double& error) {
     const auto split = [](double v, double& high, double& low) {
-        const double c = 134217729.0 * v; // 2^27 + 1
+        const double c = 134217729.0 * v;
         high = c - (c - v);
         low = v - high;
     };
@@ -159,11 +149,8 @@ void two_product(double a, double b, double& product, double& error) {
         (a_low * b_low) - (((product - (a_high * b_high)) - (a_low * b_high)) - (a_high * b_low));
 }
 
-// A number as a sum of doubles that don't overlap, smallest first, with no zeros: its sign is
-// its largest part's.
 class Expansion {
 public:
-    // Shewchuk's grow_expansion_zeroelim.
     void add(double b) {
         double q = b;
         std::size_t out = 0;
@@ -194,7 +181,6 @@ public:
         add(product);
     }
 
-    // Shewchuk's scale_expansion_zeroelim.
     [[nodiscard]] Expansion scaled(double b) const {
         Expansion out;
         if (size_ == 0) {
@@ -235,14 +221,10 @@ private:
         }
     }
 
-    // A 4x4 determinant has at most 48 parts.
     std::array<double, 48> parts_{};
     std::size_t size_ = 0;
 };
 
-// The tetrahedralization's coordinates are all multiples of 2^-16 smaller than 2^8 (the points
-// quantized into the unit cube, and the root simplex's corners), so a difference of two is an
-// exact double, as are products of two differences, sums of three such products and 2x2 minors.
 using Row = std::array<double, 3>;
 
 Row difference(Vec3 a, Vec3 b) {
@@ -251,7 +233,6 @@ Row difference(Vec3 a, Vec3 b) {
             static_cast<double>(a.z) - static_cast<double>(b.z)};
 }
 
-// The minors of det[u; v; w] along u, and their sizes: what bounds a sum's rounding.
 struct Minors {
     std::array<double, 3> value{};
     std::array<double, 3> size{};
@@ -267,8 +248,6 @@ Minors minors(const Row& v, const Row& w) {
     return out;
 }
 
-// A sum far bigger than this times the sum of its terms' sizes has its sign; the rounding of
-// sums of a dozen products is a few hundred times smaller.
 constexpr double kRelativeError = 1.0e-12;
 
 Expansion det3_exact(const Row& u, const Minors& m) {
@@ -279,7 +258,6 @@ Expansion det3_exact(const Row& u, const Minors& m) {
     return out;
 }
 
-// The sign of det[u; v; w].
 int det3_sign(const Row& u, const Row& v, const Row& w) {
     const Minors m = minors(v, w);
     double approx = 0.0;
@@ -294,10 +272,6 @@ int det3_sign(const Row& u, const Row& v, const Row& w) {
     return det3_exact(u, m).sign();
 }
 
-// Whether e is inside the sphere through a, b, c and d, never on it: where Shewchuk's insphere
-// and orient3d have the same sign. Working it out from the circumsphere in 128-bit fixed point
-// with a tolerance would let tetrahedra overlap where points lie in flat layers or on a grid,
-// as a BakedLighting3D's probes over a floor do; here it is exact.
 bool in_sphere(Vec3 a, Vec3 b, Vec3 c, Vec3 d, Vec3 e) {
     const int orientation = det3_sign(difference(a, d), difference(b, d), difference(c, d));
     if (orientation == 0) {
@@ -305,7 +279,6 @@ bool in_sphere(Vec3 a, Vec3 b, Vec3 c, Vec3 d, Vec3 e) {
     }
     const std::array<Row, 4> rows{difference(a, e), difference(b, e), difference(c, e),
                                   difference(d, e)};
-    // Along the lifted column: -|b c d| la + |a c d| lb - |a b d| lc + |a b c| ld.
     constexpr std::array<std::array<std::size_t, 3>, 4> kOthers{
         {{1, 2, 3}, {0, 2, 3}, {0, 1, 3}, {0, 1, 2}}};
     std::array<double, 4> lifted{};
@@ -343,15 +316,13 @@ bool in_sphere(Vec3 a, Vec3 b, Vec3 c, Vec3 d, Vec3 e) {
     return inside == orientation;
 }
 
-// ---- Delaunay3D
-
-constexpr int kGrid = 16;                // ACCEL_GRID_SIZE
-constexpr float kQuantization = 65536.0; // QUANTIZATION_MAX
+constexpr int kGrid = 16;
+constexpr float kQuantization = 65536.0;
 
 struct Simplex {
     std::array<std::uint32_t, 4> points{};
     bool alive = true;
-    std::uint32_t cells = 0; // the grid cells it is listed in
+    std::uint32_t cells = 0;
 };
 
 struct CellRange {
@@ -359,16 +330,12 @@ struct CellRange {
     Vec3i to;
 };
 
-// The grid cells a simplex's circumsphere touches: the sphere is worked in doubles, grown by
-// their rounding error, and a simplex too flat to
-// bound has every cell.
 CellRange sphere_cells(const std::vector<Vec3>& points, const Simplex& s, Vec3 proportions) {
     constexpr CellRange kEvery{{0, 0, 0}, {kGrid - 1, kGrid - 1, kGrid - 1}};
     const Vec3 origin = points[s.points[0]];
     const std::array<Row, 3> rows{difference(points[s.points[1]], origin),
                                   difference(points[s.points[2]], origin),
                                   difference(points[s.points[3]], origin)};
-    // The center c solves 2 (rows) c = (the rows' squared lengths): by its cofactors, exact here.
     std::array<std::array<double, 3>, 3> cofactors{};
     for (std::size_t m = 0; m < 3; ++m) {
         const Minors minor = minors(rows.at((m + 1) % 3), rows.at((m + 2) % 3));
@@ -404,7 +371,6 @@ CellRange sphere_cells(const std::vector<Vec3>& points, const Simplex& s, Vec3 p
         const double at = static_cast<double>(component(origin, static_cast<int>(k))) + offset;
         center.at(k) = at;
         radius2 += offset * offset;
-        // |n'/2d' - n/2d| <= dn / 2|d'| + (|n'| + dn) dd / |d'|^2, with dd <= |d'| / 2.
         error += (numerator_error / (2.0 * std::abs(det))) +
                  ((std::abs(numerator) + numerator_error) * det_error / (det * det)) +
                  ((std::abs(at) + std::abs(offset)) * kRelativeError);
@@ -439,8 +405,6 @@ bool simplex_is_coplanar(std::span<const Point> points, const std::array<std::ui
     return false;
 }
 
-// ---- The BSP tree
-
 struct BspSimplex {
     std::array<std::uint32_t, 4> vertices{};
     std::array<std::uint32_t, 4> planes{};
@@ -449,12 +413,8 @@ struct BspSimplex {
 constexpr std::array<std::array<int, 3>, 4> kFaceOrder{
     {{0, 1, 2}, {0, 2, 3}, {0, 1, 3}, {1, 2, 3}}};
 
-// Finds a plane already kept that equals one on either side, by the normal's cell: every plane
-// is kept under its normal's cell and
-// its flipped normal's, and a normal near a cell's edge looks in the cells beside it too.
 class PlaneIndex {
 public:
-    // The first kept plane equal to p, or the index p is kept at.
     std::uint32_t find_or_add(const Plane& p, std::vector<Plane>& planes) {
         std::uint32_t found = std::numeric_limits<std::uint32_t>::max();
         for_cells(p.normal, [&](std::uint64_t key) {
@@ -492,7 +452,6 @@ private:
         const auto part = [](int v) { return static_cast<std::uint64_t>(v + 4096) & 0x1FFFFFU; };
         return (part(c.x) << 42U) | (part(c.y) << 21U) | part(c.z);
     }
-    // Each cell a normal equal to n (within the tolerance) may be kept under.
     template <typename F>
     static void for_cells(Vec3 n, F&& visit) {
         const Vec3i c = cell_of(n);
@@ -536,16 +495,13 @@ public:
     }
 
 private:
-    // LightmapGI::_bsp_get_simplex_side: 1 all over, -1 all under, 0 crossing, -2 flat.
     [[nodiscard]] int side(const Plane& plane, std::int32_t simplex) const {
         int over = 0;
         int under = 0;
         const BspSimplex& s = simplices_[static_cast<std::size_t>(simplex)];
         for (const std::uint32_t vertex : s.vertices) {
             const Vec3 v = vec(points_[vertex]);
-            // The tolerance, tuned on scenes up to 1000x1000x100 meters.
             if (plane.has_point(v, 1.0F / static_cast<float>(1 << 13))) {
-                // Coplanar.
             } else if (plane.is_point_over(v)) {
                 ++over;
             } else {
@@ -569,8 +525,6 @@ private:
                               vec(points_[s.vertices.at(static_cast<std::size_t>(order[2]))]));
     }
 
-    // A plane's score at a node: how evenly it splits the simplices and how few it crosses, or
-    // -1 where it splits none.
     [[nodiscard]] float score(const Plane& plane, const std::vector<std::int32_t>& indices) const {
         int over_count = 0;
         int under_count = 0;
@@ -604,8 +558,6 @@ private:
         const auto node_index = static_cast<std::int32_t>(nodes_.size());
         nodes_.emplace_back();
 
-        // The simplices' faces not yet tried at this node, in order; their scores are
-        // worked out together and the first best wins.
         std::vector<Plane> candidates;
         for (const std::int32_t idx : indices) {
             const BspSimplex& s = simplices_[static_cast<std::size_t>(idx)];
@@ -630,16 +582,12 @@ private:
         Plane best_plane;
         float best_score = -1.0F;
         for (std::size_t i = 0; i < candidates.size(); ++i) {
-            // A plane that splits nothing, most likely a flat simplex's, isn't tried.
             if (scores[i] >= 0.0F && scores[i] > best_score) {
                 best_plane = candidates[i];
                 best_score = scores[i];
             }
         }
 
-        // Two (rarely three) simplices that are apart or share one vertex may have no separating
-        // plane among their faces: try planes through one vertex of the first and two of the
-        // second.
         if (best_score == 0.0F) {
             const BspSimplex& s0 = simplices_[static_cast<std::size_t>(indices[0])];
             const BspSimplex& s1 = simplices_[static_cast<std::size_t>(indices[1])];
@@ -656,7 +604,7 @@ private:
                         }
                         const Plane plane = Plane::through(v0, v1, vec(points_[s1.vertices.at(k)]));
                         if (plane.empty()) {
-                            continue; // collinear
+                            continue;
                         }
                         const int side0 = side(plane, indices[0]);
                         const int side1 = side(plane, indices[1]);
@@ -675,7 +623,7 @@ private:
         for (const std::int32_t index : indices) {
             const int s = side(best_plane, index);
             if (s == -2) {
-                continue; // it lies on the plane
+                continue;
             }
             if (s <= 0) {
                 under.push_back(index);
@@ -686,8 +634,6 @@ private:
         }
 
         if (best_score < 0.0F || over.size() == indices.size() || under.size() == indices.size()) {
-            // No face separates them, so the triangulation broke somewhere: split off the simplex
-            // lowest along the longest axis, taking every center.
             std::vector<Vec3> centers;
             Box all;
             for (std::size_t i = 0; i < indices.size(); ++i) {
@@ -757,7 +703,6 @@ private:
     std::vector<LightmapBspNode> nodes_;
 };
 
-// Geometry3D::tetrahedron_get_barycentric_coords.
 std::array<float, 4> barycentric(Vec3 a, Vec3 b, Vec3 c, Vec3 d, Vec3 p) {
     const Vec3 vap = p - a;
     const Vec3 vbp = p - b;
@@ -775,7 +720,7 @@ std::array<float, 4> barycentric(Vec3 a, Vec3 b, Vec3 c, Vec3 d, Vec3 p) {
     return {va6 * v6, vb6 * v6, vc6 * v6, vd6 * v6};
 }
 
-} // namespace
+}
 
 LightmapProbes place_lightmap_probes(std::span<const std::array<float, 3>> triangles,
                                      std::span<const std::array<float, 3>> user, int subdiv) {
@@ -790,7 +735,6 @@ LightmapProbes place_lightmap_probes(std::span<const std::array<float, 3>> trian
             bounds.expand_to(vec(p));
         }
     }
-    // The bounds hold the LightmapProbes too.
     for (const Point& p : user) {
         if (first) {
             bounds.position = vec(p);
@@ -802,7 +746,6 @@ LightmapProbes place_lightmap_probes(std::span<const std::array<float, 3>> trian
     bounds.grow_by(length(bounds.size) * 0.001F);
 
     std::vector<Point> placed;
-    // Bounds with no size have no cells to cut them into.
     if (subdiv <= 0 || !(length(bounds.size) > 0.0F)) {
         for (int i = 0; i < 8; ++i) {
             const Vec3 p = bounds.endpoint(i);
@@ -817,7 +760,6 @@ LightmapProbes place_lightmap_probes(std::span<const std::array<float, 3>> trian
         for (const int axis : {(longest + 1) % 3, (longest + 2) % 3}) {
             limit.at(static_cast<std::size_t>(axis)) =
                 static_cast<int>(std::ceil(component(bounds.size, axis) / cell_size));
-            // The bounds grow to whole cells.
             set_component(bounds.size, axis,
                           static_cast<float>(limit.at(static_cast<std::size_t>(axis))) * cell_size);
         }
@@ -830,7 +772,6 @@ LightmapProbes place_lightmap_probes(std::span<const std::array<float, 3>> trian
             plot_triangle(octree, cell_size, triangle);
         }
         std::map<Vec3i, bool, Vec3iLess> used;
-        // The bounds' corners first.
         for (int i = 0; i < 8; ++i) {
             const Vec3i pos{(i & 1) != 0 ? limit[0] : 0, (i & 2) != 0 ? limit[1] : 0,
                             (i & 4) != 0 ? limit[2] : 0};
@@ -839,14 +780,12 @@ LightmapProbes place_lightmap_probes(std::span<const std::array<float, 3>> trian
             placed.push_back({static_cast<float>(real.x), static_cast<float>(real.y),
                               static_cast<float>(real.z)});
         }
-        // The first level is left out: its corners are the bounds', above.
         for (const auto& child : octree.children) {
             if (child) {
                 new_positions(*child, cell_size, user, placed, used, bounds);
             }
         }
     }
-    // The LightmapProbes come first and the generated ones after.
     out.points.assign(user.begin(), user.end());
     out.points.insert(out.points.end(), placed.begin(), placed.end());
     out.bounds_position = {static_cast<float>(bounds.position.x),
@@ -875,8 +814,6 @@ tetrahedralize(std::span<const std::array<float, 3>> points) {
     const float longest = component(rect.size, rect.longest_axis());
     const Vec3 proportions = divide(Vec3{longest, longest, longest}, rect.size);
     for (std::uint32_t i = 0; i < point_count; ++i) {
-        // Scaled to the unit cube and quantized, so the triangulation holds steady over a wide
-        // range of distances and the in-sphere test's arithmetic is exact.
         const Vec3 scaled = vec(points[i]) - rect.position;
         const Vec3 unit{scaled.x / longest, scaled.y / longest, scaled.z / longest};
         const Vec3 q = unit * kQuantization;
@@ -884,7 +821,6 @@ tetrahedralize(std::span<const std::array<float, 3>> points) {
                         static_cast<float>(truncate(q.y)) / kQuantization,
                         static_cast<float>(truncate(q.z)) / kQuantization};
     }
-    // The root simplex is huge, so that the triangulation comes out convex.
     const auto delta_max = static_cast<float>(std::numbers::sqrt2 * 100.0);
     const Vec3 center{0.5F, 0.5F, 0.5F};
     quantized[point_count + 0] = center + (Vec3{0.0F, 1.0F, 0.0F} * delta_max);
@@ -892,13 +828,10 @@ tetrahedralize(std::span<const std::array<float, 3>> points) {
     quantized[point_count + 2] = center + (Vec3{1.0F, -1.0F, -1.0F} * delta_max);
     quantized[point_count + 3] = center + (Vec3{-1.0F, -1.0F, -1.0F} * delta_max);
 
-    // The acceleration grid lists each simplex in the cells its circumsphere touches, in the
-    // order they were made. A simplex that goes leaves the cell looked in at
-    // once and the others as they are next looked in, or all at once when they hold too many.
     std::vector<Simplex> simplices;
     std::vector<std::vector<std::uint32_t>> grid(static_cast<std::size_t>(kGrid * kGrid * kGrid));
-    std::size_t listed = 0;      // grid entries
-    std::size_t listed_live = 0; // grid entries of simplices still there
+    std::size_t listed = 0;
+    std::size_t listed_live = 0;
     const auto cell = [&](Vec3i p) -> std::vector<std::uint32_t>& {
         const int index = (((p.x * kGrid) + p.y) * kGrid) + p.z;
         return grid[static_cast<std::size_t>(index)];
@@ -931,7 +864,6 @@ tetrahedralize(std::span<const std::array<float, 3>> points) {
     };
     make({point_count, point_count + 1, point_count + 2, point_count + 3}, true);
 
-    // Each triangle of the simplices a point falls in, once; one shared by two of them is bad.
     struct Triangle {
         std::array<std::uint32_t, 3> corners{};
         bool bad = false;
@@ -976,7 +908,6 @@ tetrahedralize(std::span<const std::array<float, 3>> points) {
                 if (added) {
                     triangles.push_back({t, false});
                 } else {
-                    // Bowyer-Watson: a triangle the retriangulated simplices share is not kept.
                     triangles[found->second].bad = true;
                 }
             }
@@ -1027,7 +958,6 @@ lightmap_bsp_tree(std::span<const std::array<float, 3>> points,
                 Plane::through(vec(points[tetrahedron.at(static_cast<std::size_t>(order[0]))]),
                                vec(points[tetrahedron.at(static_cast<std::size_t>(order[1]))]),
                                vec(points[tetrahedron.at(static_cast<std::size_t>(order[2]))]));
-            // Planes are kept once, to try each once per node.
             s.planes.at(j) = index.find_or_add(p, planes);
         }
         simplices.push_back(s);
@@ -1047,7 +977,6 @@ LightmapSh tap_lightmap_probes(const LightmapProbes& probes, std::array<float, 3
         const LightmapBspNode& at = probes.bsp[static_cast<std::size_t>(node)];
         const Plane plane{{at.plane[0], at.plane[1], at.plane[2]}, at.plane[3]};
         const std::int32_t next = plane.is_point_over(p) ? at.over : at.under;
-        // Children come later: a file whose don't would loop.
         if (next >= 0 && (next <= node || static_cast<std::size_t>(next) >= probes.bsp.size())) {
             return out;
         }
@@ -1083,7 +1012,6 @@ LightmapSh tap_lightmap_probes(const LightmapProbes& probes, std::array<float, 3
 
 void rotate_sh(LightmapSh& sh, const world::Affine3D& basis) {
     const world::Affine3D rotation = world::orthonormalized(basis);
-    // Rows of the Basis: row r, column c is axis c's component r.
     const float m00 = rotation.x.x;
     const float m01 = rotation.y.x;
     const float m02 = rotation.z.x;
@@ -1094,9 +1022,9 @@ void rotate_sh(LightmapSh& sh, const world::Affine3D& basis) {
     const float m21 = rotation.y.z;
     const float m22 = rotation.z.z;
 
-    constexpr float kC3 = 0.94617469575F;  // (3*sqrt(5))/(4*sqrt(pi))
-    constexpr float kC4 = -0.31539156525F; // (-sqrt(5))/(4*sqrt(pi))
-    constexpr float kC5 = 0.54627421529F;  // (sqrt(15))/(4*sqrt(pi))
+    constexpr float kC3 = 0.94617469575F;
+    constexpr float kC4 = -0.31539156525F;
+    constexpr float kC5 = 0.54627421529F;
     constexpr float kScale = 1.0F / 0.91529123286551084F;
     constexpr float kScaleInv = 0.91529123286551084F;
     constexpr float kRc2 = 1.5853309190550713F * kScale;
@@ -1106,10 +1034,6 @@ void rotate_sh(LightmapSh& sh, const world::Affine3D& basis) {
     constexpr float kScaleDst4 = kC5 * kScaleInv;
 
     for (std::size_t channel = 0; channel < 3; ++channel) {
-        // Hable's code takes the coefficients with the Condon-Shortley phase, odd orders negated,
-        // which the lightmapper doesn't use: flipping them around it keeps the light's
-        // directions turning with the rotation (passing them as they are turns the
-        // light mirrored in z).
         std::array<float, 9> src{};
         for (std::size_t j = 0; j < 9; ++j) {
             src.at(j) = (j % 2 == 1 ? -1.0F : 1.0F) * sh.at(j).at(channel);
@@ -1126,7 +1050,6 @@ void rotate_sh(LightmapSh& sh, const world::Affine3D& basis) {
         const float sh3 = -src[7];
         const float sh4 = -src[5];
 
-        // R0 and R1 are the matrix's columns; R2 to R4 sums of two.
         const float r2x = m00 + m01;
         const float r2y = m10 + m11;
         const float r2z = m20 + m21;
@@ -1137,7 +1060,6 @@ void rotate_sh(LightmapSh& sh, const world::Affine3D& basis) {
         const float r4y = m11 + m12;
         const float r4z = m21 + m22;
 
-        // Column 0.
         const float sh0_x = sh0 * m00;
         const float sh0_y = sh0 * m10;
         float d0 = sh0_x * m10;
@@ -1145,7 +1067,6 @@ void rotate_sh(LightmapSh& sh, const world::Affine3D& basis) {
         float d2 = sh0 * ((m20 * m20) + kC4DivC3);
         float d3 = sh0_x * m20;
         float d4 = (sh0_x * m00) - (sh0_y * m10);
-        // Column 1.
         const float sh1_x = sh1 * m02;
         const float sh1_y = sh1 * m12;
         d0 += sh1_x * m12;
@@ -1153,7 +1074,6 @@ void rotate_sh(LightmapSh& sh, const world::Affine3D& basis) {
         d2 += sh1 * ((m22 * m22) + kC4DivC3);
         d3 += sh1_x * m22;
         d4 += (sh1_x * m02) - (sh1_y * m12);
-        // Column 2.
         const float sh2_x = sh2 * r2x;
         const float sh2_y = sh2 * r2y;
         d0 += sh2_x * r2y;
@@ -1161,7 +1081,6 @@ void rotate_sh(LightmapSh& sh, const world::Affine3D& basis) {
         d2 += sh2 * ((r2z * r2z) + kC4DivC3x2);
         d3 += sh2_x * r2z;
         d4 += (sh2_x * r2x) - (sh2_y * r2y);
-        // Column 3.
         const float sh3_x = sh3 * r3x;
         const float sh3_y = sh3 * r3y;
         d0 += sh3_x * r3y;
@@ -1169,7 +1088,6 @@ void rotate_sh(LightmapSh& sh, const world::Affine3D& basis) {
         d2 += sh3 * ((r3z * r3z) + kC4DivC3x2);
         d3 += sh3_x * r3z;
         d4 += (sh3_x * r3x) - (sh3_y * r3y);
-        // Column 4.
         const float sh4_x = sh4 * r4x;
         const float sh4_y = sh4 * r4y;
         d0 += sh4_x * r4y;
@@ -1200,7 +1118,7 @@ std::optional<LightmapSh> lightmap_capture(std::span<const LightmapCaptureSource
         }
         const LightmapProbes& probes = *lightmap.probes;
         if (inside && !probes.interior) {
-            continue; // inside an interior: exteriors are left out
+            continue;
         }
         const Vec3 at = lightmap.transform.inverse().apply(vec(center));
         const Box bounds{vec(probes.bounds_position), vec(probes.bounds_size)};
@@ -1215,7 +1133,6 @@ std::optional<LightmapSh> lightmap_capture(std::span<const LightmapCaptureSource
                 c *= lightmap.exposure;
             }
         }
-        // How far inside the bounds it is, rounded off toward the corners.
         const Vec3 inner =
             (divide(at - bounds.position, bounds.size) * 2.0F) - Vec3{1.0F, 1.0F, 1.0F};
         float blend = std::max(std::abs(inner.x), std::max(std::abs(inner.y), std::abs(inner.z)));
@@ -1224,7 +1141,6 @@ std::optional<LightmapSh> lightmap_capture(std::span<const LightmapCaptureSource
         blend *= blend;
         blend = std::max(0.0F, 1.0F - blend);
         if (probes.interior && !inside) {
-            // Not blended: it stands in for the rest.
             for (std::size_t j = 0; j < 9; ++j) {
                 for (std::size_t k = 0; k < 3; ++k) {
                     accum.at(j).at(k) = sh.at(j).at(k) * blend;
@@ -1252,4 +1168,4 @@ std::optional<LightmapSh> lightmap_capture(std::span<const LightmapCaptureSource
     return accum;
 }
 
-} // namespace slash::scene3d
+}

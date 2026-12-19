@@ -1,6 +1,3 @@
-// Water against 2D bodies: rigid bodies float by the area of water they displace, measured at
-// points through their shapes, and are dragged toward the water's own velocity. Water measures
-// its shores by rays down past what moves.
 
 #include "slash/world/water.hpp"
 
@@ -19,10 +16,9 @@ namespace slash::physics2d::detail {
 
 namespace {
 
-// Points along each side of a body's bounds where it feels the water.
 constexpr int kSide = 6;
 
-} // namespace
+}
 
 void Space::apply_water(world::World& world, float seconds) {
     if (world.ecs().view<const world::Water2D>().empty()) {
@@ -75,9 +71,6 @@ void Space::apply_water(world::World& world, float seconds) {
             for (const world::WaterBody& water : waters) {
                 const world::WaterSample sample =
                     world::sample_water(water, {at.x, at.y, 0.0F}, time, false);
-                // Below the surface (y down) and above the water's floor.
-                // The share of the slab this point stands for under the surface (y down), above
-                // the water's floor.
                 const float slab = height / static_cast<float>(kSide);
                 const float under =
                     std::clamp(((at.y + (slab * 0.5F)) - sample.height) / slab, 0.0F, 1.0F);
@@ -93,8 +86,6 @@ void Space::apply_water(world::World& world, float seconds) {
                 const b2Vec2 moving = b2Body_GetWorldPointVelocity(body->id, at);
                 const float keep = std::min(recipe.drag * under * seconds, 1.0F);
                 const b2Vec2 relative{moving.x - sample.velocity.x, moving.y - sample.velocity.y};
-                // Bobbing settles as the waves a body makes carry it away: its speed along gravity
-                // is damped where it is wet, however little of it is under.
                 const float heave = (relative.x * up.x) + (relative.y * up.y);
                 const float settle = std::min(recipe.heave_damping * seconds, 1.0F) * heave;
                 b2Body_ApplyLinearImpulse(body->id,
@@ -137,4 +128,4 @@ world::WaterHost water_host_2d(world::World& world) {
     return host;
 }
 
-} // namespace slash::physics2d::detail
+}

@@ -81,7 +81,7 @@ public:
             check_ref(instance, ref->as_string(), path, ref_depth);
         }
         if (!check_type(instance, schema, path)) {
-            return; // the remaining keywords would only repeat the type error
+            return;
         }
         check_enum_and_const(instance, schema, path);
         check_combinators(instance, schema, path, ref_depth);
@@ -102,7 +102,6 @@ private:
         errors_->push_back({path, std::move(message)});
     }
 
-    // Validates against a subschema without recording errors, and returns them.
     std::vector<ValidationError> collect(const Value& instance, const Value& schema,
                                          std::string& path, int ref_depth) {
         std::vector<ValidationError> scratch;
@@ -132,7 +131,7 @@ private:
 
     [[nodiscard]] const Value* resolve(std::string_view ref) const {
         if (ref.empty() || ref.front() != '#') {
-            return nullptr; // only references inside this schema are supported
+            return nullptr;
         }
         ref.remove_prefix(1);
         const Value* node = &root_;
@@ -224,8 +223,6 @@ private:
         }
     }
 
-    // The property every option of an anyOf pins with a string "const", as "type" in
-    // [{"properties": {"type": {"const": "reverb"}, ...}}, ...], or "".
     static std::string_view discriminator(const Array& options) {
         if (options.size() < 2 || !options.front().is_object()) {
             return {};
@@ -253,8 +250,6 @@ private:
         return constant != nullptr && constant->is_string() ? constant : nullptr;
     }
 
-    // When the options are told apart by one property's value, the option the instance names
-    // says what is wrong, and a value no option has is the error, with the closest one.
     bool check_discriminated(const Value& instance, const Array& options, std::string& path,
                              int ref_depth) {
         const std::string_view key = discriminator(options);
@@ -263,7 +258,6 @@ private:
         }
         const Value* value = instance.find(key);
         if (value == nullptr) {
-            // Missing is an error only if every option requires it.
             const bool required = std::ranges::all_of(options, [&](const Value& option) {
                 const Value* names = option.find("required");
                 return names != nullptr && names->is_array() &&
@@ -299,8 +293,6 @@ private:
         return true;
     }
 
-    // When only one option accepts the instance's type, as in {"anyOf": [{"type": "null"},
-    // {"$ref": ...}]}, that option's errors say what is wrong better than "does not match".
     void check_any_of(const Value& instance, const Array& options, std::string& path,
                       int ref_depth) {
         if (check_discriminated(instance, options, path, ref_depth)) {
@@ -453,7 +445,7 @@ private:
     std::vector<ValidationError>* errors_;
 };
 
-} // namespace
+}
 
 std::vector<ValidationError> validate(const Value& instance, const Value& schema) {
     std::vector<ValidationError> errors;
@@ -476,4 +468,4 @@ Value property(std::string_view type, std::string_view description) {
     return schema;
 }
 
-} // namespace slash::json
+}

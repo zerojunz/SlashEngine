@@ -9,7 +9,6 @@
 
 namespace slash::scene3d {
 
-// The entities with a component T, in the order they were made.
 template <typename T>
 std::vector<entt::entity> made_order(const world::World& world) {
     std::vector<entt::entity> out;
@@ -20,9 +19,8 @@ std::vector<entt::entity> made_order(const world::World& world) {
     return out;
 }
 
-// A number from 0 to 1 as a byte, rounded to the nearest.
 static inline std::uint8_t to_byte(float value) {
     return static_cast<std::uint8_t>(std::lround(std::clamp(value, 0.0F, 1.0F) * 255.0F));
 }
 
-} // namespace slash::scene3d
+}

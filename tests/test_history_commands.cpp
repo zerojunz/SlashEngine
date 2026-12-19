@@ -43,11 +43,8 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// 2026-11-22T13:05:00.000Z.
 constexpr std::int64_t kStart = 1795352700000;
 
-// A session over a temp project, with a history recorder on a clock the test moves, unless asked
-// not to have one.
 struct HistoryRun {
     std::string root;
     slash::world::ComponentRegistry components;
@@ -97,7 +94,6 @@ std::string utc(std::int64_t milliseconds) {
     return slash::format_utc_time(milliseconds);
 }
 
-// Sets an environment variable for one test and puts back what it was.
 struct SwappedVariable {
     std::string name;
     std::string old;
@@ -139,7 +135,7 @@ json::Value make_entry(std::string id, std::int64_t n, std::int64_t time, std::i
     return json::Value(std::move(line));
 }
 
-} // namespace
+}
 
 TEST_CASE("test_history_commands history.log lists changes newest first, pages and filters") {
     HistoryRun run("log");
@@ -151,7 +147,7 @@ TEST_CASE("test_history_commands history.log lists changes newest first, pages a
     REQUIRE(run.call("component.set",
                      R"({"id": "crate", "components": {"Transform2D": {"position": [30, 40]}}})")
                 .ok);
-    *run.now += 5000; // past the 3-second idle gap
+    *run.now += 5000;
     REQUIRE(run.call("entity.create", R"({"id": "lamp"})").ok);
     *run.now += 4000;
     REQUIRE(run.call("entity.destroy", R"({"id": "lamp"})").ok);
@@ -178,7 +174,6 @@ TEST_CASE("test_history_commands history.log lists changes newest first, pages a
     REQUIRE(listed.size() == 5);
     CHECK(log.value.find("next") == nullptr);
 
-    // Newest first: bob, editor, destroy, create lamp, create and move crate.
     CHECK(listed[0].find("client")->as_string() == "bob");
     CHECK(listed[0].find("label")->as_string() == "entity.create");
     CHECK(listed[0].find("entries")->as_int() == 1);
@@ -200,7 +195,6 @@ TEST_CASE("test_history_commands history.log lists changes newest first, pages a
     CHECK(listed[4].find("time")->as_string() == utc(kStart));
     CHECK(listed[4].find("until")->as_string() == utc(kStart + 1500));
 
-    // IDs are short prefixes of the full change IDs.
     for (std::size_t i = 0; i < listed.size(); ++i) {
         const std::string& id = listed[i].find("id")->as_string();
         CHECK(id.size() >= 8);
@@ -208,7 +202,6 @@ TEST_CASE("test_history_commands history.log lists changes newest first, pages a
         CHECK(full.starts_with(id));
     }
 
-    // Paging: limit 2 gives the newest two and next is the last one returned.
     const command::Reply first_page = run.call("history.log", R"({"limit": 2})");
     REQUIRE(first_page.ok);
     REQUIRE(first_page.value.find("changes")->as_array().size() == 2);
@@ -230,7 +223,6 @@ TEST_CASE("test_history_commands history.log lists changes newest first, pages a
           listed[4].find("id")->as_string());
     CHECK(third_page.value.find("next") == nullptr);
 
-    // Each filter.
     const command::Reply by_client = run.call("history.log", R"({"client": "bob"})");
     REQUIRE(by_client.ok);
     REQUIRE(by_client.value.find("changes")->as_array().size() == 1);
@@ -286,8 +278,6 @@ TEST_CASE("test_history_commands history.show opens changes, entries, values and
     params["components"]["Label"]["text"] = huge;
     REQUIRE(run.session->call("component.set", params).ok);
 
-    // A third entry in the same change, with a text file, a binary file and a file too large
-    // for a line diff.
     history::EntryInput input;
     input.client = "alice";
     input.command = "notes.save";
@@ -322,7 +312,6 @@ TEST_CASE("test_history_commands history.show opens changes, entries, values and
     CHECK(after->as_string().find("…(") != std::string::npos);
     CHECK(after->as_string().find("bytes)") != std::string::npos);
 
-    // File diffs and sizes; the raw sides stay out unless asked for.
     const json::Value& files = *entries[2].find("files");
     const json::Value& text_file = *files.find("notes.txt");
     CHECK(text_file.find("before") == nullptr);
@@ -345,7 +334,6 @@ TEST_CASE("test_history_commands history.show opens changes, entries, values and
     CHECK(big_file.find("before_bytes")->as_int() == 300 * 1024);
     CHECK(big_file.find("after_bytes")->as_int() == 5);
 
-    // Showing one entry returns the same change summary and only that entry.
     const std::string entry_id = entries[1].find("id")->as_string();
     const command::Reply one = session_call(run, "history.show", json::Object{{"id", entry_id}});
     REQUIRE_MESSAGE(one.ok, one.message);
@@ -355,7 +343,6 @@ TEST_CASE("test_history_commands history.show opens changes, entries, values and
     CHECK(one.value.find("entries")->as_array()[0].find("id")->as_string() == entry_id);
     CHECK(one.value.find("entries")->as_array()[0].find("command")->as_string() == "component.set");
 
-    // values: false leaves object references as they are and lists file paths only.
     const command::Reply bare =
         session_call(run, "history.show", json::Object{{"id", change_id}, {"values", false}});
     REQUIRE_MESSAGE(bare.ok, bare.message);
@@ -392,7 +379,6 @@ TEST_CASE("test_history_commands history.show full adds a file side only when it
     const std::string id =
         run.call("history.log").value.find("changes")->as_array()[0].find("id")->as_string();
 
-    // By default no side is in the reply, binary or not.
     const command::Reply plain = session_call(run, "history.show", json::Object{{"id", id}});
     REQUIRE_MESSAGE(plain.ok, plain.message);
     const json::Value& plain_files = *plain.value.find("entries")->as_array()[0].find("files");
@@ -410,16 +396,13 @@ TEST_CASE("test_history_commands history.show full adds a file side only when it
     const json::Value& full_files = *full.value.find("entries")->as_array()[0].find("files");
     CHECK(full_files.find("notes.txt")->find("before")->as_string() == "one\ntwo\n");
     CHECK(full_files.find("notes.txt")->find("after")->as_string() == "one\nTWO\n");
-    // A side that doesn't exist has no text and null bytes; a file made has only its after.
     CHECK(full_files.find("made.txt")->find("before") == nullptr);
     CHECK(full_files.find("made.txt")->find("after")->as_string() == "new\n");
-    // Binary and over-large sides never come back, but a small text side next to one does.
     CHECK(full_files.find("image.bin")->find("before") == nullptr);
     CHECK(full_files.find("image.bin")->find("after")->as_string() == "ok\n");
     CHECK(full_files.find("big.txt")->find("before") == nullptr);
     CHECK(full_files.find("big.txt")->find("after")->as_string() == "small\n");
     CHECK(full_files.find("big.txt")->find("diff")->as_string() == "too_large");
-    // The reply is valid UTF-8 through and through: no raw 0xFF byte in it.
     const std::string written = json::write(full.value, json::Style::Compact);
     CHECK(written.find('\xFF') == std::string::npos);
 }
@@ -446,7 +429,6 @@ TEST_CASE("test_history_commands history.show names a missing object and shows t
                std::string(hash.substr(2));
     };
     REQUIRE(std::filesystem::remove(object_path(slash::sha256_hex("was\n"))));
-    // Find the hash of the big world value in the plain (unresolved) reply.
     const command::Reply bare =
         session_call(run, "history.show", json::Object{{"id", id}, {"values", false}});
     REQUIRE(bare.ok);
@@ -524,7 +506,6 @@ TEST_CASE("test_history_commands history.status counts the store and history.lab
     REQUIRE(run.call("component.set",
                      R"({"id": "crate", "components": {"Transform2D": {"position": [5, 6]}}})")
                 .ok);
-    // A second writer's entry.
     REQUIRE(run.recorder->store()
                 .append({"m2", "s2"}, make_entry(std::string(64, 'f'), 1, kStart + 100, 1, "bob"))
                 .ok());
@@ -569,7 +550,6 @@ TEST_CASE("test_history_commands history.status counts the store and history.lab
     REQUIRE(renamed.ok);
     CHECK(renamed.value.find("change")->find("label")->as_string() == "crate on the shelf");
 
-    // Bad text is refused by the schema.
     CHECK(run.call("history.label", R"({"text": ""})").code == command::code::kInvalidParams);
     CHECK(run.call("history.label", R"({"text": ")" + std::string(201, 'x') + R"("})").code ==
           command::code::kInvalidParams);
@@ -579,7 +559,6 @@ TEST_CASE("test_history_commands history.status counts the store and history.lab
     REQUIRE(closed.ok);
     REQUIRE(closed.value.find("open_change") != nullptr);
     CHECK(closed.value.find("open_change")->is_null());
-    // A closed change can still be labeled: the label names the client's latest change.
     const command::Reply after_close =
         session_call(run, "history.label", json::Object{{"text", "closed but mine"}});
     REQUIRE_MESSAGE(after_close.ok, after_close.message);
@@ -601,7 +580,6 @@ TEST_CASE("test_history_commands history.status counts the store and history.lab
 
 namespace {
 
-// The changes in the store whose client is "outside".
 std::size_t outside_changes(HistoryRun& run) {
     auto changes = history::read_changes(run.recorder->store());
     REQUIRE(changes.ok());
@@ -615,7 +593,7 @@ std::size_t outside_changes(HistoryRun& run) {
     return count;
 }
 
-} // namespace
+}
 
 TEST_CASE("test_history_commands show, status and label record a pending outside edit first") {
     for (const std::string_view name : {"history.show", "history.status", "history.label"}) {
@@ -666,7 +644,6 @@ TEST_CASE("test_history_commands history.label names the calling client's change
     CHECK(listed[1].find("id")->as_string() == mine);
     CHECK(listed[1].find("label")->as_string() == "crate placed");
 
-    // A client that has recorded nothing in this session has nothing to label.
     run.session->set_client("bob");
     const command::Reply none = session_call(run, "history.label", json::Object{{"text", "x"}});
     CHECK_FALSE(none.ok);
@@ -677,8 +654,6 @@ TEST_CASE("test_history_commands history.label names the calling client's change
 TEST_CASE("test_history_commands a cut value ends on a character boundary") {
     HistoryRun run("cut_utf8");
     run.session->set_client("alice");
-    // "é" is two bytes, so with a leading "a" or none, the 4,096th byte of the value's JSON
-    // falls between the two bytes of one on one of the two passes.
     for (int shift = 0; shift < 2; ++shift) {
         const std::string entity = "crate" + std::to_string(shift);
         REQUIRE(session_call(run, "entity.create", json::Object{{"id", entity}}).ok);
@@ -708,8 +683,6 @@ TEST_CASE("test_history_commands a cut value ends on a character boundary") {
         const std::string& cut = after->as_string();
         const std::size_t suffix = cut.find("\xE2\x80\xA6(");
         REQUIRE(suffix != std::string::npos);
-        // Every byte before the suffix belongs to a whole character: no lone continuation byte
-        // at the end, and "é" pairs are intact.
         const std::string kept = cut.substr(0, suffix);
         REQUIRE_FALSE(kept.empty());
         CHECK(kept.size() <= history::kInlineValueBytes);
@@ -723,7 +696,6 @@ TEST_CASE("test_history_commands a cut value ends on a character boundary") {
 TEST_CASE("test_history_commands history.log takes a duration for since and bounds limit") {
     HistoryRun run("log_since");
     run.session->set_client("alice");
-    // A duration counts back from the real clock, so the test's clock starts ten minutes ago.
     *run.now = std::chrono::duration_cast<std::chrono::milliseconds>(
                    std::chrono::system_clock::now().time_since_epoch())
                    .count() -
@@ -774,7 +746,6 @@ TEST_CASE("test_history_commands line_diff unifies lines with three lines of con
     CHECK(line_diff(before, after) ==
           "--- before\n+++ after\n@@ -3,7 +3,7 @@\n 3\n 4\n 5\n-6\n+six\n 7\n 8\n 9\n");
 
-    // Changes far apart are separate hunks; close ones share a hunk.
     const std::string many =
         "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20\n";
     std::string changed = many;
@@ -803,10 +774,7 @@ TEST_CASE("test_history_commands line_diff unifies lines with three lines of con
 
 namespace {
 
-// A unified diff applied to `before`: each hunk's context and deleted lines must match, and the
-// result is what the diff says the text became. Fails the test when a hunk doesn't fit.
 std::string apply_diff(const std::string& before, const std::string& diff) {
-    // Lines with their newline, as the diff counts them.
     std::vector<std::string> old_lines;
     for (std::size_t start = 0; start < before.size();) {
         const std::size_t nl = before.find('\n', start);
@@ -824,12 +792,11 @@ std::string apply_diff(const std::string& before, const std::string& diff) {
     REQUIRE(diff_lines[0] == "--- before");
     REQUIRE(diff_lines[1] == "+++ after");
     std::string out;
-    std::size_t next_old = 0; // index of the next old line not yet copied
+    std::size_t next_old = 0;
     std::size_t i = 2;
     while (i < diff_lines.size()) {
         const std::string& header = diff_lines[i];
         REQUIRE(header.starts_with("@@ -"));
-        // "@@ -a[,b] +c[,d] @@"
         const std::size_t old_start_at = 4;
         const std::size_t comma_or_space = header.find_first_of(", ", old_start_at);
         const std::size_t old_start = std::stoul(header.substr(old_start_at));
@@ -837,7 +804,6 @@ std::string apply_diff(const std::string& before, const std::string& diff) {
         if (header[comma_or_space] == ',') {
             old_count = std::stoul(header.substr(comma_or_space + 1));
         }
-        // With no old lines the start names the line before; otherwise the first line.
         const std::size_t first = old_count == 0 ? old_start : old_start - 1;
         REQUIRE(first >= next_old);
         while (next_old < first) {
@@ -874,11 +840,10 @@ std::string apply_diff(const std::string& before, const std::string& diff) {
     return out;
 }
 
-} // namespace
+}
 
 TEST_CASE("test_history_commands line_diff keeps CRLF, final newlines and bad UTF-8 straight") {
     using history::line_diff;
-    // The \r is part of a line: turning CRLF into LF changes every line.
     const std::string crlf = "a\r\nb\r\n";
     const std::string lf = "a\nb\n";
     const std::string crlf_diff = line_diff(crlf, lf);
@@ -886,14 +851,12 @@ TEST_CASE("test_history_commands line_diff keeps CRLF, final newlines and bad UT
     CHECK(apply_diff(crlf, crlf_diff) == lf);
     CHECK(line_diff(crlf, crlf).empty());
 
-    // Two texts that differ only in the final newline are different.
     const std::string with_newline = line_diff("a\nb\n", "a\nb");
     CHECK_FALSE(with_newline.empty());
     CHECK(with_newline.find("\\ No newline at end of file") != std::string::npos);
     CHECK(apply_diff("a\nb\n", with_newline) == "a\nb");
     CHECK(apply_diff("a\nb", line_diff("a\nb", "a\nb\n")) == "a\nb\n");
 
-    // Malformed UTF-8 is "binary" on either side: overlong, surrogate, past U+10FFFF, truncated.
     for (const std::string& bad :
          {std::string("\xC0\x80", 2), std::string("\xE0\x80\x80", 3),
           std::string("\xED\xA0\x80", 3), std::string("\xF4\x90\x80\x80", 4),
@@ -902,7 +865,6 @@ TEST_CASE("test_history_commands line_diff keeps CRLF, final newlines and bad UT
         CHECK_MESSAGE(line_diff(bad, "a") == "binary", bad.size());
         CHECK_MESSAGE(line_diff("a", bad) == "binary", bad.size());
     }
-    // Well-formed ones of every length are text.
     CHECK(line_diff("", "\xC3\xA9\xE2\x82\xAC\xF0\x9F\x99\x82\n") != "binary");
 }
 
@@ -918,7 +880,6 @@ TEST_CASE("test_history_commands line_diff past the edit limit still turns befor
     REQUIRE(diff != "binary");
     REQUIRE(diff != "too_large");
     CHECK(apply_diff(before, diff) == after);
-    // Some common lines are kept, so the fallback is still only a block: shared head and tail.
     const std::string head = "same head\n";
     const std::string tail = "same tail\n";
     const std::string diff_with_shared =
@@ -927,7 +888,6 @@ TEST_CASE("test_history_commands line_diff past the edit limit still turns befor
 }
 
 TEST_CASE("test_history_commands applying line_diff's hunks to before always gives after") {
-    // A small linear congruential generator, so a failure repeats.
     std::uint64_t state = 0x9E3779B97F4A7C15ULL;
     const auto next = [&state](std::uint32_t below) {
         state = state * 6364136223846793005ULL + 1442695040888963407ULL;
@@ -949,7 +909,6 @@ TEST_CASE("test_history_commands applying line_diff's hunks to before always giv
         const std::string before = make_text();
         std::string after = make_text();
         if (round % 2 == 1) {
-            // Edits that overlap: change a few lines of before in place.
             after = before;
             for (int edits = 0; edits < 3 && !after.empty(); ++edits) {
                 const std::size_t at = next(static_cast<std::uint32_t>(after.size()));
@@ -996,7 +955,6 @@ TEST_CASE(
 
 TEST_CASE("test_history_commands a session ID has the work journal's format") {
     const std::string id = command::work::make_session_id(kStart);
-    // yyyymmdd-hhmmss-xxxx, sorting by age.
     REQUIRE(id.size() == 20);
     CHECK(id.substr(0, 16) == "20261122-130500-");
     for (const char c : id.substr(16)) {
@@ -1027,7 +985,6 @@ TEST_CASE("test_history_commands a home folder that can't be written keeps the m
     std::filesystem::permissions(
         home, std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec,
         std::filesystem::perm_options::replace);
-    // Where permissions don't hold (a root user), there is nothing to test.
     if (platform::write_file((home / "probe").string(), "x").ok()) {
         return;
     }
@@ -1100,7 +1057,7 @@ std::unique_ptr<history::Recorder> open_call_recorder(const std::string& root) {
     return std::move(opened).value();
 }
 
-} // namespace
+}
 
 TEST_CASE("test_history_commands slash-cli call's recorders share one writer and number on") {
     const std::string root = "history_commands_call_writer";
@@ -1111,7 +1068,7 @@ TEST_CASE("test_history_commands slash-cli call's recorders share one writer and
     {
         auto first = open_call_recorder(root);
         session = first->writer().session;
-        CHECK(session.size() == 20); // The journal's format.
+        CHECK(session.size() == 20);
         REQUIRE(first->record(call_entry("entity.create")).ok());
     }
     auto kept = platform::read_file(root + "/.slash/history-state/call-writer.json");
@@ -1146,7 +1103,6 @@ TEST_CASE("test_history_commands a call while another holds the call writer gets
         CHECK(second->store().read_log(second->writer()).value().size() == 1);
     }
     {
-        // The first call's writer is free again once it is done.
         auto kept = platform::read_file(root + "/.slash/history-state/call-writer.json");
         REQUIRE(kept.ok());
         auto third = open_call_recorder(root);
@@ -1168,7 +1124,6 @@ TEST_CASE("test_history_commands a call writer whose log grew large is replaced"
         REQUIRE(first->record(call_entry("entity.create")).ok());
         log = root + "/.slash/history/logs/" + first->writer().machine + "/" + session + ".jsonl";
     }
-    // Opening a writer reads its whole log, so a call writer's log is kept short.
     std::string padding;
     const std::string line = R"({"label":"x","change":1})" + std::string("\n");
     while (padding.size() < slash::server::kCallWriterMaxBytes) {
@@ -1185,7 +1140,6 @@ TEST_CASE("test_history_commands a call writer whose log grew large is replaced"
 
 TEST_CASE("test_history_commands history.log and history.label stay quick over 5,000 entries") {
     HistoryRun run("cost");
-    // Another writer's 5,000 one-entry changes, written as one file.
     std::string log;
     for (std::int64_t i = 1; i <= 5000; ++i) {
         json::Value line = make_entry(slash::sha256_hex("entry " + std::to_string(i)), i,
@@ -1201,9 +1155,6 @@ TEST_CASE("test_history_commands history.log and history.label stay quick over 5
     REQUIRE(platform::write_file(folder + "/s2.jsonl", log).ok());
     REQUIRE(run.call("entity.create", R"({"id": "crate"})").ok);
 
-    // The cost is checked by how much each reply carries and how much the store reads, never by
-    // the wall clock: a regression that summed up all 5,000 changes, or sent them back, would grow
-    // a reply with the history.
     const auto timed = [&run](std::string_view name, std::string_view params) {
         const auto start = std::chrono::steady_clock::now();
         command::Reply reply = run.call(name, params);
@@ -1233,9 +1184,6 @@ TEST_CASE("test_history_commands history.log and history.label stay quick over 5
     CHECK(bytes(label_reply) < 2000);
     CHECK(bytes(show_reply) < 4000);
 
-    // The History tab asks history.status and history.log again and again: with nothing new
-    // written, the second ask parses no line, reads no log bytes, stats each log once and lists no
-    // folder (with no margin, as the store's folders haven't changed since they were listed).
     run.recorder->store().set_cache_margin(0);
     const double status_first = timed("history.status", "{}").first;
     const double limit_first = timed("history.log", R"({"limit": 50})").first;
@@ -1263,7 +1211,6 @@ TEST_CASE("test_history_commands history.log and history.label stay quick over 5
     CHECK(after.files_stated - between.files_stated == logs);
     CHECK(after.folders_listed == before.folders_listed);
 
-    // After one more change, they read just what was written.
     REQUIRE(run.call("entity.create", R"({"id": "barrel"})").ok);
     const slash::history::Store::Stats written = run.recorder->store().stats();
     REQUIRE(run.call("history.status", "{}").ok);

@@ -17,8 +17,6 @@
 
 namespace slash::command {
 
-// Draws a stage's world at `size`, writes the PNG to `full` and says where it is (`out`), its
-// size and how much of the frame differs from the clear color.
 inline Result<json::Value> capture_stage(Session& session, world::World& world,
                                          asset::Assets& assets, Vec2 size, const std::string& out,
                                          const std::string& full) {
@@ -55,4 +53,4 @@ inline Result<json::Value> capture_stage(Session& session, world::World& world,
     return shot;
 }
 
-} // namespace slash::command
+}

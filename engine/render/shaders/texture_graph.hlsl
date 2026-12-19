@@ -1,6 +1,3 @@
-// A texture graph's pass (slash/render/texture_graph.hpp): a thread a pixel, the pass's op over
-// its inputs' slots into its output slot. run_texture_graph in src/texture_graph.cpp is its CPU
-// twin; a change to an op goes in both, and the op numbers and params' layout never change.
 
 #include "texture_graph_common.hlsl"
 
@@ -23,11 +20,8 @@
 #endif
 
 cbuffer Params : UNIFORMS {
-    // The op, the width and height, 1 when the program tiles.
     uint4 head;
-    // A bit per input the pass reads, the image's width and height.
     uint4 more;
-    // The pass's 48 params.
     float4 p4[12];
 };
 

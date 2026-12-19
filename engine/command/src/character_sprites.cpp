@@ -26,31 +26,16 @@
 #include <utility>
 #include <vector>
 
-// character.sheet's sprite sheets: a character's animations drawn frame by frame on private
-// stages (portrait.hpp), the 2D cut-out posed by its cycles or an animation library, the 3D model
-// through an orthographic camera from one to eight ways, each animation's frames cut from a
-// larger frame at one scale and stood on one ground line, held to one palette for pixel art and
-// packed into one atlas with a .frames.json naming its cells. Built with -ffp-contract=off, like
-// the portraits, so the same recipe makes the same bytes everywhere.
 namespace slash::command::character {
 namespace {
 
 constexpr float kPi = std::numbers::pi_v<float>;
 constexpr Vec4 kClear{0.0F, 0.0F, 0.0F, 0.0F};
-// The loops every cut-out plays (world::cutout_cycle).
 constexpr std::array<std::string_view, 2> kCutoutClips{"idle", "walk"};
-// pack_frames' largest atlas side.
 constexpr int kMaxAtlasSide = 8192;
-// By default the height fills this share of a cell, and the feet stand half the rest above its
-// bottom edge.
 constexpr float kFill = 0.9F;
-// Pixels at or over half alpha are the figure's, as sprite_sheet.hpp counts them.
 constexpr std::uint8_t kHalfAlpha = 128;
 
-// A way a model sprite faces: the suffix its animations take and the turn about the character a
-// camera orbiting it would take (View3D::turn: 0 sees the front, -pi/2 the right side, so the
-// figure faces right). The stage keeps its camera and lights at turn 0 and turns the figure the
-// other way instead, by -turn.
 struct Facing {
     std::string_view suffix;
     float turn;
@@ -64,7 +49,6 @@ constexpr std::array<Facing, 8> kFacings{{{"_s", 0.0F},
                                           {"_nw", 3.0F * kPi / 4.0F},
                                           {"_sw", kPi / 4.0F}}};
 
-// A string param's value, "" when it isn't given.
 std::string text_at(const json::Value& params, std::string_view key) {
     const json::Value* given = params.find(key);
     return given != nullptr ? given->as_string() : std::string();
@@ -132,7 +116,6 @@ Result<SpriteRequest> read_request(const json::Value& sprites, std::string& at) 
     return out;
 }
 
-// Fails at the first name `known` lacks, with the closest one.
 Result<void> check_names(const std::vector<std::string>& names,
                          const std::vector<std::string_view>& known, std::string_view source,
                          std::string& at) {
@@ -155,8 +138,6 @@ Result<void> check_names(const std::vector<std::string>& names,
     return {};
 }
 
-// How far a view's camera looks down, in radians: level from the side, 30 degrees for three
-// quarters, straight down from the top.
 float pitch_of(SpriteView view) {
     switch (view) {
     case SpriteView::Top:
@@ -169,7 +150,6 @@ float pitch_of(SpriteView view) {
     return 0.0F;
 }
 
-// The opaque pixels' extent in a frame; right < left when there are none.
 struct Extent {
     int left = 0;
     int top = 0;
@@ -198,7 +178,6 @@ Extent extent_of(const render::Image& image) {
     return out;
 }
 
-// The cell of `from` whose top left is at x, y: what lies outside `from` is clear.
 render::Image crop(const render::Image& from, int x, int y, int cell) {
     render::Image out;
     out.width = static_cast<std::uint32_t>(cell);
@@ -226,21 +205,16 @@ render::Image crop(const render::Image& from, int x, int y, int cell) {
     return out;
 }
 
-// Rounds down a half: where a cell of `cell` pixels starts so that it is centered on the span
-// from `low` to `high` (inclusive).
 int centered(int low, int high, int cell) {
     const int twice = low + high + 1 - cell;
     return twice >= 0 ? twice / 2 : -((-twice + 1) / 2);
 }
 
-// One animation's frames cut into cells, and whether any lost opaque pixels doing so.
 struct Cut {
     std::vector<render::Image> cells;
     bool clipped = false;
 };
 
-// Whether a frame's opaque pixels reach past the cell whose top left is at x, y, or to the edge
-// of the larger frame it was drawn in (past which it was cut as it was drawn).
 bool cut_off(const Extent& e, int x, int y, int cell, int side) {
     if (e.empty()) {
         return false;
@@ -249,12 +223,6 @@ bool cut_off(const Extent& e, int x, int y, int cell, int side) {
            e.top <= 0 || e.right >= side - 1 || e.bottom >= side - 1;
 }
 
-// Cuts one animation's frames, drawn `drawn` pixels square, into cells at one scale and
-// horizontal place (the middle of all its frames' extent). From the side or three quarters each
-// frame's lowest opaque row stands on the ground line, `margin` pixels above the cell's bottom
-// row, so the feet stay planted and the body bobs toward them; from the top all frames keep one
-// place, the middle of their extent. A frame wider than the cell, or taller than the cell less
-// the margin, is cut at the cell's edge, which `clipped` reports.
 Cut cut_cells(const std::vector<render::Image>& drawn, int cell, int margin, bool grounded) {
     std::vector<Extent> extents;
     extents.reserve(drawn.size());
@@ -295,17 +263,12 @@ Cut cut_cells(const std::vector<render::Image>& drawn, int cell, int margin, boo
     return out;
 }
 
-// How many pixels a grounded frame's lowest opaque row stands above its cell's bottom row: half
-// of what the 90% fill leaves.
 int ground_margin(int cell) {
     return static_cast<int>(std::lround((1.0F - kFill) * 0.5F * static_cast<float>(cell)));
 }
 
-// The height a character's sprites are scaled by, in meters: its rest cut-out's highest point,
-// where a hat, hood, helmet or hair stands over the head, and never less than the head's top.
 float figure_height(const world::CharacterRecipe& recipe) {
     const std::vector<world::CutoutBone> bones = world::character_cutout(recipe);
-    // Each bone's place at rest: bones are unturned, and a parent comes before its children.
     std::vector<Vec2> places(bones.size());
     real_t top = world::character_measures(recipe).top;
     for (std::size_t i = 0; i < bones.size(); ++i) {
@@ -323,7 +286,6 @@ float figure_height(const world::CharacterRecipe& recipe) {
     return std::max(static_cast<float>(top), 0.1F);
 }
 
-// The palette's darkest color, which pixel art outlines in so the count stays within it.
 canvas::Rgba darkest(const std::vector<canvas::Rgba>& palette) {
     canvas::Rgba best = palette.front();
     int best_luma = -1;
@@ -337,8 +299,6 @@ canvas::Rgba darkest(const std::vector<canvas::Rgba>& palette) {
     return best;
 }
 
-// The length, in seconds, of a library's animation as the stage plays it: its own, or that of
-// the model animation it comes from.
 Result<double> library_length(Session& stage, const std::string& library, const std::string& name) {
     auto loaded = stage.assets().load<animation::AnimationLibrary>(library);
     if (!loaded) {
@@ -361,14 +321,12 @@ Result<double> library_length(Session& stage, const std::string& library, const 
     return clip.length;
 }
 
-// A run of frames: an animation seen one way, under its name in the atlas.
 struct Group {
     std::string name;
     std::string clip;
     float turn = 0.0F;
 };
 
-// The runs a request draws, in the atlas's order: each animation, and within it each facing.
 std::vector<Group> groups_of(const SpriteRequest& request) {
     std::vector<Group> groups;
     for (const std::string& clip : request.animations) {
@@ -385,7 +343,6 @@ std::vector<Group> groups_of(const SpriteRequest& request) {
     return groups;
 }
 
-// Frames are laid out `frames` to a row, fewer where a row would pass the atlas's largest side.
 int columns_of(const SpriteRequest& request) {
     return std::min(request.frames, kMaxAtlasSide / request.cell);
 }
@@ -397,7 +354,7 @@ json::Value number_value(double value) {
     return value;
 }
 
-} // namespace
+}
 
 float default_pixels_per_meter(const world::CharacterRecipe& recipe, int cell) {
     return (kFill * static_cast<float>(cell)) / figure_height(recipe);
@@ -407,8 +364,6 @@ Vec2 sprite_offset(const SpriteRequest& request) {
     if (request.view == SpriteView::Top) {
         return {0.0F, 0.0F};
     }
-    // A centered sprite's cell starts half its size above the origin, and its ground line, the
-    // bottom edge of the lowest opaque row, is ground_margin pixels above its bottom edge.
     const float half = static_cast<float>(request.cell) * 0.5F;
     return {0.0F, -(half - static_cast<float>(ground_margin(request.cell)))};
 }
@@ -474,7 +429,6 @@ Result<SpriteRequest> read_sprites(Session& session, const SpriteJob& job,
         return read.error();
     }
     SpriteRequest request = std::move(read).value();
-    // The library's animations are checked here, so a misspelt one fails before any drawing.
     if (!request.library.empty()) {
         if (!request.library.ends_with(animation::kAnimationSuffix)) {
             auto failed = invalid(at, "/animation_library",
@@ -514,7 +468,6 @@ Result<SpriteRequest> read_sprites(Session& session, const SpriteJob& job,
     if (!(request.pixels_per_meter > 0.0F)) {
         request.pixels_per_meter = default_pixels_per_meter(job.recipe, request.cell);
     }
-    // A sheet too tall to pack fails here, before anything is drawn.
     const int columns = columns_of(request);
     const auto cells_count = static_cast<std::int64_t>(groups_of(request).size()) * request.frames;
     const std::int64_t rows = (cells_count + columns - 1) / columns;
@@ -538,31 +491,25 @@ Result<SpriteSheet> draw_sprites(Session& session, const SpriteJob& job,
     }
     const float height = std::max(world::character_measures(job.recipe).top, 0.1F);
     const float ppm = request.pixels_per_meter;
-    // Each frame is drawn twice the cell across with the figure's middle at its middle, then cut.
     const int drawn = 2 * request.cell;
     const Vec2 viewport{static_cast<float>(drawn), static_cast<float>(drawn)};
     const int margin = ground_margin(request.cell);
     const std::vector<Group> groups = groups_of(request);
     const int columns = columns_of(request);
 
-    // The cut-out's bones at rest, in pixels, which its cycles' poses move from.
     std::map<std::string, Vec2, std::less<>> rest;
     for (const world::CutoutBone& bone : world::character_cutout(job.recipe)) {
         rest[bone.name] = {bone.position.x * ppm, -bone.position.y * ppm};
     }
     const bool cycles = !request.model && request.library.empty();
-    // Each animation's length in seconds, as the stage plays it.
     std::map<std::string, double, std::less<>> lengths;
-    // The cut-out's bones as the stage placed them, which each animation starts from.
     std::vector<std::pair<entt::entity, world::Transform2D>> placed;
     std::size_t current = 0;
     std::vector<render::Image> cells;
     json::Array clipped;
 
-    // One stage for the whole sheet: the model, or the cut-out, is made once.
     const auto setup = [&](Session& stage) -> Result<void> {
         if (request.model) {
-            // The camera and lights stay where they are for turn 0; each facing turns the figure.
             if (auto made = portrait::stage_sprite_3d(stage,
                                                       {.recipe = job.recipe_path,
                                                        .turn = 0.0F,
@@ -594,8 +541,6 @@ Result<SpriteSheet> draw_sprites(Session& session, const SpriteJob& job,
             return {};
         }
         if (request.library.empty()) {
-            // The model's own clips: the stage loads the model to draw it, and every name is
-            // checked against it before anything is drawn.
             auto model = stage.assets().load<scene3d::Model>(job.recipe_path);
             if (!model) {
                 return model.error();
@@ -612,8 +557,6 @@ Result<SpriteSheet> draw_sprites(Session& session, const SpriteJob& job,
             for (const std::string& clip : request.animations) {
                 auto measured = library_length(stage, request.library, clip);
                 if (!measured) {
-                    // What the library's animation can't be played from (a model it comes from
-                    // that doesn't load) is the library's to fix.
                     at = "/animation_library";
                     return measured.error();
                 }
@@ -625,8 +568,6 @@ Result<SpriteSheet> draw_sprites(Session& session, const SpriteJob& job,
         player["animation"] = request.animations.front();
         player["playing"] = false;
         if (!request.model) {
-            // A library's tracks name the cut-out's bones, each the <id>_<bone> entity the
-            // cut-out keeps.
             json::Value targets = json::Object{};
             for (const auto& [bone, place] : rest) {
                 targets[bone] = "subject_" + bone;
@@ -638,8 +579,6 @@ Result<SpriteSheet> draw_sprites(Session& session, const SpriteJob& job,
         set["components"]["Animator"] = std::move(player);
         return called(stage.call("component.set", set), "giving the subject its animation");
     };
-    // Each animation and facing: the model turned to face its way, the cut-out's bones back at
-    // rest, so no animation starts where the one before left them.
     const auto start = [&](Session& stage, int g) -> Result<void> {
         current = static_cast<std::size_t>(g);
         world::World& world = stage.world();
@@ -665,11 +604,8 @@ Result<SpriteSheet> draw_sprites(Session& session, const SpriteJob& job,
             request.frames;
         world::World& world = stage.world();
         if (!cycles) {
-            // Switches the Animator to the group's animation, then sets its time.
             return animation::seek(world, stage.assets(), world.find("subject"), time, group.clip);
         }
-        // The cut-out's own loops: each bone moved from its rest, as cutout_cycle says, and
-        // drawn without stepping, so nothing else moves on.
         for (const world::CutoutPose& part :
              world::cutout_cycle(job.recipe, group.clip, static_cast<float>(time))) {
             const entt::entity entity = world.find("subject_" + part.bone);
@@ -710,7 +646,6 @@ Result<SpriteSheet> draw_sprites(Session& session, const SpriteJob& job,
     }
     canvas::PackedSheet atlas = std::move(packed).value();
     if (request.pixel_art) {
-        // One palette across every frame, so no color drifts between them.
         const std::vector<canvas::Rgba> palette = canvas::palette_of(atlas.atlas, request.colors);
         if (!palette.empty()) {
             const canvas::Rgba ink = darkest(palette);
@@ -768,4 +703,4 @@ Result<SpriteSheet> draw_sprites(Session& session, const SpriteJob& job,
     return out;
 }
 
-} // namespace slash::command::character
+}

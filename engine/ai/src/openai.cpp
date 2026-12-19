@@ -1,4 +1,3 @@
-// OpenAI's chat completions API, which most local and hosted model servers also serve.
 
 #include "http_provider.hpp"
 
@@ -115,8 +114,6 @@ public:
                 }
                 ToolCall call{.id = string_at(item, "id"), .name = string_at(*function, "name")};
                 const std::string arguments = string_at(*function, "arguments");
-                // Arguments that aren't JSON stay as text, so the tool fails with a clear error
-                // the model can see and correct.
                 auto parsed = json::parse(arguments.empty() ? "{}" : arguments);
                 call.arguments = parsed ? std::move(parsed).value() : json::Value(arguments);
                 response.message.tool_calls.push_back(std::move(call));
@@ -177,7 +174,6 @@ protected:
     [[nodiscard]] std::unique_ptr<StreamState> start_stream() const override;
 };
 
-// Streamed chunks carry deltas: pieces of the text and of each tool call's arguments, by index.
 class OpenAiStream final : public StreamState {
 public:
     explicit OpenAiStream(const OpenAi& adapter) : adapter_(&adapter) {}
@@ -275,10 +271,10 @@ std::unique_ptr<StreamState> OpenAi::start_stream() const {
     return std::make_unique<OpenAiStream>(*this);
 }
 
-} // namespace
+}
 
 std::shared_ptr<Provider> make_openai(AdapterOptions options) {
     return std::make_shared<OpenAi>(std::move(options));
 }
 
-} // namespace slash::ai::detail
+}

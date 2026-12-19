@@ -29,12 +29,10 @@
 namespace slash::command {
 namespace {
 
-using Key = std::pair<std::string, std::string>; // context, message
+using Key = std::pair<std::string, std::string>;
 
-// Components whose "text" a control shows.
 constexpr std::array<std::string_view, 5> kTextComponents = {"Label", "Button", "CheckBox",
                                                              "ToggleSwitch", "MenuButton"};
-// Components whose "items" are a list's options or a menu's items.
 constexpr std::array<std::string_view, 3> kItemComponents = {"Dropdown", "MenuButton", "PopupList"};
 
 class Collector {
@@ -72,11 +70,9 @@ std::string text_of(const json::Value* value) {
     return value != nullptr && value->is_string() ? value->as_string() : std::string();
 }
 
-// A document's messages: each control's text, placeholders, tooltip and items, as their
-// auto_translate_mode lets them translate.
 void collect_document(const json::Value& document, const std::string& file, Collector& out) {
     const json::Value* entities = member(&document, "entities");
-    json::Value prefab; // a prefab file is one entity's components
+    json::Value prefab;
     if (entities == nullptr && member(&document, "components") != nullptr) {
         prefab[""] = document;
         entities = &prefab;
@@ -105,7 +101,6 @@ void collect_document(const json::Value& document, const std::string& file, Coll
     };
     const auto translates = [&](std::string_view id) {
         std::string at(id);
-        // A parent cycle is an error scene validate reports; stop where it starts again.
         for (std::size_t steps = 0; steps <= parent_of.size(); ++steps) {
             const std::string mode = mode_of(at);
             if (mode != "inherit") {
@@ -150,7 +145,6 @@ void collect_document(const json::Value& document, const std::string& file, Coll
             if (items == nullptr || !items->is_array()) {
                 continue;
             }
-            // A PopupList is a window of its own, so it translates as a root does.
             const bool owner = type == "PopupList" && control == nullptr ? true : translate;
             for (const json::Value& item : items->as_array()) {
                 const std::string mode = text_of(member(&item, "auto_translate_mode"));
@@ -164,8 +158,6 @@ void collect_document(const json::Value& document, const std::string& file, Coll
     }
 }
 
-// A C++ string literal's value, as the outline gives an argument's tokens; nullopt for anything
-// else, such as a variable.
 std::optional<std::string> literal_of(std::string_view tokens) {
     std::string out;
     std::size_t i = 0;
@@ -201,8 +193,6 @@ std::optional<std::string> literal_of(std::string_view tokens) {
     return out;
 }
 
-// The tr and tr_n calls in a source file, as l10n::tr(world, message, context) and
-// l10n::tr_n(world, message, plural, n, context).
 void collect_source(const CppOutline& outline, const std::string& file, Collector& out) {
     for (const CppString& literal : outline.strings) {
         const bool plural = literal.callee == "tr_n";
@@ -230,7 +220,6 @@ bool source_file(std::string_view path) {
                                [&](std::string_view suffix) { return path.ends_with(suffix); });
 }
 
-// A project file's text, or nullopt when there is none or it can't be read.
 std::optional<std::string> read_text(Session& session, std::string_view path) {
     auto text = session.read_project_file(path);
     if (!text) {
@@ -270,10 +259,6 @@ std::string to_lower(std::string_view text) {
     return out;
 }
 
-// What a translation file lacks of the messages, added to its end with nothing translated: a row
-// per message in a CSV file (its ?context and ?plural columns filled), an entry per message in a
-// .po file (as many msgstr[n] as its rule has forms). Messages a CSV file has no column for
-// (a context, a plural) are left out and counted in skipped.
 std::string with_messages(std::string_view path, std::string text,
                           const l10n::TranslationFile& file,
                           const std::vector<const ExtractedMessage*>& missing, int& skipped) {
@@ -379,7 +364,6 @@ Reply l10n_extract(Session& session, const json::Value& params) {
     }
 
     bool changed = false;
-    // The POT file.
     if (const json::Value* pot = params.find("pot"); pot != nullptr) {
         const std::string& path = pot->as_string();
         if (!path.ends_with(".pot")) {
@@ -414,7 +398,6 @@ Reply l10n_extract(Session& session, const json::Value& params) {
         out["pot"] = path;
     }
 
-    // The messages each translation file lacks, added to it.
     if (const json::Value* add = params.find("add_to"); add != nullptr) {
         json::Object added;
         const json::Array& files = add->as_array();
@@ -485,8 +468,6 @@ Reply l10n_extract(Session& session, const json::Value& params) {
     return Reply::success(std::move(out));
 }
 
-// A .quest.json or .dialogue.json file's text: titles, journal entries, objectives, lines,
-// speakers and choices, which the npc module shows through tr.
 void collect_story(const json::Value& document, const std::string& file, Collector& out) {
     const auto add = [&](const json::Value* value) { out.add({}, text_of(value), {}, file); };
     if (file.ends_with(npc::kQuestSuffix)) {
@@ -523,7 +504,7 @@ void collect_story(const json::Value& document, const std::string& file, Collect
     }
 }
 
-} // namespace
+}
 
 std::vector<ExtractedMessage> extract_messages(Session& session) {
     Collector out;
@@ -547,7 +528,7 @@ std::vector<ExtractedMessage> extract_messages(Session& session) {
         }
         json::Value document;
         if (file == open) {
-            document = session.save().scene; // as it is now, unsaved edits included
+            document = session.save().scene;
         } else {
             const std::optional<std::string> text = read_text(session, file);
             if (!text) {
@@ -555,13 +536,12 @@ std::vector<ExtractedMessage> extract_messages(Session& session) {
             }
             auto parsed = json::parse(*text);
             if (!parsed) {
-                continue; // scene validate reports it
+                continue;
             }
             document = std::move(parsed).value();
         }
         collect_document(document, file, out);
     }
-    // The game's C++ sources.
     const json::Value project = read_project(session);
     const json::Value* sources = member(member(&project, "gameplay"), "sources");
     if (sources != nullptr && sources->is_array()) {
@@ -651,4 +631,4 @@ void register_l10n_extract(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

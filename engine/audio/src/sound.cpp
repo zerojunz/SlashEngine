@@ -124,7 +124,7 @@ void put_u32(std::string& out, std::uint32_t value) {
     put_u16(out, static_cast<std::uint16_t>(value >> 16U));
 }
 
-} // namespace
+}
 
 float db_to_linear(float db) {
     return std::exp(db * 0.11512925464970228420089957273422F);
@@ -169,7 +169,6 @@ Result<Sound> decode_sound(std::string_view data, std::string_view path) {
                                                           "\" is not a valid " + std::string(name) +
                                                           " file");
     };
-    // Opened in the file's own sample format first, to see what it is.
     ma_decoder decoder;
     if (open(ma_format_unknown, 0, decoder) != MA_SUCCESS) {
         return invalid();
@@ -182,9 +181,6 @@ Result<Sound> decode_sound(std::string_view data, std::string_view path) {
         ma_decoder_uninit(&decoder);
         return invalid();
     }
-    // Mono and stereo play as they are; more channels are mixed down to two. Integer samples
-    // are read as 32-bit integers, which every integer size converts to exactly, then scaled
-    // (an 8-bit 192 is 0.5), rather than by miniaudio's float conversion.
     const bool integer = format != ma_format_f32;
     ma_decoder_uninit(&decoder);
     channels = std::min<ma_uint32>(channels, 2);
@@ -198,7 +194,6 @@ Result<Sound> decode_sound(std::string_view data, std::string_view path) {
         length = 0;
     }
     if (sound.format == Sound::Format::Wav) {
-        // Every sample is decoded now.
         constexpr ma_uint64 kChunk = 4096;
         constexpr float kIntegerScale = 1.0F / 2147483648.0F;
         std::vector<float> samples;
@@ -224,7 +219,6 @@ Result<Sound> decode_sound(std::string_view data, std::string_view path) {
         sound.frames = static_cast<std::int64_t>(samples.size() / channels);
         sound.samples = std::move(samples);
     } else {
-        // Compressed sounds decode as they play; count their frames now if the format can't say.
         if (length == 0) {
             constexpr std::size_t kChunk = 4096;
             std::array<float, kChunk * 2> chunk{};
@@ -255,8 +249,6 @@ std::string encode_wav(std::span<const Frame> frames, int mix_rate, int bits, in
     const auto sample_size = static_cast<std::uint16_t>(eight ? 1 : 2);
     const auto frame_size = static_cast<std::uint32_t>(channels * sample_size);
     const auto data_size = static_cast<std::uint32_t>(frames.size() * 2 * sample_size);
-    // More than two channels name their speakers, as WAVE_FORMAT_EXTENSIBLE does: front left
-    // and right, center, LFE, back left and right (0x3F), then side left and right (0x600).
     const bool extensible = channels > 2;
     constexpr std::array<std::uint32_t, 4> kChannelMasks{0x3, 0xF, 0x3F, 0x63F};
     const std::uint32_t fmt_size = extensible ? 40 : 16;
@@ -266,17 +258,16 @@ std::string encode_wav(std::span<const Frame> frames, int mix_rate, int bits, in
     put_u32(out, 20 + fmt_size + data_size);
     out += "WAVEfmt ";
     put_u32(out, fmt_size);
-    put_u16(out, extensible ? 0xFFFE : 1); // WAVE_FORMAT_EXTENSIBLE or PCM
+    put_u16(out, extensible ? 0xFFFE : 1);
     put_u16(out, channels);
     put_u32(out, static_cast<std::uint32_t>(mix_rate));
     put_u32(out, static_cast<std::uint32_t>(mix_rate) * frame_size);
     put_u16(out, static_cast<std::uint16_t>(frame_size));
     put_u16(out, eight ? 8 : 16);
     if (extensible) {
-        put_u16(out, 22);             // the extension's size
-        put_u16(out, eight ? 8 : 16); // valid bits per sample
+        put_u16(out, 22);
+        put_u16(out, eight ? 8 : 16);
         put_u32(out, kChannelMasks.at(static_cast<std::size_t>(channels / 2) - 1));
-        // KSDATAFORMAT_SUBTYPE_PCM: 00000001-0000-0010-8000-00aa00389b71.
         put_u32(out, 1);
         put_u16(out, 0);
         put_u16(out, 0x10);
@@ -287,7 +278,6 @@ std::string encode_wav(std::span<const Frame> frames, int mix_rate, int bits, in
     const auto put = [&](float value) {
         const float clamped = std::clamp(value, -1.0F, 1.0F);
         if (eight) {
-            // 8-bit samples are unsigned, around 128.
             out +=
                 static_cast<char>(static_cast<std::uint8_t>(std::lround(clamped * 127.0F) + 128));
         } else {
@@ -433,7 +423,7 @@ json::Value stream_file_schema() {
     properties["initial_clip"]["description"] = "The clip it starts with. Default: the first.";
     json::Value& transitions = properties["transitions"];
     transitions["type"] = "array";
-    transitions["maxItems"] = 64 * 64; // each pair of clips, or any clip
+    transitions["maxItems"] = 64 * 64;
     transitions["description"] =
         "How interactive music goes from one clip to another. The first that fits wins, in this "
         "order: from and to both named, from named, to named, neither; with none, it changes on "
@@ -499,7 +489,6 @@ json::Value stream_file_schema() {
 
 namespace {
 
-// The kinds of .audio.json file, by the member that makes one.
 constexpr std::array<std::pair<std::string_view, StreamFile::Kind>, 9> kKinds{{
     {"source", StreamFile::Kind::Sound},
     {"streams", StreamFile::Kind::Randomizer},
@@ -512,10 +501,9 @@ constexpr std::array<std::pair<std::string_view, StreamFile::Kind>, 9> kKinds{{
     {"graph", StreamFile::Kind::Graph},
 }};
 
-// Members only some kinds take, and the message for the others.
 struct KindKey {
     std::string_view key;
-    std::uint16_t kinds; // a bit per Kind
+    std::uint16_t kinds;
     std::string_view who;
 };
 
@@ -547,7 +535,6 @@ constexpr std::array<KindKey, 15> kKindKeys{{
     {"transitions", bit(StreamFile::Kind::Interactive), kInteractiveOnly},
 }};
 
-// A clip's index by name, or -1 with an error at `at` naming the closest clip.
 int clip_index(const json::Array& clips, std::string_view name, const std::string& at,
                std::vector<json::ValidationError>& errors) {
     std::vector<std::string_view> names;
@@ -621,7 +608,7 @@ void validate_clips(const json::Value& doc, std::vector<json::ValidationError>& 
     }
 }
 
-} // namespace
+}
 
 std::vector<json::ValidationError> validate_stream_file(const json::Value& doc) {
     std::vector<json::ValidationError> errors = json::validate(doc, stream_file_schema());
@@ -739,7 +726,6 @@ Result<StreamFile> parse_stream_file(const json::Value& doc) {
     if (const json::Value* end = doc.find("loop_end"); end != nullptr) {
         out.loop_end = end->as_int();
     }
-    // A playlist loops unless told not to.
     out.loop = out.kind == StreamFile::Kind::Playlist;
     if (const json::Value* loop = doc.find("loop"); loop != nullptr) {
         out.loop = loop->as_bool();
@@ -842,4 +828,4 @@ Result<StreamFile> parse_stream_file(const json::Value& doc) {
     return out;
 }
 
-} // namespace slash::audio
+}

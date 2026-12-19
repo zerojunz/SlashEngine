@@ -1,6 +1,3 @@
-// A game's denoiser (denoiser.hpp): the registry, choosing one, project.json's
-// rendering.ray_tracing.denoiser, and the devices handing it a frame's ray-traced passes to denoise
-// in place before the mesh pass lights the frame from them.
 
 #include "devices.hpp"
 
@@ -33,7 +30,6 @@ std::string error_of(const slash::Result<T>& result) {
     return result.ok() ? "(succeeded)" : result.error().message;
 }
 
-// What the test denoiser was given for a call.
 struct Seen {
     render::Backend backend = render::Backend::Null;
     bool commands = false;
@@ -43,16 +39,14 @@ struct Seen {
     bool depth_image = false;
     float depth_center = 0.0F;
     std::size_t motion_values = 0;
-    // Whether each pass came: shadows' two halves, occlusion, reflections, ambient light.
     std::array<bool, 5> passes{};
     bool reset = false;
 };
 
-// What the test denoiser does to the passes it gets.
 enum class Doing : std::uint8_t {
-    Nothing, // leaves them
-    Darken,  // sets every shadow, occlusion and ambient light to 0
-    Fail,    // writes 0s, then fails
+    Nothing,
+    Darken,
+    Fail,
 };
 
 struct Recorder {
@@ -103,7 +97,6 @@ private:
     Recorder* recorder_;
 };
 
-// Adds "test_denoiser" for the test's length, which records into recorder; supports says runs.
 struct Added {
     Recorder recorder;
 
@@ -134,7 +127,6 @@ Float3 sum(const Float3& a, const Float3& b) {
     return {a[0] + b[0], a[1] + b[1], a[2] + b[2]};
 }
 
-// A square of side size around center, facing normal.
 std::vector<Vertex3D> quad(const Float3& center, const Float3& u, const Float3& up,
                            const Float3& normal, float size) {
     const auto corner = [&](float s, float t) {
@@ -151,7 +143,6 @@ std::vector<Vertex3D> quad(const Float3& center, const Float3& u, const Float3& 
     return {top_left, top_right, bottom_right, top_left, bottom_right, bottom_left};
 }
 
-// A cube of side 1 around the origin.
 std::vector<Vertex3D> cube() {
     struct Face {
         Float3 normal;
@@ -179,8 +170,6 @@ render::Mat4 moved(float x, float y, float z) {
     return {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1};
 }
 
-// A camera above a floor with a cube on it, a light from the side with ray-traced shadows, and
-// ray-traced ambient occlusion (and, with lit, ambient light), denoised by denoiser.
 render::Scene3D traced_scene(const std::string& denoiser, bool lit = false) {
     render::Scene3D scene;
     scene.camera = render::look_at({0.0F, 6.0F, 0.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, -1.0F});
@@ -200,7 +189,6 @@ render::Scene3D traced_scene(const std::string& denoiser, bool lit = false) {
     return scene;
 }
 
-// The sum of a picture's green channel.
 long brightness(const Image& image) {
     long total = 0;
     for (std::size_t i = 1; i < image.pixels.size(); i += 4) {
@@ -209,7 +197,6 @@ long brightness(const Image& image) {
     return total;
 }
 
-// Draws scene frames times into one size x size target, and reads the last.
 Image draw(render::RenderDevice& device, const render::Scene3D& scene, int frames = 1,
            std::uint32_t size = 24) {
     auto target = device.create_texture({.width = size, .height = size, .render_target = true});
@@ -237,7 +224,7 @@ Image draw(render::RenderDevice& device, const render::Scene3D& scene, int frame
     return image.value();
 }
 
-} // namespace
+}
 
 TEST_CASE("Games add denoisers by name") {
     render::clear_added_denoisers();
@@ -253,7 +240,6 @@ TEST_CASE("Games add denoisers by name") {
     CHECK(render::find_denoiser("nrd"));
     CHECK_FALSE(render::find_denoiser("fidelityfx"));
 
-    // Chosen where it is added and runs, on a device that traces rays.
     const auto software = render::create_software_device();
     CHECK(render::choose_denoiser("nrd", *software));
     CHECK_FALSE(render::choose_denoiser("", *software));
@@ -278,7 +264,6 @@ TEST_CASE("The software device hands a denoiser the frame's ray-traced passes to
     const auto device = render::create_software_device();
     const Image plain = draw(*device, traced_scene(""));
     Added added;
-    // Left as they are, the passes light the frame as without a denoiser.
     const Image kept = draw(*device, traced_scene("test_denoiser"), 2);
     CHECK(kept.pixels == plain.pixels);
     REQUIRE(added.recorder.calls.size() == 2);
@@ -289,29 +274,25 @@ TEST_CASE("The software device hands a denoiser the frame's ray-traced passes to
     CHECK(first.width == 24);
     CHECK(first.height == 24);
     CHECK(first.depth_values == std::size_t{24} * 24);
-    CHECK(first.depth_center > 0.0F); // the cube's top
-    CHECK(first.motion_values == 0);  // no TAA: no motion vectors
+    CHECK(first.depth_center > 0.0F);
+    CHECK(first.motion_values == 0);
     CHECK(first.passes == std::array{true, true, true, false, false});
     CHECK(first.reset);
     CHECK_FALSE(added.recorder.calls.back().reset);
 
-    // Darkened, the frame is darker.
     added.recorder.calls.clear();
     added.recorder.doing = Doing::Darken;
     CHECK(brightness(draw(*device, traced_scene("test_denoiser"))) < brightness(plain) - 1000);
 
-    // Failing, the frame is lit by the passes as traced, and it fails only for itself.
     added.recorder.doing = Doing::Fail;
     CHECK(draw(*device, traced_scene("test_denoiser"), 2).pixels == plain.pixels);
 
-    // With ray-traced ambient light, it comes too, as traced.
     added.recorder.calls.clear();
     added.recorder.doing = Doing::Nothing;
     (void)draw(*device, traced_scene("test_denoiser", true));
     REQUIRE(added.recorder.calls.size() == 1);
     CHECK(added.recorder.calls.front().passes == std::array{true, true, true, false, true});
 
-    // With TAA, the motion vectors come too.
     added.recorder.calls.clear();
     render::Scene3D taa = traced_scene("test_denoiser");
     taa.use_taa = true;

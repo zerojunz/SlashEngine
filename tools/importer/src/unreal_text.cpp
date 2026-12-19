@@ -23,7 +23,6 @@
 namespace slash::importer::unreal_text {
 namespace {
 
-// Where each of text's top-level parts ends: at commas outside quotes and parentheses.
 std::vector<std::string_view> top_level_parts(std::string_view text) {
     std::vector<std::string_view> out;
     std::size_t start = 0;
@@ -48,7 +47,6 @@ std::vector<std::string_view> top_level_parts(std::string_view text) {
     return out;
 }
 
-// Where a part's '=' is, outside quotes and parentheses; npos for an item with no key.
 std::size_t key_end(std::string_view part) {
     int depth = 0;
     bool quoted = false;
@@ -67,7 +65,7 @@ std::size_t key_end(std::string_view part) {
     return std::string_view::npos;
 }
 
-} // namespace
+}
 
 std::string_view trimmed(std::string_view text) {
     while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front())) != 0) {
@@ -79,9 +77,6 @@ std::string_view trimmed(std::string_view text) {
     return text;
 }
 
-// A value as Unreal writes it as text (ExportText: (Key=Value,...), (Item,Item), "quoted" or a
-// bare word) as JSON: structs as objects, lists as arrays, the rest as strings. Keys written with
-// an index, Inputs(0)=..., gather into arrays.
 json::Value text_tree(std::string_view text) {
     text = trimmed(text);
     if (text.size() >= 2 && text.front() == '"' && text.back() == '"') {
@@ -125,10 +120,6 @@ json::Value text_tree(std::string_view text) {
 
 namespace {
 
-// --- T3D ---
-
-// One object of a T3D file: its class (NiagaraNodeFunctionCall), its path (/Game/FX/NS_Fire.
-// NS_Fire:Sparks_0.NiagaraScriptSource_0...), its properties as written and its graph pins.
 struct Object {
     std::string cls;
     std::string path;
@@ -145,8 +136,6 @@ struct Object {
     }
 };
 
-// A T3D file's objects by path. Unreal writes each object twice: its class and name first, then,
-// further down, its properties; both go to one Object.
 struct Document {
     std::vector<Object> objects;
     std::map<std::string, std::size_t, std::less<>> by_path;
@@ -157,7 +146,6 @@ struct Document {
     }
 };
 
-// A Begin Object line's attribute: Name="X" as X.
 std::string_view attribute(std::string_view line, std::string_view key) {
     std::size_t at = 0;
     while ((at = line.find(key, at)) != std::string_view::npos) {
@@ -175,8 +163,6 @@ std::string_view attribute(std::string_view line, std::string_view key) {
     return {};
 }
 
-// What a reference names, between its quotes: /Game/A/B.B for /Script/Engine.StaticMesh'/Game/A/
-// B.B', Sparks_0 for /Script/Niagara.NiagaraEmitter'Sparks_0'.
 std::string_view referenced(std::string_view reference) {
     reference = trimmed(reference);
     if (reference.size() >= 2 && reference.front() == '"' && reference.back() == '"') {
@@ -190,7 +176,6 @@ std::string_view referenced(std::string_view reference) {
     return reference.substr(open + 1, close - open - 1);
 }
 
-// An asset's package: /Game/A/B for /Game/A/B.B.
 std::string package_of(std::string_view object) {
     const std::size_t slash = object.rfind('/');
     const std::size_t dot = object.find('.', slash == std::string_view::npos ? 0 : slash);
@@ -199,7 +184,7 @@ std::string package_of(std::string_view object) {
 
 Document read_t3d(std::string_view text) {
     Document doc;
-    std::vector<std::size_t> open; // the objects being read, npos for one that isn't kept
+    std::vector<std::size_t> open;
     constexpr auto kNone = static_cast<std::size_t>(-1);
     std::size_t start = 0;
     while (start < text.size()) {
@@ -246,13 +231,10 @@ Document read_t3d(std::string_view text) {
     return doc;
 }
 
-// --- Values ---
-
 std::string number_text(float value) {
     return json::write(json::Value(value), json::Style::Compact);
 }
 
-// (X=a,Y=b,...) or, for a color, (R=a,G=b,...), from the components' text.
 std::string struct_text(const std::vector<std::string>& parts, bool color) {
     static constexpr std::array<std::string_view, 4> kVector{"X", "Y", "Z", "W"};
     static constexpr std::array<std::string_view, 4> kColor{"R", "G", "B", "A"};
@@ -265,10 +247,6 @@ std::string struct_text(const std::vector<std::string>& parts, bool color) {
     return out + ")";
 }
 
-// The values of a parameter store (rapid iteration parameters, a system's user parameters) by
-// name, as Unreal writes such values as text: a number, (X=..,Y=..,Z=..) or (R=..,G=..,B=..,A=..).
-// Its bytes don't say their types, so sizes do: four bytes are a float unless they read as a
-// small whole number or -1 (true), as ints, bools and enums are kept.
 std::map<std::string, std::string> parameter_values(const json::Value& store) {
     struct Entry {
         std::size_t offset = 0;
@@ -346,10 +324,6 @@ std::map<std::string, std::string> parameter_values(const json::Value& store) {
     return out;
 }
 
-// --- Graphs ---
-
-// An emitter's graph: its nodes by name, the override pins that set its functions' inputs by
-// "Function.Input", and its functions' names.
 class Graph {
 public:
     Graph(const Document& doc, const Object& graph, std::map<std::string, std::string> constants,
@@ -380,8 +354,6 @@ public:
         }
     }
 
-    // Each stack's modules, by the script it runs in, in order: walked back from each output
-    // node along the parameter map.
     json::Object scripts() {
         json::Object out;
         for (const auto& [name, node] : nodes_) {
@@ -441,7 +413,6 @@ private:
         return nullptr;
     }
 
-    // The node a pin's first link reaches, and that link's pin ID.
     [[nodiscard]] std::pair<const Object*, std::string> link(const json::Value* pin) const {
         if (pin == nullptr) {
             return {};
@@ -466,8 +437,6 @@ private:
 
     [[nodiscard]] const Object* linked(const json::Value* pin) const { return link(pin).first; }
 
-    // Whether a parameter map set node only holds the inputs of the functions after it, as the
-    // stack's override nodes do, rather than being a Set Parameters module.
     [[nodiscard]] bool overrides_only(const Object& node) const {
         return std::ranges::all_of(node.pins, [&](const json::Value& pin) {
             const std::string name = string_at(pin, "PinName");
@@ -507,8 +476,6 @@ private:
         return out;
     }
 
-    // A function's inputs: its static switches, then what the script's rapid iteration parameters
-    // hold, then what override pins set.
     json::Object inputs_of(const Object& node, int depth) {
         json::Object out;
         const std::string name = function_name(node);
@@ -537,7 +504,6 @@ private:
         return out;
     }
 
-    // A static switch's value: an enum's by its display name.
     [[nodiscard]] std::string switch_value(const json::Value& pin) const {
         std::string value = string_at(pin, "DefaultValue");
         const std::string type(referenced(string_at(pin, "PinType.PinSubCategoryObject")));
@@ -550,9 +516,6 @@ private:
         return value;
     }
 
-    // What an override pin gives its input: the parameter or dynamic input linked to it, else
-    // the value typed into it; nullopt for an unlinked pin with none, which leaves the input's
-    // rapid iteration parameter.
     std::optional<json::Value> pin_value(const json::Value& pin, std::string_view input,
                                          int depth) {
         const auto [source, source_pin] = link(&pin);
@@ -589,7 +552,6 @@ private:
             return out;
         }
         if (source->cls == "NiagaraNodeInput") {
-            // A data interface (a curve, say) is an object of its own under the node.
             const std::string inside = source->path + ".";
             for (const Object& object : doc_.objects) {
                 if (object.path.starts_with(inside) &&
@@ -604,7 +566,6 @@ private:
         return json::Object{{"value", "(Node=" + slash::quoted(source->cls) + ")"}};
     }
 
-    // A value typed into a pin as Unreal writes such values: "1,2,3" as a vector or color.
     static std::string typed_value(const std::string& value, std::string_view input) {
         std::vector<std::string> parts;
         std::size_t start = 0;
@@ -649,7 +610,6 @@ json::Value emitter_of(const Document& doc, const Object& emitter, const json::V
     }
     out["data"] = std::move(data);
 
-    // The values every script of the emitter keeps for its modules' inputs.
     std::map<std::string, std::string> constants;
     const std::string prefix = emitter.path + ".";
     const Object* graph = nullptr;
@@ -698,7 +658,7 @@ json::Value emitter_of(const Document& doc, const Object& emitter, const json::V
     return out;
 }
 
-} // namespace
+}
 
 json::Value niagara_from_text(std::string_view text, const json::Value& enums) {
     const Document doc = read_t3d(text);
@@ -741,4 +701,4 @@ json::Value niagara_from_text(std::string_view text, const json::Value& enums) {
     return out;
 }
 
-} // namespace slash::importer::unreal_text
+}

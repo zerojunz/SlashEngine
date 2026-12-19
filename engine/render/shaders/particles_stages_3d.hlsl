@@ -1,19 +1,6 @@
-// Simulation stages on a 3D particle system, after Unreal's Niagara simulation stages, a thread a
-// slot. Stage 0 keeps each particle's place and velocity in snapshot and writes its slot's key:
-// the Morton code of its cell of side neighbor_radius (each coordinate's low 10 bits), then its
-// index, particles not live and slots after the last particle sorting last.
-// particles_sort_3d.hlsl's bitonic steps then sort the keys, so a cell's particles lie together.
-// Stage 1 runs each live particle's stages: the nearest max_neighbors live particles within
-// neighbor_radius, found with a binary search in the cell round it and its 26 neighbors (8 when
-// flat), push it apart, pull it toward their middle and turn it toward their velocity; curl noise
-// swirls it, drag slows it and the speed limits hold it, and the change moves it this step too.
-// It reads the others from snapshot, so no thread sees another's result. Its CPU twin is
-// run_particle_stages_3d in src/particles3d.cpp, which this follows line for line; a change to
-// one goes in the other.
 
 #include "particles_3d.hlsl"
 
-// Three buffers written, so Metal's indexes follow on from the uniforms'.
 #ifdef SLASH_MSL
 #define READ_WRITE_PARTICLES register(u1)
 #define READ_WRITE_SNAPSHOT register(u2)
@@ -120,7 +107,6 @@ float3 stage_noise_slope(float3 p, uint noise_seed, bool flat) {
                   dw * (k3 + (k6 * u) + (k5 * v) + (k7 * u * v)));
 }
 
-// particle_curl_3d.
 float3 stage_curl(float3 p, float time, uint noise_seed, bool flat) {
     float3 at = float3(p.x + (0.37 * time), p.y + (0.71 * time), p.z + (0.53 * time));
     if (flat) {
@@ -133,7 +119,6 @@ float3 stage_curl(float3 p, float time, uint noise_seed, bool flat) {
     return float3(c.y - b.z, a.z - c.x, b.x - a.y);
 }
 
-// particle_cell_code_3d.
 uint spread_bits(int coordinate) {
     uint v = uint(coordinate) & 0x3FFu;
     v = (v | (v << 16u)) & 0x030000FFu;

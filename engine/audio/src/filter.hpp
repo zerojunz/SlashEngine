@@ -6,8 +6,6 @@
 
 namespace slash::audio {
 
-// A biquad filter's coefficients from a
-// mode, cutoff, resonance and gain, and a processor that runs one channel through them.
 class Filter {
 public:
     struct Coeffs {
@@ -28,12 +26,9 @@ public:
         HighShelf
     };
 
-    // One channel's history.
     class Processor {
     public:
         void set_filter(const Filter* filter, bool clear_history = true);
-        // With a length, the coefficients move from the old ones to the new over that many
-        // samples, which process_one_interp steps through.
         void update_coeffs(int interp_buffer_len = 0);
 
         void process_one(float& sample) {
@@ -83,4 +78,4 @@ private:
     Mode mode_ = Mode::LowPass;
 };
 
-} // namespace slash::audio
+}

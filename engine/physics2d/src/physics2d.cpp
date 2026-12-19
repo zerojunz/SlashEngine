@@ -36,7 +36,6 @@ json::Value number_property(std::string_view description, double fallback) {
     return property;
 }
 
-// Box2D's world settings, by project.json's names: numbers with their range and switches.
 struct NumberSetting {
     const char* name;
     float Settings::*field;
@@ -78,12 +77,10 @@ constexpr SwitchSetting kSwitchSettings[] = {
      "Whether contacts are made a little before bodies touch, so fast ones don't pass through."},
 };
 
-// Box2D's own checks fail as SLASH_ASSERT does: logged, then the program stops.
 int on_box2d_assert(const char* condition, const char* file, int line) {
     slash::detail::assert_failed(condition, "Box2D check failed", file, line);
 }
 
-// Box2D's lengths are pixels: its tolerances suit objects about kPixelsPerMeter across.
 void set_up_box2d() {
     static const bool done = [] {
         b2SetLengthUnitsPerMeter(detail::kPixelsPerMeter);
@@ -108,7 +105,6 @@ b2QueryFilter query_filter(const QueryFilter& filter) {
     return {.categoryBits = detail::kQueryBit, .maskBits = filter.collision_mask};
 }
 
-// The space with its Box2D world up to date, or nullptr if it has no bodies.
 Space* synced(world::World& world) {
     Space* space = find_space(world);
     if (space == nullptr) {
@@ -118,7 +114,6 @@ Space* synced(world::World& world) {
     return b2World_IsValid(space->id()) ? space : nullptr;
 }
 
-// Entities by ID, each once, at most max of them.
 std::vector<entt::entity> sorted(const world::World& world, std::vector<entt::entity> entities,
                                  std::size_t max) {
     std::sort(entities.begin(), entities.end(),
@@ -133,7 +128,7 @@ std::vector<entt::entity> sorted(const world::World& world, std::vector<entt::en
 struct Overlaps {
     const QueryFilter* filter = nullptr;
     std::vector<entt::entity> found;
-    b2Vec2 point = b2Vec2_zero; // overlap_point only
+    b2Vec2 point = b2Vec2_zero;
 };
 
 bool collect_overlap(b2ShapeId shape, void* context) {
@@ -162,7 +157,6 @@ struct RayQuery {
 float closest_hit(b2ShapeId shape, b2Vec2 point, b2Vec2 normal, float fraction, void* context) {
     auto& query = *static_cast<RayQuery*>(context);
     const ShapeInfo* info = info_of(shape);
-    // A ray that starts inside a shape comes with no normal; it doesn't hit.
     if (!accepts(info, *query.filter) || (normal.x == 0.0F && normal.y == 0.0F)) {
         return -1.0F;
     }
@@ -179,7 +173,6 @@ float closest_hit(b2ShapeId shape, b2Vec2 point, b2Vec2 normal, float fraction, 
     return fraction;
 }
 
-// A shape's outlines for Box2D's overlap test, each at most B2_MAX_POLYGON_VERTICES points.
 std::vector<b2ShapeProxy> proxies(const world::Collider2D& shape, Vec2 position, float rotation) {
     const detail::ShapePlacement place{.rotation = b2MakeRot(shape.rotation),
                                        .position = shape.position,
@@ -226,7 +219,7 @@ std::vector<b2ShapeProxy> proxies(const world::Collider2D& shape, Vec2 position,
     return out;
 }
 
-} // namespace
+}
 
 json::Value settings_schema() {
     const Settings defaults;
@@ -341,9 +334,7 @@ void install(world::World& world, const Settings& settings) {
     world::set_hair_source_2d(world, [space](const world::World& /*world*/, entt::entity entity) {
         return space->hair_strands(entity);
     });
-    // Fluids pour round and push its bodies.
     world::set_fluid_host_2d(world, detail::fluid_host_2d(space));
-    // Water measures its shores against what doesn't move.
     world::set_water_host_2d(world, detail::water_host_2d(world));
     world.add_memory_source("physics2d",
                             [space](const world::World& /*world*/) { return space->memory(); });
@@ -456,4 +447,4 @@ void apply_torque_impulse(world::World& world, entt::entity entity, float impuls
     }
 }
 
-} // namespace slash::physics2d
+}

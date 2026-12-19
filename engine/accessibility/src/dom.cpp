@@ -10,8 +10,6 @@
 namespace slash::accessibility {
 namespace {
 
-// The roles (ui::AccessElement::role) as WAI-ARIA's, as a browser's accessibility tree maps
-// AccessKit's to its platform's; the window is the application a game's keys go to.
 std::string_view aria_role(std::string_view role) {
     constexpr std::array<std::pair<std::string_view, std::string_view>, 19> kRoles{{
         {"window", "application"},
@@ -55,7 +53,7 @@ std::string id_list(const std::vector<std::uint64_t>& ids) {
 
 using detail::has_flag;
 
-} // namespace
+}
 
 std::string dom_id(std::uint64_t node) {
     return "slash-a11y-" + std::to_string(node);
@@ -69,7 +67,6 @@ DomElement dom_element(const Node& node) {
     };
     const bool text = node.role == "static_text";
     const bool field = detail::is_field(node);
-    // A label reads its text; a field its contents, named by its label; the rest by their names.
     if (text) {
         out.text = !node.value.empty() ? node.value : node.name;
     } else {
@@ -101,7 +98,6 @@ DomElement dom_element(const Node& node) {
         set("aria-haspopup", "menu");
     }
     if (node.checked) {
-        // A toggle button is pressed; the rest are checked.
         set(out.role == "button" ? "aria-pressed" : "aria-checked",
             *node.checked ? "true" : "false");
     }
@@ -135,7 +131,6 @@ DomElement dom_element(const Node& node) {
             set(name, id_list(*ids));
         }
     }
-    // What the page passes back: a click, and focus for controls that take it.
     std::string actions;
     for (const std::string_view action : {std::string_view("click"), std::string_view("focus")}) {
         if (detail::takes(node, action)) {
@@ -186,4 +181,4 @@ std::vector<Request> dom_requests(const json::Value& queued) {
     return out;
 }
 
-} // namespace slash::accessibility
+}

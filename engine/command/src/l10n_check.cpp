@@ -1,5 +1,3 @@
-// l10n.check: what a game's translations get wrong. It reads the translation files against the
-// messages l10n.extract finds, and lays out every scene in each language to see what doesn't fit.
 #include "l10n_check.hpp"
 
 #include "slash/command/l10n.hpp"
@@ -27,21 +25,19 @@
 namespace slash::command {
 namespace {
 
-using Key = std::pair<std::string, std::string>; // context, message
+using Key = std::pair<std::string, std::string>;
 
 constexpr std::int64_t kDefaultMax = 50;
 constexpr std::int64_t kMaxMax = 500;
 
-// What one check found.
 struct Issue {
-    std::string check; // "file", "placeholders", "overflow", "glyphs", "missing" or "stale"
+    std::string check;
     std::string file;
     std::string id{};     // NOLINT(readability-redundant-member-init): the control, in a scene
     std::string locale{}; // NOLINT(readability-redundant-member-init): "" for every locale
     std::string message;
 };
 
-// What gets in the way of a message being shown, sorted out as the checks find it.
 class Findings {
 public:
     void error(Issue issue) { add(errors_, std::move(issue)); }
@@ -103,7 +99,6 @@ private:
     std::map<std::string, std::int64_t> counts_;
 };
 
-// A message as a check names it: "Open" (door).
 std::string named(const Key& key) {
     std::string out = quoted(key.second);
     if (!key.first.empty()) {
@@ -112,17 +107,14 @@ std::string named(const Key& key) {
     return out;
 }
 
-// A translation file the project lists, read again.
 struct ListedFile {
     std::string path;
     l10n::TranslationFile file;
 };
 
-// The source of each message to hold translations to: the fallback locale's own translation
-// where it has one (projects that key messages by ID, as MENU_PLAY), else the message itself.
 struct Sources {
     const l10n::Translation* fallback = nullptr;
-    std::map<Key, std::string> plurals; // msgid_plural of plural messages, from l10n.extract
+    std::map<Key, std::string> plurals;
 
     [[nodiscard]] std::string singular(const Key& key) const {
         if (fallback != nullptr) {
@@ -160,7 +152,6 @@ void check_placeholders(const std::vector<ListedFile>& files, const Sources& sou
             }
             const bool is_fallback = translation.locale() == fallback;
             for (const auto& [key, forms] : translation.messages()) {
-                // The fallback's own translations are held to the messages they translate.
                 std::string singular = key.second;
                 std::optional<std::string> plural;
                 if (!is_fallback) {
@@ -174,7 +165,6 @@ void check_placeholders(const std::vector<ListedFile>& files, const Sources& sou
                     if (forms[i].empty()) {
                         continue;
                     }
-                    // A plural message's forms all take the count, as its msgid_plural does.
                     const std::string& source = plural ? *plural : singular;
                     if (const std::string problem = l10n::placeholder_problem(source, forms[i]);
                         !problem.empty()) {
@@ -194,13 +184,11 @@ void check_placeholders(const std::vector<ListedFile>& files, const Sources& sou
     }
 }
 
-// The messages each locale lacks (warnings: they show in the fallback or as written), and those
-// translated that the game no longer shows (warnings: tr may build them at run time).
 void check_coverage(const std::vector<ListedFile>& files,
                     const std::vector<ExtractedMessage>& messages,
                     const std::vector<std::string>& locales, Findings& out) {
     struct Coverage {
-        std::string file; // the first file with the locale
+        std::string file;
         std::set<Key> translated;
     };
     std::map<std::string, Coverage> by_locale;
@@ -226,7 +214,6 @@ void check_coverage(const std::vector<ListedFile>& files,
         if (own == by_locale.end()) {
             continue;
         }
-        // A regional locale takes what its language's translation has, as lookups do.
         const std::string language = l10n::Locale::parse(locale, false).language;
         const auto broader = language != locale ? by_locale.find(language) : by_locale.end();
         for (const ExtractedMessage& message : messages) {
@@ -241,7 +228,7 @@ void check_coverage(const std::vector<ListedFile>& files,
                          .message = named(key) + " has no translation"});
         }
         if (messages.empty()) {
-            continue; // nothing to hold the files to
+            continue;
         }
         for (const Key& key : own->second.translated) {
             if (!shown.contains(key)) {
@@ -255,10 +242,9 @@ void check_coverage(const std::vector<ListedFile>& files,
     }
 }
 
-// What each control shows: whether its text doesn't fit, and the glyphs its font lacks.
 struct Shown {
     std::string text;
-    bool cut = false; // wider or taller than its rect, trimmed, or lines hidden
+    bool cut = false;
     std::size_t missing = 0;
 };
 
@@ -284,8 +270,6 @@ std::map<std::string, Shown> shown_controls(const world::World& world) {
     return out;
 }
 
-// Lays out a scene in each locale (and pseudolocalized), reporting text that fits as written but
-// not translated, and glyphs the translated text needs that its font lacks.
 void check_scene(Session& host, const std::string& path, const std::vector<std::string>& locales,
                  bool pseudo, Findings& out) {
     SessionOptions options = host.options();
@@ -297,10 +281,10 @@ void check_scene(Session& host, const std::string& path, const std::vector<std::
     json::Value params;
     params["path"] = path;
     if (!session.call("scene.open", params).ok) {
-        return; // scene validate reports it
+        return;
     }
     if (path == host.scene_path()) {
-        session.restore(host.save()); // as it is now, unsaved edits included
+        session.restore(host.save());
     }
     world::World& world = session.world();
     const std::map<std::string, Shown> written = shown_controls(world);
@@ -311,7 +295,7 @@ void check_scene(Session& host, const std::string& path, const std::vector<std::
         for (const auto& [id, shown] : shown_controls(world)) {
             const auto before = written.find(id);
             if (before == written.end() || before->second.text == shown.text) {
-                continue; // not translated here
+                continue;
             }
             if (shown.cut && !before->second.cut) {
                 out.error({.check = "overflow",
@@ -355,7 +339,6 @@ Reply l10n_check(Session& session, const json::Value& params) {
         return max != nullptr ? max->as_int() : kDefaultMax;
     };
 
-    // The files, as the game reads them.
     for (const l10n::FileProblem& problem : l10n::problems(world)) {
         std::string message;
         if (problem.line > 0) {
@@ -369,7 +352,7 @@ Reply l10n_check(Session& session, const json::Value& params) {
     for (const std::string& path : settings.translations) {
         auto text = session.read_project_file(path);
         if (!text || !text.value()) {
-            continue; // a problem above
+            continue;
         }
         auto read = l10n::read_translation_file(path, *text.value());
         if (!read) {
@@ -383,7 +366,6 @@ Reply l10n_check(Session& session, const json::Value& params) {
         files.push_back({path, std::move(read).value()});
     }
 
-    // The locales to check: those asked for, else every one translated.
     std::vector<std::string> locales = all_locales;
     if (const json::Value* asked = params.find("locales"); asked != nullptr) {
         locales.clear();
@@ -422,7 +404,6 @@ Reply l10n_check(Session& session, const json::Value& params) {
     check_placeholders(files, sources, settings.fallback, locales, findings);
     check_coverage(files, messages, locales, findings);
 
-    // Every scene, laid out in each locale.
     std::int64_t scenes = 0;
     const bool pseudo = [&] {
         const json::Value* value = params.find("pseudolocalization");
@@ -456,7 +437,7 @@ Reply l10n_check(Session& session, const json::Value& params) {
     return Reply::success(std::move(out));
 }
 
-} // namespace
+}
 
 void register_l10n_check(Registry& registry) {
     using enum Capability;
@@ -497,4 +478,4 @@ void register_l10n_check(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

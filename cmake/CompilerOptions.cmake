@@ -1,16 +1,10 @@
-# Shared compiler settings for SlashEngine targets.
 
-# Warnings, and MSVC's /bigobj, for every target we own (engine, tools and tests).
 function(slash_target_warnings target)
     if(MSVC)
-        # /bigobj: sources that register every component, and the tests, make more sections
-        # than an MSVC object file holds by default.
         target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8 /bigobj)
         if(SLASH_WARNINGS_AS_ERRORS)
             target_compile_options(${target} PRIVATE /WX)
         endif()
-        # A double-precision engine rounds positions to floats wherever they meet the renderer,
-        # fonts and float math.
         if(SLASH_PRECISION STREQUAL "double")
             target_compile_options(${target} PRIVATE /wd4244 /wd4305)
         endif()
@@ -27,7 +21,6 @@ function(slash_target_warnings target)
     endif()
 endfunction()
 
-# Engine libraries build without exceptions or RTTI; errors travel as slash::Result.
 function(slash_engine_target target)
     slash_target_warnings(${target})
     if(MSVC)

@@ -1,10 +1,3 @@
-// Particle attractors in 3D: in main.scene.json a sheet of dust hangs in the air over a 6 by 6
-// meter square. A sphere (the well) pulls the dust near it in, a box (the gust) pushes the dust
-// inside it along its -z as a wind does, and a vector field (the swirl) turns the dust inside it
-// round the y axis by a 3D texture of directions.
-//
-// This program makes the swirl's texture, then checks what the attractors did with particles.eval
-// as an agent would, with no screenshot.
 
 #include "slash/canvas/gpu_particles.hpp"
 #include "slash/command/builtin.hpp"
@@ -35,7 +28,6 @@ namespace json = slash::json;
 namespace render = slash::render;
 namespace world = slash::world;
 
-// Stops with the error if a call fails, so the output never hides one.
 void check(const slash::Result<void>& result) {
     if (!result) {
         std::fprintf(stderr, "%s\n", result.error().message.c_str());
@@ -43,10 +35,6 @@ void check(const slash::Result<void>& result) {
     }
 }
 
-// The swirl's field, 4 texels a side: each texel's color c pushes along c * 2 - 1, here round the y
-// axis, counterclockwise seen from above. Its 4 slices front to back are cut 2 across and 2 down
-// from an 8x8 image; games ship such a PNG made in a tool, this one is made here so the example has
-// no binary file.
 void write_swirl() {
     constexpr int kSide = 4;
     constexpr std::size_t kBytes = std::size_t{8} * 8 * 4;
@@ -54,12 +42,10 @@ void write_swirl() {
     for (int z = 0; z < kSide; ++z) {
         for (int y = 0; y < kSide; ++y) {
             for (int x = 0; x < kSide; ++x) {
-                // The texel's center in the box, from -1 to 1 across it.
                 const float px = ((static_cast<float>(x) + 0.5F) / 2.0F) - 1.0F;
                 const float pz = ((static_cast<float>(z) + 0.5F) / 2.0F) - 1.0F;
                 const float length = std::sqrt((px * px) + (pz * pz));
                 const std::array<float, 3> push{-pz / length, 0.0F, px / length};
-                // Slice z sits at column z % 2 and row z / 2 of the image.
                 const int column = ((z % 2) * kSide) + x;
                 const int row = ((z / 2) * kSide) + y;
                 const auto at = static_cast<std::size_t>((row * 8) + column) * 4;
@@ -75,7 +61,6 @@ void write_swirl() {
     std::puts("wrote swirl.png: 8x8, 4 slices of 4x4");
 }
 
-// Prints the call as an agent would make it, then the reply.
 json::Value call(command::Session& session, std::string_view name, std::string_view params) {
     const json::Value value = json::parse(params).value();
     std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -86,7 +71,6 @@ json::Value call(command::Session& session, std::string_view name, std::string_v
     return reply.value;
 }
 
-// Prints what scene validation finds in the open world's 3D entities.
 void validate(const command::Session& session) {
     const auto problems = slash::scene3d::check_meshes(session.world());
     std::printf("problems: %zu\n", problems.size());
@@ -96,9 +80,6 @@ void validate(const command::Session& session) {
     }
 }
 
-// How many of the dust's particles are in the swirl's box, and how many of those it has set
-// turning round its middle, which particles.eval's bounds can't tell: for a particle at r from
-// the middle moving at v, r x v points down (-y) when it goes round as the swirl pushes.
 void count_swirl(command::Session& session) {
     const world::World& world = session.world();
     const entt::entity dust = world.find("dust");
@@ -124,7 +105,7 @@ void count_swirl(command::Session& session) {
     std::printf("in the swirl: %d particles, %d of them turning round it\n", inside, turning);
 }
 
-} // namespace
+}
 
 int main() {
     world::ComponentRegistry components;
@@ -138,28 +119,17 @@ int main() {
     write_swirl();
     call(session, "scene.open", R"({"path": "main.scene.json"})");
 
-    // Where would the dust be a second in with nothing pulling it? A time runs the emitter's
-    // settings from the start apart from the world, so no attractor acts: the dust stays in its
-    // sheet, 6 meters square and 0.2 high.
     call(session, "particles.eval", R"({"id": "dust", "time": 1})");
-    // A second of ticks in the world: each tick the gpu_particles_3d system pairs the dust with
-    // the attractors whose bounds touch its visibility box, and the well has drawn dust up toward
-    // its center a meter above, the gust has blown dust toward -z and the swirl has turned it.
     call(session, "step", R"({"ticks": 60})");
     call(session, "particles.eval", R"({"id": "dust"})");
     call(session, "particles.eval", R"({"id": "dust", "list": true, "max_results": 3})");
     count_swirl(session);
 
-    // An attractor acts only on emitters whose layers share a bit with its layer_filter: with the
-    // well's on layer 2 only, the dust it gathered drifts on, slowed by damping, and no more is
-    // drawn up.
     call(session, "component.set",
          R"({"id": "well", "components": {"ParticleAttractorSphere3D": {"cull_mask": 2}}})");
     call(session, "step", R"({"ticks": 60})");
     call(session, "particles.eval", R"({"id": "dust"})");
 
-    // A vector field's texture must cut into its slices: 16 across an 8 pixel wide image leaves
-    // none, which scene validation reports (a field that can't be read or cut pushes as white).
     call(session, "component.set",
          R"({"id": "swirl", "components": {"ParticleFlowField3D":
              {"slices_horizontal": 16}}})");

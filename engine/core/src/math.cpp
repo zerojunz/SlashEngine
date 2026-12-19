@@ -10,12 +10,7 @@ Vec2f cos_sin(float radians) {
     if (!std::isfinite(radians)) {
         return {1.0F, 0.0F};
     }
-    // A quarter turn count and what is left, from -pi/4 to pi/4, in double so the result is
-    // good to a float's last bit; then Taylor series, which IEEE arithmetic gives the same bits
-    // everywhere.
     constexpr double kQuarter = std::numbers::pi / 2.0;
-    // Past this size a quarter count times a quarter turn is no longer exact in double, so the
-    // exact IEEE remainder takes over.
     constexpr double kExactReduction = 1e15;
     double r = 0.0;
     int quadrant = 0;
@@ -62,14 +57,10 @@ float atan2(float y, float x) {
         return 0.0F;
     }
     if (std::isinf(ax) || std::isinf(ay)) {
-        // The direction of the infinite parts alone, keeping the signs of the others.
         const double fx = std::copysign(std::isinf(ax) ? 1.0 : 0.0, dx);
         const double fy = std::copysign(std::isinf(ay) ? 1.0 : 0.0, dy);
         return atan2(static_cast<float>(fy), static_cast<float>(fx));
     }
-    // atan of t = min / max, from 0 to 1, halved twice with atan(t) = 2 atan(t / (1 +
-    // sqrt(1 + t^2))) to below tan(pi / 16), then a Taylor series: only IEEE operations, which
-    // give the same bits everywhere, and good to well past a float's last bit.
     const bool steep = ay > ax;
     const double t = steep ? ax / ay : ay / ax;
     double u = t;
@@ -95,8 +86,8 @@ float exp(float x) {
     if (std::isnan(x)) {
         return x;
     }
-    constexpr double kMax = 89.0;   // e^89 is past the largest float
-    constexpr double kMin = -104.0; // e^-104 is below the smallest
+    constexpr double kMax = 89.0;
+    constexpr double kMin = -104.0;
     const double dx = x;
     if (dx > kMax) {
         return std::numeric_limits<float>::infinity();
@@ -104,8 +95,6 @@ float exp(float x) {
     if (dx < kMin) {
         return 0.0F;
     }
-    // x = k ln 2 + r with r from -ln 2 / 2 to ln 2 / 2, then a Taylor series for e^r and an
-    // exact scaling by 2^k: only IEEE operations, good to well past a float's last bit.
     const double k = std::nearbyint(dx / std::numbers::ln2);
     const double r = dx - (k * std::numbers::ln2);
     double series = 1.0;
@@ -125,8 +114,6 @@ float ln(float x) {
     if (std::isinf(x)) {
         return x;
     }
-    // x = m 2^e with m from sqrt(1/2) to sqrt(2), then ln m = 2 atanh(s) for s = (m - 1) / (m +
-    // 1), whose series in s^2 converges fast as |s| is below 0.18.
     int e = 0;
     double m = std::frexp(static_cast<double>(x), &e);
     if (m < std::numbers::sqrt2 / 2.0) {
@@ -142,4 +129,4 @@ float ln(float x) {
     return static_cast<float>((2.0 * s * series) + (static_cast<double>(e) * std::numbers::ln2));
 }
 
-} // namespace slash
+}

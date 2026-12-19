@@ -1,35 +1,3 @@
-# Runs inside the Unreal Editor (UnrealEditor-Cmd -run=pythonscript) when SlashEngine imports an
-# Unreal project, and writes what the importer reads into the folder SLASH_UNREAL_EXPORT names:
-#
-#   export.json        the project's levels (each actor with its components), the meshes and
-#                      sounds they use, its Blueprints, Enhanced Input mappings and what couldn't
-#                      be read, in Unreal's units and axes (centimeters, Z up, left-handed)
-#   meshes/<path>.glb  each static and skeletal mesh a level uses, written by Epic's glTF
-#                      exporter
-#   materials/<path>.glb  each material a component puts over its mesh's own, on the exporter's
-#                      preview mesh
-#   text/<path>.t3d    assets Unreal wrote as text (T3D) for what Python can't reach: materials'
-#                      nodes, to find those placed by world position (world_aligned_materials
-#                      in export.json), and Niagara systems' module stacks
-#   animations/<path>.glb  each animation sequence a skeletal mesh component or an Animation
-#                      Blueprint plays, with its skeletal mesh
-#   sounds/<path>.wav  each sound wave an ambient sound or audio component plays
-#   niagara_systems    in export.json, each Niagara system a level's components play: its own
-#                      settings, the text file it was written to (text/<path>.t3d), from which
-#                      the importer reads its emitters, and the display names of the enums its
-#                      modules' static switches use
-#   landscapes/<level>/<actor>.r16  each landscape's heights, its streaming proxies' too, as
-#                      Unreal's .r16 heightmaps are: 16-bit and little-endian, a row per vertex
-#                      along its y, 32768 at its own height and 128 a unit of its space
-#
-# The importer can leave a request.json there first: its "properties" name, by class path, the
-# properties of the project's C++ classes to read of each actor and component of those classes
-# (or of Blueprints derived from them), which levels set.
-#
-# It only reads the project: nothing is saved, and the editor quits when it is done. Everything
-# it can't read becomes an entry of "problems" rather than an error, so one odd asset can't stop
-# an import. Written for Unreal Engine 5.0 and later; calls that moved between versions are tried
-# both ways.
 
 import json
 import os
@@ -51,7 +19,7 @@ def problem(what, where, why=''):
 def call(default, function, *args):
     try:
         return function(*args)
-    except Exception:  # an API missing in this version, or an object without the property
+    except Exception:
         return default
 
 
@@ -74,7 +42,6 @@ def vector(v):
 
 
 def color(c):
-    # An FColor (0 to 255, sRGB) or an FLinearColor (linear, as SkyLight and fog keep theirs).
     return [float(c.r), float(c.g), float(c.b)]
 
 
@@ -92,7 +59,6 @@ def world_transform(t):
 
 
 def package_of(obj):
-    # "/Game/Props/SM_Crate" for /Game/Props/SM_Crate.SM_Crate.
     return obj.get_path_name().split('.')[0] if obj is not None else ''
 
 
@@ -105,7 +71,6 @@ def subsystem(name):
     return call(None, unreal.get_editor_subsystem, cls) if cls is not None else None
 
 
-# --- Meshes and sounds ---
 
 meshes = {}
 materials = {}
@@ -127,7 +92,6 @@ def export_gltf(asset, path):
     except TypeError:
         result = unreal.GLTFExporter.export_to_gltf(asset, path, options, unreal.Set(unreal.Actor))
     ok = result[0] if isinstance(result, tuple) else result
-    # Its messages: a material it couldn't bake is written plain, so the import says so.
     messages = result[-1] if isinstance(result, tuple) and len(result) > 1 else None
     for kind in ('errors', 'warnings'):
         for message in (prop(messages, kind, []) or []) if messages is not None else []:
@@ -156,8 +120,6 @@ def bounds_of(asset):
 
 
 def static_collision(mesh, entry):
-    # The mesh's body setup holds its simple shapes. In a commandlet (-run=pythonscript) there is
-    # no StaticMeshEditorSubsystem and EditorStaticMeshLibrary answers -1, so they come second.
     geometry = prop(prop(mesh, 'body_setup'), 'agg_geom')
     if geometry is not None:
         kinds = ('box_elems', 'sphere_elems', 'sphyl_elems', 'convex_elems',
@@ -197,7 +159,6 @@ def use_mesh(asset, skeletal):
         entry['bounds'] = bounds
     if not skeletal:
         static_collision(asset, entry)
-    # Its material slots in order, as components' override_materials name them.
     slots = []
     for slot in prop(asset, 'materials' if skeletal else 'static_materials', []) or []:
         material = prop(slot, 'material_interface')
@@ -209,8 +170,6 @@ def use_mesh(asset, skeletal):
 
 
 def text_export(obj, name):
-    # An asset as Unreal writes it as text (T3D, as copying it in the editor does), or None.
-    # It holds what Python can't reach: a material's nodes, a Niagara system's module stacks.
     path = os.path.join(OUT, 'text', name + '.t3d')
     os.makedirs(os.path.dirname(path), exist_ok=True)
     task = unreal.AssetExportTask()
@@ -226,19 +185,13 @@ def text_export(obj, name):
         return text.read()
 
 
-# Functions that place a texture by where a pixel is in the world, not by the mesh's texture
-# coordinates, which a bake onto the mesh can't keep.
 WORLD_FUNCTIONS = ('WorldAlignedTexture', 'WorldAlignedNormal', 'WorldCoordinate3Way')
-# A material's inputs that a bake keeps; opacity masks and offsets placed by world position (a
-# fade near the camera, say) still bake.
 BAKED_INPUTS = ('BaseColor', 'EmissiveColor', 'Normal', 'Metallic', 'Roughness', 'Specular')
 GRAPH_REFERENCE = re.compile(r"'[^'\":]*:([A-Za-z0-9_]+)'")
 GRAPH_FUNCTION = re.compile(r"MaterialFunction'?\"?(/[^'\".]+)")
 
 
 def material_graph(text):
-    # A material's or function's nodes from its text, by name: each one's class and the lines
-    # of its properties (T3D writes each object twice, declared and then filled in).
     nodes = {}
     stack = []
     for line in text.splitlines():
@@ -258,7 +211,6 @@ def material_graph(text):
 
 
 def graph_inputs(nodes, keep):
-    # The nodes feeding the properties keep(node, key) picks.
     found = []
     for node in nodes.values():
         for line in node['lines']:
@@ -267,7 +219,7 @@ def graph_inputs(nodes, keep):
     return found
 
 
-graph_texts = {}  # material function path: its text, or None
+graph_texts = {}
 
 
 def function_text(path):
@@ -278,8 +230,6 @@ def function_text(path):
 
 
 def reaches_world(nodes, starts, depth, through_functions):
-    # Whether the nodes from starts back read where the pixel is in the world: a WorldPosition
-    # node, a world-aligned function, or (through_functions) a function whose outputs do.
     seen = set()
     todo = list(starts)
     while todo:
@@ -311,8 +261,6 @@ def reaches_world(nodes, starts, depth, through_functions):
 
 
 def samples_by_world(nodes, depth):
-    # Whether a graph samples a texture at coordinates made from where the pixel is in the world,
-    # or calls a function (two deep) that does.
     coordinates = graph_inputs(nodes, lambda n, k: 'TextureSample' in n['class'] and
                                k == 'Coordinates')
     if reaches_world(nodes, coordinates, depth, True):
@@ -333,10 +281,6 @@ def samples_by_world(nodes, depth):
 
 
 def world_aligned(material):
-    # Whether a material places textures, or works out colors, by where a pixel is in the world,
-    # read from its text: a texture sampled at world coordinates, or a baked input made from the
-    # world position (a procedural grid). Others that read it (a fade near the camera, a mask)
-    # bake as they look on the mesh.
     package = package_of(material)
     if not package:
         return False
@@ -351,12 +295,10 @@ def world_aligned(material):
     return reaches_world(nodes, outputs, 0, False)
 
 
-aligned = {}  # material package: whether it places textures by world position
+aligned = {}
 
 
 def check_aligned(material):
-    # Records a material a mesh draws with that places textures by world position, by its base
-    # material's nodes; the bake loses that, so the import says so.
     package = package_of(material)
     if not package or package in aligned:
         return
@@ -430,15 +372,12 @@ def use_sound(asset):
     return package
 
 
-# --- Niagara ---
 
 niagara_systems = {}
 enum_names_read = {}
 
 
 def enum_names(path):
-    # A user-defined enum's display names by enumerator name ("NewEnumerator1": "Random"), as a
-    # Niagara module's static switches name their values.
     if path in enum_names_read:
         return enum_names_read[path]
     names = {}
@@ -462,9 +401,6 @@ def enum_names(path):
 
 
 def use_niagara(system):
-    # A Niagara system's own settings, and the system as text: Python can't reach its emitters'
-    # module stacks, which the importer reads from the text. The enums its static switches use
-    # and the meshes its renderers draw are read here, as only the editor can load them.
     package = package_of(system)
     if not package or package in niagara_systems:
         return package
@@ -498,7 +434,6 @@ def niagara_of(comp):
     return out
 
 
-# --- Components ---
 
 LIGHTS = (('DirectionalLightComponent', 'directional'), ('SpotLightComponent', 'spot'),
           ('RectLightComponent', 'rect'), ('PointLightComponent', 'point'),
@@ -548,7 +483,6 @@ def light_of(comp, kind):
     return light
 
 
-# The project's C++ classes whose properties the importer asks for: (class, path, names).
 requested = []
 MISSING = object()
 
@@ -570,8 +504,6 @@ def read_request():
 
 
 def python_name(name):
-    # A property's name as Unreal's Python names it (PyGenUtil::PythonizeName): bIsDead is
-    # is_dead, MaxHP is max_hp.
     if len(name) > 1 and name[0] == 'b' and name[1].isupper():
         name = name[1:]
     out = ''
@@ -593,8 +525,6 @@ def property_value(obj, name):
 
 
 def value_of(v):
-    # A property's value as JSON: actors and components by name, assets by package, classes by
-    # path, and the rest as Unreal keeps it.
     if v is None or isinstance(v, (bool, int, float, str)):
         return v
     if isinstance(v, (unreal.Name, unreal.Text)):
@@ -628,7 +558,6 @@ def value_of(v):
 
 
 def properties_of(obj, out):
-    # The properties levels set of an actor or component of a requested class.
     for cls, class_path, names in requested:
         if not call(False, unreal.MathLibrary.class_is_child_of, obj.get_class(), cls):
             continue
@@ -642,8 +571,6 @@ def properties_of(obj, out):
 
 
 def overrides_of(comp, out):
-    # The materials the component draws its mesh's slots with in place of the mesh's own; ''
-    # keeps a slot's.
     overrides = [use_material(m) if m is not None else ''
                  for m in (prop(comp, 'override_materials', []) or [])]
     if any(overrides):
@@ -655,8 +582,6 @@ ANIMATION_ASSETS = ('BlendSpace', 'BlendSpace1D', 'AimOffsetBlendSpace', 'AimOff
 
 
 def sequences_of(package, registry, depth=0):
-    # The animation sequences an asset references: its own, and those of the blend spaces,
-    # montages and composites it uses.
     options = unreal.AssetRegistryDependencyOptions()
     out = []
     for dep in call([], registry.get_dependencies, package, options) or []:
@@ -673,8 +598,6 @@ def sequences_of(package, registry, depth=0):
 
 
 def anim_blueprint_of(data, registry, entry):
-    # The sequences an Animation Blueprint's graphs play, exported as the meshes' are, so the
-    # importer can make them an AnimationTree's states.
     package = str(data.package_name)
     seen = []
     for dep in sequences_of(package, registry):
@@ -791,8 +714,6 @@ def component_of(actor, comp):
                'height_falloff': float(prop(comp, 'fog_height_falloff', 0.2)),
                'start_distance': float(prop(comp, 'start_distance', 0.0)),
                'volumetric': bool(prop(comp, 'volumetric_fog', False))}
-        # A LinearColor is never false, so each is looked at in turn: 5.8's luminance is black
-        # by default, and the fog takes its color from the sky atmosphere then.
         for name in ('fog_inscattering_luminance', 'fog_inscattering_color'):
             c = prop(comp, name)
             if c is not None and (c.r > 0 or c.g > 0 or c.b > 0):
@@ -835,15 +756,12 @@ def component_of(actor, comp):
     return out
 
 
-# --- Landscapes ---
 
 level_package = ''
 level_actors = []
 
 
 def export_heights(actor, path, width, height):
-    # Unreal 5.1 and later export a landscape's heights to a file as its editor's Export does;
-    # before, they render into a render target, each height's high and low bytes in red and green.
     os.makedirs(os.path.dirname(path), exist_ok=True)
     size = width * height * 2
     try:
@@ -876,7 +794,6 @@ def landscape_of(actor):
     t = actor.get_actor_transform()
     low = None
     high = None
-    # Its vertices in its own space: the bounds of its components and its proxies'.
     for proxy in level_actors:
         if not isinstance(proxy, unreal.LandscapeProxy):
             continue
@@ -923,7 +840,6 @@ def landscape_of(actor):
     return out
 
 
-# --- Actors and levels ---
 
 def actor_of(actor):
     out = {'name': actor.get_name(), 'label': actor.get_actor_label(),
@@ -950,7 +866,6 @@ def actor_of(actor):
         origin, extent = actor.get_actor_bounds(False)
         out['bounds'] = {'origin': vector(origin), 'extent': vector(extent)}
     if isinstance(actor, unreal.LandscapeProxy):
-        # A landscape's components are its heights' tiles; its proxies' are in its heights.
         if isinstance(actor, unreal.Landscape):
             landscape = landscape_of(actor)
             if landscape is not None:
@@ -979,7 +894,6 @@ def load_level(package):
 
 
 def load_partitioned(world):
-    # A World Partition level keeps its actors in packages of their own; load them all.
     library = getattr(unreal, 'WorldPartitionBlueprintLibrary', None)
     if library is None:
         return
@@ -1018,7 +932,6 @@ def level_of(package):
     return level
 
 
-# --- Assets ---
 
 def class_name(data):
     path = getattr(data, 'asset_class_path', None)
@@ -1033,13 +946,11 @@ def tag(data, name):
         value = value[-1] if value[0] else None
     if not value:
         return ''
-    # "/Script/CoreUObject.Class'/Script/Engine.Actor'" -> "/Script/Engine.Actor"
     value = str(value)
     return value.split("'")[1] if "'" in value else value
 
 
 def mappings_of(context):
-    # Unreal 5.8 keeps a context's mappings in default_key_mappings and leaves mappings empty.
     found = prop(context, 'mappings')
     if not found:
         keys = prop(context, 'default_key_mappings')
@@ -1117,5 +1028,4 @@ if __name__ == '__main__':
         with open(os.path.join(OUT or '.', 'error.txt'), 'w', encoding='utf-8') as out:
             out.write(traceback.format_exc())
     finally:
-        # A commandlet ends with the script; the full editor needs telling.
         call(None, unreal.SystemLibrary.quit_editor)

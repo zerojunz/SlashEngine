@@ -1,10 +1,3 @@
-// A cutscene coded lossy with libaom. The frames are made here: a sky that darkens as the sun
-// sets, with a ball rolling across it, which no palette of 8 colors a block keeps. The engine's
-// own encoder (video::encode_ivf) codes every frame as a lossless key frame of palettes;
-// video::encode_lossy has libaom code key frames where kf_interval asks and every other frame
-// as changes to the ones before, far smaller. The Video "cutscene" plays it over
-// the whole window, seeks and finishes. libaom's bytes can differ a little between machines, so
-// the output says how close each picture is rather than printing pixels or sizes.
 #include "slash/command/builtin.hpp"
 #include "slash/command/session.hpp"
 #include "slash/platform/file.hpp"
@@ -30,7 +23,6 @@ constexpr std::uint32_t kHeight = 72;
 constexpr std::size_t kFrames = 48;
 constexpr std::uint32_t kRate = 24;
 
-// Frame i: the sky fades from orange to dusk, the sun sinks and the ball rolls left to right.
 render::Image sunset_frame(std::size_t i) {
     render::Image image;
     image.width = kWidth;
@@ -48,7 +40,7 @@ render::Image sunset_frame(std::size_t i) {
             int r = 250 - (static_cast<int>(y) * 2) - dusk;
             int g = 150 - static_cast<int>(y) - dusk;
             int b = 60 + static_cast<int>(y) + (dusk / 2);
-            if (y >= 56) { // the ground
+            if (y >= 56) {
                 r = 60 - (dusk / 4);
                 g = 90 + static_cast<int>(x / 8) - (dusk / 4);
                 b = 40;
@@ -73,7 +65,6 @@ render::Image sunset_frame(std::size_t i) {
     return image;
 }
 
-// What 4:2:0 at limited range keeps of a picture: the best any AV1 video shows.
 render::Image through_yuv(const render::Image& image) {
     const video::Yuv420 yuv = video::to_yuv420(image);
     video::YuvPicture picture;
@@ -89,7 +80,6 @@ render::Image through_yuv(const render::Image& image) {
     return back;
 }
 
-// The mean difference of the color channels.
 double mean_difference(const render::Image& a, const render::Image& b) {
     long long sum = 0;
     for (std::size_t i = 0; i < a.pixels.size(); ++i) {
@@ -133,7 +123,6 @@ struct Game {
         (void)ok("step", R"({"ticks": )" + std::to_string(ticks) + R"(, "tick_seconds": 0.05})");
     }
 
-    // Whether the window's pixels at a few points are within 12 levels of the frame's source.
     [[nodiscard]] bool looks_like(std::size_t frame) const {
         const render::Image source = through_yuv(sunset_frame(frame));
         const int points[4][2] = {
@@ -172,7 +161,7 @@ struct Game {
     }
 };
 
-} // namespace
+}
 
 int main() {
     std::vector<render::Image> frames;

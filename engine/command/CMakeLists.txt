@@ -76,14 +76,10 @@ target_link_libraries(slash_command PUBLIC slash::asset slash::core slash::histo
     PRIVATE slash::ai slash::animation slash::audio slash::canvas slash::gameplay slash::input slash::l10n slash::navigation slash::net slash::npc slash::physics2d slash::physics3d slash::platform slash::plugin slash::procedural slash::render
             slash::scene3d slash::services slash::soundtrack slash::storyboard slash::ui slash::xr)
 slash_engine_target(slash_command)
-# terrain.import reads EXR heightmaps where the tools' tinyexr is built.
 if(TARGET slash_tinyexr)
     target_link_libraries(slash_command PRIVATE slash_tinyexr)
     target_compile_definitions(slash_command PRIVATE SLASH_HAS_TINYEXR=1)
 endif()
-# Placing is the same everywhere, as the navigation geometry it reads, and so are
-# lighting.check's measures, generated characters, faces and creatures, and character sheets'
-# portraits, layout and sprite frames.
 set_source_files_properties(src/place.cpp src/lighting.cpp src/character.cpp src/character_brief.cpp src/character_sheet.cpp src/face.cpp src/creature.cpp
     src/animation_layers.cpp src/skeleton2d.cpp src/portrait.cpp src/character_sprites.cpp src/character_prefabs.cpp src/prop.cpp
     src/sheet.cpp PROPERTIES

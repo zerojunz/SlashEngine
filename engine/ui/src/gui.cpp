@@ -28,76 +28,63 @@
 #include <utility>
 #include <vector>
 
-// The gui system sends input events to controls, moves focus, presses buttons, edits text as
-// TextField and TextArea do and scrolls as ScrollBar and ScrollBox do. Its state is kept by entity
-// ID, since sessions make entities anew when they roll a command back. Drag and drop, tooltips,
-// context menus and cursor shapes aren't here.
 namespace slash::ui {
 namespace {
 
 constexpr std::uint64_t kNever = ~std::uint64_t{0};
 constexpr int kMaxNeighborSearch = 512;
 constexpr float kNoScore = 1e10F;
-constexpr float kEpsilon = 0.00001F; // CMP_EPSILON
+constexpr float kEpsilon = 0.00001F;
 
-// What BaseButton keeps between events (its status), for one button.
 struct ButtonStatus {
     bool hovering = false;
-    bool press_attempt = false;   // a press started on it and hasn't been released
-    bool pressing_inside = false; // and the pointer is still over it
+    bool press_attempt = false;
+    bool pressing_inside = false;
     bool pressed_down_with_focus = false;
-    bool disabled = false; // as last seen, to release it once it's disabled
-    int touch_index = -1;  // the finger pressing it
-    double feedback = 0.0; // seconds its shortcut's highlight has left
+    bool disabled = false;
+    int touch_index = -1;
+    double feedback = 0.0;
 };
 
 bool by_index(entt::entity a, entt::entity b) {
     return entt::to_entity(a) < entt::to_entity(b);
 }
 
-constexpr double kSliderRepeatDelay = 0.5; // Slider's DEFAULT_GAMEPAD_EVENT_DELAY_MS, in seconds
+constexpr double kSliderRepeatDelay = 0.5;
 
-// What Slider keeps between events, for one slider: its drag (its grab) and the value it last
-// had, so a change from anywhere emits value_changed, as Range::set_value does.
 struct SliderStatus {
-    bool active = false;                // being dragged
-    double pos = 0.0;                   // where along it the drag started
-    double uvalue = 0.0;                // its ratio then
-    double before = 0.0;                // its ratio before the drag, for drag_ended's value_changed
-    double known = 0.0;                 // its value as last seen
-    bool known_set = false;             // known has been seen
-    bool repeating = false;             // a gamepad direction steps it while held
-    bool repeat_rtl = false;            // and it runs from the right
-    double repeat = kSliderRepeatDelay; // seconds until it steps again
+    bool active = false;
+    double pos = 0.0;
+    double uvalue = 0.0;
+    double before = 0.0;
+    double known = 0.0;
+    bool known_set = false;
+    bool repeating = false;
+    bool repeat_rtl = false;
+    double repeat = kSliderRepeatDelay;
 };
 
-// What ScrollBar keeps between events, for a ScrollBar or one of a ScrollBox's bars: the
-// part the pointer is over, the arrow held down and its grabber's drag.
 struct BarStatus {
-    int highlight = 0; // as BarLook's
+    int highlight = 0;
     bool decrement_pressed = false;
     bool increment_pressed = false;
     bool dragging = false;
-    double pos_at_click = 0.0;   // where along its area the drag started
-    double value_at_click = 0.0; // its ratio then
+    double pos_at_click = 0.0;
+    double value_at_click = 0.0;
 };
 
-// A ScrollBar's: as above, and the value it last had, so a change from anywhere emits
-// value_changed.
 struct ScrollBarStatus {
     BarStatus bar;
     double known = 0.0;
     bool known_set = false;
 };
 
-// A ScrollBox's: its bars', its scroll as its bars' values, in fractions of a pixel, and a
-// touch drag, as ScrollBox's drag_* members.
 struct ScrollStatus {
     BarStatus h;
     BarStatus v;
-    std::array<double, 2> value{}; // horizontal, vertical
-    bool touching = false;         // drag_touching
-    bool deaccel = false;          // drag_touching_deaccel: let go, and gliding to a stop
+    std::array<double, 2> value{};
+    bool touching = false;
+    bool deaccel = false;
     bool beyond_deadzone = false;
     Vec2 speed;
     Vec2 accum;
@@ -106,7 +93,6 @@ struct ScrollStatus {
     double time_since_motion = 0.0;
 };
 
-// A TextArea's scroll bars.
 struct TextEditBars {
     BarStatus h;
     BarStatus v;
@@ -122,102 +108,86 @@ struct TextEditBars {
            !status.pressed_down_with_focus && status.touch_index == -1 && status.feedback <= 0.0;
 }
 
-// PopupList ignores a release this soon after it opened under a held button, so the press that
-// opened it doesn't pick an item.
 constexpr double kGrabbedClickSeconds = 0.4;
-// InputEvent::DEVICE_ID_INTERNAL: the releases a control gets when it loses the mouse.
 constexpr int kInternalDevice = -2;
 
-// What PopupList keeps between events, for one open popup menu: a PopupList's, or an
-// Dropdown's or MenuButton's list.
 struct PopupStatus {
-    std::string owner; // the entity ID of the PopupList, Dropdown or MenuButton
-    int focused = -1;  // mouse_over: the item the pointer or keys are on
+    std::string owner;
+    int focused = -1;
     double scroll = 0.0;
-    int scroll_to = -1;             // an item to scroll into view, as scroll_to_item asks
-    double opened = 0.0;            // popup_time_msec, in seconds of world time
-    std::uint16_t initial_mask = 0; // initial_button_mask: the mouse buttons held as it opened
-    bool grabbed = false;           // during_grabbed_click: opened under a held button
-    bool scrolling = false;         // is_scrolling: a press landed beside the items
-    bool closing = false;           // _close_pressed: hidden at the end of the tick
-    bool mouse_inside = false;      // the mouse is over it, as NOTIFICATION_WM_MOUSE_ENTER
-    std::u32string search;          // search_string
-    double search_time = -1e9;      // search_time_msec, in seconds
+    int scroll_to = -1;
+    double opened = 0.0;
+    std::uint16_t initial_mask = 0;
+    bool grabbed = false;
+    bool scrolling = false;
+    bool closing = false;
+    bool mouse_inside = false;
+    std::u32string search;
+    double search_time = -1e9;
 };
 
-// What Viewport keeps for tooltips (gui.tooltip_*): the control the mouse's rest timer runs for,
-// where the mouse came to rest and when, and the tooltip shown.
 struct TooltipStatus {
-    std::string control; // tooltip_control: a control, or an open popup menu; "" for none
-    std::string owner;   // the control whose tooltip shows (tooltip_popup); "" while none does
-    std::string text;    // tooltip_text
-    double since = 0.0;  // when the timer started, in seconds of world time
-    Vec2 pos;            // tooltip_pos: where the mouse came to rest
-    bool timing = false; // tooltip_timer runs
-    bool popup = false;  // control is an open popup menu, whose items have tooltips
+    std::string control;
+    std::string owner;
+    std::string text;
+    double since = 0.0;
+    Vec2 pos;
+    bool timing = false;
+    bool popup = false;
 };
 
-// What Viewport keeps for drag and drop (gui.drag_* and global_dragging): how far the mouse has
-// moved since the left button went down, and the drag going on.
 struct DragStatus {
-    json::Value data;         // drag_data
-    std::string from;         // the control that gave the data
-    std::string preview;      // a control shown at the pointer; "" for none
-    std::string preview_text; // or a text field's text, drawn with from's font
-    std::string over;         // drag_mouse_over: the control that takes the drop there
-    Vec2 accum;               // drag_accum
-    Vec2 at;                  // where the preview is: the pointer
-    bool attempted = false;   // drag_attempted: this press tried to start a drag already
-    bool global = false;      // global_dragging: a drag is starting or going on
-    bool dragging = false;    // dragging: data was given
-    bool successful = false;  // drag_successful: the last drag was dropped
+    json::Value data;
+    std::string from;
+    std::string preview;
+    std::string preview_text;
+    std::string over;
+    Vec2 accum;
+    Vec2 at;
+    bool attempted = false;
+    bool global = false;
+    bool dragging = false;
+    bool successful = false;
 };
 
 struct GuiState {
-    std::uint64_t tick = kNever; // the tick the gui system last ran
-    double now = 0.0;            // seconds of world time this tick
-    std::vector<UiEvent> events; // that tick's
-    std::vector<UiEvent> next;   // emitted between ticks, for the next one
+    std::uint64_t tick = kNever;
+    double now = 0.0;
+    std::vector<UiEvent> events;
+    std::vector<UiEvent> next;
     std::map<std::string, ButtonStatus, std::less<>> buttons;
     std::string key_focus;
-    std::string mouse_focus; // the control a held mouse button pressed
+    std::string mouse_focus;
     std::string mouse_over;
-    std::vector<std::string> mouse_over_hierarchy; // it and its parents, outermost first
-    std::map<int, std::string> touch_focus;        // the control each finger pressed
-    // Sticks holding a focus action, so a held stick moves focus once: (device, axis, action).
+    std::vector<std::string> mouse_over_hierarchy;
+    std::map<int, std::string> touch_focus;
     std::set<std::tuple<int, int, std::string>> joy_held;
-    std::vector<std::string> presses;                             // press() calls for the next tick
-    std::map<std::string, EditState, std::less<>> edits;          // each TextField's
-    std::map<std::string, TextEditState, std::less<>> text_edits; // each TextArea's
-    std::map<std::string, SliderStatus, std::less<>> sliders;     // each Slider's
-    std::map<std::string, ScrollBarStatus, std::less<>> scroll_bars; // each ScrollBar's
-    std::map<std::string, ScrollStatus, std::less<>> scrolls;        // each ScrollBox's
-    std::map<std::string, TextEditBars, std::less<>> text_edit_bars; // each TextArea's in use
-    std::string followed;  // the focus follow_focus last scrolled to
-    std::string clipboard; // the world's clipboard, which a backend shares with the system's
-    std::vector<PopupStatus> popups;                  // the popup menus open, the last on top
-    std::vector<std::pair<std::string, int>> selects; // select_item() calls for the next tick
+    std::vector<std::string> presses;
+    std::map<std::string, EditState, std::less<>> edits;
+    std::map<std::string, TextEditState, std::less<>> text_edits;
+    std::map<std::string, SliderStatus, std::less<>> sliders;
+    std::map<std::string, ScrollBarStatus, std::less<>> scroll_bars;
+    std::map<std::string, ScrollStatus, std::less<>> scrolls;
+    std::map<std::string, TextEditBars, std::less<>> text_edit_bars;
+    std::string followed;
+    std::string clipboard;
+    std::vector<PopupStatus> popups;
+    std::vector<std::pair<std::string, int>> selects;
     TooltipStatus tooltip;
     DragStatus drag;
-    // drag_and_drop() calls for the next tick: (from, to).
     std::vector<std::pair<std::string, std::string>> drags;
     std::uint16_t mouse_focus_mask = 0;
-    std::uint16_t mouse_mask = 0; // the mouse buttons held, as Input::get_mouse_button_mask
-    bool hide_focus = false;      // focus came from a click, so it isn't drawn
-    bool focus_by_arrow = false;  // an arrow key is moving focus, so a TextField won't edit
-    // A popup opened, so the controls lose the mouse as their window loses focus.
+    std::uint16_t mouse_mask = 0;
+    bool hide_focus = false;
+    bool focus_by_arrow = false;
     bool drop_mouse_focus = false;
-    // A popup or tooltip opened or closed, or a drag preview moved, so the layout is out of
-    // date.
     bool popups_changed = false;
 };
 
-// The clipboard the platform gives, kept apart from GuiState so snapshots leave it alone.
 struct ClipboardHolder {
     ClipboardBackend backend;
 };
 
-// Each control's drag forwarding by entity ID, kept apart from GuiState for the same reason.
 struct ForwardingHolder {
     std::map<std::string, DragForwarding, std::less<>> controls;
 };
@@ -243,9 +213,6 @@ const GuiState* state_of(const world::World& world) {
     return found != nullptr ? found->get() : nullptr;
 }
 
-// A ScrollBox's or TextArea's bars have no entities, so the gui system names one by its
-// control's ID and the bar's name.
-// IDs have no '/'.
 constexpr std::string_view kHBar = "/h_scroll";
 constexpr std::string_view kVBar = "/v_scroll";
 
@@ -257,7 +224,6 @@ std::string bar_id(std::string_view owner, Bar bar) {
     return out;
 }
 
-// The control an ID the gui system keeps names: itself, or a bar's container.
 std::string_view owner_of(std::string_view id) {
     return id.substr(0, id.find('/'));
 }
@@ -269,7 +235,6 @@ Bar bar_named(std::string_view id) {
     return id.ends_with(kVBar) ? Bar::Vertical : Bar::Own;
 }
 
-// The status of the bar an ID names, if the gui system keeps one: const in a const state.
 template <typename State>
 auto* bar_status(State& state, std::string_view id) {
     using Status = std::conditional_t<std::is_const_v<State>, const BarStatus, BarStatus>;
@@ -289,8 +254,6 @@ auto* bar_status(State& state, std::string_view id) {
     return bar == Bar::Horizontal ? &found->second.h : &found->second.v;
 }
 
-// ---- Controls ----
-
 enum class Filter : std::uint8_t { Stop, Pass, Ignore };
 enum class Focus : std::uint8_t { None, Click, All };
 
@@ -305,7 +268,6 @@ bool is_container(const world::World& world, entt::entity entity) {
                 world::PanelBox, world::ScrollBox>(entity);
 }
 
-// The mouse filter a control has: its own, or its type's default.
 Filter mouse_filter(const world::World& world, entt::entity entity) {
     const std::string_view filter = mouse_filter_name(world, entity);
     if (filter == "ignore") {
@@ -322,11 +284,9 @@ Focus focus_mode(const world::World& world, entt::entity entity) {
     if (mode == "click") {
         return Focus::Click;
     }
-    // FOCUS_ACCESSIBILITY, as Control::_is_focusable and the focus neighbor searches take it.
     return mode == "accessibility" && accessibility_enabled(world) ? Focus::All : Focus::None;
 }
 
-// The BaseButton fields Button and ImageButton share.
 struct Base {
     const std::vector<std::string>* button_mask = nullptr;
     const std::vector<json::Value>* shortcut = nullptr;
@@ -374,8 +334,6 @@ void set_button_pressed(world::World& world, entt::entity entity, bool pressed) 
     }
 }
 
-// Controls' parents as the layout links them, the first control to list a child being its
-// parent, for what needs no rects: whether a control is visible.
 class Parents {
 public:
     explicit Parents(const world::World& world) : world_(&world) {
@@ -410,8 +368,6 @@ private:
     const world::World* world_;
     std::unordered_map<entt::entity, entt::entity> parents_;
 };
-
-// ---- Events ----
 
 bool is_pressed(const input::Event& event) {
     switch (event.type) {
@@ -465,7 +421,6 @@ std::string_view mask_name(input::MouseButton button) {
     }
 }
 
-// A UI event of a kind from a control, with nothing else set.
 UiEvent ui_event(std::string_view kind, const std::string& id) {
     UiEvent event;
     event.kind = std::string(kind);
@@ -473,13 +428,10 @@ UiEvent ui_event(std::string_view kind, const std::string& id) {
     return event;
 }
 
-// Records a UI event: in this tick's list while the gui system has run this tick, else in the
-// next tick's.
 void record(const world::World& world, GuiState& state, UiEvent event) {
     (state.tick == world.tick() ? state.events : state.next).push_back(std::move(event));
 }
 
-// Records a UI event and emits it as a world event.
 void emit(world::World& world, GuiState& state, std::string_view kind, const std::string& id,
           std::optional<bool> toggled = std::nullopt) {
     if (id.empty()) {
@@ -495,7 +447,6 @@ void emit(world::World& world, GuiState& state, std::string_view kind, const std
     world.emit(std::string(kind), id, std::move(data));
 }
 
-// A slider's value_changed, or its drag_ended with whether the drag changed its value.
 void emit_value(world::World& world, GuiState& state, std::string_view kind, const std::string& id,
                 double value, bool changed = false) {
     if (id.empty()) {
@@ -510,7 +461,6 @@ void emit_value(world::World& world, GuiState& state, std::string_view kind, con
                ended ? json::Object{{"value_changed", changed}} : json::Object{{"value", value}});
 }
 
-// A button's status, made with its disabled state as it is now.
 ButtonStatus& status_of(const world::World& world, GuiState& state, entt::entity entity) {
     const std::string id(world.id_of(entity));
     auto [found, made] = state.buttons.try_emplace(id);
@@ -521,13 +471,9 @@ ButtonStatus& status_of(const world::World& world, GuiState& state, entt::entity
     return found->second;
 }
 
-// ---- Text fields ----
-
-// A third click this soon after a double click, this near it, selects all.
 constexpr double kTripleClickSeconds = 0.6;
 constexpr float kTripleClickTolerance = 5.0F;
 
-// Records a TextField event that carries text, as emit does.
 void emit_text(world::World& world, GuiState& state, std::string_view kind, const std::string& id,
                std::string_view key, const std::string& text) {
     if (id.empty()) {
@@ -539,9 +485,6 @@ void emit_text(world::World& world, GuiState& state, std::string_view kind, cons
     world.emit(std::string(kind), id, json::Object{{std::string(key), text}});
 }
 
-// Brings a TextField's state up to its component: text changed from outside (a command or
-// gameplay code) starts the history again as set_text does, from the text it had to the text it
-// has, and drops the selection.
 void sync_edit(const world::TextField& edit, EditState& s) {
     if (s.known && s.known_text == edit.text) {
         return;
@@ -561,15 +504,11 @@ void sync_edit(const world::TextField& edit, EditState& s) {
     s.known = true;
 }
 
-// Without control characters, which a TextField can't show.
 std::u32string strip_escapes(std::u32string text) {
     std::erase_if(text, [](char32_t c) { return c < 0x20U; });
     return text;
 }
 
-// One TextField being worked on: its text as
-// characters, its caret column in the component and the rest in its EditState. With a layout it
-// shapes its text as the layout does, to scroll, hit test and find words and characters.
 class Editor {
 public:
     Editor(world::World& world, GuiState& state, entt::entity entity, const Layout* layout)
@@ -599,16 +538,13 @@ public:
     [[nodiscard]] bool editing() const { return s_.editing; }
     [[nodiscard]] const Field* field() const { return field_ ? &*field_ : nullptr; }
 
-    // ---- Editing ----
-
-    // _edit, once it has focus: whether it started editing.
     bool start_editing(bool show_keyboard) {
         if (!edit_.editable || s_.editing) {
             return false;
         }
         if (edit_.select_all_on_focus) {
             if ((state_.mouse_focus_mask & mask_bit(input::MouseButton::Left)) != 0) {
-                s_.pending_select_all = true; // when the mouse button is up
+                s_.pending_select_all = true;
             } else {
                 select_all();
             }
@@ -637,7 +573,6 @@ public:
 
     void show_virtual_keyboard() { s_.show_keyboard = edit_.virtual_keyboard_enabled; }
 
-    // _validate_caret_can_draw and _reset_caret_blink_timer: the caret shows again.
     void validate_caret() {
         if (edit_.caret_blink) {
             s_.draw_caret = true;
@@ -653,8 +588,6 @@ public:
         }
     }
 
-    // ---- Input method ----
-
     void cancel_ime() {
         if (s_.ime_text.empty()) {
             return;
@@ -665,7 +598,6 @@ public:
         shape();
     }
 
-    // Commits what the input method is composing. It emits text_changed, as for typing.
     void apply_ime() {
         if (s_.ime_text.empty()) {
             return;
@@ -676,7 +608,6 @@ public:
         s_.text_changed_dirty = true;
     }
 
-    // NOTIFICATION_OS_IME_UPDATE.
     void ime_update(std::u32string text, int selection_start, int selection_length) {
         if (s_.ime_text == text && s_.ime_selection_start == selection_start &&
             s_.ime_selection_length == selection_length) {
@@ -691,8 +622,6 @@ public:
         shape();
         set_caret_column(caret());
     }
-
-    // ---- Caret ----
 
     void set_caret_column(int column) {
         edit_.caret_column = std::clamp(column, 0, length());
@@ -711,7 +640,6 @@ public:
         return field_ ? field_->line().word_breaks() : std::vector<std::uint32_t>();
     }
 
-    // The word start before a column, or 0; the word end after one, or the text's end.
     [[nodiscard]] int word_left(int column) const {
         const std::vector<std::uint32_t> words = word_breaks();
         if (words.empty() || column <= static_cast<int>(words.front())) {
@@ -799,8 +727,6 @@ public:
         set_caret_column(caret());
     }
 
-    // ---- Selection ----
-
     void deselect() { s_.selection = {}; }
 
     void selection_fill_at_caret() {
@@ -874,8 +800,6 @@ public:
         return text_.substr(static_cast<std::size_t>(selection.begin),
                             static_cast<std::size_t>(selection.end - selection.begin));
     }
-
-    // ---- Changing the text ----
 
     void insert_text_at_caret(std::u32string inserted) {
         if (edit_.max_length > 0) {
@@ -1000,8 +924,6 @@ public:
         }
     }
 
-    // ---- Clipboard ----
-
     void copy_text() {
         if (s_.selection.enabled && !edit_.secret) {
             set_clipboard(world_, to_utf8(selected_text()));
@@ -1033,9 +955,6 @@ public:
         }
     }
 
-    // ---- History ----
-
-    // _text_changed: text_changed, and what was typed becomes a step to undo.
     void text_changed() {
         emit_text_change();
         clear_redo();
@@ -1081,7 +1000,6 @@ private:
         }
     }
 
-    // text = ...; _shape(), with the component and what the state last saw kept in step.
     void set_text(std::u32string text) {
         text_ = std::move(text);
         edit_.text = to_utf8(text_);
@@ -1102,7 +1020,6 @@ private:
             {.text = edit_.text, .caret_column = caret(), .scroll_offset = s_.scroll_offset});
     }
 
-    // _clear_redo: the history ends at the text as it is.
     void clear_redo() {
         create_undo_state();
         if (s_.undo_pos < 0) {
@@ -1136,8 +1053,6 @@ private:
     std::optional<Field> field_;
 };
 
-// A TextField gaining focus: it starts editing, unless arrow keys moved focus to it.
-// editing_toggled is emitted only when editing starts.
 void line_edit_focus_enter(world::World& world, GuiState& state, const std::string& id) {
     const entt::entity entity = world.find(id);
     if (entity == entt::null || !world.ecs().all_of<world::TextField>(entity) ||
@@ -1150,7 +1065,6 @@ void line_edit_focus_enter(world::World& world, GuiState& state, const std::stri
     }
 }
 
-// NOTIFICATION_FOCUS_EXIT.
 void line_edit_focus_exit(world::World& world, GuiState& state, const std::string& id) {
     const entt::entity entity = world.find(id);
     if (entity == entt::null || !world.ecs().all_of<world::TextField>(entity)) {
@@ -1165,9 +1079,6 @@ void line_edit_focus_exit(world::World& world, GuiState& state, const std::strin
     }
 }
 
-// ---- Multi-line text fields ----
-
-// Records the signals a TextArea emitted at once: text_set, and lines_edited_from with its lines.
 void emit_text_edit(world::World& world, GuiState& state, const std::string& id,
                     const std::vector<TextEditSignal>& signals) {
     for (const TextEditSignal& signal : signals) {
@@ -1196,7 +1107,6 @@ void emit_text_edit(world::World& world, GuiState& state, const std::string& id,
     }
 }
 
-// A TextArea's lines shaped at the size and with the theme a layout gave it, or nullopt.
 std::optional<EditArea> text_area(world::World& world, const Layout& layout, entt::entity entity,
                                   const TextEditState& s) {
     const auto view = layout.text_edits.find(entity);
@@ -1210,7 +1120,6 @@ std::optional<EditArea> text_area(world::World& world, const Layout& layout, ent
     return text_area_for(*found, view->second, placed->size, *edit, s);
 }
 
-// TextArea's NOTIFICATION_FOCUS_ENTER.
 void text_edit_focus_entered(world::World& world, GuiState& state, const std::string& id) {
     const entt::entity entity = world.find(id);
     const auto* edit =
@@ -1220,7 +1129,6 @@ void text_edit_focus_entered(world::World& world, GuiState& state, const std::st
     }
 }
 
-// NOTIFICATION_FOCUS_EXIT. Committing a composition needs the text laid out.
 void text_edit_focus_exited(world::World& world, GuiState& state, const std::string& id) {
     const entt::entity entity = world.find(id);
     auto* edit = entity != entt::null ? world.ecs().try_get<world::TextArea>(entity) : nullptr;
@@ -1246,9 +1154,6 @@ void text_edit_focus_exited(world::World& world, GuiState& state, const std::str
     emit_text_edit(world, state, id, signals);
 }
 
-// ---- Focus ----
-
-// BaseButton's NOTIFICATION_FOCUS_EXIT.
 void button_focus_exit(world::World& world, GuiState& state, const std::string& id) {
     const auto found = state.buttons.find(id);
     if (found == state.buttons.end()) {
@@ -1277,7 +1182,6 @@ void release(world::World& world, GuiState& state) {
     text_edit_focus_exited(world, state, old);
 }
 
-// Viewport::_gui_control_grab_focus.
 void grab(world::World& world, GuiState& state, const std::string& id, bool hide) {
     if (state.key_focus == id) {
         state.hide_focus = hide;
@@ -1291,10 +1195,6 @@ void grab(world::World& world, GuiState& state, const std::string& id, bool hide
     text_edit_focus_entered(world, state, id);
 }
 
-// ---- Buttons ----
-
-// BaseButton::_unpress_group: a toggle button in a group stays pressed, and the group's other
-// buttons are released.
 void unpress_group(world::World& world, GuiState& state, entt::entity entity) {
     const std::optional<Base> base = base_of(world, entity);
     if (!base || base->button_group.empty()) {
@@ -1330,8 +1230,6 @@ void unpress_group(world::World& world, GuiState& state, entt::entity entity) {
     }
 }
 
-// BaseButton::set_pressed: a toggle button set on or off without a press, emitting toggled if
-// that changed it.
 void set_toggled(world::World& world, GuiState& state, entt::entity entity, bool pressed) {
     const std::optional<Base> base = base_of(world, entity);
     if (!base || !base->toggle_mode || base->button_pressed == pressed) {
@@ -1344,9 +1242,6 @@ void set_toggled(world::World& world, GuiState& state, entt::entity entity, bool
     emit(world, state, "toggled", std::string(world.id_of(entity)), pressed);
 }
 
-// ---- Popup menus ----
-
-// What shows an entity's popup menu.
 enum class PopupKind : std::uint8_t { None, Menu, Option, MenuButton };
 
 PopupKind popup_kind(const world::World& world, entt::entity entity) {
@@ -1368,8 +1263,6 @@ PopupStatus* popup_status(GuiState& state, std::string_view owner) {
     return found != state.popups.end() ? &*found : nullptr;
 }
 
-// A popup menu's event: item_selected and item_focused with {"index"}, id_focused with {"id"},
-// and id_pressed and index_pressed with both.
 void emit_item(world::World& world, GuiState& state, std::string_view kind, const std::string& id,
                int index, int item) {
     if (id.empty()) {
@@ -1391,7 +1284,6 @@ void emit_item(world::World& world, GuiState& state, std::string_view kind, cons
     world.emit(std::string(kind), id, std::move(data));
 }
 
-// Viewport::_gui_cancel_tooltip: the rest timer stops and the tooltip shown goes.
 void cancel_tooltip(GuiState& state) {
     TooltipStatus& tooltip = state.tooltip;
     tooltip.control.clear();
@@ -1404,9 +1296,6 @@ void cancel_tooltip(GuiState& state) {
     }
 }
 
-// Window::hide on an open popup menu, and what its popup_hide does: a PopupList emits it; a
-// MenuButton emits it and is released (_popup_visibility_changed); an Dropdown is released.
-// Its items' tooltip goes with it.
 void hide_popup(world::World& world, GuiState& state, const std::string& owner) {
     if (state.tooltip.popup && state.tooltip.control == owner) {
         cancel_tooltip(state);
@@ -1435,8 +1324,6 @@ void hide_popup(world::World& world, GuiState& state, const std::string& owner) 
     }
 }
 
-// The first item that isn't disabled, as Dropdown's and MenuButton's show_popup look for
-// one; -1 for none.
 int first_enabled(const std::vector<world::PopupMenuItem>& items) {
     for (std::size_t i = 0; i < items.size(); ++i) {
         if (!items[i].disabled) {
@@ -1446,12 +1333,6 @@ int first_enabled(const std::vector<world::PopupMenuItem>& items) {
     return -1;
 }
 
-// Popup::popup and what leads to it. An Dropdown's list starts on the option shown, or the
-// first that isn't disabled: focused when keys opened it, else only scrolled to. A MenuButton
-// emits about_to_popup and, opened by keys, focuses its first item that isn't disabled, and is
-// pressed as its popup's about_to_popup does. A PopupList becomes visible and emits
-// about_to_popup. Any other popup closes, and the controls lose the mouse, as the viewport's
-// window loses focus to the popup's.
 void show_popup(world::World& world, GuiState& state, entt::entity entity, bool by_mouse) {
     const std::string owner(world.id_of(entity));
     const PopupKind kind = popup_kind(world, entity);
@@ -1477,7 +1358,6 @@ void show_popup(world::World& world, GuiState& state, entt::entity entity, bool 
     }
     status.scroll_to = start;
     status.focused = by_mouse ? -1 : start;
-    // NOTIFICATION_POST_POPUP.
     status.opened = state.now;
     status.initial_mask = state.mouse_mask;
     status.grabbed = state.mouse_mask != 0;
@@ -1492,10 +1372,6 @@ void show_popup(world::World& world, GuiState& state, entt::entity entity, bool 
     }
 }
 
-// PopupMenu::activate_item, and what its signals do. The popup hides, unless a PopupList's
-// hide_on_item_selection or hide_on_checkable_item_selection keeps it; then a PopupList or
-// MenuButton emits id_pressed and index_pressed, and an Dropdown selects the option and
-// emits item_selected, unless it was selected already and allow_reselect is off (_select).
 void activate_item(world::World& world, GuiState& state, entt::entity entity, int index) {
     const std::vector<world::PopupMenuItem> items = popup_items(world, entity);
     if (index < 0 || !std::cmp_less(index, items.size())) {
@@ -1531,8 +1407,6 @@ void activate_item(world::World& world, GuiState& state, entt::entity entity, in
     emit_item(world, state, "index_pressed", owner, index, id);
 }
 
-// The keys moving to an item: id_focused, or an Dropdown's item_focused (_focused), and the
-// item scrolled into view.
 void focus_item(world::World& world, GuiState& state, entt::entity entity, int index) {
     const std::string owner(world.id_of(entity));
     PopupStatus* status = popup_status(state, owner);
@@ -1550,7 +1424,6 @@ void focus_item(world::World& world, GuiState& state, entt::entity entity, int i
     }
 }
 
-// OptionButton::pressed and MenuButton::pressed: the popup hides if it's open, else shows.
 void press_popup_button(world::World& world, GuiState& state, entt::entity entity, bool by_mouse) {
     const std::string owner(world.id_of(entity));
     if (popup_status(state, owner) != nullptr) {
@@ -1560,9 +1433,6 @@ void press_popup_button(world::World& world, GuiState& state, entt::entity entit
     }
 }
 
-// Toggles a toggle button, or just presses one that isn't, as the end of a click and
-// BaseButton::press do; an Dropdown or MenuButton opens or closes its popup between toggled
-// and pressed, as BaseButton::_pressed calls pressed().
 void fire(world::World& world, GuiState& state, entt::entity entity, bool by_mouse = false) {
     const std::optional<Base> base = base_of(world, entity);
     if (!base || base->disabled) {
@@ -1572,7 +1442,6 @@ void fire(world::World& world, GuiState& state, entt::entity entity, bool by_mou
     if (base->toggle_mode) {
         set_button_pressed(world, entity, !base->button_pressed);
         unpress_group(world, state, entity);
-        // In a group, the button pressed stays on.
         const std::optional<Base> now = base_of(world, entity);
         emit(world, state, "toggled", id, now && now->button_pressed);
     }
@@ -1583,14 +1452,8 @@ void fire(world::World& world, GuiState& state, entt::entity entity, bool by_mou
     emit(world, state, "pressed", id);
 }
 
-// ---- Sliders ----
-
-// A Slider: a held gamepad direction steps it again after half a second, then 20 times a
-// second.
 constexpr double kRepeatRate = 1.0 / 20.0;
 
-// Range::set_value on a slider: its value kept in range, written and value_changed emitted when
-// it changes; with quiet, written only, as with set_block_signals.
 void set_slider_value(world::World& world, GuiState& state, entt::entity entity, double value,
                       bool quiet = false) {
     auto* slider = world.ecs().try_get<world::Slider>(entity);
@@ -1617,16 +1480,12 @@ void set_slider_value(world::World& world, GuiState& state, entt::entity entity,
     return slider != nullptr ? range_of(*slider) : Range{};
 }
 
-// Range::set_as_ratio.
 void set_slider_ratio(world::World& world, GuiState& state, entt::entity entity, double ratio,
                       bool quiet = false) {
     set_slider_value(world, state, entity, range_from_ratio(slider_range(world, entity), ratio),
                      quiet);
 }
 
-// Keeps each slider's value in range and on its step, as Range::set_value does, and emits
-// value_changed for each one whose value changed since the gui system last saw it, by anything
-// (a command, gameplay code); and drags end on sliders that can no longer be dragged.
 void track_sliders(world::World& world, GuiState& state) {
     std::set<std::string, std::less<>> seen;
     for (auto [entity, slider] : world.ecs().view<world::Slider>().each()) {
@@ -1654,7 +1513,6 @@ void track_sliders(world::World& world, GuiState& state) {
     std::erase_if(state.sliders, [&](const auto& each) { return !seen.contains(each.first); });
 }
 
-// Slider's NOTIFICATION_INTERNAL_PROCESS: a held gamepad direction steps it on repeat.
 void repeat_sliders(world::World& world, GuiState& state, double tick_seconds) {
     for (auto& [id, status] : state.sliders) {
         if (!status.repeating) {
@@ -1708,14 +1566,10 @@ void repeat_sliders(world::World& world, GuiState& state, double tick_seconds) {
     }
 }
 
-// ---- Scroll bars ----
+constexpr double kPageDivisor = 8.0;
+constexpr float kDeceleration = 1000.0F;
+constexpr double kSpeedSample = 0.1;
 
-constexpr double kPageDivisor = 8.0; // ScrollBar::PAGE_DIVISOR: the wheel moves an eighth page
-constexpr float kDeceleration =
-    1000.0F;                         // a touch glide slows by this many pixels a second, a second
-constexpr double kSpeedSample = 0.1; // seconds a touch drag's speed is measured over
-
-// Math::is_equal_approx.
 bool approx(double a, double b) {
     if (a == b) {
         return true;
@@ -1724,7 +1578,6 @@ bool approx(double a, double b) {
     return std::abs(a - b) < tolerance;
 }
 
-// A ScrollBox bar's range, as the layout set it, holding a value.
 Range view_range(const ScrollBarView& view, double value) {
     return {.min = view.min_value,
             .max = view.max_value,
@@ -1736,8 +1589,6 @@ Range view_range(const ScrollBarView& view, double value) {
             .allow_lesser = false};
 }
 
-// A ScrollBox's scroll as it is now: the gui state's, while the component's whole pixels
-// still match it, else the component's.
 std::array<double, 2> scroll_now(const world::World& world, const GuiState* state,
                                  entt::entity entity) {
     const auto* scroll = world.ecs().try_get<world::ScrollBox>(entity);
@@ -1762,8 +1613,6 @@ std::array<double, 2> scroll_now(const world::World& world, const GuiState* stat
     return now;
 }
 
-// One axis of a ScrollBox's scroll set as its bar's Range::set_value keeps it: kept in the
-// gui state, and in whole pixels in the component, as get_h_scroll and get_v_scroll give it.
 void set_scroll(world::World& world, GuiState& state, entt::entity entity, std::size_t axis,
                 const ScrollBarView& view, double value) {
     auto* scroll = world.ecs().try_get<world::ScrollBox>(entity);
@@ -1779,8 +1628,6 @@ void set_scroll(world::World& world, GuiState& state, entt::entity entity, std::
         static_cast<int>(status.value.at(axis));
 }
 
-// ScrollContainer::_cancel_drag: a touch drag or glide stops, and scroll_ended says so if it
-// had begun.
 void cancel_drag(world::World& world, GuiState& state, const std::string& id,
                  ScrollStatus& status) {
     status.touching = false;
@@ -1795,9 +1642,6 @@ void cancel_drag(world::World& world, GuiState& state, const std::string& id,
     }
 }
 
-// Takes in scrolls set from outside the gui system (a command, gameplay code) as
-// ScrollContainer::set_h_scroll does, stopping a touch drag, and drops the state of containers
-// that went away.
 void absorb_scrolls(world::World& world, GuiState& state) {
     for (auto it = state.scrolls.begin(); it != state.scrolls.end();) {
         const entt::entity entity = world.find(it->first);
@@ -1824,8 +1668,6 @@ void absorb_scrolls(world::World& world, GuiState& state) {
     }
 }
 
-// Range::set_value on a ScrollBar: its value kept in range, written and value_changed emitted
-// when it changes.
 void set_bar_value(world::World& world, GuiState& state, entt::entity entity, double value) {
     auto* bar = world.ecs().try_get<world::ScrollBar>(entity);
     if (bar == nullptr) {
@@ -1844,9 +1686,6 @@ void set_bar_value(world::World& world, GuiState& state, entt::entity entity, do
     emit_value(world, state, "value_changed", id, next);
 }
 
-// As track_sliders, for ScrollBars: each value kept in range and value_changed emitted for a
-// change from anywhere. A hidden bar lets go of its arrows and drag, as
-// NOTIFICATION_VISIBILITY_CHANGED.
 void track_scroll_bars(world::World& world, GuiState& state) {
     std::set<std::string, std::less<>> seen;
     std::optional<Parents> parents;
@@ -1880,8 +1719,6 @@ void track_scroll_bars(world::World& world, GuiState& state) {
     std::erase_if(state.scroll_bars, [&](const auto& each) { return !seen.contains(each.first); });
 }
 
-// Whether one of a button's shortcuts matches an event, as Shortcut::matches_event: bindings
-// with exactly the event's modifiers, or actions the event is bound to.
 bool shortcut_matches(const input::Map* map, const std::vector<json::Value>& shortcut,
                       const input::Event& event) {
     return std::ranges::any_of(shortcut, [&](const json::Value& entry) {
@@ -1898,8 +1735,6 @@ bool shortcut_matches(const input::Map* map, const std::vector<json::Value>& sho
         return binding && input::match(binding.value(), event, input::kDefaultDeadzone, true);
     });
 }
-
-// ---- Rects ----
 
 struct Rect2 {
     Vec2 position;
@@ -1934,7 +1769,6 @@ std::optional<Transform> inverse(const Transform& t) {
     return r;
 }
 
-// Control::get_global_rect: its position, and its size scaled.
 Rect2 global_rect(const Placed& placed) {
     const Transform& t = placed.transform;
     if (t.translation_only()) {
@@ -1945,9 +1779,6 @@ Rect2 global_rect(const Placed& placed) {
     return {{t.tx, t.ty}, {placed.size.x * scale.x, placed.size.y * scale.y}};
 }
 
-// ---- Tooltips and drag and drop ----
-
-// String::strip_edges: no characters up to a space at either end.
 std::string strip_edges(std::string_view text) {
     const auto blank = [](char c) { return static_cast<unsigned char>(c) <= ' '; };
     while (!text.empty() && blank(text.front())) {
@@ -1959,7 +1790,6 @@ std::string strip_edges(std::string_view text) {
     return std::string(text);
 }
 
-// A point's coordinate in an event's data: whole pixels as integers.
 json::Value coordinate(float value) {
     const float whole = std::round(value);
     if (whole == value && std::abs(value) < 1e9F) {
@@ -1968,8 +1798,6 @@ json::Value coordinate(float value) {
     return value;
 }
 
-// Whether data matches one of a DragAndDrop's can_drop patterns: an object needs the pattern's
-// members, each matching; anything else must be equal.
 bool drop_matches(const json::Value& pattern, const json::Value& data) {
     if (!pattern.is_object()) {
         return pattern == data;
@@ -1983,21 +1811,17 @@ bool drop_matches(const json::Value& pattern, const json::Value& data) {
     });
 }
 
-// Whether Cmd-or-Ctrl is held: Command on a Mac, Ctrl elsewhere.
 bool command_held(const world::World& world) {
     return input::is_key_pressed(world, input::host_keyboard() == input::Keyboard::Mac
                                             ? input::Key::Meta
                                             : input::Key::Ctrl);
 }
 
-// What NOTIFICATION_DRAG_BEGIN does, sent to every node once a drag has data: a button pressed
-// lets go (BaseButton), and the control dragged emits drag_begin.
 void begin_drag(world::World& world, GuiState& state) {
     for (auto& [id, status] : state.buttons) {
         status.press_attempt = false;
         status.touch_index = -1;
     }
-    // TextArea stops selecting.
     for (auto& [id, s] : state.text_edits) {
         s.selecting_mode = SelectionMode::None;
         s.dragging_selection = false;
@@ -2011,16 +1835,11 @@ void begin_drag(world::World& world, GuiState& state) {
     }
 }
 
-// ---- Sending events to controls ----
-
-// What the pointer is on: a control, or one of a ScrollBox's bars.
 struct Target {
     entt::entity entity = entt::null;
     Bar bar = Bar::Own;
 };
 
-// One tick's work: the layout to find controls in, laid out again when a popup opens or closes,
-// and whether the event being sent was handled.
 class Gui {
 public:
     Gui(world::World& world, GuiState& state, text::Fonts& fonts, double now)
@@ -2032,9 +1851,6 @@ public:
         settle_popups();
     }
 
-    // What a popup opening or closing leaves to do once an event is handled: the controls lose
-    // the mouse as their window loses focus (Viewport::_drop_mouse_focus), and the layout catches
-    // up.
     void after_event() {
         if (state_.drop_mouse_focus) {
             state_.drop_mouse_focus = false;
@@ -2045,9 +1861,6 @@ public:
         }
     }
 
-    // Once a tick, after its events: popup lists scroll to the items asked for, and a MenuButton
-    // whose menu is open hands it to another the mouse is on, with switch_on_hover, in the same
-    // parent (MenuButton's NOTIFICATION_INTERNAL_PROCESS).
     void process_popups() {
         if (std::ranges::any_of(state_.popups,
                                 [](const PopupStatus& status) { return status.scroll_to >= 0; })) {
@@ -2075,8 +1888,6 @@ public:
             }
             const std::string owner = status.owner;
             hide_popup(world_, state_, owner);
-            // pressed(), not a press: no toggle and no pressed signal. Not opened by the mouse,
-            // so its first item is focused, then unfocused.
             press_popup_button(world_, state_, hovered, false);
             if (PopupStatus* opened = popup_status(state_, id(hovered)); opened != nullptr) {
                 opened->focused = -1;
@@ -2086,9 +1897,6 @@ public:
         }
     }
 
-    // What ScrollContainers do once a tick, after its events: one that follows focus scrolls to
-    // a control that got it, a finger let go glides on (NOTIFICATION_INTERNAL_PROCESS), and each
-    // scroll stays in its bars' ranges, written back in whole pixels (_update_scrollbars).
     void process_scrolls(double tick_seconds) {
         if (state_.key_focus != state_.followed) {
             state_.followed = state_.key_focus;
@@ -2109,9 +1917,6 @@ public:
         }
     }
 
-    // Viewport::push_input, from the mouse over on: an open popup menu takes what isn't a left
-    // press outside it, as Viewport::_sub_windows_forward_input sends events to the window with
-    // focus.
     void send(const input::Event& event) {
         handled_ = false;
         track_sticks(event);
@@ -2195,7 +2000,6 @@ private:
         settle_popups();
     }
 
-    // A popup list laid out with an item to scroll to keeps the scroll it came to.
     void settle_popups() {
         for (PopupStatus& status : state_.popups) {
             if (status.scroll_to < 0) {
@@ -2208,8 +2012,6 @@ private:
         }
     }
 
-    // A stick pushed to a focus action, as is_action_just_pressed_by_event: it moves focus once
-    // a push.
     void track_sticks(const input::Event& event) {
         static constexpr std::array<std::string_view, 6> kMoves{
             "ui_focus_next", "ui_focus_prev", "ui_up", "ui_left", "ui_right", "ui_down"};
@@ -2241,7 +2043,6 @@ private:
         return found != layout_.popups.end() ? &*found : nullptr;
     }
 
-    // The popup with focus: the last one open that isn't closing.
     PopupStatus* top_popup() {
         for (PopupStatus& status : std::views::reverse(state_.popups)) {
             if (!status.closing) {
@@ -2251,9 +2052,6 @@ private:
         return nullptr;
     }
 
-    // A left press outside the popup with focus closes it at the end of the tick, as its parent
-    // window taking focus does (Popup::_parent_focused), and goes on to the controls; anything
-    // else goes to it.
     bool forward_to_popup(const input::Event& event) {
         PopupStatus* top = top_popup();
         if (top == nullptr) {
@@ -2267,7 +2065,6 @@ private:
             return false;
         }
         if (view != nullptr) {
-            // The popup's own viewport runs the tooltips of its items.
             if (event.type == input::EventType::MouseMotion) {
                 if (!inside(view->size, event.position - view->position)) {
                     if (state_.tooltip.popup) {
@@ -2284,14 +2081,11 @@ private:
         return true;
     }
 
-    // Rect2::has_point.
     static bool has(Vec2 position, Vec2 size, Vec2 point) {
         return point.x >= position.x && point.y >= position.y && point.x < position.x + size.x &&
                point.y < position.y + size.y;
     }
 
-    // PopupMenu::_get_mouse_over: the item at a viewport point, in the list as the scroll
-    // container cuts it; -1 for none.
     static int item_at(const PopupView& view, Vec2 point) {
         const Vec2 room{view.size.x - view.margins[0] - view.margins[2],
                         view.size.y - view.margins[1] - view.margins[3]};
@@ -2301,7 +2095,6 @@ private:
         for (const PopupItemView& item : view.items) {
             total += item.height + separation;
         }
-        // The list's rect in the scroll container, which fills it at least, cut to it.
         const float left = view.list_position.x - view.margins[0];
         const float x0 = std::max(0.0F, left);
         const float x1 = std::min(room.x, left + view.list_size.x);
@@ -2322,16 +2115,12 @@ private:
         return -1;
     }
 
-    // PopupMenu::_mouse_over_update: the item under the pointer, or none over a separator or a
-    // disabled item.
     static void mouse_over_update(PopupStatus& status, const PopupView& view, Vec2 point) {
         const int over = item_at(view, point);
         status.focused =
             over >= 0 && view.items[static_cast<std::size_t>(over)].selectable ? over : -1;
     }
 
-    // PopupMenu::_input_from_window: its own handling, then Popup's, which closes it on
-    // ui_cancel.
     void popup_input(const std::string& owner, const PopupView& view, const input::Event& event) {
         popup_menu_input(owner, view, event);
         if (action_pressed(event, "ui_cancel", false, true)) {
@@ -2341,8 +2130,6 @@ private:
         }
     }
 
-    // PopupMenu::_input_from_window_internal. Submenus, item shortcuts and holding a gamepad
-    // direction aren't here.
     void popup_menu_input(const std::string& owner, const PopupView& view,
                           const input::Event& event) {
         const entt::entity entity = find(owner);
@@ -2363,7 +2150,6 @@ private:
                 return event.type == input::EventType::JoypadButton ? !event.echo
                                                                     : just_pushed_.contains(action);
             };
-            // The next selectable item one way, going round; -1 for none.
             const auto next = [&](int step) {
                 const int focused = status()->focused;
                 int from = focused + step;
@@ -2405,8 +2191,6 @@ private:
             }
         }
 
-        // The items' area: the panel inside its margins, less the scroll bar (twice in right to
-        // left).
         Vec2 area_position = view.position;
         Vec2 area_size = view.size;
         if (view.bar_width > 0.0F) {
@@ -2423,8 +2207,6 @@ private:
 
         if (event.type == input::EventType::MouseButton) {
             PopupStatus& s = *status();
-            // A release of the left button, or of any button held as it opened, picks an item,
-            // so a press can open it and its release pick one.
             if (event.button == input::MouseButton::Left ||
                 (s.initial_mask & mask_bit(event.button)) != 0) {
                 if (event.pressed) {
@@ -2460,8 +2242,6 @@ private:
                 }
                 return;
             }
-            // The wheel scrolls the list by an eighth of its page, or a quarter over its scroll
-            // bar, as ScrollBox and ScrollBar do.
             if (event.pressed && view.scroll_max > 0.0F &&
                 (event.button == input::MouseButton::WheelUp ||
                  event.button == input::MouseButton::WheelDown)) {
@@ -2486,7 +2266,6 @@ private:
         }
 
         if (event.type == input::EventType::MouseMotion) {
-            // Motion with no velocity is skipped.
             if (event.relative && *event.relative == Vec2{}) {
                 return;
             }
@@ -2498,8 +2277,6 @@ private:
             return;
         }
 
-        // Typing the start of an item's text moves to the next one that starts so, the letters
-        // typed within two seconds of each other making up what it looks for.
         const auto* menu = world_.ecs().try_get<world::PopupList>(entity);
         const bool allow_search = menu == nullptr || menu->allow_search;
         if (allow_search && event.type == input::EventType::Key && event.unicode >= 0x20U &&
@@ -2533,8 +2310,6 @@ private:
         }
     }
 
-    // Viewport::_drop_mouse_focus: the control a held mouse button pressed gets a release for
-    // each button, and loses the mouse.
     void drop_mouse_focus() {
         const Target focus = target(state_.mouse_focus);
         const std::uint16_t mask = state_.mouse_focus_mask;
@@ -2568,7 +2343,6 @@ private:
     [[nodiscard]] entt::entity find(const std::string& id) const {
         return id.empty() ? entt::null : world_.find(id);
     }
-    // The control or bar an ID the gui system keeps names.
     [[nodiscard]] Target target(std::string_view id) const {
         const Bar bar = bar_named(id);
         const std::string_view owner = owner_of(id);
@@ -2602,7 +2376,6 @@ private:
         return found != kids_.end() ? found->second : kNone;
     }
 
-    // A viewport point in a control's rect, or nullopt if the control has no area.
     [[nodiscard]] std::optional<Vec2> to_local(entt::entity entity, Vec2 point) const {
         const Placed* found = placed(entity);
         if (found == nullptr) {
@@ -2612,7 +2385,6 @@ private:
         return local ? std::optional<Vec2>(local->apply(point)) : std::nullopt;
     }
 
-    // Control::has_point, or BaseButton's, which reaches click_margin past its rect.
     [[nodiscard]] bool has_point(entt::entity entity, std::optional<Vec2> local) const {
         const Placed* found = placed(entity);
         if (found == nullptr || !local) {
@@ -2632,12 +2404,9 @@ private:
                local->x < rect.end().x && local->y < rect.end().y;
     }
 
-    // Viewport::gui_find_control: the last control in tree order under a point that the mouse
-    // doesn't pass by.
     [[nodiscard]] Target find_control(Vec2 point) const {
         const entt::entity preview = layout_.drag ? layout_.drag->preview : entt::null;
         for (const entt::entity root : std::views::reverse(roots_)) {
-            // A drag's preview, at the pointer, is never what the pointer is over.
             if (!visible(root) || root == preview) {
                 continue;
             }
@@ -2648,9 +2417,6 @@ private:
         return {};
     }
 
-    // Viewport::_gui_find_control_at_pos. A control that clips lets the pointer reach its
-    // children only inside its rect, and a ScrollBox's bars come before its children, as
-    // its last ones.
     [[nodiscard]] Target find_at(entt::entity entity, Vec2 point) const {
         const Placed* found = placed(entity);
         if (found == nullptr || !found->visible) {
@@ -2678,7 +2444,6 @@ private:
         return has_point(entity, at) ? Target{.entity = entity, .bar = Bar::Own} : Target{};
     }
 
-    // The bar of a ScrollBox's or TextArea's at a point in its rect, if one is there.
     [[nodiscard]] Bar bar_at(entt::entity entity, Vec2 at) const {
         if (world_.id_of(entity).empty()) {
             return Bar::Own;
@@ -2692,16 +2457,11 @@ private:
         return Bar::Own;
     }
 
-    // Rect2::has_point for a rect at the origin.
     static bool inside(Vec2 size, Vec2 point) {
         return point.x >= 0.0F && point.y >= 0.0F && point.x < size.x && point.y < size.y;
     }
 
-    // Viewport::_update_mouse_over: mouse_exited for the controls the mouse left, from the
-    // innermost, then mouse_entered for the ones it is over, from the outermost.
     void update_mouse_over(Vec2 point) {
-        // The tooltip is a window over everything: the mouse going into it leaves what it was
-        // over, which takes the tooltip away.
         if (const std::optional<TooltipView>& tip = layout_.tooltip;
             tip && !state_.tooltip.owner.empty() && inside(tip->size, point - tip->position)) {
             if (!state_.mouse_over.empty() || !state_.mouse_over_hierarchy.empty()) {
@@ -2710,8 +2470,6 @@ private:
             cancel_tooltip(state_);
             return;
         }
-        // Over an open popup, the controls lose the mouse and the popup has it; a popup the mouse
-        // leaves loses its focused item (NOTIFICATION_WM_MOUSE_EXIT).
         const PopupView* over_popup = nullptr;
         for (const PopupView& view : std::views::reverse(layout_.popups)) {
             if (inside(view.size, point - view.position)) {
@@ -2746,7 +2504,6 @@ private:
         std::string common;
         std::vector<std::string> entering;
         if (target.bar != Bar::Own) {
-            // A ScrollBox's bar stops the pointer, so it is all the mouse is over.
             if (std::ranges::find(hierarchy, over_id) != hierarchy.end()) {
                 common = over_id;
             } else {
@@ -2776,7 +2533,7 @@ private:
             for (const std::string& each : std::views::reverse(entering)) {
                 hierarchy.push_back(each);
                 if (bar_named(each) != Bar::Own) {
-                    continue; // a container's bar has no entity to tell
+                    continue;
                 }
                 const entt::entity entity = find(each);
                 if (is_button(world_, entity)) {
@@ -2788,7 +2545,6 @@ private:
     }
 
 public:
-    // Viewport::_drop_mouse_over: the controls the mouse is over after until leave it.
     static void drop_mouse_over(world::World& world, GuiState& state, const std::string& until) {
         cancel_tooltip(state);
         state.mouse_over.clear();
@@ -2806,11 +2562,9 @@ public:
             if (const auto found = state.buttons.find(left); found != state.buttons.end()) {
                 found->second.hovering = false;
             }
-            // ScrollBar's NOTIFICATION_MOUSE_EXIT.
             if (BarStatus* bar = bar_status(state, left); bar != nullptr) {
                 bar->highlight = 0;
             }
-            // A text field's: the drag caret hides.
             if (const auto found = state.edits.find(left); found != state.edits.end()) {
                 found->second.drag_caret_force_displayed = false;
             }
@@ -2824,8 +2578,6 @@ public:
     }
 
 private:
-    // Viewport::_gui_call_input: the control, then its parents until one stops the pointer. A
-    // ScrollBox's bar takes the event and stops it there.
     void call_input(Target target, const input::Event& event) {
         if (target.bar != Bar::Own) {
             bar_input(target.entity, target.bar, event);
@@ -2877,8 +2629,6 @@ private:
                !world_.id_of(entity).empty();
     }
 
-    // A TextArea's lines shaped once a tick and kept in step by the editing: shaped again if
-    // something else changed its text.
     EditArea* area_of(entt::entity entity, const TextEditState& s) {
         const std::string& text = world_.ecs().get<world::TextArea>(entity).text;
         if (const auto found = areas_.find(entity);
@@ -2907,7 +2657,6 @@ private:
                 .code = world_.ecs().try_get<world::CodeEditor>(entity)};
     }
 
-    // Edits a TextArea with one of the text_edit_* calls, then records its signals.
     template <typename Call>
     void edit_text(entt::entity entity, Call&& call) {
         const std::string id = this->id(entity);
@@ -2924,7 +2673,6 @@ private:
         emit_text_edit(world_, state_, id, signals);
     }
 
-    // TextEdit::gui_input.
     void text_edit_event(entt::entity entity, const input::Event& event) {
         const Vec2 local = to_local(entity, event.position).value_or(Vec2{});
         Vec2 relative;
@@ -2955,8 +2703,6 @@ private:
         emit(world_, state_, "editing_toggled", id(entity), on);
     }
 
-    // LineEdit::gui_input. Clicks and drags place the caret and select; with focus, keys and
-    // actions edit. Action events edit as keys do, so agents can send ui_text_* actions.
     void line_edit_input(entt::entity entity, const input::Event& event) {
         Editor editor(world_, state_, entity, &layout_);
         const world::TextField& edit = editor.edit();
@@ -2977,7 +2723,6 @@ private:
                 editor.set_caret_at_pixel_pos(at.x);
                 editor.selection_fill_at_caret();
                 if (s.selection.double_click) {
-                    // Whole words.
                     const std::vector<std::uint32_t> words = editor.word_breaks();
                     for (std::size_t i = 0; i + 1 < words.size(); i += 2) {
                         const auto start = static_cast<int>(words[i]);
@@ -2996,7 +2741,6 @@ private:
                                                 : s.selection.end);
                 }
             }
-            // A drag over it shows where the text would drop.
             if (state_.drag.dragging && can_drop_data(entity, at, state_.drag.data)) {
                 s.drag_caret_force_displayed = true;
                 editor.set_caret_at_pixel_pos(at.x);
@@ -3041,7 +2785,6 @@ private:
             return;
         }
         if (!s.ime_text.empty()) {
-            // The input method has the keys while it composes; typed text commits its own.
             if (key && event.unicode == 0) {
                 handled_ = true;
                 return;
@@ -3052,7 +2795,6 @@ private:
             return;
         }
         handled_ = true;
-        // Enter and keypad Enter by default; not ui_accept, which has Space.
         if (action_pressed(event, "ui_text_submit", false, false)) {
             emit_text(world_, state_, "text_submitted", id(entity), "text", edit.text);
             if (!edit.keep_editing_on_text_submit) {
@@ -3104,7 +2846,6 @@ private:
             editor.delete_forward(false, false);
             return;
         }
-        // Caret moves match without shift, which selects.
         input::Event moved = event;
         const bool shift = moved.modifiers.shift;
         moved.modifiers.shift = false;
@@ -3124,7 +2865,6 @@ private:
             editor.move_caret_right(shift, false);
             return;
         }
-        // Up is Home and Down is End.
         if (is_action(moved, "ui_text_caret_up", true) ||
             is_action(moved, "ui_text_caret_line_start", true) ||
             is_action(moved, "ui_text_caret_page_up", true)) {
@@ -3142,7 +2882,6 @@ private:
             return;
         }
         editor.reset_blink();
-        // Typed characters, when no modifier but shift is held.
         const input::Modifiers& held = event.modifiers;
         if (key && !held.ctrl && !held.alt && !held.meta && edit.editable &&
             event.unicode >= 0x20U) {
@@ -3152,8 +2891,6 @@ private:
         handled_ = false;
     }
 
-    // Inserts a typed character over the selection: text_changed at the end of the tick when
-    // deferred, as gui_input does, else now, as unhandled_key_input does.
     static void type(Editor& editor, char32_t c, bool now) {
         editor.selection_delete();
         const int before = editor.length();
@@ -3168,8 +2905,6 @@ private:
         }
     }
 
-    // The mouse button part of LineEdit::gui_input. Middle-click paste (the primary selection)
-    // and the context menu aren't here.
     void line_edit_click(entt::entity entity, Editor& editor, const input::Event& event) {
         const world::TextField& edit = editor.edit();
         EditState& s = editor.state();
@@ -3270,7 +3005,6 @@ private:
             }
             s.drag_attempt = false;
             if (!s.selection.double_click) {
-                // A press on the selection may drag it away.
                 const bool inside = s.selection.enabled && editor.caret() >= s.selection.begin &&
                                     editor.caret() <= s.selection.end;
                 if (!edit.secret && edit.drag_and_drop_selection_enabled && inside) {
@@ -3287,7 +3021,6 @@ private:
         }
     }
 
-    // MainLoop's NOTIFICATION_OS_IME_UPDATE, for the TextField being edited.
     void ime_event(const input::Event& event) {
         const entt::entity focus = find(state_.key_focus);
         if (is_text_edit(focus)) {
@@ -3310,7 +3043,6 @@ private:
         handled_ = true;
     }
 
-    // LineEdit::unhandled_key_input: a character typed with modifiers no shortcut took.
     void unhandled_key(const input::Event& event) {
         const entt::entity focus = find(state_.key_focus);
         if (is_text_edit(focus)) {
@@ -3347,7 +3079,6 @@ private:
         return found && found->match.pressed && (allow_echo || !event.echo);
     }
 
-    // BaseButton::gui_input.
     void button_input(entt::entity entity, const input::Event& event) {
         if (event.device == input::kEmulatedDevice) {
             return;
@@ -3391,8 +3122,6 @@ private:
         }
     }
 
-    // Slider::gui_input: a press moves the grabber to the pointer and starts a drag, motion drags
-    // it, the wheel and the ui_* actions step it.
     void slider_input(entt::entity entity, const input::Event& event) {
         const auto* slider = world_.ecs().try_get<world::Slider>(entity);
         const auto view = layout_.sliders.find(entity);
@@ -3428,12 +3157,10 @@ private:
                     SliderStatus& now = state_.sliders[slider_id];
                     now.active = true;
                     now.uvalue = ratio();
-                    // _notify_shared_value_changed: emitted even when the value stayed.
                     emit_value(world_, state_, "value_changed", slider_id,
                                slider_range(world_, entity).value);
                 } else {
                     status.active = false;
-                    // Math::is_equal_approx.
                     const double after = ratio();
                     const double tolerance = std::max(0.00001 * std::abs(status.before), 0.00001);
                     const bool changed =
@@ -3473,13 +3200,11 @@ private:
         }
         const bool joypad = event.type == input::EventType::JoypadMotion ||
                             event.type == input::EventType::JoypadButton;
-        // is_action_just_pressed_by_event: a stick or button that just went that way.
         const auto just = [&](std::string_view action) {
             return event.type == input::EventType::JoypadButton ? !event.echo
                                                                 : just_pushed_.contains(action);
         };
         const Range range = slider_range(world_, entity);
-        // One step one way or the other; false if the action isn't for this orientation.
         const auto step = [&](std::string_view action, bool horizontal, double by) {
             if (horizontal == vertical) {
                 return false;
@@ -3513,9 +3238,6 @@ private:
         }
     }
 
-    // A touch drag's speed, measured every tenth of a second while the finger moves, and once
-    // it lets go, the glide: the scroll moves on at that speed, slowing by 1000 pixels a second
-    // each second, until it stops or reaches both ends.
     void glide(entt::entity entity, const world::ScrollBox& scroll, const ScrollView& view,
                ScrollStatus& status, double tick_seconds) {
         const auto delta = static_cast<float>(tick_seconds);
@@ -3568,9 +3290,6 @@ private:
         }
     }
 
-    // _update_scrollbars: the scroll kept in its bars' ranges, as set_max and set_page keep their
-    // values, and written to the component in whole pixels. A bar hidden, or in a hidden
-    // container, lets go of its arrows and drag, as NOTIFICATION_VISIBILITY_CHANGED.
     void settle(entt::entity entity, const ScrollView& view) {
         auto& scroll = world_.ecs().get<world::ScrollBox>(entity);
         const std::string owner = id(entity);
@@ -3611,10 +3330,8 @@ private:
         }
     }
 
-    // ScrollContainer::_gui_focus_changed: each ScrollBox around the control that follows
-    // focus scrolls it into view, the innermost first.
     void follow_focus(entt::entity focus) {
-        std::map<entt::entity, Vec2> moved; // each one's scroll_diff, for the ones around it
+        std::map<entt::entity, Vec2> moved;
         for (entt::entity at = parent(focus); at != entt::null; at = parent(at)) {
             const auto* scroll = world_.ecs().try_get<world::ScrollBox>(at);
             if (scroll != nullptr && scroll->follow_focus && layout_.scrolls.contains(at) &&
@@ -3624,8 +3341,6 @@ private:
         }
     }
 
-    // How far one axis must scroll to show a span: to its start when it fits, else as little
-    // as shows the most of it, as ensure_control_visible's per-axis rule.
     static float scroll_needed(float begin, float end, bool fits) {
         if (fits) {
             if (begin <= 0.0F) {
@@ -3639,7 +3354,6 @@ private:
         return end >= 0.0F ? 0.0F : end;
     }
 
-    // The bounding box of a rect moved by a transform.
     static Rect2 transformed(const Transform& t, const Rect2& r) {
         const std::array<Vec2, 4> corners{t.apply(r.position), t.apply({r.end().x, r.position.y}),
                                           t.apply({r.position.x, r.end().y}), t.apply(r.end())};
@@ -3652,9 +3366,6 @@ private:
         return {low, high - low};
     }
 
-    // ScrollContainer::ensure_control_visible: the least scroll that shows the control, or the
-    // part of it the ScrollContainers inside this one show, from where the layout placed it.
-    // Returns how far it scrolled (scroll_diff).
     Vec2 ensure_visible(entt::entity container, entt::entity control,
                         const std::map<entt::entity, Vec2>& moved) {
         const Placed* shown = placed(control);
@@ -3679,7 +3390,6 @@ private:
             }
             target = at;
             if (const auto diff = moved.find(at); diff != moved.end()) {
-                // The inner one has scrolled since the layout: move by that too.
                 target_in_sc.tx -= diff->second.x;
                 target_in_sc.ty -= diff->second.y;
             }
@@ -3694,7 +3404,7 @@ private:
             const Vec2 high{std::min(local.end().x, seen.end().x),
                             std::min(local.end().y, seen.end().y)};
             if (high.x <= low.x || high.y <= low.y) {
-                return {}; // hidden by the inner one
+                return {};
             }
             local = {low, high - low};
         }
@@ -3705,7 +3415,6 @@ private:
         const Vec2 end = target_rect.end() - visible_rect.end();
         const Vec2 diff{scroll_needed(begin.x, end.x, visible_rect.size.x > target_rect.size.x),
                         scroll_needed(begin.y, end.y, visible_rect.size.y > target_rect.size.y)};
-        // set_h_scroll and set_v_scroll take whole pixels, and stop a touch drag.
         set_scroll(world_, state_, container, 0, view.h,
                    static_cast<double>(static_cast<int>(view.scroll.x + diff.x)));
         set_scroll(world_, state_, container, 1, view.v,
@@ -3717,7 +3426,6 @@ private:
         return diff;
     }
 
-    // A ScrollBox's status, made with the scroll its component has.
     ScrollStatus& scroll_status(entt::entity entity) {
         const auto [found, made] = state_.scrolls.try_emplace(id(entity));
         if (made) {
@@ -3738,8 +3446,6 @@ private:
         return bar == Bar::Horizontal ? scroll.h : scroll.v;
     }
 
-    // A bar as the layout measured it: a ScrollBar's, or one of a ScrollBox's or
-    // TextArea's.
     [[nodiscard]] const ScrollBarView* bar_view(entt::entity entity, Bar bar) const {
         if (bar == Bar::Own) {
             const auto found = layout_.scroll_bars.find(entity);
@@ -3755,8 +3461,6 @@ private:
         return bar == Bar::Horizontal ? &found->second.h_bar : &found->second.v_bar;
     }
 
-    // A bar's range holding the value it has now: a ScrollBar's own, or its control's scroll
-    // along it.
     [[nodiscard]] Range bar_range(entt::entity entity, Bar bar, const ScrollBarView& view) const {
         if (bar == Bar::Own) {
             const auto* own = world_.ecs().try_get<world::ScrollBar>(entity);
@@ -3764,7 +3468,6 @@ private:
         }
         if (const auto* edit = world_.ecs().try_get<world::TextArea>(entity);
             edit != nullptr && layout_.text_edits.contains(entity)) {
-            // Its scroll as the editing last left it, kept in its bars' range.
             const double now = bar == Bar::Horizontal ? static_cast<double>(edit->scroll_horizontal)
                                                       : edit->scroll_vertical;
             Range range = view_range(view, now);
@@ -3775,8 +3478,6 @@ private:
         return view_range(view, now.at(bar == Bar::Horizontal ? 0 : 1));
     }
 
-    // ScrollBar::scroll_to: its value set, and scrolling emitted when it moved. A TextArea's
-    // bar scrolls it as its _scroll_moved follows the bar.
     void bar_scroll_to(entt::entity entity, Bar bar, const ScrollBarView& view, double value) {
         if (bar != Bar::Own && is_text_edit(entity)) {
             edit_text(entity, [&](const TextEditContext& context, world::TextArea& edit,
@@ -3796,10 +3497,6 @@ private:
         }
     }
 
-    // ScrollBar::gui_input, for a ScrollBar or one of a ScrollBox's bars: a click on an
-    // arrow steps it, a click before or after the grabber pages it, a click on the grabber drags
-    // it, the wheel moves it an eighth of a page, and with focus the ui_* actions step it. It
-    // takes every mouse event.
     void bar_input(entt::entity entity, Bar bar, const input::Event& event) {
         const ScrollBarView* found = bar_view(entity, bar);
         if (found == nullptr || world_.id_of(entity).empty()) {
@@ -3810,7 +3507,6 @@ private:
         const auto range = [&] { return bar_range(entity, bar, view); };
         const double step = view.custom_step >= 0.0 ? view.custom_step : range().step;
         const auto along = [vertical](Vec2 v) { return static_cast<double>(vertical ? v.y : v.x); };
-        // Where along it the pointer is.
         const auto offset = [&] {
             Vec2 at = to_local(entity, event.position).value_or(Vec2{});
             if (bar != Bar::Own) {
@@ -3918,9 +3614,6 @@ private:
         }
     }
 
-    // ScrollContainer::gui_input: the wheel scrolls it an eighth of a page, the vertical bar
-    // first unless scroll_horizontal_by_default or Shift says otherwise, and a finger drags it
-    // once past its deadzone, gliding on when it lets go. It takes what moved it.
     void scroll_input(entt::entity entity, const input::Event& event) {
         const auto found = layout_.scrolls.find(entity);
         const auto* scroll = world_.ecs().try_get<world::ScrollBox>(entity);
@@ -3944,7 +3637,6 @@ private:
             const bool swap = scroll->scroll_horizontal_by_default != event.modifiers.shift;
             const bool v_hidden = !view.v.visible && scroll->vertical_scroll_mode != "never";
             const bool h_hidden = !view.h.visible && scroll->horizontal_scroll_mode != "never";
-            // ScrollBar::scroll by an eighth of its page, one way or the other.
             const auto wheel = [&](std::size_t axis, double sign) {
                 const double page = axis == 0 ? view.h.page : view.v.page;
                 const double now = scroll_now(world_, &state_, entity).at(axis);
@@ -4013,7 +3705,6 @@ private:
                 if (!status.beyond_deadzone) {
                     emit(world_, state_, "scroll_started", owner);
                     status.beyond_deadzone = true;
-                    // Starting over here keeps the scroll from jumping by the deadzone.
                     status.accum = Vec2{} - motion;
                 }
                 const Vec2 diff = status.from + status.accum;
@@ -4035,7 +3726,6 @@ private:
         }
     }
 
-    // BaseButton::on_action_event.
     void on_action_event(entt::entity entity, const input::Event& event) {
         const std::optional<Base> base = base_of(world_, entity);
         if (!base) {
@@ -4086,12 +3776,10 @@ private:
         }
     }
 
-    // The mouse button part of Viewport::_gui_input_event.
     void mouse_button(const input::Event& event) {
         const std::uint16_t bit = mask_bit(event.button);
         DragStatus& drag = state_.drag;
         if (event.pressed) {
-            // A right click cancels a drag.
             if (drag.dragging && event.button == input::MouseButton::Right) {
                 perform_drop(entt::null, event.position);
                 handled_ = true;
@@ -4105,7 +3793,6 @@ private:
             } else {
                 const Target over = find_control(event.position);
                 if (over.entity == entt::null) {
-                    // A click on nothing hides focus, though the focus stays.
                     if (!state_.key_focus.empty() && event.button == input::MouseButton::Left) {
                         state_.hide_focus = true;
                     }
@@ -4120,8 +3807,6 @@ private:
             }
             const Target focus = target(state_.mouse_focus);
             if (event.button == input::MouseButton::Left && focus.bar == Bar::Own) {
-                // The first focusable control up from the one clicked takes focus, hidden. A
-                // container's bar can't have focus, and stops the search.
                 for (entt::entity at = focus.entity; at != entt::null; at = parent(at)) {
                     if (focusable(at)) {
                         const std::string at_id = id(at);
@@ -4140,7 +3825,6 @@ private:
             if (focus.entity != entt::null) {
                 call_input(focus, event);
             }
-            // force_drag's data drops where the left button goes down.
             if (drag.dragging && event.button == input::MouseButton::Left) {
                 perform_drop(target(state_.mouse_focus).entity, event.position);
             }
@@ -4163,10 +3847,6 @@ private:
         }
     }
 
-    // Viewport::_gui_input_event's mouse motion: past the drag threshold with the left button
-    // held, a drag starts; the control under the pointer gets the event, and while no button is
-    // held its tooltip's rest timer runs; a drag going on moves its preview and finds what takes
-    // the drop.
     void mouse_motion(const input::Event& event) {
         DragStatus& drag = state_.drag;
         if (!drag.attempted && !state_.mouse_focus.empty() && !drag.global &&
@@ -4190,7 +3870,6 @@ private:
             if (!drag.preview.empty() || !drag.preview_text.empty()) {
                 state_.popups_changed = true;
             }
-            // The one that takes the drop is kept, which agents are told.
             const Target under = find_control(event.position);
             drag.over = under.entity != entt::null
                             ? id(gui_drop(under.entity, event.position, true))
@@ -4198,12 +3877,6 @@ private:
         }
     }
 
-    // ---- Tooltips ----
-
-    // Viewport::_gui_get_tooltip: the tooltip of the control at a point, or of the first parent
-    // that has one, up to one that stops the mouse; and the control it came from, the last one
-    // asked. An open popup menu's is its item's under the point (PopupMenu::get_tooltip), and a
-    // scroll bar has none.
     [[nodiscard]] std::pair<std::string, std::string> find_tooltip(const std::string& control,
                                                                    bool popup, Vec2 point) const {
         if (popup) {
@@ -4234,9 +3907,6 @@ private:
         return {owner, {}};
     }
 
-    // The tooltip half of Viewport::_gui_input_event's mouse motion with no button held: a
-    // tooltip shown stays while the pointer's tooltip reads the same, and the rest timer starts
-    // again on another control or once the pointer moves more than 5 pixels.
     void tooltip_motion(const std::string& over, bool popup, Vec2 point) {
         TooltipStatus& tooltip = state_.tooltip;
         bool shown = false;
@@ -4262,8 +3932,6 @@ private:
     }
 
 public:
-    // Viewport::_gui_show_tooltip, once the rest timer runs out: the tooltip of the control it
-    // ran for, as the pointer is now, shows where the pointer came to rest.
     void show_due_tooltip() {
         TooltipStatus& tooltip = state_.tooltip;
         if (!tooltip.timing || now_ - tooltip.since < settings(world_).tooltip_delay_sec - 1e-9) {
@@ -4273,8 +3941,6 @@ public:
         show_tooltip_now(last_mouse_);
     }
 
-    // Viewport::show_tooltip: a control's tooltip now, below its middle.
-    // Control::_accessibility_action_scroll_into_view: the ScrollBox it is in shows it.
     bool scroll_into_view(entt::entity control) {
         const entt::entity container = parent(control);
         if (container == entt::null || !layout_.scrolls.contains(container) ||
@@ -4285,7 +3951,6 @@ public:
         return true;
     }
 
-    // A ScrollBox's scroll set on either axis as its bars' set_value keeps it.
     bool scroll_to(entt::entity container, std::array<std::optional<double>, 2> to) {
         const auto found = layout_.scrolls.find(container);
         if (found == layout_.scrolls.end() || world_.id_of(container).empty()) {
@@ -4309,7 +3974,6 @@ public:
         if (found == nullptr) {
             return;
         }
-        // The tooltip goes when the control has none.
         cancel_tooltip(state_);
         TooltipStatus& tooltip = state_.tooltip;
         tooltip.control = id(control);
@@ -4320,7 +3984,6 @@ public:
     }
 
 private:
-    // Viewport::_gui_show_tooltip_at: shows the tooltip at a point, if there is one.
     void show_tooltip_now(Vec2 point) {
         TooltipStatus& tooltip = state_.tooltip;
         if (tooltip.control.empty()) {
@@ -4336,10 +3999,6 @@ private:
         state_.popups_changed = true;
     }
 
-    // ---- Drag and drop ----
-
-    // Viewport::_gui_input_event's attempt to grab: the control pressed gives data, or the
-    // first parent that does, up to one that stops the mouse. A scroll bar gives none.
     void start_drag(Vec2 point) {
         DragStatus& drag = state_.drag;
         const Target focus = target(state_.mouse_focus);
@@ -4373,8 +4032,6 @@ private:
         }
     }
 
-    // Control::get_drag_data, then a text field's own: what dragging a control from a point in
-    // its rect carries; null for nothing.
     json::Value get_drag_data(entt::entity entity, Vec2 at) {
         const std::string control = id(entity);
         const DragForwarding* forward = forwarding_of(world_, control);
@@ -4400,7 +4057,6 @@ private:
         return {};
     }
 
-    // Control::can_drop_data, then a text field's own, which takes text while editable.
     bool can_drop_data(entt::entity entity, Vec2 at, const json::Value& data) {
         bool takes = false;
         const DragForwarding* forward = forwarding_of(world_, id(entity));
@@ -4425,7 +4081,6 @@ private:
         return false;
     }
 
-    // Control::drop_data, then drop_data is emitted, then a text field's own takes text.
     void drop_data(entt::entity entity, Vec2 at, const json::Value& data) {
         const std::string control = id(entity);
         if (const DragForwarding* forward = forwarding_of(world_, control);
@@ -4452,8 +4107,6 @@ private:
         }
     }
 
-    // LineEdit::get_drag_data: the selection, after a press on it, shown at the pointer in the
-    // TextField's font.
     json::Value line_edit_drag_data(entt::entity entity) {
         Editor editor(world_, state_, entity, &layout_);
         const EditState& s = editor.state();
@@ -4465,9 +4118,6 @@ private:
         return text;
     }
 
-    // LineEdit::drop_data: text goes in where it was dropped and is selected. Dragged from
-    // itself, the selection moves there, or is copied with Command (Ctrl) held; dropped on its
-    // own selection, nothing changes.
     void line_edit_drop(entt::entity entity, Vec2 at, const json::Value& data) {
         Editor editor(world_, state_, entity, &layout_);
         EditState& s = editor.state();
@@ -4509,14 +4159,11 @@ private:
             grab(world_, state_, id(entity), true);
         }
         editor.select(caret_column_tmp, editor.caret());
-        // text_changed is emitted even when the text was dropped on its own selection.
         if (editor.text() != before) {
             s.text_changed_dirty = true;
         }
     }
 
-    // TextEdit::get_drag_data: the selection, after a press on it, shown at the pointer in the
-    // TextArea's font.
     json::Value text_edit_drag_data(entt::entity entity) {
         json::Value data;
         edit_text(entity,
@@ -4533,7 +4180,6 @@ private:
         return data;
     }
 
-    // TextEdit::drop_data.
     void text_edit_drop(entt::entity entity, Vec2 at, const json::Value& data) {
         if (!data.is_string()) {
             return;
@@ -4550,8 +4196,6 @@ private:
         }
     }
 
-    // NOTIFICATION_DRAG_END, which every control gets: a text field the selection was dragged
-    // from loses it once it was dropped elsewhere, unless Command (Ctrl) was held to copy it.
     void end_drag() {
         const bool command = command_held(world_);
         for (auto& [control, s] : state_.edits) {
@@ -4590,9 +4234,6 @@ private:
         }
     }
 
-    // Viewport::_gui_drop: the control at a point takes the drop, or the first parent that
-    // does, up to one that stops the mouse; check only asks. The control that takes it, or
-    // entt::null.
     entt::entity gui_drop(entt::entity entity, Vec2 point, bool check) {
         const json::Value data = state_.drag.data;
         for (entt::entity at = entity; at != entt::null; at = parent(at)) {
@@ -4610,8 +4251,6 @@ private:
         return entt::null;
     }
 
-    // Viewport::gui_perform_drop_at: drops on a control (or a parent), or with none cancels the
-    // drag; then NOTIFICATION_DRAG_END, and drag_end from the control dragged.
     void perform_drop(entt::entity control, Vec2 point) {
         DragStatus& drag = state_.drag;
         drag.successful = control != entt::null && gui_drop(control, point, false) != entt::null;
@@ -4634,7 +4273,6 @@ private:
     }
 
 public:
-    // drag_and_drop(): what the middle of from gives, dropped on the middle of to.
     void drag_between(entt::entity from, entt::entity to) {
         const Placed* source = placed(from);
         const Placed* target_placed = placed(to);
@@ -4689,15 +4327,10 @@ private:
         }
     }
 
-    // Keys, gamepads and actions: the control with focus first, then the ui_* actions move
-    // focus.
     void action_event(const input::Event& event) {
         static constexpr std::array<std::string_view, 6> kMoves{
             "ui_focus_next", "ui_focus_prev", "ui_up", "ui_left", "ui_right", "ui_down"};
         if (action_pressed(event, "ui_cancel", false, false)) {
-            // Escape drops a drag, and hides a tooltip (standard in most applications), which
-            // then takes the event. The rest timer keeps its control so it doesn't start again
-            // at once.
             if (state_.drag.dragging &&
                 input::is_action_just_pressed(std::as_const(world_), "ui_cancel")) {
                 perform_drop(entt::null, last_mouse_);
@@ -4761,13 +4394,10 @@ private:
             state_.focus_by_arrow = false;
             handled_ = true;
         } else if (show_focus && state_.hide_focus && !state_.key_focus.empty()) {
-            // Shown even if it didn't move, as feedback.
             state_.hide_focus = false;
         }
     }
 
-    // BaseButton::shortcut_input, for each button from the last in tree order until one takes
-    // the event.
     void shortcut_input(const input::Event& event) {
         if (!is_pressed(event) || event.echo) {
             return;
@@ -4788,9 +4418,6 @@ private:
         }
     }
 
-    // ---- Moving focus ----
-
-    // _next_control: the next visible sibling, or its parent's.
     [[nodiscard]] entt::entity next_control(entt::entity from) const {
         const entt::entity up = parent(from);
         if (up == entt::null) {
@@ -4808,7 +4435,6 @@ private:
         return next_control(up);
     }
 
-    // _prev_control: the last visible control in its subtree.
     [[nodiscard]] entt::entity prev_control(entt::entity from) const {
         const std::vector<entt::entity>& children = kids(from);
         for (const entt::entity child : std::views::reverse(children)) {
@@ -4837,8 +4463,6 @@ private:
         return control != nullptr ? *control : kDefault;
     }
 
-    // A focus field's control if it can take focus, else nullopt to search on; entt::null if
-    // it names no control.
     [[nodiscard]] std::optional<entt::entity> named(entt::entity field) const {
         if (field == entt::null) {
             return std::nullopt;
@@ -4849,8 +4473,6 @@ private:
         return focusable(field) ? std::optional(field) : std::nullopt;
     }
 
-    // Control::find_next_valid_focus: focus_next, else the next control in tree order with
-    // focus_mode "all", going round the roots.
     [[nodiscard]] entt::entity find_next_valid_focus(entt::entity self) const {
         if (const auto chosen = named(control_of(self).focus_next)) {
             return *chosen;
@@ -4869,7 +4491,6 @@ private:
             if (next_child == entt::null) {
                 next_child = next_control(from);
                 if (next_child == entt::null) {
-                    // Round the roots, from the one this control is in.
                     const entt::entity root = root_of(self);
                     if (!window_next) {
                         window_next = root_index(root);
@@ -4899,7 +4520,6 @@ private:
         }
     }
 
-    // Control::find_prev_valid_focus.
     [[nodiscard]] entt::entity find_prev_valid_focus(entt::entity self) const {
         if (const auto chosen = named(control_of(self).focus_previous)) {
             return *chosen;
@@ -4948,9 +4568,6 @@ private:
         }
     }
 
-    // The side's focus_neighbor field, else the closest control
-    // with focus_mode "all" that way in the same root.
-    // Sides are left, top, right and bottom.
     [[nodiscard]] entt::entity focus_neighbor(entt::entity from, std::size_t side,
                                               int count) const {
         if (count >= kMaxNeighborSearch) {
@@ -4980,7 +4597,6 @@ private:
         return closest;
     }
 
-    // Control::_window_find_focus_neighbor.
     void find_neighbor(entt::entity self, Vec2 dir, entt::entity at, const Rect2& rect, float min,
                        float& score, entt::entity& closest) const {
         const bool in_container = is_container(world_, at) && contains(at, self);
@@ -4992,7 +4608,6 @@ private:
                     score = each;
                     closest = at;
                 } else if (each == score) {
-                    // The one most in line with the direction.
                     const Vec2 center = rect.center();
                     const Vec2 a = global_rect(*placed(at)).center();
                     const Vec2 b = global_rect(*placed(closest)).center();
@@ -5010,8 +4625,6 @@ private:
         }
     }
 
-    // Control::_focus_strategy_legacy: the squared gap between the rects, for a candidate
-    // that reaches past the control's far edge.
     [[nodiscard]] float legacy_score(Vec2 dir, entt::entity candidate, const Rect2& rect,
                                      float min) const {
         const Rect2 r_c = global_rect(*placed(candidate));
@@ -5051,19 +4664,17 @@ private:
     const input::Map* map_;
     std::vector<entt::entity> roots_;
     std::unordered_map<entt::entity, std::vector<entt::entity>> kids_;
-    double now_ = 0.0; // seconds of world time, for triple clicks
-    Vec2 last_mouse_;  // where the mouse last was
+    double now_ = 0.0;
+    Vec2 last_mouse_;
     bool handled_ = false;
-    std::set<std::string_view> just_pushed_; // actions a stick just pushed, for the event sent
+    std::set<std::string_view> just_pushed_;
     struct CachedArea {
         std::unique_ptr<EditArea> area;
-        std::string text; // the text it was shaped for
+        std::string text;
     };
     std::unordered_map<entt::entity, CachedArea> areas_;
 };
 
-// Drops the state of LineEdits that went away, stops editing one that can no longer be edited,
-// as set_editable does, and blinks carets, as NOTIFICATION_INTERNAL_PROCESS does.
 void edit_upkeep(world::World& world, GuiState& state, double tick_seconds) {
     for (auto it = state.edits.begin(); it != state.edits.end();) {
         const entt::entity entity = world.find(it->first);
@@ -5092,9 +4703,6 @@ void edit_upkeep(world::World& world, GuiState& state, double tick_seconds) {
     }
 }
 
-// Drops the state of TextEdits that went away and runs their timers. One whose text or caret
-// changed from outside catches up, as set_text does, and a drag selection held still follows
-// the pointer.
 void text_edit_upkeep(world::World& world, GuiState& state, double tick_seconds) {
     std::erase_if(state.text_edit_bars, [&](const auto& each) {
         const entt::entity entity = world.find(each.first);
@@ -5160,9 +4768,6 @@ void text_edit_upkeep(world::World& world, GuiState& state, double tick_seconds)
     }
 }
 
-// _gui_hide_control and _gui_remove_control for tooltips and drags: the tooltip goes with the
-// control it is for, hidden or destroyed, or with the popup menu whose item's it is; a drag
-// forgets a preview or a control to drop on that went away.
 void tooltip_upkeep(world::World& world, GuiState& state) {
     TooltipStatus& tooltip = state.tooltip;
     DragStatus& drag = state.drag;
@@ -5196,9 +4801,6 @@ void tooltip_upkeep(world::World& world, GuiState& state) {
     }
 }
 
-// Drops what refers to controls that went away, were hidden or can no longer have it, as
-// Viewport::_gui_hide_control and _gui_remove_control, BaseButton's visibility and
-// set_disabled do, and runs shortcut highlights down.
 void upkeep(world::World& world, GuiState& state, double tick_seconds) {
     const bool tracking = !state.key_focus.empty() || !state.mouse_focus.empty() ||
                           !state.mouse_over_hierarchy.empty() || !state.touch_focus.empty() ||
@@ -5217,7 +4819,6 @@ void upkeep(world::World& world, GuiState& state, double tick_seconds) {
                 world.ecs().any_of<world::ScrollBox, world::TextArea>(entity)) &&
                parents.visible_in_tree(entity);
     };
-    // A control that was destroyed goes quietly: its entity.destroyed event says so.
     if (!state.key_focus.empty()) {
         const entt::entity focus = world.find(state.key_focus);
         if (focus == entt::null || !is_control(world, focus)) {
@@ -5273,9 +4874,6 @@ void upkeep(world::World& world, GuiState& state, double tick_seconds) {
     }
 }
 
-// Keeps the open popups in step with the world: one whose entity went away goes quietly; a
-// PopupList set invisible closes, as does a button's list when the button is hidden
-// (NOTIFICATION_VISIBILITY_CHANGED); a PopupList set visible opens.
 void popup_upkeep(world::World& world, GuiState& state) {
     std::erase_if(state.popups, [&](const PopupStatus& status) {
         return popup_kind(world, world.find(status.owner)) == PopupKind::None;
@@ -5332,9 +4930,7 @@ void run(world::World& world, double tick_seconds) {
     state->selects.clear();
     const std::vector<std::pair<std::string, std::string>> drags = std::move(state->drags);
     state->drags.clear();
-    // ScrollContainers need their layout every tick, to glide, follow focus and keep in range.
     const bool scrolls = !world.ecs().view<world::ScrollBox>().empty();
-    // The tooltip's rest timer runs out this tick.
     const bool tooltip_due = state->tooltip.timing && state->now - state->tooltip.since >=
                                                           settings(world).tooltip_delay_sec - 1e-9;
     std::optional<Gui> gui;
@@ -5378,7 +4974,6 @@ void run(world::World& world, double tick_seconds) {
         gui->process_popups();
         gui->show_due_tooltip();
     }
-    // Popup::_close_pressed's deferred hide.
     std::vector<std::string> closing;
     for (const PopupStatus& status : state->popups) {
         if (status.closing) {
@@ -5398,7 +4993,6 @@ void run(world::World& world, double tick_seconds) {
     std::erase_if(state->buttons, [](const auto& each) { return idle(each.second); });
     std::erase_if(state->text_edit_bars,
                   [](const auto& each) { return idle(each.second.h) && idle(each.second.v); });
-    // TextField's deferred _text_changed: one text_changed a tick, and one step to undo.
     for (auto& [id, edit] : state->edits) {
         if (!edit.text_changed_dirty) {
             continue;
@@ -5409,7 +5003,6 @@ void run(world::World& world, double tick_seconds) {
         }
         edit.text_changed_dirty = false;
     }
-    // TextArea's deferred text_changed and caret_changed.
     for (auto& [id, edit] : state->text_edits) {
         const std::vector<std::string> deferred = std::move(edit.deferred);
         edit.deferred.clear();
@@ -5422,16 +5015,13 @@ void run(world::World& world, double tick_seconds) {
     }
 }
 
-} // namespace
-
-// ---- Public ----
+}
 
 void install_gui(world::World& world) {
     if (state_of(world) != nullptr) {
         return;
     }
     world.ecs().ctx().emplace<Handle>(std::make_shared<GuiState>());
-    // Focus, hover, presses and edits start over; the clipboard stays, as the system's does.
     world.add_reset([](world::World& in_world) {
         if (GuiState* state = state_of(in_world); state != nullptr) {
             GuiState fresh;
@@ -5494,7 +5084,6 @@ bool open_popup(world::World& world, entt::entity owner) {
     if (PopupStatus* status = popup_status(*state, id); status == nullptr) {
         show_popup(world, *state, owner, false);
     } else if (status->closing) {
-        // Closing as another opened: it stays open, on top, and the others close instead.
         for (PopupStatus& other : state->popups) {
             other.closing = other.owner != id;
         }
@@ -5515,7 +5104,6 @@ bool close_popup(world::World& world, entt::entity owner) {
         hide_popup(world, *state, id);
         return true;
     }
-    // A PopupList made visible that the gui system hasn't opened yet.
     auto* menu = world.ecs().try_get<world::PopupList>(owner);
     if (menu == nullptr || !menu->visible) {
         return false;
@@ -5528,7 +5116,6 @@ std::vector<entt::entity> open_popups(const world::World& world) {
     std::vector<entt::entity> out;
     const GuiState* state = state_of(world);
     for (const PopupState& each : popup_states(world)) {
-        // One closing at the end of the tick, as another opened, is as good as closed.
         const bool closing =
             state != nullptr && std::ranges::any_of(state->popups, [&](const PopupStatus& status) {
                 return status.closing && status.owner == world.id_of(each.owner);
@@ -5584,7 +5171,6 @@ std::vector<PopupState> popup_states(const world::World& world) {
     return out;
 }
 
-// BaseButton::get_draw_mode.
 DrawMode draw_mode(const world::World& world, entt::entity button) {
     const std::optional<Base> base = base_of(world, button);
     if (!base) {
@@ -5710,8 +5296,6 @@ void restore(world::World& world, const Snapshot& snapshot) {
     }
     *state = *static_cast<const GuiState*>(snapshot.data.get());
 }
-
-// ---- Tooltips and drag and drop ----
 
 void show_tooltip(world::World& world, entt::entity control) {
     GuiState* state = state_of(world);
@@ -5844,8 +5428,6 @@ std::optional<Drag> drag(const world::World& world) {
                 .preview_text = status.preview_text};
 }
 
-// ---- Text fields ----
-
 const EditState* edit_state(const world::World& world, entt::entity entity) {
     const GuiState* state = state_of(world);
     if (state == nullptr || world.id_of(entity).empty()) {
@@ -5868,7 +5450,6 @@ bool is_editing(const world::World& world, entt::entity line_edit) {
 std::optional<std::pair<int, int>> selection(const world::World& world, entt::entity line_edit) {
     const EditState* state = edit_state(world, line_edit);
     const auto* edit = world.ecs().try_get<world::TextField>(line_edit);
-    // Text changed from outside drops the selection.
     if (state == nullptr || edit == nullptr || !state->selection.enabled ||
         state->known_text != edit->text) {
         return std::nullopt;
@@ -5892,8 +5473,6 @@ const TextEditState* text_edit_state(const world::World& world, entt::entity ent
 
 namespace {
 
-// A TextArea with focus takes text while it's editable, with the input method's area on the
-// caret's line, as _update_ime_window_position.
 input::TextInput text_edit_text_input(const world::World& world, entt::entity focus,
                                       const world::TextArea& edit) {
     input::TextInput out;
@@ -5920,7 +5499,7 @@ input::TextInput text_edit_text_input(const world::World& world, entt::entity fo
     return out;
 }
 
-} // namespace
+}
 
 input::TextInput text_input(const world::World& world) {
     input::TextInput out;
@@ -5988,7 +5567,6 @@ void check_buttons(const world::World& world, std::vector<Problem>& problems) {
         }
     }
     std::ranges::sort(entities);
-    // Tooltips the pointer can't reach (Control::get_configuration_warnings), and drags.
     for (const auto& [id, entity] : entities) {
         const auto* control = ecs.try_get<world::Widget>(entity);
         if (control != nullptr && !control->tooltip_text.empty() &&
@@ -6088,7 +5666,6 @@ void check_buttons(const world::World& world, std::vector<Problem>& problems) {
                  .message = "button groups are for toggle buttons; set toggles too"});
         }
     };
-    // Items' checkable and auto_translate_mode values, which the schema takes as any string.
     const auto check_choice = [&](const std::string& id, const std::string& path,
                                   const std::string& value,
                                   const std::vector<std::string_view>& choices) {
@@ -6120,7 +5697,6 @@ void check_buttons(const world::World& world, std::vector<Problem>& problems) {
         }
     };
     for (const auto& entry : entities) {
-        // Named, not bound, so the lambda below can capture them on every compiler.
         const std::string& id = entry.first;
         const entt::entity entity = entry.second;
         if (const auto* menu = ecs.try_get<world::PopupList>(entity); menu != nullptr) {
@@ -6147,7 +5723,7 @@ void check_buttons(const world::World& world, std::vector<Problem>& problems) {
                                            (option->items.size() == 1 ? " option" : " options") +
                                            "; -1 selects none"});
         }
-        std::vector<std::string_view> types; // the buttons it has
+        std::vector<std::string_view> types;
         const auto check = [&](std::string_view type, const auto* button) {
             if (button != nullptr) {
                 types.push_back(type);
@@ -6197,4 +5773,4 @@ void check_buttons(const world::World& world, std::vector<Problem>& problems) {
     }
 }
 
-} // namespace slash::ui
+}

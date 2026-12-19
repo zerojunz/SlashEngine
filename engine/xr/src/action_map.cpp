@@ -10,13 +10,10 @@
 namespace slash::xr {
 namespace {
 
-// A path on both hands' controllers, written
-// "/user/hand/left<path>,/user/hand/right<path>".
 std::vector<std::string> both(std::string_view path) {
     return {"/user/hand/left" + std::string(path), "/user/hand/right" + std::string(path)};
 }
 
-// A path that differs between the hands.
 std::vector<std::string> each(std::string_view left, std::string_view right) {
     return {"/user/hand/left" + std::string(left), "/user/hand/right" + std::string(right)};
 }
@@ -29,7 +26,6 @@ std::vector<std::string> right(std::string_view path) {
     return {"/user/hand/right" + std::string(path)};
 }
 
-// The poses and haptics every controller profile binds the same way.
 void add_poses(MapProfile& profile) {
     profile.bindings.push_back({"default_pose", both("/input/aim/pose")});
     profile.bindings.push_back({"aim_pose", both("/input/aim/pose")});
@@ -38,8 +34,6 @@ void add_poses(MapProfile& profile) {
 }
 
 ActionMap make_default() {
-    // OpenXRActionMap::create_default_action_sets, without the Vive trackers' and eye gaze's top
-    // level paths and profiles.
     ActionMap map;
     const std::vector<std::string> hands{"/user/hand/left", "/user/hand/right"};
     for (const auto& [name, type] : std::initializer_list<std::pair<const char*, ActionType>>{
@@ -248,7 +242,7 @@ ActionMap make_default() {
     return map;
 }
 
-} // namespace
+}
 
 const ActionMap& default_action_map() {
     static const ActionMap map = make_default();
@@ -279,4 +273,4 @@ std::string_view session_state_name(SessionState state) {
     return "unknown";
 }
 
-} // namespace slash::xr
+}

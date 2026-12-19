@@ -1,12 +1,3 @@
-// Avoidance: main.scene.json has a plaza with a fountain and walkers (NavAgent2D with
-// avoidance_enabled): two from the west and two from the east meeting head on, and a courier
-// crossing them from the north, round the fountain. The courier has the highest avoidance_priority,
-// so it makes way for no one and the others make way for it. A cart (a NavObstacle2D with a
-// velocity) rolls across the plaza on its own.
-//
-// Gameplay code asks each agent to go toward its next path position by setting its velocity, and
-// moves it at the safe velocity avoidance gives back, which steers it round the others, the
-// fountain and the cart. Then the program asks the commands about it, as an agent would.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -32,15 +23,12 @@ namespace navigation = slash::navigation;
 namespace world = slash::world;
 using slash::Vec2;
 
-constexpr float kWalkSpeed = 80.0F; // pixels per second
+constexpr float kWalkSpeed = 80.0F;
 
 float length(Vec2 v) {
     return std::sqrt((v.x * v.x) + (v.y * v.y));
 }
 
-// Before the navigation system: each walker asks to head for its next path position, as gameplay
-// code setting NavAgent2D.velocity each physics tick would; a walker that has arrived asks to stand
-// still.
 void steer(world::World& world, double /*seconds*/) {
     for (const auto [entity, agent, transform] :
          world.ecs().view<world::NavAgent2D, world::Transform2D>().each()) {
@@ -54,8 +42,6 @@ void steer(world::World& world, double /*seconds*/) {
     }
 }
 
-// After it: each walker moves at its safe velocity, as a script connected to velocity_computed
-// would, and the cart rolls on at its own velocity.
 void move(world::World& world, double seconds) {
     const auto step = static_cast<float>(seconds);
     for (const auto [entity, agent, transform] :
@@ -69,7 +55,6 @@ void move(world::World& world, double seconds) {
     }
 }
 
-// Prints the call as an agent would make it, then the reply.
 void call(command::Session& session, std::string_view name, std::string_view params) {
     const json::Value value = json::parse(params).value();
     std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -83,7 +68,7 @@ Vec2 position_of(const world::World& world, std::string_view id) {
     return world.ecs().get<world::Transform2D>(world.find(id)).position;
 }
 
-} // namespace
+}
 
 int main() {
     world::ComponentRegistry components;
@@ -95,17 +80,12 @@ int main() {
     command::Session session(components, commands, options);
 
     call(session, "scene.open", R"({"path": "main.scene.json"})");
-    // The fountain has affect_navigation_mesh, so baking the plaza cuts it out, grown by the
-    // agents' radius, and paths go round it.
     call(session, "navigation.bake", R"({"id": "plaza"})");
-    // The navigation system steps at priority 960: steer before it, move after.
     session.world().add_system("steer", steer, {.doc = "Walkers ask for their velocities."});
     session.world().add_system("move", move,
                                {.doc = "Walkers move at their safe velocities.", .priority = 970});
     call(session, "events.subscribe", R"({"kinds": ["target_reached"]})");
 
-    // Six seconds, a second at a time, with how close any two walkers, or a walker and the cart,
-    // came: never much nearer than their radii, 10 each and the cart's 15.
     const std::vector<std::string_view> walkers{"courier", "west_1", "west_2", "east_1", "east_2"};
     float closest = std::numeric_limits<float>::max();
     float cart = std::numeric_limits<float>::max();
@@ -130,7 +110,6 @@ int main() {
         const Vec2 c = position_of(session.world(), "cart");
         std::printf(" cart (%.1f, %.1f)\n", static_cast<double>(c.x), static_cast<double>(c.y));
         if (second == 2) {
-            // Passing the walkers from the east, west_1 is given a safe velocity off its path.
             call(session, "navigation.agent", R"({"id": "west_1"})");
         }
     }

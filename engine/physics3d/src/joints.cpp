@@ -20,8 +20,6 @@
 #include <utility>
 #include <vector>
 
-// 3D joints: each joint component becomes a Jolt constraint between the bodies it names, in
-// frames taken from the entity's transform when it is made.
 namespace slash::physics3d::detail {
 
 namespace {
@@ -39,7 +37,6 @@ using world::Transform3D;
 
 constexpr float kPi = std::numbers::pi_v<float>;
 
-// Whether two of an entity's own Transform3Ds put it in the same place.
 bool same_place(const Transform3D& a, const Transform3D& b) {
     return a.position == b.position && a.rotation == b.rotation && a.scale == b.scale &&
            a.top_level == b.top_level;
@@ -57,20 +54,16 @@ bool excludes(const JointKey& key) {
     return std::visit([](const auto& joint) { return joint.exclude_nodes_from_collision; }, key);
 }
 
-// A joint's frames for Jolt: each
-// in its body's unscaled space from its center of mass (in the world's for no body), the first
-// moved back along its axes by linear_shift and turned about its z axis by z_turn.
 struct Frames {
-    JPH::Mat44 a; // rotations
+    JPH::Mat44 a;
     JPH::Mat44 b;
-    JPH::RVec3 point_a; // origins
+    JPH::RVec3 point_a;
     JPH::RVec3 point_b;
 };
 
 Frames shift(const Joint& joint, Vec3 scale_a, Vec3 scale_b, Vec3 linear_shift, float z_turn) {
     const JPH::Mat44 local_a = matrix_of(joint.local_a);
     const JPH::Mat44 local_b = matrix_of(joint.local_b);
-    // A frame with no body is a place in the world (to_jolt_place).
     JPH::RVec3 origin_a = to_jolt_place(joint.local_a.origin);
     JPH::RVec3 origin_b = to_jolt_place(joint.local_b.origin);
     if (joint.body_a != entt::null) {
@@ -86,13 +79,11 @@ Frames shift(const Joint& joint, Vec3 scale_a, Vec3 scale_b, Vec3 linear_shift, 
             .point_b = origin_b};
 }
 
-// Creates a constraint between Jolt bodies, the second the world when there is none.
 template <typename Settings>
 JPH::Ref<JPH::Constraint> create(const Settings& settings, JPH::Body& a, JPH::Body* b) {
     return settings.Create(a, b != nullptr ? *b : JPH::Body::sFixedToWorld);
 }
 
-// The hinge's and the sliders' fixed joint: the two frames held together.
 JPH::Ref<JPH::Constraint> build_fixed(const Frames& frames, JPH::Body& a, JPH::Body* b) {
     JPH::FixedConstraintSettings settings;
     settings.mSpace = JPH::EConstraintSpace::LocalToBodyCOM;
@@ -114,8 +105,6 @@ JPH::Ref<JPH::Constraint> build_pin(const Frames& frames, JPH::Body& a, JPH::Bod
     return create(settings, a, b);
 }
 
-// Limits centered on their midpoint, by turning the first
-// frame there, and a fixed joint for limits that meet.
 JPH::Ref<JPH::Constraint> build_hinge(const Joint& joint, const HingeJoint3D& hinge, Vec3 scale_a,
                                       Vec3 scale_b, JPH::Body& a, JPH::Body* b) {
     float ref_shift = 0.0F;
@@ -145,12 +134,10 @@ JPH::Ref<JPH::Constraint> build_hinge(const Joint& joint, const HingeJoint3D& hi
     auto* constraint = static_cast<JPH::HingeConstraint*>(made.GetPtr());
     constraint->SetMotorState(hinge.motor_enabled ? JPH::EMotorState::Velocity
                                                   : JPH::EMotorState::Off);
-    // Jolt turns counterclockwise where SlashEngine turns clockwise.
     constraint->SetTargetAngularVelocity(-hinge.motor_target_velocity);
     return made;
 }
 
-// Limits centered as a hinge's, by moving the first frame.
 JPH::Ref<JPH::Constraint> build_slider(const Joint& joint, const SlideJoint3D& slider, Vec3 scale_a,
                                        Vec3 scale_b, JPH::Body& a, JPH::Body* b) {
     float ref_shift = 0.0F;
@@ -178,7 +165,6 @@ JPH::Ref<JPH::Constraint> build_slider(const Joint& joint, const SlideJoint3D& s
     return create(settings, a, b);
 }
 
-// Spans out of range leave the joint free.
 JPH::Ref<JPH::Constraint> build_cone_twist(const Frames& frames, const ConeJoint3D& cone,
                                            JPH::Body& a, JPH::Body* b) {
     JPH::SwingTwistConstraintSettings settings;
@@ -206,7 +192,6 @@ JPH::Ref<JPH::Constraint> build_cone_twist(const Frames& frames, const ConeJoint
     return create(settings, a, b);
 }
 
-// The six degrees of freedom joint, with its motors and springs.
 JPH::Ref<JPH::Constraint> build_6dof(const Frames& frames, const SixAxisJoint3D& joint,
                                      JPH::Body& a, JPH::Body* b) {
     using Axis = JPH::SixDOFConstraintSettings::EAxis;
@@ -227,7 +212,6 @@ JPH::Ref<JPH::Constraint> build_6dof(const Frames& frames, const SixAxisJoint3D&
     for (int i = 0; i < 3; ++i) {
         const auto axis = static_cast<Axis>(Axis::RotationX + i);
         const Joint3DAngularAxis& about = *angular.at(static_cast<std::size_t>(i));
-        // Jolt turns counterclockwise where SlashEngine turns clockwise.
         const float lower = -about.limit_upper;
         const float upper = -about.limit_lower;
         if (!about.limit_enabled || lower > upper) {
@@ -248,7 +232,6 @@ JPH::Ref<JPH::Constraint> build_6dof(const Frames& frames, const SixAxisJoint3D&
     JPH::Ref<JPH::Constraint> made = create(settings, a, b);
     auto* constraint = static_cast<JPH::SixDOFConstraint*>(made.GetPtr());
 
-    // Motors drive an axis at a speed; springs, without a motor, pull it to its equilibrium.
     const auto drive = [&](Axis axis, bool motor, bool spring, float motor_limit, float stiffness,
                            float damping, bool linear_axis) {
         if (motor) {
@@ -286,7 +269,6 @@ JPH::Ref<JPH::Constraint> build_6dof(const Frames& frames, const SixAxisJoint3D&
     constraint->SetTargetPositionCS(JPH::Vec3(joint.linear_x.spring_equilibrium_point,
                                               joint.linear_y.spring_equilibrium_point,
                                               joint.linear_z.spring_equilibrium_point));
-    // The basis from Euler angles in ZYX order, of the negated angles.
     constraint->SetTargetOrientationCS(
         JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), -joint.angular_z.spring_equilibrium_point) *
         JPH::Quat::sRotation(JPH::Vec3::sAxisY(), -joint.angular_y.spring_equilibrium_point) *
@@ -294,7 +276,6 @@ JPH::Ref<JPH::Constraint> build_6dof(const Frames& frames, const SixAxisJoint3D&
     return made;
 }
 
-// A joint's constraint between Jolt bodies, the second the world when there is none.
 JPH::Ref<JPH::Constraint> build(const Joint& joint, Vec3 scale_a, Vec3 scale_b, JPH::Body& a,
                                 JPH::Body* b) {
     if (const auto* hinge = std::get_if<HingeJoint3D>(&joint.key); hinge != nullptr) {
@@ -313,8 +294,6 @@ JPH::Ref<JPH::Constraint> build(const Joint& joint, Vec3 scale_a, Vec3 scale_b, 
     return build_pin(frames, a, b);
 }
 
-// A physical bone's joint as the joint component that builds the same constraint; nothing for
-// "none".
 std::optional<JointKey> joint_key_of(const SimulatedBone3D& bone) {
     if (bone.joint_type == "pin") {
         return PinJoint3D{.exclude_nodes_from_collision = false};
@@ -372,20 +351,17 @@ std::optional<JointKey> joint_key_of(const SimulatedBone3D& bone) {
     return std::nullopt;
 }
 
-// Whether two of a physical bone's components put its joint's frames in the same place.
 bool same_frames(const SimulatedBone3D& a, const SimulatedBone3D& b) {
     return a.joint_type == b.joint_type && a.joint_rotation == b.joint_rotation &&
            a.body_offset_position == b.body_offset_position &&
            a.body_offset_rotation == b.body_offset_rotation;
 }
 
-} // namespace
+}
 
 void Space::remove_joint(Joint& joint) {
     if (joint.constraint != nullptr && system_ != nullptr) {
         system_->RemoveConstraint(joint.constraint);
-        // What the joint held moves on its own now, as a body it held up falls; Jolt leaves
-        // sleeping bodies asleep.
         const JPH::BodyLockInterfaceNoLock& locks = system_->GetBodyLockInterfaceNoLock();
         for (const JPH::BodyID& id : {joint.id_a, joint.id_b}) {
             const JPH::Body* body = id.IsInvalid() ? nullptr : locks.TryGetBody(id);
@@ -412,7 +388,6 @@ void Space::drop_joints(const JPH::BodyID& id) {
 
 void Space::sync_joints(world::World& world, const world::Tree3D& tree) {
     entt::registry& registry = world.ecs();
-    // Joints whose entity is gone.
     joints_.erase_if([&](entt::entity entity, Joint& joint) {
         if (world.valid(entity) &&
             registry.any_of<PinJoint3D, HingeJoint3D, SlideJoint3D, ConeJoint3D, SixAxisJoint3D>(
@@ -425,7 +400,6 @@ void Space::sync_joints(world::World& world, const world::Tree3D& tree) {
 
     JPH::BodyInterface& interface = system_->GetBodyInterfaceNoLock();
     const JPH::BodyLockInterfaceNoLock& locks = system_->GetBodyLockInterfaceNoLock();
-    // A body a joint can hold: any but an area, once Jolt has it.
     const auto body_for = [&](entt::entity node) -> const Body* {
         const Body* found = node != entt::null && world.valid(node) ? body(node) : nullptr;
         return found != nullptr && found->kind != Kind::Area && !found->id.IsInvalid() ? found
@@ -440,8 +414,6 @@ void Space::sync_joints(world::World& world, const world::Tree3D& tree) {
         const Transform3D own = own_transform != nullptr ? *own_transform : Transform3D{};
         const entt::entity node_a = node_a_of(key);
         const entt::entity node_b = node_b_of(key);
-        // Both named nodes must be bodies, at least one named,
-        // and not the same; with only node_b, it is the first body and the world the second.
         const Body* a = body_for(node_a);
         const Body* b = body_for(node_b);
         const bool usable = (node_a == entt::null || a != nullptr) &&
@@ -463,15 +435,12 @@ void Space::sync_joints(world::World& world, const world::Tree3D& tree) {
             remove_joint(*existing);
         }
         if (!usable) {
-            return; // the next sync tries again, once the bodies exist
+            return;
         }
         if (existing == nullptr) {
             existing = &joints_.emplace(entity, Joint{});
         }
         Joint& joint = *existing;
-        // The joint's frame in each body's space
-        // when it is made, or when it moves or names other bodies. Other changes rebuild it in
-        // the frames it was made in.
         const bool remake =
             !same_place(joint.own, own) || joint.node_a != node_a || joint.node_b != node_b ||
             joint.body_a != a->entity || joint.body_b != (b != nullptr ? b->entity : entt::null) ||
@@ -483,7 +452,6 @@ void Space::sync_joints(world::World& world, const world::Tree3D& tree) {
                 const world::Affine3D local =
                     found != nullptr ? tree.global(found->entity).inverse() * global : global;
                 if (std::holds_alternative<PinJoint3D>(key)) {
-                    // A pin keeps only its point, as PinJoint3D::_configure_joint.
                     return world::Affine3D{.origin = local.origin};
                 }
                 return unscale(local).transform;
@@ -517,8 +485,6 @@ void Space::sync_joints(world::World& world, const world::Tree3D& tree) {
         }
     };
 
-    // In a fixed order of kinds, then each component's storage order; an entity with two joint
-    // components keeps the first.
     for (const entt::entity entity : registry.view<PinJoint3D>()) {
         place(entity, registry.get<PinJoint3D>(entity));
     }
@@ -545,17 +511,12 @@ void Space::sync_joints(world::World& world, const world::Tree3D& tree) {
 
     sync_bone_joints(world, tree);
 
-    // Joints disable collisions between bodies, as collision exceptions, and the bodies
-    // physical bones' simulators keep them from. Bodies whose exceptions change forget their
-    // cached contacts, so the change holds from the next step.
     std::set<std::pair<entt::entity, entt::entity>> exceptions;
     for (const auto& [entity, joint] : joints_) {
         if (joint.constraint != nullptr && joint.body_b != entt::null && excludes(joint.key)) {
             exceptions.insert(std::minmax(joint.body_a, joint.body_b));
         }
     }
-    // A Ragdoll3D's bone doesn't collide with the body its joint holds it to, as Unreal's
-    // physics assets' constraints disable collision.
     for (const auto& [entity, bone] : bone_joints_) {
         if (bone.joint.constraint != nullptr && bone.joint.body_a != entt::null &&
             tree.parent(entity) != entt::null &&
@@ -625,7 +586,7 @@ void Space::sync_bone_joints(world::World& world, const world::Tree3D& tree) {
             remove_joint(existing->joint);
         }
         if (!usable) {
-            continue; // the next sync tries again, once there are bodies to join
+            continue;
         }
         if (existing == nullptr) {
             existing = &bone_joints_.emplace(entity, BoneJoint{});
@@ -634,9 +595,6 @@ void Space::sync_bone_joints(world::World& world, const world::Tree3D& tree) {
         const bool remake = joint.id_a.IsInvalid() || !same_frames(existing->made, component) ||
                             joint.body_a != a->entity || joint.id_a != a->id || joint.id_b != b->id;
         if (remake) {
-            // The joint at the bone's origin in the body, turned by
-            // joint_rotation (the joint offset, whose origin is put there), and
-            // the same place in the parent bone's body.
             world::Transform3D offset;
             offset.position = component.body_offset_position;
             offset.rotation = component.body_offset_rotation;
@@ -677,8 +635,6 @@ void Space::sync_bone_joints(world::World& world, const world::Tree3D& tree) {
 }
 
 void Space::pre_step_joints(float seconds) {
-    // A hinge motor's push is an impulse per tick; Jolt takes a torque, so it is
-    // the impulse over the tick's length.
     for (auto& [entity, joint] : joints_) {
         const auto* hinge = std::get_if<HingeJoint3D>(&joint.key);
         if (hinge == nullptr || joint.constraint == nullptr ||
@@ -693,4 +649,4 @@ void Space::pre_step_joints(float seconds) {
     }
 }
 
-} // namespace slash::physics3d::detail
+}

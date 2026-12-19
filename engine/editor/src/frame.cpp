@@ -24,7 +24,6 @@ Frame::~Frame() {
 Result<void> Frame::draw(Editor& editor, const world::World& game,
                          canvas::CanvasRenderer& game_canvas, canvas::CanvasOptions game_options,
                          const canvas::CanvasOptions& window_options) {
-    // The viewport's pixels at the window's density.
     const Rect viewport = editor.viewport();
     const float view_width = to_float(viewport.size.x);
     const float view_height = to_float(viewport.size.y);
@@ -59,7 +58,6 @@ Result<void> Frame::draw(Editor& editor, const world::World& game,
     game_options.height = std::max(1.0F, view_height);
     game_options.pixel_width = width;
     game_options.pixel_height = height;
-    // The editor camera's views in Edit mode, and what the frame drew, to pick and outline.
     if (auto view = editor.view2d()) {
         game_options.view2d = view;
     }
@@ -71,7 +69,6 @@ Result<void> Frame::draw(Editor& editor, const world::World& game,
         return drawn;
     }
     editor.frame_drawn(contents_, *assets_);
-    // A prompt that sends the view gets this frame of it.
     if (editor.wants_view()) {
         std::string png;
         if (auto pixels = device_->read_texture(target_)) {
@@ -88,4 +85,4 @@ Result<void> Frame::draw(Editor& editor, const world::World& game,
     return canvas_->draw(*editor.world(), window_options);
 }
 
-} // namespace slash::editor
+}

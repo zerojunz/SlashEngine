@@ -28,15 +28,11 @@
 #include <utility>
 #include <vector>
 
-// vehicle.place, vehicle.control, vehicle.tune, vehicle.check, vehicle.design and
-// vehicle.state, over
-// .vehicle.json recipes (slash/world/vehicle.hpp) and the vehicles systems that drive them
-// (slash/physics3d/vehicle_tool.hpp, slash/physics2d/vehicle_tool.hpp).
 namespace slash::command {
 namespace {
 
 constexpr double kTick = 1.0 / 60.0;
-constexpr float kHundredKmh = 27.7778F; // meters a second
+constexpr float kHundredKmh = 27.7778F;
 
 json::Value unit_property(std::string_view description, double low) {
     json::Value out = property("number", description);
@@ -66,7 +62,6 @@ Result<std::shared_ptr<const world::VehicleRecipe>> recipe_param(const world::Wo
     return recipe;
 }
 
-// A vehicle named by a param: its entity and whether it is 2D.
 struct Found {
     entt::entity entity{entt::null};
     bool flat = false;
@@ -100,8 +95,6 @@ json::Value vec3(Vec3 v) {
 json::Value vec2(Vec2 v) {
     return json::Array{rounded(v.x), rounded(v.y)};
 }
-
-// ---- vehicle.place ----
 
 Reply vehicle_place(Session& session, const json::Value& params) {
     world::World& world = session.world();
@@ -192,8 +185,6 @@ Reply vehicle_place(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- vehicle.control ----
-
 Reply vehicle_control(Session& session, const json::Value& params) {
     world::World& world = session.world();
     const std::string id = params.find("vehicle")->as_string();
@@ -239,7 +230,6 @@ Reply vehicle_control(Session& session, const json::Value& params) {
         }
         return Reply::success(std::move(result));
     }
-    // drive: the controls given, the rest as they were.
     auto& ecs = world.ecs();
     world::VehicleControls controls = found->flat
                                           ? ecs.get<world::Vehicle2D>(found->entity).controls
@@ -271,8 +261,6 @@ Reply vehicle_control(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- vehicle.tune ----
-
 Reply vehicle_tune(Session& session, const json::Value& params) {
     world::World& world = session.world();
     const std::string id = params.find("vehicle")->as_string();
@@ -303,7 +291,6 @@ Reply vehicle_tune(Session& session, const json::Value& params) {
     if (!resolved) {
         return param_error(code::kInvalidParams, "/vehicle", resolved.error().message);
     }
-    // Checked as the recipe with them would be.
     const json::Value merged = world::merge_patch(resolved.value(), overrides);
     if (auto errors = world::validate_vehicle(merged); !errors.empty()) {
         return param_error(code::kInvalidParams, errors.front().path, errors.front().message);
@@ -337,9 +324,6 @@ Reply vehicle_tune(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- vehicle.check ----
-
-// A test drive's measures, in meters and seconds; nullopt where it never got there.
 struct Measures {
     std::optional<float> top_speed;
     std::optional<float> acceleration;
@@ -347,7 +331,6 @@ struct Measures {
     std::optional<float> turning_radius;
 };
 
-// A test drive's world: flat ground (or open water for a boat) and the vehicle on it.
 struct Drive {
     std::unique_ptr<Session> session;
     entt::entity vehicle{entt::null};
@@ -373,7 +356,6 @@ struct Drive {
                     : ecs.get<world::Vehicle3D>(vehicle).drive.speed;
     }
 
-    // Where it is, in meters along the ground.
     [[nodiscard]] Vec3 place() const {
         if (flat) {
             const Vec2 p = world::Tree2D(world()).global_affine(vehicle).origin;
@@ -383,7 +365,6 @@ struct Drive {
     }
 };
 
-// files are read in place of the disk's, as a recipe not yet written.
 Drive make_drive(Session& host, const std::string& recipe, const json::Value& overrides, bool flat,
                  float ppm, bool boat,
                  const std::map<std::string, std::string, std::less<>>& files = {}) {
@@ -410,7 +391,6 @@ Drive make_drive(Session& host, const std::string& recipe, const json::Value& ov
             ecs.emplace<world::Collider2D>(ground, shape);
         } else {
             world::Transform3D place;
-            // 40 kilometers ahead, so a fast car never runs off it.
             place.position = {0.0F, -0.5F, 19000.0F};
             ecs.emplace<world::Transform3D>(ground, place);
             ecs.emplace<world::StaticBody3D>(ground);
@@ -441,7 +421,6 @@ Drive make_drive(Session& host, const std::string& recipe, const json::Value& ov
         vehicle.overrides = overrides;
         ecs.emplace<world::Vehicle3D>(drive.vehicle, vehicle);
     }
-    // It settles before it drives.
     for (int i = 0; i < 60; ++i) {
         drive.step();
     }
@@ -453,17 +432,13 @@ real_t distance(Vec3 a, Vec3 b) {
     return std::sqrt((d.x * d.x) + (d.y * d.y) + (d.z * d.z));
 }
 
-// Full throttle from a standstill to 100 km/h (the acceleration), then full brake to a stop
-// (the braking distance), then full throttle again until it stops gaining (the top speed). A
-// vehicle whose top speed is under 100 km/h brakes from nine tenths of it.
 void straight_run(const Drive& drive, Measures& out) {
-    constexpr int kLimit = 60 * 60; // a minute a phase
+    constexpr int kLimit = 60 * 60;
     drive.controls({.throttle = 1.0F});
     float top = 0.0F;
     int ticks = 0;
     float best = 0.0F;
     int flat_ticks = 0;
-    // Up to 100 km/h, or until it stops gaining.
     for (; ticks < kLimit; ++ticks) {
         drive.step();
         const float speed = drive.speed();
@@ -480,7 +455,6 @@ void straight_run(const Drive& drive, Measures& out) {
         }
     }
     const float from = std::min(kHundredKmh, top * 0.9F);
-    // Down to where braking starts, if it went past it.
     if (from > 0.5F) {
         for (int i = 0; i < kLimit && drive.speed() > from; ++i) {
             drive.controls({});
@@ -513,7 +487,6 @@ void straight_run(const Drive& drive, Measures& out) {
     out.top_speed = top;
 }
 
-// At 5 meters a second with the steering full over, how wide a circle it turns.
 void turning_run(const Drive& drive, Measures& out) {
     constexpr float kTarget = 5.0F;
     std::vector<Vec3> path;
@@ -534,8 +507,6 @@ void turning_run(const Drive& drive, Measures& out) {
     if (path.size() < 8) {
         return;
     }
-    // The circle's middle is the average of a whole number of laps' points; near enough, the
-    // middle of their bounds.
     Vec3 low = path.front();
     Vec3 high = path.front();
     for (const Vec3 p : path) {
@@ -544,7 +515,6 @@ void turning_run(const Drive& drive, Measures& out) {
     }
     const real_t width = high.x - low.x;
     const real_t depth = high.z - low.z;
-    // A path that never came round is no circle: half the way across it went.
     out.turning_radius = static_cast<float>(std::max(width, depth) * 0.5F);
 }
 
@@ -650,8 +620,6 @@ Reply vehicle_check(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- vehicle.design ----
-
 constexpr std::array<std::string_view, 4> kMeasures{"top_speed", "acceleration", "braking_distance",
                                                     "turning_radius"};
 
@@ -668,7 +636,6 @@ std::optional<float> measured_of(const Measures& m, std::string_view name) {
     return m.turning_radius;
 }
 
-// The recipe's physics value at keys (under "physics"), set to value.
 void set_physics(json::Value& recipe, std::initializer_list<std::string_view> keys, float value) {
     json::Value* at = &recipe["physics"];
     for (const std::string_view key : keys) {
@@ -677,7 +644,6 @@ void set_physics(json::Value& recipe, std::initializer_list<std::string_view> ke
     *at = rounded(value, 1000.0);
 }
 
-// What vehicle.design changed, by the path of each value under the recipe's physics.
 struct Fitted {
     json::Value& recipe;
     json::Value changes;
@@ -693,7 +659,6 @@ struct Fitted {
     }
 };
 
-// The fastest a wheeled vehicle goes in its top gear at its rev limit, meters a second.
 float rev_limit(const world::VehicleRecipe& recipe) {
     const world::VehiclePhysics& p = recipe.physics;
     if (recipe.wheels.empty() || p.gears.ratios.empty()) {
@@ -707,8 +672,6 @@ float rev_limit(const world::VehicleRecipe& recipe) {
     return p.engine.max_rpm * kRpmToRadians * recipe.wheels.front().radius / gear;
 }
 
-// A final drive whose top gear reaches speed at nine tenths of the rev limit, if the one it
-// has doesn't.
 void reach_top_speed(const world::VehicleRecipe& recipe, float speed, Fitted& fitted) {
     const float limit = rev_limit(recipe);
     if (limit <= 0.0F || limit >= speed * 1.1F) {
@@ -718,20 +681,14 @@ void reach_top_speed(const world::VehicleRecipe& recipe, float speed, Fitted& fi
                recipe.physics.gears.final_drive * limit / (speed * 1.15F));
 }
 
-// Moves the physics toward the targets, from how far each measure is off: torque (or thrust)
-// for acceleration, drag for top speed, brake force for braking and steering (or the rudder)
-// for the turning circle.
 void fit_physics(const world::VehicleRecipe& recipe, const Measures& measured,
                  const std::map<std::string, float, std::less<>>& targets, Fitted& fitted) {
     const world::VehiclePhysics& p = recipe.physics;
     const bool boat = recipe.kind == "boat";
     const bool thrust = boat || recipe.kind == "aircraft";
-    // How much more the engine pushes after this fit: acceleration comes first (targets are by
-    // name), and the top speed's drag takes it into account.
     float power = 1.0F;
     for (const auto& [name, target] : targets) {
         const std::optional<float> value = measured_of(measured, name);
-        // How far off: past 1 too slow, too far or too wide.
         const float off = value ? *value / target : 2.0F;
         if (std::abs(off - 1.0F) <= 0.1F) {
             continue;
@@ -750,12 +707,9 @@ void fit_physics(const world::VehicleRecipe& recipe, const Measures& measured,
             }
             const float ratio = *value / target;
             if (boat) {
-                // Water drag takes the propeller's thrust as the square of speed.
                 fitted.set({"water", "drag"},
                            p.water_drag * std::clamp(ratio * ratio, 0.25F, 4.0F) * power);
             } else {
-                // Air drag takes the engine's power as the cube of speed (a thrust's as its
-                // square).
                 const float drag = thrust ? ratio * ratio : ratio * ratio * ratio;
                 fitted.set({"drag"}, std::clamp(p.drag * std::clamp(drag, 0.125F, 8.0F) * power,
                                                 0.01F, 5.0F));
@@ -775,7 +729,6 @@ void fit_physics(const world::VehicleRecipe& recipe, const Measures& measured,
                 fitted.set({"steering", "max_angle"},
                            std::clamp(p.max_steer * std::clamp(off, 0.5F, 2.0F), 0.05F, 1.5F));
             } else {
-                // The circle's radius goes as one over the tangent of the wheels' angle.
                 const Vec2f turn = cos_sin(p.max_steer);
                 const float tangent = (turn.y / turn.x) * std::clamp(off, 0.5F, 2.0F);
                 fitted.set({"steering", "max_angle"},
@@ -867,7 +820,6 @@ Reply vehicle_design(Session& session, const json::Value& params) {
         }
         fit_physics(current.value(), measured, targets, fitted);
     }
-    // The design it was fitted to, so vehicle.check holds it there.
     json::Array problems;
     json::Value measures = json::Object{};
     for (const auto& [name, target] : targets) {
@@ -908,8 +860,6 @@ Reply vehicle_design(Session& session, const json::Value& params) {
     }
     return Reply::success(std::move(result));
 }
-
-// ---- vehicle.state ----
 
 json::Value state_of(const world::World& world, const Found& found) {
     const auto& ecs = world.ecs();
@@ -979,7 +929,7 @@ json::Value section_property(std::string_view description) {
     return out;
 }
 
-} // namespace
+}
 
 void register_vehicle_commands(Registry& registry) {
     using enum Capability;
@@ -1106,4 +1056,4 @@ void register_vehicle_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

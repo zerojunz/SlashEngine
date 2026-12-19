@@ -21,9 +21,6 @@
 #include <utility>
 #include <vector>
 
-// Containers, themes, style boxes and the controls that draw them. The positions expected here
-// are worked out by hand for each container.
-
 namespace asset = slash::asset;
 namespace canvas = slash::canvas;
 namespace json = slash::json;
@@ -65,7 +62,6 @@ json::Value parse(std::string_view source) {
     return std::move(parsed).value();
 }
 
-// A PNG of one color.
 std::string png(std::uint32_t width, std::uint32_t height) {
     render::Image image{.width = width, .height = height, .pixels = {}};
     for (std::uint32_t i = 0; i < width * height; ++i) {
@@ -76,7 +72,6 @@ std::string png(std::uint32_t width, std::uint32_t height) {
     return encoded.value();
 }
 
-// A world with the built-in components and ui installed, in a 400 x 300 viewport.
 struct Scene {
     MemoryFiles files;
     asset::Assets assets{files.source()};
@@ -107,7 +102,6 @@ struct Scene {
         set(world.find(id), components_json);
     }
 
-    // A ColorFill with a minimum size, for containers to place.
     void block(std::string_view id, int width, int height, std::string_view control_fields = "") {
         std::string control = "{\"custom_minimum_size\": [" + std::to_string(width) + ", " +
                               std::to_string(height) + "]";
@@ -122,7 +116,6 @@ struct Scene {
     ui::Layout layout() { return ui::layout(world, fonts(), ui::settings(world).viewport); }
 };
 
-// A control's rect on screen, [x, y, w, h], for controls that aren't turned or scaled.
 std::array<float, 4> rect_of(const Scene& scene, const ui::Layout& layout, std::string_view id) {
     const ui::Placed* placed = layout.find(scene.world.find(id));
     REQUIRE(placed != nullptr);
@@ -148,7 +141,7 @@ std::vector<std::string> error_lines(const std::vector<json::ValidationError>& e
     return lines;
 }
 
-} // namespace
+}
 
 TEST_CASE("a box container lines its children up and gives expanding ones the space left") {
     Scene scene;
@@ -158,13 +151,11 @@ TEST_CASE("a box container lines its children up and gives expanding ones the sp
     scene.create("box", R"({"Widget": {"offset_right": 300, "offset_bottom": 50,
                                         "children": ["a", "b", "c"]},
                             "StackBox": {}})");
-    // 300 less two separations of 4 and the minimums leave 142 for b, the one that expands.
     ui::Layout layout = scene.layout();
     CHECK(rect_of(scene, layout, "a") == Rect{0, 0, 50, 50});
     CHECK(rect_of(scene, layout, "b") == Rect{54, 0, 202, 50});
     CHECK(rect_of(scene, layout, "c") == Rect{260, 0, 40, 50});
 
-    // With nothing expanding, alignment places the row: center leaves 71 on the left.
     scene.set("b", R"({"Widget": {"size_flags_horizontal": "fill"}})");
     scene.set("box", R"({"StackBox": {"alignment": "center"}})");
     layout = scene.layout();
@@ -174,14 +165,12 @@ TEST_CASE("a box container lines its children up and gives expanding ones the sp
     scene.set("box", R"({"StackBox": {"alignment": "end"}})");
     CHECK(rect_of(scene, scene.layout(), "a") == Rect{142, 0, 50, 50});
 
-    // Across the box, size flags place each child: shrink_end keeps its height at the bottom.
     scene.set("a", R"({"Widget": {"size_flags_vertical": "shrink_end"}})");
     scene.set("c", R"({"Widget": {"size_flags_vertical": "shrink_center"}})");
     layout = scene.layout();
     CHECK(rect_of(scene, layout, "a") == Rect{142, 30, 50, 20});
     CHECK(rect_of(scene, layout, "c") == Rect{260, 20, 40, 10});
 
-    // Hidden children take no room.
     scene.set("b", R"({"Widget": {"visible": false}})");
     layout = scene.layout();
     CHECK(rect_of(scene, layout, "a") == Rect{206, 30, 50, 20});
@@ -197,8 +186,6 @@ TEST_CASE("a vertical box shares space by stretch ratio, carrying the leftover p
     scene.create("box", R"({"Widget": {"offset_right": 100, "offset_bottom": 200,
                                         "children": ["a", "b", "c"]},
                             "StackBox": {"vertical": true}})");
-    // 172 pixels to share 1:2 are 57.33 and 114.67; the fractions add up to a pixel for c, and
-    // the last expanding child reaches the end.
     const ui::Layout layout = scene.layout();
     CHECK(rect_of(scene, layout, "a") == Rect{25, 0, 50, 20});
     CHECK(rect_of(scene, layout, "b") == Rect{0, 24, 100, 57});
@@ -217,15 +204,12 @@ TEST_CASE("a grid sizes columns and rows by their widest and tallest children") 
     scene.create("grid", R"({"Widget": {"offset_right": 201, "offset_bottom": 100,
                                          "children": ["a", "b", "c", "d"]},
                              "GridBox": {"columns": 3}})");
-    // Columns 0 and 2 expand into 143 pixels: 71 each, and the odd pixel goes to the first.
     ui::Layout layout = scene.layout();
     CHECK(rect_of(scene, layout, "a") == Rect{0, 0, 72, 30});
     CHECK(rect_of(scene, layout, "b") == Rect{76, 0, 50, 30});
     CHECK(rect_of(scene, layout, "c") == Rect{130, 0, 71, 30});
     CHECK(rect_of(scene, layout, "d") == Rect{0, 34, 72, 5});
 
-    // Too small, it grows to its minimum, and a column that can't fit its share stops
-    // expanding: column 2 (40 wide) leaves column 0 the remaining 30.
     scene.set("grid", R"({"Widget": {"offset_right": 10, "offset_bottom": 10,
                                       "children": ["a", "b", "c", "d"]}})");
     layout = scene.layout();
@@ -259,7 +243,6 @@ TEST_CASE("margin, center and panel containers place their children inside them"
     CHECK(rect_of(scene, layout, "in_center") == Rect{75, 40, 50, 20});
     CHECK(rect_of(scene, layout, "in_panel") == Rect{8, 8, 184, 84});
     CHECK(layout.find(scene.world.find("panel"))->minimum_size == Vec2{26.0F, 26.0F});
-    // The panel container draws its style box under its child.
     REQUIRE(layout.boxes.contains(scene.world.find("panel")));
     CHECK(layout.boxes.at(scene.world.find("panel")).front().size == Vec2{200.0F, 100.0F});
 
@@ -276,7 +259,6 @@ TEST_CASE("a flow container wraps its children into lines") {
     scene.create("flow", R"({"Widget": {"offset_right": 200, "offset_bottom": 100,
                                          "children": ["a", "b", "c", "d"]},
                              "FlowBox": {}})");
-    // c doesn't fit after a and b, so it starts the second line and takes the 66 pixels left.
     ui::Layout layout = scene.layout();
     CHECK(rect_of(scene, layout, "a") == Rect{0, 0, 80, 30});
     CHECK(rect_of(scene, layout, "b") == Rect{84, 0, 80, 30});
@@ -291,7 +273,6 @@ TEST_CASE("a flow container wraps its children into lines") {
     CHECK(rect_of(scene, layout, "c") == Rect{33, 34, 80, 10});
     CHECK(rect_of(scene, layout, "d") == Rect{117, 34, 50, 10});
 
-    // The last line aligned to the end of the line before it.
     scene.set("flow", R"({"FlowBox": {"alignment": "begin", "last_wrap_alignment": "end"}})");
     layout = scene.layout();
     CHECK(rect_of(scene, layout, "a") == Rect{0, 0, 80, 30});
@@ -313,7 +294,6 @@ TEST_CASE("a wrapping label in a container gets the height of its lines at the w
     CHECK(placed[2] == 120.0F);
     CHECK(label->last - label->first > 1);
     CHECK(label->overflow == false);
-    // The box grew to fit, and the next child comes after the label's lines.
     CHECK(rect_of(scene, layout, "after")[1] == placed[3] + 4.0F);
     CHECK(rect_of(scene, layout, "box")[3] == placed[3] + 14.0F);
 }
@@ -355,7 +335,6 @@ TEST_CASE("themes give controls their items, nearest first, then the project's t
     CHECK(title.font_color == Vec4{1.0F, 0.0F, 0.0F, 1.0F});
     CHECK(body.font_size == 20);
     CHECK(body.font_color == Vec4{0.0F, 1.0F, 0.0F, 1.0F});
-    // Outside the root, only the project's theme applies: its color, and its default size.
     CHECK(outside.font_size == 12);
     CHECK(outside.font_color == Vec4{0.0F, 0.0F, 1.0F, 1.0F});
     CHECK(rect_of(scene, layout, "body")[1] == rect_of(scene, layout, "title")[3] + 10.0F);
@@ -363,7 +342,6 @@ TEST_CASE("themes give controls their items, nearest first, then the project's t
     CHECK(panel.bg_color == Vec4{0.0F, 0.0F, 1.0F, 1.0F});
     CHECK(panel.corner_radius == std::array<int, 4>{6, 6, 6, 6});
 
-    // Where each item comes from.
     std::map<std::string, std::pair<std::string, std::string>> items;
     for (const ui::ThemeItem& item :
          ui::theme_items(scene.world, scene.fonts(), scene.world.find("title"))) {
@@ -411,11 +389,9 @@ TEST_CASE("style boxes read their property names, with shorthands for every side
     CHECK(style.value().type == ui::StyleBox::Type::Flat);
     CHECK(style.value().corner_radius == std::array<int, 4>{0, 4, 4, 4});
     CHECK(style.value().border_width == std::array<int, 4>{2, 2, 2, 2});
-    // A content margin, or the border where it has none.
     CHECK(style.value().margin(0) == 10.0F);
     CHECK(style.value().margin(1) == 2.0F);
     CHECK(style.value().minimum_size() == Vec2{12.0F, 4.0F});
-    // Back to JSON with only what differs from the defaults, four equal sides as one.
     CHECK(json::write(ui::style_box_json(style.value()), json::Style::Compact) ==
           R"({"border_width":2,"content_margin_left":10.0,"corner_radius_bottom_left":4,)"
           R"("corner_radius_bottom_right":4,"corner_radius_top_right":4})");
@@ -439,7 +415,6 @@ TEST_CASE("style boxes read their property names, with shorthands for every side
 }
 
 TEST_CASE("style boxes and themes written with the old key names still load") {
-    // Each old key, sides and all, reads as its current name.
     const auto flat = ui::parse_style_box(parse(R"({"bg_color": [0, 0, 1, 1], "corner_detail": 4,
         "draw_center": false, "expand_margin": 3, "expand_margin_left": 5})"));
     REQUIRE(flat.ok());
@@ -458,13 +433,11 @@ TEST_CASE("style boxes and themes written with the old key names still load") {
     CHECK(texture.value().axis_stretch_horizontal == ui::StyleBox::Stretch::Tile);
     CHECK(texture.value().axis_stretch_vertical == ui::StyleBox::Stretch::TileFit);
     CHECK(texture.value().modulate_color == Vec4{1.0F, 0.0F, 0.0F, 1.0F});
-    // Given under both names, the current one wins; errors name the current key.
     json::Value both = parse(R"({"bg_color": [1, 1, 1, 1], "background_color": [0, 0, 0, 1]})");
     CHECK(ui::upgrade_style_box(both));
     CHECK(json::write(both, json::Style::Compact) == R"({"background_color":[0,0,0,1]})");
     CHECK(error_lines(ui::validate_style_box(parse(R"({"corner_detail": 40})"))) ==
           std::vector<std::string>{"/corner_segments: must be at most 20.0, got 40"});
-    // Themes too.
     CHECK(ui::validate_theme(parse(R"({"format": 1, "types": {
               "Panel": {"styles": {"panel": {"bg_color": [1, 1, 1, 1]}}}}})"))
               .empty());
@@ -494,7 +467,6 @@ TEST_CASE("theme files are checked for unknown types, items and broken variation
               "/types/Loop/base_type: the base types of \"Loop\" go round in a loop",
               "/types/Loop2/base_type: the base types of \"Loop2\" go round in a loop",
           });
-    // The schema's errors come first, alone.
     CHECK(error_lines(ui::validate_theme(parse(R"({"format": 1, "types": {
               "Panel": {"styles": {"panel": {"background_colour": [1, 1, 1, 1]}}}}})"))) ==
           std::vector<std::string>{"/types/Panel/styles/panel/background_colour: unknown property "
@@ -511,8 +483,6 @@ TEST_CASE("draw_calls draws rounded style boxes with smooth edges") {
     ui::DrawList drawn = ui::draw_calls(scene.layout(), scene.world, scene.fonts());
     CHECK(drawn.boxes == 1);
     REQUIRE(drawn.calls.size() == 1);
-    // The fill: 9 points round each corner, in 34 triangles; then the smoothing ring around it,
-    // 72 triangles fading to clear.
     const std::vector<render::Vertex2D>& vertices = drawn.calls[0].vertices;
     REQUIRE(vertices.size() == (34 + 72) * 3);
     CHECK(vertices[0].x == doctest::Approx(10.5F));
@@ -530,7 +500,6 @@ TEST_CASE("draw_calls draws rounded style boxes with smooth edges") {
     CHECK(clear > 0);
     CHECK(vertices[0].rgba == std::array<std::uint8_t, 4>{255, 0, 0, 255});
 
-    // Square corners need no smoothing: a border ring and the fill inside it.
     scene.set("panel", R"({"Widget": {"offset_left": 10, "offset_top": 10,
                                        "offset_right": 110, "offset_bottom": 60,
                                        "theme_override_styles": {"panel": {
@@ -538,7 +507,6 @@ TEST_CASE("draw_calls draws rounded style boxes with smooth edges") {
     drawn = ui::draw_calls(scene.layout(), scene.world, scene.fonts());
     CHECK(drawn.calls[0].vertices.size() == (16 + 6) * 3);
 
-    // A shadow is a ring fading out from under the box, plus the box's shape under it.
     scene.set("panel", R"({"Widget": {"offset_left": 10, "offset_top": 10,
                                        "offset_right": 110, "offset_bottom": 60,
                                        "theme_override_styles": {"panel": {
@@ -551,7 +519,6 @@ TEST_CASE("draw_calls draws rounded style boxes with smooth edges") {
     }
     CHECK(bottom_right == 116.0F);
 
-    // An empty style box draws nothing.
     scene.set("panel", R"({"Widget": {"theme_override_styles": {"panel": {"type": "empty"}}}})");
     drawn = ui::draw_calls(scene.layout(), scene.world, scene.fonts());
     CHECK(drawn.boxes == 0);
@@ -573,13 +540,11 @@ TEST_CASE("nine-patch rects keep their corners and stretch or tile the rest") {
     CHECK(drawn.calls[0].filter == "inherit");
     std::vector<render::Vertex2D> vertices = drawn.calls[0].vertices;
     REQUIRE(vertices.size() == 9 * 6);
-    // The top left corner shows the texture's top left 10 pixels, unscaled...
     CHECK(vertices[0].x == 0.0F);
     CHECK(vertices[0].u == 0.0F);
     CHECK(vertices[4].x == 10.0F);
     CHECK(vertices[4].y == 10.0F);
     CHECK(vertices[4].u == doctest::Approx(1.0F / 3.0F));
-    // ...and the middle stretches the texture's middle over the rest.
     CHECK(vertices[24].x == 10.0F);
     CHECK(vertices[28].x == 90.0F);
     CHECK(vertices[28].y == 40.0F);
@@ -591,7 +556,6 @@ TEST_CASE("nine-patch rects keep their corners and stretch or tile the rest") {
     CHECK(ui::draw_calls(scene.layout(), scene.world, scene.fonts()).calls[0].vertices.size() ==
           8 * 6);
 
-    // Tiled, a 75-pixel middle takes seven 10-pixel tiles and half of an eighth.
     scene.set("patch", R"({"Widget": {"offset_right": 95, "offset_bottom": 50},
                            "NineSlice": {"texture": "ui/patch.png", "patch_margin_left": 10,
                                              "patch_margin_top": 10, "patch_margin_right": 10,
@@ -599,11 +563,9 @@ TEST_CASE("nine-patch rects keep their corners and stretch or tile the rest") {
                                              "axis_stretch_horizontal": "tile"}})");
     vertices = ui::draw_calls(scene.layout(), scene.world, scene.fonts()).calls[0].vertices;
     REQUIRE(vertices.size() == 3 * 10 * 6);
-    // The eighth tile of the top row: from 80 to 85, showing half the middle.
     CHECK(vertices[(8 * 6) + 0].x == 80.0F);
     CHECK(vertices[(8 * 6) + 4].x == 85.0F);
     CHECK(vertices[(8 * 6) + 4].u == doctest::Approx(0.5F));
-    // Tile fit stretches eight tiles to fill it exactly.
     scene.set("patch", R"({"NineSlice": {"texture": "ui/patch.png", "patch_margin_left": 10,
                                              "patch_margin_top": 10, "patch_margin_right": 10,
                                              "patch_margin_bottom": 10,
@@ -619,7 +581,6 @@ TEST_CASE("texture rects size, stretch and flip their texture as their modes say
     scene.files.files["ui/icon.png"] = png(20, 10);
     scene.create("icon", R"({"Picture": {"texture": "ui/icon.png"}})");
     ui::Layout layout = scene.layout();
-    // keep_size: at least as big as its texture.
     CHECK(rect_of(scene, layout, "icon") == Rect{0, 0, 20, 10});
 
     scene.set("icon", R"({"Widget": {"offset_right": 100, "offset_bottom": 100},
@@ -639,7 +600,6 @@ TEST_CASE("texture rects size, stretch and flip their texture as their modes say
     CHECK(drawn.calls[0].vertices[0].u == 1.0F);
     CHECK(drawn.calls[0].vertices[4].u == 0.0F);
 
-    // Its texture_filter, or a parent's, picks how the renderer samples it.
     scene.set("icon", R"({"Widget": {"offset_right": 40, "offset_bottom": 20,
                                       "texture_filter": "nearest"}})");
     CHECK(ui::draw_calls(scene.layout(), scene.world, scene.fonts()).calls[0].filter == "nearest");
@@ -653,7 +613,6 @@ TEST_CASE("a progress bar fills as far as its value and shows the percentage") {
     ui::Layout layout = scene.layout();
     const float height = 4.0F + text_height;
     CHECK(rect_of(scene, layout, "bar") == Rect{0, 0, 200, height});
-    // The fill's margins (2 a side) aren't part of the bar's length: 50% of 196, plus them.
     std::vector<ui::Box> boxes = layout.boxes.at(scene.world.find("bar"));
     REQUIRE(boxes.size() == 2);
     CHECK(boxes[0].size == Vec2{200.0F, height});
@@ -669,7 +628,6 @@ TEST_CASE("a progress bar fills as far as its value and shows the percentage") {
     CHECK(boxes[1].position == Vec2{147.0F, 0.0F});
     CHECK(boxes[1].size == Vec2{53.0F, height});
 
-    // Stepped to 0.01, kept in range unless allowed out of it.
     scene.set("bar", R"({"ProgressBar": {"value": 150}})");
     CHECK(scene.layout().percentages.at(scene.world.find("bar")).source == "100%");
     scene.set("bar", R"({"ProgressBar": {"value": 150, "allow_greater": true}})");
@@ -732,15 +690,12 @@ TEST_CASE("the canvas renderer counts the style boxes it draws") {
 
 TEST_CASE("controls laid out right to left mirror their anchors, offsets and grow directions") {
     Scene scene;
-    // 10 pixels from the left edge, left to right, is 10 from the right edge.
     scene.create("tag", R"({"Widget": {"offset_left": 10, "offset_right": 110,
                                         "offset_bottom": 20, "layout_direction": "rtl"},
                             "ColorFill": {}})");
-    // Growing to its minimum size toward its end grows it toward the left.
     scene.create("grows", R"({"Widget": {"offset_left": 100, "offset_right": 100,
                                           "custom_minimum_size": [40, 10],
                                           "layout_direction": "rtl"}})");
-    // Children inherit their parent's direction unless they set their own.
     scene.block("inner", 20, 10, R"("offset_right": 20, "offset_bottom": 10)");
     scene.block("own", 20, 10,
                 R"("offset_right": 20, "offset_bottom": 10, "layout_direction": "ltr")");
@@ -764,13 +719,11 @@ TEST_CASE("containers laid out right to left place their children from the right
     scene.create("box", R"({"Widget": {"offset_right": 300, "offset_bottom": 50,
                                         "layout_direction": "rtl", "children": ["a", "b", "c"]},
                             "StackBox": {}})");
-    // The box sits at the right of the 400-wide viewport, its first child at its right.
     ui::Layout layout = scene.layout();
     CHECK(rect_of(scene, layout, "box") == Rect{100, 0, 300, 50});
     CHECK(rect_of(scene, layout, "a") == Rect{350, 0, 50, 50});
     CHECK(rect_of(scene, layout, "b") == Rect{144, 0, 202, 50});
     CHECK(rect_of(scene, layout, "c") == Rect{100, 0, 40, 50});
-    // With nothing expanding, begin alignment puts the row at the right, end at the left.
     scene.set("b", R"({"Widget": {"size_flags_horizontal": "fill"}})");
     layout = scene.layout();
     CHECK(rect_of(scene, layout, "a") == Rect{350, 0, 50, 50});
@@ -779,14 +732,12 @@ TEST_CASE("containers laid out right to left place their children from the right
     layout = scene.layout();
     CHECK(rect_of(scene, layout, "a") == Rect{208, 0, 50, 50});
     CHECK(rect_of(scene, layout, "c") == Rect{100, 0, 40, 50});
-    // A vertical box keeps its order down the box; shrink_begin across it is at the right.
     scene.set("box", R"({"StackBox": {"vertical": true}})");
     scene.set("a", R"({"Widget": {"size_flags_horizontal": "shrink_begin"}})");
     layout = scene.layout();
     CHECK(rect_of(scene, layout, "a") == Rect{350, 0, 50, 20});
     CHECK(rect_of(scene, layout, "b") == Rect{100, 24, 300, 30});
 
-    // A grid's columns go from the right.
     scene.block("g1", 30, 10);
     scene.block("g2", 20, 10);
     scene.block("g3", 30, 10);
@@ -798,7 +749,6 @@ TEST_CASE("containers laid out right to left place their children from the right
     CHECK(rect_of(scene, layout, "g2") == Rect{346, 0, 20, 10});
     CHECK(rect_of(scene, layout, "g3") == Rect{370, 14, 30, 10});
 
-    // A flow's lines start at the right.
     scene.block("f1", 30, 10);
     scene.block("f2", 30, 10);
     scene.create("flow", R"({"Widget": {"offset_right": 100, "layout_direction": "rtl",
@@ -812,15 +762,12 @@ TEST_CASE("containers laid out right to left place their children from the right
 TEST_CASE("labels, buttons and bars laid out right to left start at the right") {
     Scene scene;
     scene.files.files["ui/icon.png"] = png(16, 16);
-    // Left alignment is the start of the line: the right.
     scene.create("label", R"({"Widget": {"offset_right": 100, "layout_direction": "rtl"},
                               "Label": {"text": "Hello"}})");
     scene.create("right", R"({"Widget": {"offset_right": 100, "layout_direction": "rtl"},
                               "Label": {"text": "Hello", "horizontal_alignment": "right"}})");
-    // text_direction inherited takes the layout's direction.
     scene.create("inherits", R"({"Widget": {"layout_direction": "rtl"},
                                  "Label": {"text": "Hello", "text_direction": "inherited"}})");
-    // A button's icon on the left goes to the right.
     scene.create("button", R"({"Widget": {"offset_right": 120, "layout_direction": "rtl"},
                                "Button": {"text": "Go", "icon": "ui/icon.png"}})");
     scene.create("bar", R"({"Widget": {"offset_right": 200, "layout_direction": "rtl"},
@@ -840,11 +787,9 @@ TEST_CASE("labels, buttons and bars laid out right to left start at the right") 
     CHECK(icon->position.x > 60.0F);
     CHECK(layout.label(scene.world.find("button"))->pens.front().x < icon->position.x);
 
-    // begin_to_end fills from the right.
     const std::vector<ui::Box>& bar = layout.boxes.at(scene.world.find("bar"));
     CHECK(bar[1].position.x == 147.0F);
 
-    // A theme's _mirrored style boxes are used for buttons laid out right to left.
     scene.set("button", R"({"Widget": {"offset_right": 120, "layout_direction": "rtl",
         "theme_override_styles": {"normal_mirrored": {"bg_color": [1, 0, 0, 1]}}}})");
     layout = scene.layout();
@@ -868,7 +813,6 @@ TEST_CASE("fill alignment stretches the spaces between words of right-to-left li
     const ui::Layout layout = scene.layout();
     const ui::LabelText& label = *layout.label(scene.world.find("filled"));
     REQUIRE(label.text.lines[0].rtl);
-    // Three boxes of 10 and two spaces of 4 between them; the trailing space hangs at the left.
     CHECK(label.text.lines[0].width == 38.0F);
     CHECK(label.stretch.front() == doctest::Approx((200.0F - 38.0F) / 2.0F));
     CHECK(label.pens.front().x == 0.0F);
@@ -897,14 +841,11 @@ TEST_CASE("a top-level control is placed in the viewport and left out by its con
                             "StackBox": {"vertical": true}})");
     scene.create("after", R"({"Widget": {"offset_right": 400, "offset_bottom": 300},
                               "ColorFill": {}})");
-    // The box lines up a and b as if tip weren't there; tip keeps its own offsets, in the
-    // viewport rather than the box.
     ui::Layout layout = scene.layout();
     CHECK(rect_of(scene, layout, "a") == Rect{100, 50, 200, 20});
     CHECK(rect_of(scene, layout, "b") == Rect{100, 74, 200, 30});
     CHECK(rect_of(scene, layout, "tip") == Rect{10, 10, 50, 30});
 
-    // It takes none of the box's modulate, z_index or clip, and isn't its child on screen.
     const ui::Placed& tip = *layout.find(scene.world.find("tip"));
     CHECK((tip.parent == entt::null));
     CHECK(tip.modulate == Vec4{1, 1, 1, 1});
@@ -912,9 +853,6 @@ TEST_CASE("a top-level control is placed in the viewport and left out by its con
     CHECK_FALSE(tip.clip.has_value());
     CHECK(layout.find(scene.world.find("b"))->modulate == Vec4{1, 1, 1, 0.5F});
 
-    // It draws by its own z_index, so under the box's tree, and before after, a root made after
-    // the box. At the box's z_index, it draws after the rest of the box's tree, as a canvas's
-    // top-level items are ordered in tree order.
     const auto drawing_order = [&] {
         std::vector<std::string> order;
         for (const ui::Placed& placed : scene.layout().controls) {
@@ -926,7 +864,6 @@ TEST_CASE("a top-level control is placed in the viewport and left out by its con
     scene.set("box", R"({"Widget": {"z_index": 0}})");
     CHECK(drawing_order() == std::vector<std::string>{"box", "a", "b", "tip", "after"});
 
-    // Hiding the box still hides it, as hiding a node hides its top-level children.
     scene.set("box", R"({"Widget": {"visible": false}})");
     CHECK_FALSE(scene.layout().find(scene.world.find("tip"))->visible);
 }
@@ -942,6 +879,5 @@ TEST_CASE("a nine-patch with no middle texture tile-fits the same number of tile
                                                 "axis_stretch_horizontal": "tile_fit"}})");
     const ui::DrawList drawn = ui::draw_calls(scene.layout(), scene.world, scene.fonts());
     REQUIRE(drawn.calls.size() == 1);
-    // A left edge, 256 tiles of the middle and a right edge in each of three rows.
     CHECK(drawn.calls[0].vertices.size() == 3 * (1 + 256 + 1) * 6);
 }

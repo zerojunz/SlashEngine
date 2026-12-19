@@ -24,10 +24,6 @@
 #include <string>
 #include <utility>
 
-// Ragdoll3D: SlashEngine's own profiles and states, after Unreal's physics assets (PhAT's bodies
-// fitted to bones), its Physical Animation component (muscles as drives toward the animated pose)
-// and the usual hit reaction, fall and get-up loop of games built on them, made of
-// BoneSimulation3D and SimulatedBone3D.
 namespace slash::scene3d {
 
 namespace {
@@ -51,12 +47,10 @@ Vec3 normalized(Vec3 v) {
     return size > 0.0F ? v * static_cast<real_t>(1.0F / size) : Vec3{};
 }
 
-// The angle between two directions, in radians from 0 to pi.
 float angle_between(Vec3 a, Vec3 b) {
     return slash::atan2(length(cross(a, b)), dot(a, b));
 }
 
-// An orthonormal basis whose y axis is up, with its x axis as near hint as can be.
 world::Affine3D basis_along(Vec3 up, Vec3 hint) {
     world::Affine3D out;
     out.y = normalized(up);
@@ -70,7 +64,6 @@ world::Affine3D basis_along(Vec3 up, Vec3 hint) {
     return out;
 }
 
-// A transform without its scale or shear: its rotation and origin.
 world::Affine3D unscaled(const world::Affine3D& transform) {
     world::Affine3D out =
         node_transform({.position = {}, .rotation = decompose(transform).rotation});
@@ -78,13 +71,10 @@ world::Affine3D unscaled(const world::Affine3D& transform) {
     return out;
 }
 
-// What the ragdoll system keeps between ticks: the problems it has warned about, so each is
-// logged once.
 struct RagdollRuntime {
     std::map<entt::entity, std::string> warned;
 };
 
-// An entity ID made of a ragdoll's and a bone's: letters, digits, '_' and '-' only, at most 64.
 std::string bone_id(std::string_view owner, std::string_view bone) {
     std::string id(owner);
     id += '_';
@@ -118,7 +108,6 @@ Result<entt::entity> create_bone(world::World& world, std::string_view owner,
     }
 }
 
-// The body a profile bone makes: its SimulatedBone3D (keeping what physics writes) and shape.
 world::SimulatedBone3D physical_bone(const world::SimulatedBone3D& old, const std::string& name,
                                      const world::RagdollBone& bone,
                                      const world::RagdollProfile& profile) {
@@ -151,7 +140,6 @@ world::Collider3D shape_of(const world::Collider3D& old, const world::RagdollBon
     return out;
 }
 
-// The muscle a bone has in a state.
 world::PhysicalBoneDrive drive_of(const world::Ragdoll3D& ragdoll, const std::string& name,
                                   const world::RagdollBone& bone,
                                   const world::RagdollProfile& profile) {
@@ -188,14 +176,11 @@ std::shared_ptr<const Model> model_of(const world::World& world, entt::entity en
     return loaded ? loaded.value() : nullptr;
 }
 
-// Turns a limp ragdoll toward getting up: moves its entity under where it lies, facing as its
-// get-up animations start, starts the one for how it lies, and reports which.
 std::string start_getting_up(world::World& world, entt::entity entity,
                              const world::RagdollProfile& profile,
                              const std::map<std::string, entt::entity>& bones) {
     const world::Tree3D tree(world);
     auto& ecs = world.ecs();
-    // The balance bone, else the first the profile names.
     entt::entity root{entt::null};
     std::string root_name;
     if (const auto it = bones.find(profile.balance.bone); it != bones.end()) {
@@ -220,11 +205,8 @@ std::string start_getting_up(world::World& world, entt::entity entity,
         spine.y = 0.0F;
     }
     spine = normalized(spine);
-    // The front of a model faces +z. One lying on its front gets up facing where its head
-    // points; one on its back, the other way.
     const Vec3 front = face_up ? spine * static_cast<real_t>(-1.0F) : spine;
     const float yaw = slash::atan2(static_cast<float>(front.x), static_cast<float>(front.z));
-    // The ground: the lowest of the bodies' bottoms.
     float ground = std::numeric_limits<float>::max();
     for (const auto& [name, part] : bones) {
         const world::Affine3D placed = tree.global(part);
@@ -252,7 +234,6 @@ std::string start_getting_up(world::World& world, entt::entity entity,
     return face_up ? "up" : "down";
 }
 
-// One ragdoll's tick.
 void run_ragdoll(world::World& world, entt::entity entity, const ModelLoader& load,
                  RagdollRuntime& runtime, float seconds) {
     auto profile = ragdoll_profile(world, entity);
@@ -275,7 +256,6 @@ void run_ragdoll(world::World& world, entt::entity entity, const ModelLoader& lo
         ecs.emplace<world::Transform3D>(entity);
     }
 
-    // A body for each bone the profile names and the model has, made where its bone is at rest.
     std::map<std::string, entt::entity> bones = ragdoll_bones(world, entity);
     const std::string owner(world.id_of(entity));
     std::vector<world::Affine3D> rest;
@@ -308,7 +288,6 @@ void run_ragdoll(world::World& world, entt::entity entity, const ModelLoader& lo
     world::Ragdoll3D ragdoll = ecs.get<const world::Ragdoll3D>(entity);
     const world::RagdollProfile& p = profile.value();
 
-    // Muscles get their strength back, and a hit reaction ends once its time is up.
     for (auto it = ragdoll.weakness.begin(); it != ragdoll.weakness.end();) {
         it->second -= seconds / std::max(p.hit.recovery, 1.0e-3F);
         it = it->second <= 0.0F ? ragdoll.weakness.erase(it) : std::next(it);
@@ -320,7 +299,6 @@ void run_ragdoll(world::World& world, entt::entity entity, const ModelLoader& lo
         }
     }
 
-    // An active ragdoll falls when its balance bone leans too far from the pose.
     const world::PhysicalBoneTargets* targets = world::physical_bone_targets(world);
     if (ragdoll.state == "active" && p.balance.max_tilt > 0.0F && targets != nullptr) {
         if (const auto it = bones.find(p.balance.bone); it != bones.end()) {
@@ -338,7 +316,6 @@ void run_ragdoll(world::World& world, entt::entity entity, const ModelLoader& lo
         }
     }
 
-    // A limp ragdoll that has lain still long enough gets up.
     if (ragdoll.state == "limp" && p.get_up.enabled && !bones.empty()) {
         float fastest = 0.0F;
         for (const auto& [name, part] : bones) {
@@ -375,7 +352,6 @@ void run_ragdoll(world::World& world, entt::entity entity, const ModelLoader& lo
         ecs.replace<world::Ragdoll3D>(entity, ragdoll);
     }
 
-    // The simulator and each body, as the state and profile say; changed only when they differ.
     const bool simulating = ragdoll.state != "animated";
     std::vector<entt::entity> exceptions;
     if (!p.self_collision) {
@@ -413,7 +389,6 @@ void run_ragdoll(world::World& world, entt::entity entity, const ModelLoader& lo
     }
 }
 
-// The model space positions of the vertices each node moves most, from a skinned model at rest.
 std::vector<std::vector<Vec3>> vertices_by_node(const Model& model,
                                                 const std::vector<world::Affine3D>& globals) {
     std::vector<std::vector<Vec3>> out(model.nodes.size());
@@ -441,7 +416,6 @@ std::vector<std::vector<Vec3>> vertices_by_node(const Model& model,
     return out;
 }
 
-// The distance from p to the segment from a to b.
 float segment_distance(Vec3 p, Vec3 a, Vec3 b) {
     const Vec3 ab = b - a;
     const float span = dot(ab, ab);
@@ -449,12 +423,11 @@ float segment_distance(Vec3 p, Vec3 a, Vec3 b) {
     return length(p - (a + (ab * static_cast<real_t>(t))));
 }
 
-// A humanoid joint's limits, by the profile bone it is.
 struct Limits {
     std::string_view joint = "cone";
     float swing = 0.5F;
     float twist = 0.3F;
-    float upper = 0.0F; // hinge
+    float upper = 0.0F;
     bool knee = false;
 };
 
@@ -484,10 +457,9 @@ Limits humanoid_limits(std::string_view bone) {
     if (ends("Foot")) {
         return {.swing = 0.5F, .twist = 0.2F};
     }
-    return {.swing = 0.35F, .twist = 0.3F}; // the spine
+    return {.swing = 0.35F, .twist = 0.3F};
 }
 
-// Rounded to a millimeter (or a thousandth), so generated profiles read well.
 double rounded(double value) {
     return std::round(value * 1000.0) / 1000.0;
 }
@@ -496,7 +468,7 @@ json::Value vec(Vec3 v) {
     return json::Array{rounded(v.x), rounded(v.y), rounded(v.z)};
 }
 
-} // namespace
+}
 
 Result<world::RagdollProfile> ragdoll_profile(const world::World& world, entt::entity entity) {
     const auto* ragdoll = world.ecs().try_get<const world::Ragdoll3D>(entity);
@@ -556,7 +528,6 @@ void add_ragdoll_system(world::World& world, ModelLoader load) {
             for (const entt::entity entity : w.ecs().view<const world::Ragdoll3D>()) {
                 ragdolls.push_back(entity);
             }
-            // In the order they were made, the same in every session.
             std::ranges::sort(ragdolls, {}, [](entt::entity e) { return entt::to_entity(e); });
             for (const entt::entity entity : ragdolls) {
                 if (w.valid(entity) && w.ecs().all_of<world::Ragdoll3D>(entity)) {
@@ -598,7 +569,6 @@ Result<RagdollHitReport> hit_ragdoll(world::World& world, entt::entity entity,
     const float size = length(impulse);
 
     auto ragdoll = ecs.get<const world::Ragdoll3D>(entity);
-    // The hit bone weakens, and the bones under it a share less at each step down.
     const auto weaken = [&](const std::string& name, float amount) {
         float& weak = ragdoll.weakness[name];
         weak = std::min(1.0F, weak + amount);
@@ -616,7 +586,6 @@ Result<RagdollHitReport> hit_ragdoll(world::World& world, entt::entity entity,
                     !detail::is_bone_parent_of(model, node, hit)) {
                     continue;
                 }
-                // A share less for each body between them.
                 float share = 1.0F;
                 for (int up = node; up >= 0 && up != hit;
                      up = model.nodes[static_cast<std::size_t>(up)].parent) {
@@ -636,7 +605,6 @@ Result<RagdollHitReport> hit_ragdoll(world::World& world, entt::entity entity,
         ragdoll.reaction = 0.0F;
         ragdoll.still = 0.0F;
     } else if (ragdoll.state == "animated" || ragdoll.reaction > 0.0F) {
-        // An animated ragdoll reacts with its muscles until they have their strength back.
         ragdoll.state = "active";
         ragdoll.reaction = p.hit.recovery;
     }
@@ -659,11 +627,10 @@ Result<json::Value> generate_ragdoll(const Model& model, const RagdollOptions& o
     const std::vector<world::Affine3D> globals = node_globals(model, rest_pose(model));
     const std::vector<std::vector<Vec3>> vertices = vertices_by_node(model, globals);
 
-    // The bones that get bodies: a humanoid's main ones, by its bone map, or every joint.
     const BoneMap map = auto_map_bones(model);
     const bool humanoid = map.contains("Hips");
     std::vector<int> chosen;
-    std::map<int, std::string, std::less<>> kinds; // humanoid: the profile bone each is
+    std::map<int, std::string, std::less<>> kinds;
     if (humanoid) {
         static constexpr std::array kMain{
             "Hips",          "Spine",        "Chest",        "UpperChest",    "Head",
@@ -672,7 +639,6 @@ Result<json::Value> generate_ragdoll(const Model& model, const RagdollOptions& o
             "RightLowerLeg", "RightFoot"};
         const bool upper_chest = map.contains("UpperChest");
         for (const char* name : kMain) {
-            // The chest is one body: the upper chest's where a model has both.
             if (std::string_view(name) == "Chest" && upper_chest) {
                 continue;
             }
@@ -695,8 +661,6 @@ Result<json::Value> generate_ragdoll(const Model& model, const RagdollOptions& o
     const auto chosen_has = [&](int node) {
         return std::ranges::find(chosen, node) != chosen.end();
     };
-    // The anatomy's bones each chosen bone carries: those its own bone moves, and those of bones
-    // under it whose nearest chosen bone it is.
     std::map<int, std::vector<world::AnatomyPiece>> carried;
     if (options.anatomy != nullptr) {
         for (const world::AnatomyBone& each : options.anatomy->bones) {
@@ -711,7 +675,6 @@ Result<json::Value> generate_ragdoll(const Model& model, const RagdollOptions& o
         }
     }
 
-    // The skeleton's height, for sizes of last resort and what counts as too short.
     float low = std::numeric_limits<float>::max();
     float high = std::numeric_limits<float>::lowest();
     for (const int node : chosen) {
@@ -721,7 +684,6 @@ Result<json::Value> generate_ragdoll(const Model& model, const RagdollOptions& o
     const float height = std::max(high - low, 0.1F);
     const float shortest = (options.min_length > 0.0F ? options.min_length : 0.04F) * height;
 
-    // The model's front, for elbows and knees: +z, as glTF's.
     const Vec3 front{0.0F, 0.0F, 1.0F};
 
     struct Made {
@@ -735,7 +697,6 @@ Result<json::Value> generate_ragdoll(const Model& model, const RagdollOptions& o
         const world::Affine3D& global = globals[index];
         const world::Affine3D turn = unscaled(global);
         const Vec3 start = global.origin;
-        // Where the body reaches: the bodies below it, else the bone's own children.
         std::vector<Vec3> below;
         for (const int other : chosen) {
             if (other == node || !detail::is_bone_parent_of(model, other, node)) {
@@ -772,7 +733,6 @@ Result<json::Value> generate_ragdoll(const Model& model, const RagdollOptions& o
         if (!humanoid && !sphere && span < shortest) {
             continue;
         }
-        // Fitted to the vertices it moves most, else sized by its span.
         const std::vector<Vec3>& own = vertices[index];
         Vec3 center = sphere && !below.empty() ? (start + end) * static_cast<real_t>(0.5F) : start;
         float radius = 0.0F;
@@ -794,7 +754,6 @@ Result<json::Value> generate_ragdoll(const Model& model, const RagdollOptions& o
         if (sphere && below.empty()) {
             center = start;
         }
-        // The skin's volume weighs the body; with an anatomy, its bones shape it.
         const float volume = sphere ? 4.0F / 3.0F * kPi * radius * radius * radius
                                     : (kPi * radius * radius * span) +
                                           (4.0F / 3.0F * kPi * radius * radius * radius);
@@ -803,7 +762,6 @@ Result<json::Value> generate_ragdoll(const Model& model, const RagdollOptions& o
             const std::vector<world::AnatomyPiece>& pieces = bones_in->second;
             const float skin = radius;
             if (sphere) {
-                // Round the middle of the bones' bounds.
                 Vec3 lo{std::numeric_limits<real_t>::max(), std::numeric_limits<real_t>::max(),
                         std::numeric_limits<real_t>::max()};
                 Vec3 hi = lo * static_cast<real_t>(-1.0F);
@@ -826,7 +784,6 @@ Result<json::Value> generate_ragdoll(const Model& model, const RagdollOptions& o
                     }
                 }
             } else {
-                // Round the axis from the joint to the next, as wide as the bones reach.
                 radius = 0.0F;
                 for (const world::AnatomyPiece& piece : pieces) {
                     for (const Vec3 p : {piece.a, piece.b}) {
@@ -835,7 +792,6 @@ Result<json::Value> generate_ragdoll(const Model& model, const RagdollOptions& o
                     }
                 }
             }
-            // Bones never reach out past the skin.
             radius = std::max(std::min(radius, skin), 0.01F * height);
         }
 
@@ -848,7 +804,6 @@ Result<json::Value> generate_ragdoll(const Model& model, const RagdollOptions& o
         } else {
             const Vec3 middle = (start + end) * static_cast<real_t>(0.5F);
             const world::Affine3D along = basis_along(end - start, turn.x);
-            // The body's turn in the bone's space: the bone's rotation undone.
             const world::Affine3D local = turn.inverse() * along;
             bone["shape"] = "capsule";
             bone["radius"] = rounded(radius);
@@ -863,8 +818,6 @@ Result<json::Value> generate_ragdoll(const Model& model, const RagdollOptions& o
         if (model.nodes[index].parent < 0 || (humanoid && limits.joint == "none")) {
             bone["joint"] = "none";
         } else if (limits.joint == "hinge") {
-            // Elbows bend toward the front and knees toward the back, about the axis across the
-            // limb: the hinge turns about its joint's z axis, in the body's space.
             const Vec3 dir = normalized(end - start);
             const Vec3 axis =
                 normalized(cross(dir, limits.knee ? front * static_cast<real_t>(-1.0F) : front));
@@ -882,7 +835,6 @@ Result<json::Value> generate_ragdoll(const Model& model, const RagdollOptions& o
             bone["lower"] = 0.0;
             bone["upper"] = rounded(limits.upper);
         } else {
-            // A cone about the bone: the joint's x axis along the body's y.
             bone["joint"] = "cone";
             if (!sphere) {
                 bone["joint_rotation"] = vec({0.0F, 0.0F, kPi / 2.0F});
@@ -1000,4 +952,4 @@ std::vector<RagdollProblem> check_ragdoll(const world::World& world, entt::entit
     return out;
 }
 
-} // namespace slash::scene3d
+}

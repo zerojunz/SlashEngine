@@ -22,8 +22,7 @@ using namespace slash;
 
 namespace {
 
-render::Image image_of(std::uint32_t width, std::uint32_t height,
-                       const auto& color /* (x, y) -> std::array<uint8_t, 3> */) {
+render::Image image_of(std::uint32_t width, std::uint32_t height, const auto& color) {
     render::Image image;
     image.width = width;
     image.height = height;
@@ -41,7 +40,6 @@ render::Image image_of(std::uint32_t width, std::uint32_t height,
     return image;
 }
 
-// The largest difference of any channel between two images of one size.
 int largest_difference(const render::Image& a, const render::Image& b) {
     REQUIRE(a.width == b.width);
     REQUIRE(a.height == b.height);
@@ -52,7 +50,6 @@ int largest_difference(const render::Image& a, const render::Image& b) {
     return largest;
 }
 
-// The image as 4:2:0 at limited range keeps it, which is the best any AV1 video can show.
 render::Image through_yuv(const render::Image& image) {
     const video::Yuv420 yuv = video::to_yuv420(image);
     video::YuvPicture picture;
@@ -68,7 +65,6 @@ render::Image through_yuv(const render::Image& image) {
     return back;
 }
 
-// The mean difference of the channels, in hundredths.
 int mean_difference(const render::Image& a, const render::Image& b) {
     long long sum = 0;
     for (std::size_t i = 0; i < a.pixels.size(); ++i) {
@@ -77,7 +73,7 @@ int mean_difference(const render::Image& a, const render::Image& b) {
     return static_cast<int>(sum * 100 / static_cast<long long>(a.pixels.size()));
 }
 
-} // namespace
+}
 
 TEST_CASE("video: YUV 4:2:0 converts back to the same flat colors") {
     const render::Image flat = image_of(16, 8, [](std::uint32_t x, std::uint32_t) {
@@ -99,7 +95,6 @@ TEST_CASE("video: YUV 4:2:0 converts back to the same flat colors") {
 }
 
 TEST_CASE("video: the palette encoder's frames decode with dav1d") {
-    // Four flat quarters, then a gradient and stripes that need more than 8 colors a block.
     const render::Image quarters = image_of(128, 64, [](std::uint32_t x, std::uint32_t y) {
         if (y < 32) {
             return x < 64 ? std::array<std::uint8_t, 3>{255, 0, 0}
@@ -135,14 +130,12 @@ TEST_CASE("video: the palette encoder's frames decode with dav1d") {
     if (!second) {
         FAIL(second.error().message);
     }
-    // More than 8 colors a block: close to what 4:2:0 keeps of it.
     CHECK(largest_difference(through_yuv(busy), out) <= 16);
     CHECK(mean_difference(through_yuv(busy), out) <= 200);
 }
 
 namespace {
 
-// A clip that palettes can't keep: a sky gradient that brightens, with a ball rolling across.
 std::vector<render::Image> rolling_ball(std::size_t count) {
     std::vector<render::Image> frames;
     for (std::size_t i = 0; i < count; ++i) {
@@ -163,7 +156,7 @@ std::vector<render::Image> rolling_ball(std::size_t count) {
     return frames;
 }
 
-} // namespace
+}
 
 TEST_CASE("video: libaom's lossy clips decode with dav1d in order and after seeks") {
     const std::vector<render::Image> frames = rolling_ball(24);
@@ -179,17 +172,14 @@ TEST_CASE("video: libaom's lossy clips decode with dav1d in order and after seek
     CHECK(file.value().width == 96);
     CHECK(file.value().height == 64);
     REQUIRE(file.value().frames.size() == 24);
-    // Key frames where kf_interval puts them, and frames predicted from them between.
     for (std::size_t i = 0; i < 24; ++i) {
         CAPTURE(i);
         CHECK(file.value().frames[i].key == (i % 8 == 0));
     }
-    // Far smaller than the palette encoder's key frames of the same clip.
     const auto palette = video::encode_ivf(frames, 24);
     REQUIRE(palette);
     CHECK(bytes.value().size() * 4 < palette.value().size());
 
-    // Each frame close to what 4:2:0 keeps of it.
     video::Decoder decoder;
     std::vector<render::Image> in_order(24);
     for (std::size_t i = 0; i < 24; ++i) {
@@ -201,7 +191,6 @@ TEST_CASE("video: libaom's lossy clips decode with dav1d in order and after seek
         CHECK(mean_difference(through_yuv(frames[i]), in_order[i]) <= 150);
         CHECK(largest_difference(through_yuv(frames[i]), in_order[i]) <= 48);
     }
-    // Seeking back, and on past a key frame, decodes from the key frame before: the same pixels.
     for (const std::size_t index : {std::size_t{5}, std::size_t{21}, std::size_t{9},
                                     std::size_t{10}, std::size_t{0}, std::size_t{23}}) {
         CAPTURE(index);
@@ -216,7 +205,6 @@ TEST_CASE("video: libaom's lossy clips decode with dav1d in order and after seek
 
 TEST_CASE("video: libaom's settings and their errors") {
     const std::vector<render::Image> frames = rolling_ball(6);
-    // With no interval only the first frame is a key frame.
     video::LossyOptions once;
     once.kf_interval = 0;
     once.cpu_used = 9;
@@ -229,7 +217,6 @@ TEST_CASE("video: libaom's settings and their errors") {
     for (std::size_t i = 1; i < 6; ++i) {
         CHECK_FALSE(file.value().frames[i].key);
     }
-    // A finer quantizer costs more bytes.
     video::LossyOptions fine = once;
     fine.cq_level = 4;
     const auto finer = video::encode_lossy(frames, 30, 1, fine);
@@ -251,7 +238,6 @@ TEST_CASE("video: libaom's settings and their errors") {
         32, 32, [](std::uint32_t, std::uint32_t) { return std::array<std::uint8_t, 3>{0, 0, 0}; }));
     CHECK(video::encode_lossy(mixed, 30).error().message ==
           "frame 6 is 32x32, not 96x64 as the first is");
-    // Any size, odd ones included, which the palette encoder refuses.
     const std::vector<render::Image> odd{image_of(37, 21, [](std::uint32_t x, std::uint32_t y) {
         return std::array<std::uint8_t, 3>{static_cast<std::uint8_t>(x * 6),
                                            static_cast<std::uint8_t>(y * 12), 128};
@@ -297,7 +283,6 @@ struct VideoEngine {
         return std::move(reply.value);
     }
 
-    // The color at a window pixel, in 0..255.
     [[nodiscard]] std::array<int, 3> color_at(int x, int y) const {
         const json::Value captured = ok("frame.capture", R"({"points": [[)" + std::to_string(x) +
                                                              ", " + std::to_string(y) + "]]}");
@@ -321,7 +306,7 @@ render::Image flat(std::array<std::uint8_t, 3> color) {
     return image_of(32, 16, [color](std::uint32_t, std::uint32_t) { return color; });
 }
 
-} // namespace
+}
 
 TEST_CASE("video: a Video plays in its control and on sprites, then finishes") {
     const std::string root = "video_player_project";
@@ -331,7 +316,6 @@ TEST_CASE("video: a Video plays in its control and on sprites, then finishes") {
         "main_scene": "main.scene.json", "version": "1.0.0", "window": {"width": 160, "height": 90},
         "rendering": {"clear_color": [0, 0, 0, 1]}})")
                 .ok());
-    // Red, green and blue, ten frames a second.
     const std::vector<render::Image> frames{flat({255, 0, 0}), flat({0, 255, 0}),
                                             flat({0, 0, 255})};
     const auto clip = video::encode_ivf(frames, 10);
@@ -345,14 +329,11 @@ TEST_CASE("video: a Video plays in its control and on sprites, then finishes") {
         "Video": {"stream": "clip.ivf", "autoplay": true}}})");
     (void)engine.ok("entity.create", R"({"id": "screen", "components": {
         "Transform2D": {"position": [100, 50]}, "Sprite2D": {"texture": "video:tv"}}})");
-    // Nothing decoded before the first tick.
     CHECK(close_to(engine.color_at(20, 15), {0, 0, 0}));
 
-    // Autoplay starts it on the first tick, which shows the first frame.
     (void)engine.ok("step", R"({"tick_seconds": 0.05})");
     CHECK(close_to(engine.color_at(20, 15), {255, 0, 0}));
     CHECK(close_to(engine.color_at(100, 50), {255, 0, 0}));
-    // The control is the video's size.
     CHECK(engine.ok("ui.layout", R"({"ids": ["tv"]})") ==
           parse_json(R"({"controls": [{"id": "tv", "rect": [10, 10, 32, 16]}],
                          "viewport": [160, 90]})"));
@@ -361,7 +342,6 @@ TEST_CASE("video: a Video plays in its control and on sprites, then finishes") {
     CHECK(close_to(engine.color_at(20, 15), {0, 255, 0}));
     (void)engine.ok("step", R"({"ticks": 4, "tick_seconds": 0.05})");
     CHECK(close_to(engine.color_at(20, 15), {0, 0, 255}));
-    // At the end it stops on the last frame.
     const auto player = [&engine] {
         return *engine.ok("entity.get", R"({"id": "tv"})").find("components")->find("Video");
     };
@@ -369,7 +349,6 @@ TEST_CASE("video: a Video plays in its control and on sprites, then finishes") {
     CHECK(player().find("stream_position")->as_double() == doctest::Approx(0.3));
     CHECK(video::stream_length(engine.session->world(), "tv") == doctest::Approx(0.3));
 
-    // Looping, it starts again; stopped, setting the position seeks.
     (void)engine.ok("component.set", R"({"id": "tv", "components": {"Video":
         {"loop": true, "playing": true, "stream_position": 0.2}}})");
     (void)engine.ok("step", R"({"ticks": 3, "tick_seconds": 0.05})");
@@ -381,7 +360,6 @@ TEST_CASE("video: a Video plays in its control and on sprites, then finishes") {
     CHECK(close_to(engine.color_at(20, 15), {0, 255, 0}));
     CHECK(close_to(engine.color_at(100, 50), {0, 255, 0}));
 
-    // A stream that doesn't load is a layout problem.
     (void)engine.ok("component.set",
                     R"({"id": "tv", "components": {"Video": {"stream": "missing.ivf"}}})");
     CHECK(engine.ok("ui.layout", R"({"ids": ["tv"]})") == parse_json(R"({
@@ -420,7 +398,6 @@ TEST_CASE("video: video.encode turns captured frames into a cutscene") {
         return reply;
     };
 
-    // A red box sliding right, captured each step.
     (void)ok("entity.create", R"({"id": "box", "components": {"Widget": {"offset_left": 0,
         "offset_top": 8, "offset_right": 16, "offset_bottom": 24},
         "ColorFill": {"color": [0.9, 0.2, 0.1, 1]}}})");
@@ -436,7 +413,6 @@ TEST_CASE("video: video.encode turns captured frames into a cutscene") {
           parse_json(R"({"path": "cut.ivf", "frames": 6, "size": [64, 32], "seconds": 0.6,
                          "key_frames": [0, 3]})"));
 
-    // The last frame plays back close to what was captured.
     const auto bytes = platform::read_file(root + "/cut.ivf");
     REQUIRE(bytes);
     const std::vector<std::uint8_t> ivf(bytes.value().begin(), bytes.value().end());
@@ -451,7 +427,6 @@ TEST_CASE("video: video.encode turns captured frames into a cutscene") {
     REQUIRE(captured);
     CHECK(mean_difference(through_yuv(captured.value()), out) <= 200);
 
-    // Files by name, and what's wrong with each request.
     CHECK(ok("video.encode", R"({"frames": ["shots/f00.png", "shots/f01.png"], "out": "two.ivf",
                                  "kf_interval": 0})")
               .find("key_frames")

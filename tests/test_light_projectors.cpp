@@ -1,6 +1,3 @@
-// Light projectors in the clustered renderer (a texture through a spot light's cone or an omni
-// light's dual paraboloid, from the decal atlas), SlashEngine's scrolling light functions, and
-// IES profiles read from LM-63 files and baked into projector textures.
 
 #include "../engine/render/src/decal.hpp"
 #include "../engine/render/src/mesh_shading.hpp"
@@ -34,7 +31,6 @@ using Rgba = std::array<std::uint8_t, 4>;
 
 namespace {
 
-// A downlight's profile: 1000 candelas straight down, fading to none level with the lamp.
 constexpr std::string_view kDownlight = R"(IESNA:LM-63-2002
 [TEST] downlight
 [MANUFAC] SlashEngine
@@ -46,8 +42,6 @@ TILT=NONE
 1000 800 400 100 0
 )";
 
-// A wall washer's: brighter toward its 0 degree side than its 90 degree side, measured over one
-// quadrant, with a tilt table to skip.
 constexpr std::string_view kQuadrant = R"(IESNA91
 TILT=INCLUDE
 1
@@ -86,7 +80,6 @@ Mat4 identity() {
     return {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 }
 
-// A floor of side 10 around the origin, facing up.
 std::vector<Vertex3D> floor_vertices() {
     const auto corner = [](float x, float z) {
         return Vertex3D{.position = {x, 0.0F, z},
@@ -100,15 +93,12 @@ std::vector<Vertex3D> floor_vertices() {
 
 constexpr std::uint32_t kSize = 64;
 
-// Red on the left half, green on the right.
 std::shared_ptr<const Image> halves() {
     return image_of(16, 16, [](std::uint32_t x, std::uint32_t /*y*/) {
         return x < 8 ? Rgba{255, 0, 0, 255} : Rgba{0, 255, 0, 255};
     });
 }
 
-// The floor seen from above, lit only by a spot light 3 meters up shining down through a
-// projector of two halves, its +Y toward -Z, so the texture's left falls on the floor's -X.
 render::Scene3D spot_scene() {
     render::Scene3D scene;
     scene.camera = render::look_at({0.0F, 6.0F, 0.01F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
@@ -127,8 +117,6 @@ render::Scene3D spot_scene() {
     return scene;
 }
 
-// The same floor under an omni light 2 meters up whose projector is red over green: its top half
-// faces the light's -Z and its bottom half +Z.
 render::Scene3D omni_scene() {
     render::Scene3D scene = spot_scene();
     render::Light3D omni{.type = render::LightType::Omni,
@@ -161,7 +149,6 @@ Image draw(RenderDevice& device, const render::Scene3D& scene) {
     return image.value();
 }
 
-// The pixel a point of the floor is drawn at.
 Rgba seen(const Image& image, const render::Scene3D& scene, std::array<float, 3> point) {
     const auto apply = [](const Mat4& m, const std::array<float, 4>& v) {
         std::array<float, 4> out{};
@@ -178,7 +165,6 @@ Rgba seen(const Image& image, const render::Scene3D& scene, std::array<float, 3>
     return texel(image, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y));
 }
 
-// How many pixels differ by more than 2 in a channel.
 int differing(const Image& a, const Image& b) {
     REQUIRE(a.pixels.size() == b.pixels.size());
     int count = 0;
@@ -192,7 +178,7 @@ int differing(const Image& a, const Image& b) {
     return count;
 }
 
-} // namespace
+}
 
 TEST_CASE("IES profiles are read from LM-63 files, with their symmetry") {
     auto read = render::parse_ies(kDownlight);
@@ -204,10 +190,8 @@ TEST_CASE("IES profiles are read from LM-63 files, with their symmetry") {
     CHECK(render::ies_candela(down, 0.0F, 0.0F) == 1000.0F);
     CHECK(render::ies_candela(down, 11.25F, 123.0F) == doctest::Approx(900.0F));
     CHECK(render::ies_candela(down, 90.0F, 0.0F) == 0.0F);
-    CHECK(render::ies_candela(down, 120.0F, 0.0F) == 0.0F); // past what was measured
+    CHECK(render::ies_candela(down, 120.0F, 0.0F) == 0.0F);
 
-    // A tilt table is skipped, -1 lumens means absolute photometry, and a quadrant is mirrored
-    // the whole way round.
     auto quadrant = render::parse_ies(kQuadrant);
     REQUIRE_MESSAGE(quadrant.ok(), quadrant.error().message);
     CHECK(quadrant.value().lumens == 0.0F);
@@ -218,7 +202,6 @@ TEST_CASE("IES profiles are read from LM-63 files, with their symmetry") {
     CHECK(render::ies_candela(quadrant.value(), 0.0F, 180.0F) == 600.0F);
     CHECK(render::ies_candela(quadrant.value(), 0.0F, 135.0F) == doctest::Approx(400.0F));
 
-    // What can't be read says why.
     const auto refused = [](std::string_view text, std::string_view words) {
         auto parsed = render::parse_ies(text);
         REQUIRE_FALSE(parsed.ok());
@@ -237,7 +220,6 @@ TEST_CASE("IES profiles bake into spot and omni projector textures") {
     const Image spot = render::bake_ies_spot(down, 45.0F, 32);
     CHECK(spot.width == 32);
     CHECK(spot.height == 32);
-    // Brightest along the axis, fading toward the cone's edge, round about the middle.
     CHECK(texel(spot, 16, 16)[0] > 250);
     CHECK(texel(spot, 16, 16)[3] == 255);
     CHECK(texel(spot, 0, 16)[0] < texel(spot, 8, 16)[0]);
@@ -245,14 +227,13 @@ TEST_CASE("IES profiles bake into spot and omni projector textures") {
     CHECK(texel(spot, 16, 0) == texel(spot, 0, 16));
     CHECK(render::bake_ies_spot(down, 45.0F, 32).pixels == spot.pixels);
 
-    // An omni light's: the profile's axis down its -Y, which each half's top row faces.
     const Image omni = render::bake_ies_omni(down, 16);
     CHECK(omni.width == 16);
     CHECK(omni.height == 32);
     CHECK(texel(omni, 8, 0)[0] > 200);
     CHECK(texel(omni, 8, 16)[0] > 200);
     CHECK(texel(omni, 8, 15)[0] < 10);
-    CHECK(texel(omni, 8, 8)[0] < 10); // level with the lamp, where it gives no light
+    CHECK(texel(omni, 8, 8)[0] < 10);
 }
 
 TEST_CASE("clusters carry each light's projector after the frame's decals") {
@@ -266,25 +247,21 @@ TEST_CASE("clusters carry each light's projector after the frame's decals") {
     detail::DecalAtlasCache cache;
     cache.update(scene);
     const detail::DecalAtlas& atlas = cache.atlas();
-    REQUIRE(atlas.images.size() == 2); // the decal's texture, then the projector
+    REQUIRE(atlas.images.size() == 2);
     const detail::LightClusters clusters = detail::build_clusters(scene, kSize, kSize, &atlas);
     REQUIRE(clusters.lights.size() == 1);
     REQUIRE(clusters.decals.size() == 2);
     CHECK(clusters.decal_count == 1);
-    // Not baked, with the first record after the decals.
     CHECK(clusters.lights[0].shadow[1] == 2.0F);
     const detail::MeshDecalUniforms& record = clusters.decals[1];
     CHECK(record.rects[0] == atlas.rect(scene.lights[0].projector));
-    CHECK(record.params[0] == 2.0F); // a spot light
-    // The world to the light's space: its place is the origin and down, where it shines, is its
-    // -Z, so the Z row is the world's up and a point 3 below the lamp is at z -3.
+    CHECK(record.params[0] == 2.0F);
     CHECK(record.rows[2][1] == doctest::Approx(1.0F));
     CHECK(record.rows[2][3] == doctest::Approx(-3.0F));
     detail::MeshSceneUniforms uniforms;
     detail::set_cluster_uniforms(uniforms, clusters, &atlas, scene.decals.filter);
     CHECK(uniforms.decal_info[0] == 1.0F);
 
-    // A projector alone still has the atlas, with no decals to apply.
     scene.decals.decals.clear();
     cache.update(scene);
     const detail::LightClusters alone = detail::build_clusters(scene, kSize, kSize, &cache.atlas());
@@ -301,21 +278,18 @@ TEST_CASE("spot and omni lights cast their projectors, scrolled, on every device
     const auto software = render::create_software_device();
     render::Scene3D spot = spot_scene();
     const Image cast = draw(*software, spot);
-    // The texture's red left on the floor's -X, its green right on +X.
     const Rgba left = seen(cast, spot, {-1.0F, 0.0F, 0.0F});
     const Rgba right = seen(cast, spot, {1.0F, 0.0F, 0.0F});
     CHECK(left[0] > 60);
     CHECK(left[1] < 5);
     CHECK(right[1] > 60);
     CHECK(right[0] < 5);
-    // Scrolled half way across, the halves swap.
     render::Scene3D scrolled = spot;
     scrolled.lights[0].projector_offset = {0.5F, 0.0F};
     const Image swapped = draw(*software, scrolled);
     CHECK(seen(swapped, spot, {-1.0F, 0.0F, 0.0F})[1] > 60);
     CHECK(seen(swapped, spot, {1.0F, 0.0F, 0.0F})[0] > 60);
 
-    // An omni light's top half falls toward its -Z, the bottom half toward +Z.
     const render::Scene3D omni = omni_scene();
     const Image round = draw(*software, omni);
     const Rgba back = seen(round, omni, {0.0F, 0.0F, -1.0F});
@@ -325,7 +299,6 @@ TEST_CASE("spot and omni lights cast their projectors, scrolled, on every device
     CHECK(front[1] > 60);
     CHECK(front[0] < 5);
 
-    // Without a projector the light is white; Compatibility casts none.
     render::Scene3D plain = spot;
     plain.lights[0].projector = nullptr;
     const Image white = draw(*software, plain);
@@ -341,7 +314,7 @@ TEST_CASE("spot and omni lights cast their projectors, scrolled, on every device
         const bool opengl = device->backend() == render::Backend::OpenGl ||
                             device->backend() == render::Backend::OpenGlEs;
         if (opengl) {
-            continue; // Compatibility, held to the software device above
+            continue;
         }
         CHECK(differing(draw(*device, spot), cast) <= 8);
         CHECK(differing(draw(*device, scrolled), swapped) <= 8);

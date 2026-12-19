@@ -37,12 +37,10 @@ std::string compact(const json::Value& value) {
     return json::write(value, json::Style::Compact);
 }
 
-// A server that answers each POST when the test says, with the status it says, keeping the
-// bodies; and a clock and IDs the test moves on.
 struct FakeServer {
     std::vector<services::HttpPost> posts;
     std::vector<std::function<void(int)>> waiting;
-    std::int64_t now = 1'790'000'000'000; // 2026-09-21T14:13:20Z
+    std::int64_t now = 1'790'000'000'000;
     int ids = 0;
 
     services::EndpointOptions options(std::string store = {}) {
@@ -66,7 +64,6 @@ struct FakeServer {
         done(status);
     }
 
-    // The event names of a post's body, in the engine's own format.
     [[nodiscard]] std::vector<std::string> events(std::size_t post) const {
         std::vector<std::string> names;
         const json::Value body = parse(posts.at(post).body);
@@ -88,7 +85,7 @@ services::AnalyticsEndpoint endpoint() {
     return out;
 }
 
-} // namespace
+}
 
 TEST_CASE("analytics endpoint settings and funnels validate and parse") {
     const json::Value doc = parse(R"({"analytics": {
@@ -122,7 +119,6 @@ TEST_CASE("analytics endpoint settings and funnels validate and parse") {
     for (const auto& error : errors) {
         paths.push_back(error.path);
     }
-    // The schema finds the funnel with one step first, then nothing else is checked.
     CHECK(paths == std::vector<std::string>{"/services/analytics/funnels/one"});
     const auto more = services::validate_settings(parse(R"({"analytics": {
         "endpoint": {"url": "ftp://x", "format": "posthog"},
@@ -144,9 +140,8 @@ TEST_CASE("the endpoint backend batches events with sessions and sends them as J
     backend->start(nullptr);
     backend->set_user_id("player-7");
     backend->set_user_property("class", "mage");
-    // The first event starts the install's first session.
     backend->log_event("level_start", parse(R"({"level": 1})"));
-    CHECK(server.posts.empty()); // 3 of 4
+    CHECK(server.posts.empty());
     server.now += 1000;
     backend->log_event("level_end", parse(R"({"won": true})"));
     REQUIRE(server.posts.size() == 1);
@@ -169,7 +164,6 @@ TEST_CASE("the endpoint backend batches events with sessions and sends them as J
           R"("sent_at":"2026-09-21T14:13:21.000Z"})");
     CHECK(backend->status().find("in_flight")->as_int() == 4);
 
-    // One batch at a time: the next waits, then goes after flush_seconds.
     backend->log_event("shop", json::Value());
     server.answer(200);
     backend->poll();
@@ -185,7 +179,6 @@ TEST_CASE("the endpoint backend batches events with sessions and sends them as J
     CHECK(server.events(1) == std::vector<std::string>{"shop"});
     server.answer(200);
 
-    // Half an hour without events starts another session.
     server.now += 31 * 60'000;
     backend->log_event("menu", json::Value());
     backend->flush();
@@ -205,18 +198,17 @@ TEST_CASE("the endpoint backend retries, drops what the server refuses and keeps
         auto backend = services::make_endpoint_analytics(endpoint(), server.options(store));
         backend->start(nullptr);
         backend->log_event("a", json::Value());
-        backend->flush(); // first_open, session_start, a
+        backend->flush();
         server.answer(503);
         backend->poll();
         CHECK(backend->status().find("queued")->as_int() == 3);
-        // Tried again a minute later, then two.
         server.now += 59'000;
         backend->poll();
         CHECK(server.posts.size() == 1);
         server.now += 1000;
         backend->poll();
         REQUIRE(server.posts.size() == 2);
-        server.answer(0); // unreachable
+        server.answer(0);
         backend->poll();
         server.now += 60'000;
         backend->poll();
@@ -224,15 +216,13 @@ TEST_CASE("the endpoint backend retries, drops what the server refuses and keeps
         server.now += 60'000;
         backend->poll();
         REQUIRE(server.posts.size() == 3);
-        server.answer(400); // refused: dropped
+        server.answer(400);
         backend->poll();
         CHECK(backend->status().find("dropped")->as_int() == 3);
 
-        // Over max_queued (6), the oldest go.
         for (const char* name : {"e1", "e2", "e3", "e4", "e5", "e6", "e7"}) {
             backend->log_event(name, json::Value());
         }
-        // e1-e4 went as a batch, which is still out; e5 made way for e7.
         CHECK(server.events(3) == std::vector<std::string>{"e1", "e2", "e3", "e4"});
         CHECK(backend->status().find("queued")->as_int() == 6);
         CHECK(backend->status().find("dropped")->as_int() == 4);
@@ -240,13 +230,11 @@ TEST_CASE("the endpoint backend retries, drops what the server refuses and keeps
         backend->log_event("e9", json::Value());
         CHECK(backend->status().find("queued")->as_int() == 6);
         CHECK(backend->status().find("dropped")->as_int() == 6);
-    } // the backend goes, keeping what is unsent and its device ID
+    }
     const json::Value kept = parse(slash::platform::read_file(store).value());
     CHECK(kept.find("device")->as_string() == "id1");
     CHECK(kept.find("events")->size() == 6);
 
-    // The next run sends them, with no first_open (its session_start and first event take the
-    // places of the two oldest), then consent taken back drops what waits.
     FakeServer next;
     next.now = server.now + 1000;
     next.ids = 10;
@@ -258,7 +246,7 @@ TEST_CASE("the endpoint backend retries, drops what the server refuses and keeps
     CHECK(parse(next.posts[0].body).find("device")->as_string() == "id1");
     backend->set_consent(
         {.analytics = services::Consent::Denied, .personalized_ads = services::Consent::Unknown});
-    CHECK(backend->status().find("queued")->as_int() == 4); // being sent
+    CHECK(backend->status().find("queued")->as_int() == 4);
     next.answer(200);
     backend->poll();
     CHECK(backend->status().find("queued")->as_int() == 0);
@@ -277,7 +265,6 @@ TEST_CASE("the endpoint backend speaks PostHog's batch API") {
     backend->start(nullptr);
     backend->set_user_property("class", "mage");
     backend->log_event("level_start", parse(R"({"level": 1})"));
-    // first_open and session_start went; level_start waits.
     REQUIRE(server.posts.size() == 1);
     server.answer(200);
     backend->set_user_id("player-7");
@@ -302,7 +289,7 @@ TEST_CASE("funnels move on as their steps are logged, as world events") {
     backends.analytics.push_back(services::make_endpoint_analytics(endpoint(), server.options()));
     services::set_backends(world, std::move(backends));
 
-    REQUIRE(services::log_event(world, "first_jump").ok()); // not yet: out of order
+    REQUIRE(services::log_event(world, "first_jump").ok());
     REQUIRE(services::log_event(world, "tutorial_start").ok());
     REQUIRE(services::log_event(world, "first_jump").ok());
     std::vector<std::string> steps;
@@ -373,7 +360,7 @@ TEST_CASE("the endpoint backend waits out the retry delay before sending a full 
     auto backend = services::make_endpoint_analytics(roomy, server.options());
     backend->start(nullptr);
     backend->log_event("a", json::Value());
-    backend->log_event("b", json::Value()); // first_open, session_start, a, b
+    backend->log_event("b", json::Value());
     REQUIRE(server.posts.size() == 1);
     server.answer(503);
     backend->poll();

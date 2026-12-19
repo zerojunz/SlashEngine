@@ -11,7 +11,6 @@ void PhysicsCache::add(const std::string& id, int dimensions, std::uint64_t tick
                        Vec3 position, Vec3 rotation) {
     CacheTrack& track = tracks_[id];
     track.dimensions = dimensions;
-    // The step of the recording's first tick ends one tick in.
     const double time = static_cast<double>(tick + 1 - start_tick_) * seconds;
     if (!track.samples.empty() && track.samples.back().time >= time) {
         track.samples.back() = {.time = time, .position = position, .rotation = rotation};
@@ -42,4 +41,4 @@ void stop_physics_cache(World& world) {
     world.ecs().ctx().erase<std::shared_ptr<PhysicsCache>>();
 }
 
-} // namespace slash::world
+}

@@ -18,7 +18,7 @@ namespace {
 
 constexpr int kDrumChannel = 9;
 constexpr int kChannels = 16;
-constexpr std::uint32_t kMaxTempo = 0xFFFFFF; // microseconds per quarter note, in three bytes
+constexpr std::uint32_t kMaxTempo = 0xFFFFFF;
 constexpr double kMicroseconds = 60.0e6;
 constexpr std::uint8_t kMetaEvent = 0xFF;
 constexpr std::uint8_t kTrackName = 0x03;
@@ -45,7 +45,6 @@ void put_u32(std::string& out, std::uint32_t value) {
     put_u16(out, value & 0xFFFFU);
 }
 
-// A variable-length quantity: seven bits a byte, most significant first.
 void put_vlq(std::string& out, std::uint32_t value) {
     std::uint8_t bytes[5];
     int count = 0;
@@ -76,7 +75,7 @@ std::string meta(std::uint8_t type, std::string_view data) {
 
 struct Event {
     std::int64_t tick = 0;
-    int order = 0; // at the same tick: settings, then notes ending, then notes starting
+    int order = 0;
     std::string data;
 };
 
@@ -103,7 +102,6 @@ int volume_controller(double volume_db) {
                       127);
 }
 
-// Pan as controller 10: 64 is the middle and each step a 64th of a side; the right edge is 127.
 int pan_controller(double pan) {
     return std::clamp(static_cast<int>(std::lround(64.0 + (pan * 64.0))), 0, 127);
 }
@@ -116,8 +114,6 @@ int log2_of(int value) {
     return bits;
 }
 
-// Reads a Standard MIDI File's bytes; after a read past the end, every read gives 0 and failed
-// is set.
 class Bytes {
 public:
     explicit Bytes(std::string_view data) : data_(data) {}
@@ -180,7 +176,6 @@ struct RawNote {
     int velocity = 0;
 };
 
-// The notes one MIDI track plays on one channel, and the channel's first settings.
 struct Part {
     std::string name;
     int program = -1;
@@ -189,9 +184,6 @@ struct Part {
     std::vector<RawNote> notes;
 };
 
-// What a file says for all its tracks: each tempo, time signature and key signature with its
-// tick (a tempo in microseconds per quarter note, a meter as numerator * 100 + denominator, a key
-// as sharps * 2 + minor), and the markers.
 struct Conductor {
     std::vector<std::pair<std::int64_t, std::int64_t>> tempos;
     std::vector<std::pair<std::int64_t, std::int64_t>> meters;
@@ -215,7 +207,6 @@ std::string clean_name(std::string_view text) {
     }
     out = out.substr(first, out.find_last_not_of(' ') - first + 1);
     if (out.size() > kMaxName) {
-        // Cut on a character boundary.
         std::size_t cut = kMaxName;
         while (cut > 0 && (static_cast<unsigned char>(out[cut]) & 0xC0U) == 0x80U) {
             --cut;
@@ -225,7 +216,6 @@ std::string clean_name(std::string_view text) {
     return out;
 }
 
-// name, or name 2, name 3 and so on until it is one not yet taken.
 std::string unique_name(const std::string& name, std::set<std::string>& taken) {
     std::string candidate = name;
     for (int n = 2; !taken.insert(candidate).second; ++n) {
@@ -239,14 +229,12 @@ std::string plural(int count, std::string_view one, std::string_view many) {
     return std::to_string(count) + " " + std::string(count == 1 ? one : many);
 }
 
-// Reads one MTrk chunk's events into parts, keyed by track and channel.
 Result<std::int64_t> read_track(std::string_view chunk, int index,
                                 std::map<std::pair<int, int>, Part>& parts, Conductor& conductor) {
     Bytes in(chunk);
     std::int64_t tick = 0;
     std::uint32_t running = 0;
     std::string name;
-    // Notes sounding on each channel and pitch, oldest first.
     std::map<std::pair<int, int>, std::deque<std::pair<std::int64_t, int>>> sounding;
     std::vector<std::pair<int, RawNote>> notes;
     const auto end_note = [&](int channel, int pitch, std::int64_t at) {
@@ -353,7 +341,7 @@ Result<std::int64_t> read_track(std::string_view chunk, int index,
         case 0xD0U:
             (void)in.u8();
             break;
-        default: // 0xA0, key pressure
+        default:
             (void)in.u8();
             (void)in.u8();
             break;
@@ -363,7 +351,6 @@ Result<std::int64_t> read_track(std::string_view chunk, int index,
         return make_error(ErrorCode::InvalidArgument,
                           "track " + std::to_string(index) + " is cut short");
     }
-    // Notes still sounding at the end of the track end there.
     for (auto& [key, queue] : sounding) {
         while (!queue.empty()) {
             end_note(key.first, key.second, tick);
@@ -380,7 +367,7 @@ Result<std::int64_t> read_track(std::string_view chunk, int index,
     return tick;
 }
 
-} // namespace
+}
 
 Result<std::string> write_midi(const Score& score) {
     const double ticks_per_beat = kMidiTicksPerQuarter * 4.0 / score.beat_unit;
@@ -442,8 +429,6 @@ Result<std::string> write_midi(const Score& score) {
             {0, 0, bytes({0xB0 | channel, kVolumeController, volume_controller(track.volume_db)})});
         events.push_back(
             {0, 0, bytes({0xB0 | channel, kPanController, pan_controller(track.pan)})});
-        // MIDI can't hold two of one pitch on a channel at once: a note ends where the next of
-        // its pitch starts.
         std::map<int, std::vector<std::pair<std::int64_t, std::int64_t>>> by_pitch;
         std::map<int, std::vector<int>> velocities;
         for (const Note& note : track.notes) {
@@ -475,7 +460,7 @@ Result<MidiImport> read_midi(std::string_view data, int grid) {
     }
     const std::uint32_t header = in.u32();
     const std::uint32_t format = in.u16();
-    (void)in.u16(); // the track count; the chunks say
+    (void)in.u16();
     const std::uint32_t division = in.u16();
     (void)in.take(header - 6);
     if (format > 1) {
@@ -512,7 +497,6 @@ Result<MidiImport> read_midi(std::string_view data, int grid) {
     MidiImport out;
     Score& score = out.score;
     std::vector<std::string>& problems = out.problems;
-    // The first of each setting, and how many times it changes after.
     const auto settle = [&](auto& events, std::int64_t fallback, std::string_view what) {
         std::ranges::stable_sort(events,
                                  [](const auto& a, const auto& b) { return a.first < b.first; });
@@ -673,4 +657,4 @@ Result<MidiImport> read_midi(std::string_view data, int grid) {
     return out;
 }
 
-} // namespace slash::soundtrack
+}

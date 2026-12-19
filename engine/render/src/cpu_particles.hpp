@@ -12,8 +12,6 @@
 #include <unordered_map>
 #include <vector>
 
-// Particle systems kept and run on the CPU, with the GPU's twins (particles.hpp), for the devices
-// with no compute shaders: the software device and OpenGL ES.
 namespace slash::render::detail {
 
 class CpuParticles {
@@ -52,8 +50,6 @@ public:
         return {};
     }
 
-    // Replaces out with a system's quads, after checking them against a frame that has drawn
-    // in_frame vertices.
     [[nodiscard]] Result<void> vertices(ParticlesId particles, const ParticleDraw& look,
                                         std::size_t in_frame, std::vector<Vertex2D>& out) const {
         const auto it = systems_.find(particles);
@@ -80,11 +76,11 @@ public:
 
 private:
     struct System {
-        std::vector<Particle> particles; // the trails' copies after them
+        std::vector<Particle> particles;
         std::uint32_t trail = 1;
     };
     std::unordered_map<ParticlesId, System> systems_;
     std::uint32_t next_ = 1;
 };
 
-} // namespace slash::render::detail
+}

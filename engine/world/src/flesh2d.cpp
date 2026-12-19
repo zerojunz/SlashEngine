@@ -1,5 +1,3 @@
-// Flesh on a Character2D's cut-out (slash/world/flesh.hpp): the flesh_2d system steps its
-// muscles from where its bones' entities are and moves their Polygon2D points as they are drawn.
 #include "creature_cutout.hpp"
 
 #include "slash/world/flesh.hpp"
@@ -18,7 +16,6 @@ using detail::bone_entity_id;
 
 constexpr std::string_view kAnatomySuffix = "_anatomy";
 
-// What part of the body a cut-out bone's shapes are on.
 PartSide part_of_cutout(std::string_view bone) {
     int side = -1;
     if (bone.ends_with("_front")) {
@@ -61,14 +58,12 @@ Affine3D to_3d(const Affine2D& a) {
     return out;
 }
 
-// A point of the anatomy view: a muscle's flesh point, or a bone's point carried by its bone.
 struct ViewPoint {
     int flesh = -1;
-    int bone = -1; // into Flesh::bones
+    int bone = -1;
     Vec3 rest;
 };
 
-// A part's skin bound to flesh: the entity whose Polygon2D it is and its points' binding.
 struct BoundPart {
     std::string bone;
     FleshBinding binding;
@@ -80,12 +75,12 @@ struct Flesh {
     Anatomy anatomy;
     FleshBody body;
     FleshState state;
-    std::vector<std::string> bones; // every cut-out bone, with its rest place in meters
+    std::vector<std::string> bones;
     std::vector<Vec2> rests;
-    std::vector<int> body_bones; // FleshBody::bones into bones
+    std::vector<int> body_bones;
     std::vector<BoundPart> parts;
     std::vector<ViewPoint> view_points;
-    std::array<Vec2, 3> root{}; // the root's place this tick and the two before
+    std::array<Vec2, 3> root{};
     int seen = 0;
 };
 
@@ -95,7 +90,6 @@ struct FleshWorld {
 };
 using FleshHolder = std::shared_ptr<FleshWorld>;
 
-// A capsule's outline, sides of eight round each end.
 std::vector<Vec3> capsule_outline(const AnatomyPiece& piece) {
     std::vector<Vec3> out;
     const Vec3 a = piece.a;
@@ -142,7 +136,6 @@ void build(World& world, entt::entity entity, Flesh& flesh, const Character2D& c
     for (const std::string& name : flesh.body.bones) {
         flesh.body_bones.push_back(slot(name));
     }
-    // Each part's skin, bound where its shapes are at rest.
     flesh.parts.clear();
     for (std::size_t i = 0; i < cutout.size(); ++i) {
         std::vector<SkinPoint> skin;
@@ -156,7 +149,6 @@ void build(World& world, entt::entity entity, Flesh& flesh, const Character2D& c
         flesh.parts.push_back(
             {.bone = cutout[i].name, .binding = bind_skin(flesh.body, skin, recipe.body.fat)});
     }
-    // The anatomy view: far side, the middle, then the near side; bones under muscles.
     flesh.view_points.clear();
     const std::string owner(world.id_of(entity));
     const entt::entity view = world.find(owner + std::string(kAnatomySuffix));
@@ -181,7 +173,6 @@ void build(World& world, entt::entity entity, Flesh& flesh, const Character2D& c
         }
         polygon.polygons.push_back(std::move(indices));
     };
-    // Far side first, then the middle, then the near side.
     const auto layer = [](int side) {
         if (side < 0) {
             return 1;
@@ -261,7 +252,6 @@ void run(World& world, entt::entity entity, Flesh& flesh, FleshWorld& all, const
     const std::string owner(world.id_of(entity));
     const Affine2D root = tree.global_affine(entity);
     const Affine2D from_root = root.inverse();
-    // Each cut-out bone's move from its rest, in meters in the character's space.
     Affine3D to_pixels;
     to_pixels.x = {k * facing, 0.0F, 0.0F};
     to_pixels.y = {0.0F, -k, 0.0F};
@@ -285,7 +275,6 @@ void run(World& world, entt::entity entity, Flesh& flesh, FleshWorld& all, const
     for (const int slot : flesh.body_bones) {
         body_moves.push_back(slot >= 0 ? moves[static_cast<std::size_t>(slot)] : Affine3D{});
     }
-    // The root's acceleration, felt the other way in its own space.
     flesh.root[2] = flesh.root[1];
     flesh.root[1] = flesh.root[0];
     flesh.root[0] = root.origin;
@@ -304,7 +293,6 @@ void run(World& world, entt::entity entity, Flesh& flesh, FleshWorld& all, const
                 .acceleration = push,
                 .seconds = seconds,
                 .settings = flesh_settings(settings)});
-    // Each part's points moved, in its own space.
     std::vector<Vec3> offsets;
     for (std::size_t i = 0; i < flesh.parts.size(); ++i) {
         const entt::entity part = world.find(bone_entity_id(owner, flesh.parts[i].bone));
@@ -341,7 +329,7 @@ void run(World& world, entt::entity entity, Flesh& flesh, FleshWorld& all, const
     }
 }
 
-} // namespace
+}
 
 void add_flesh_2d_system(World& world) {
     if (world.ecs().ctx().find<FleshHolder>() != nullptr) {
@@ -418,4 +406,4 @@ FleshView flesh_2d(const World& world, entt::entity entity) {
             .anatomy = &found->second.anatomy};
 }
 
-} // namespace slash::world
+}

@@ -1,8 +1,3 @@
-# Runs the wayland-scanner built into slash-cli or slash-mcp on data/wayland/board.xml and checks
-# that its client header and protocol code match the files beside it, as Wayland 1.18's scanner
-# writes them: code that fits the Wayland headers of the sysroot Linux games build against.
-#
-#   cmake -DPROGRAM=<exe> -DDATA=<tests/data/wayland> -DWORKDIR=<dir> -P check_wayland_scanner.cmake
 
 file(REMOVE_RECURSE "${WORKDIR}")
 file(MAKE_DIRECTORY "${WORKDIR}")

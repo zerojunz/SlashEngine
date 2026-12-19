@@ -84,7 +84,6 @@ std::string first_error(const json::Value& doc) {
     return errors.empty() ? std::string() : errors.front().path + ": " + errors.front().message;
 }
 
-// A texel of slot texels: channel k of pixel (x, y).
 float texel(const render::GraphTexels& texels, std::uint32_t width, std::uint32_t x,
             std::uint32_t y, std::size_t k) {
     return texels.at((static_cast<std::size_t>(y) * width + x) * 4 + k);
@@ -111,7 +110,7 @@ const char* const kWall = R"({
               {"name": "height", "node": "soft", "as": "gray"}]
 })";
 
-} // namespace
+}
 
 TEST_CASE("texture graphs check their nodes, settings, links and parameters") {
     const json::Value wall = parse(kWall);
@@ -119,7 +118,6 @@ TEST_CASE("texture graphs check their nodes, settings, links and parameters") {
     CHECK(procedural::validate_texture_graph(wall).empty());
     CHECK(procedural::validate_texture(wall).empty());
 
-    // Each error has the JSON Pointer of the bad value and, for a misspelled name, the closest.
     json::Value doc = wall;
     doc["nodes"]["grain"]["op"] = "noize";
     CHECK(first_error(doc) == R"(/nodes/grain/op: unknown op "noize" (did you mean "noise"?))");
@@ -153,7 +151,6 @@ TEST_CASE("texture graphs check their nodes, settings, links and parameters") {
     doc = wall;
     doc.as_object().erase("outputs");
     CHECK(first_error(doc).starts_with("/outputs: missing"));
-    // A graph that extends another may leave its nodes and outputs to it.
     CHECK(procedural::validate_texture_graph(
               parse(R"({"format": 1, "type": "graph", "extends": "wall.texture.json",
                         "parameters": {"mortar": 0.1}})"))
@@ -167,23 +164,19 @@ TEST_CASE("texture graphs compile only what their outputs need, sharing slots") 
     const procedural::CompiledGraph& graph = compiled.value();
     CHECK(graph.program.width == 64);
     CHECK(graph.program.tiling);
-    // bricks, grain, height, blur across and down, color, normal; the checker isn't needed.
     REQUIRE(graph.program.passes.size() == 7);
     CHECK(graph.program.passes.front().op == render::GraphOp::Bricks);
     CHECK(graph.program.passes[3].op == render::GraphOp::Blur);
     CHECK(graph.program.passes[3].params[1] == 0.0F);
     CHECK(graph.program.passes[4].params[1] == 1.0F);
-    // Parameters and expressions are worked out: across = rows / 2.
     CHECK(graph.program.passes.front().params[0] == 2.0F);
     CHECK(graph.program.passes.front().params[1] == 4.0F);
-    // Slots of values no longer needed are used again.
     CHECK(graph.program.slots < 7);
     REQUIRE(graph.outputs.size() == 3);
     CHECK(graph.outputs[2].name == "height");
     CHECK(graph.outputs[2].gray);
     CHECK(render::check_texture_graph(graph.program).ok());
 
-    // Overrides replace parameters by name, keeping their kind.
     json::Object overrides{{"rows", json::Value(6)}};
     auto more = procedural::compile_texture_graph(parse(kWall), reader_of(files), overrides);
     REQUIRE(more.ok());
@@ -210,7 +203,6 @@ TEST_CASE("texture graph passes run on the CPU as their ops say, the same on any
         return texels.value();
     };
 
-    // A constant, a checker and math on them.
     const auto checker = run(R"({"format": 1, "type": "graph", "width": 4, "height": 4,
         "nodes": {"c": {"op": "checker", "cells": [2, 2]},
                   "k": {"op": "constant", "color": [0.25, 0.5, 0.75, 1]},
@@ -220,7 +212,6 @@ TEST_CASE("texture graph passes run on the CPU as their ops say, the same on any
     CHECK(texel(checker.at(0), 4, 2, 0, 1) == 0.5F);
     CHECK(texel(checker.at(0), 4, 2, 2, 1) == 0.0F);
 
-    // Noise as a NoiseTexture2D samples it: one noise unit a pixel, gray = n * 0.5 + 0.5.
     const auto noise = run(R"({"format": 1, "type": "graph", "width": 16, "height": 16,
         "nodes": {"n": {"op": "noise", "noise": {"seed": 7}}},
         "outputs": [{"name": "n", "node": "n"}]})");
@@ -229,7 +220,6 @@ TEST_CASE("texture graph passes run on the CPU as their ops say, the same on any
     const procedural::Noise reference(settings);
     CHECK(texel(noise.at(0), 16, 10, 3, 0) == reference.get_noise_2d(10.0F, 3.0F) * 0.5F + 0.5F);
 
-    // Merge packs channels, as an ORM texture.
     const auto orm = run(R"({"format": 1, "type": "graph", "width": 2, "height": 2,
         "nodes": {"k": {"op": "constant", "color": [0.1, 0.2, 0.3, 0.4]},
                   "orm": {"op": "merge", "red": 1, "green": {"node": "k", "channel": "b"},
@@ -240,7 +230,6 @@ TEST_CASE("texture graph passes run on the CPU as their ops say, the same on any
     CHECK(texel(orm.at(0), 2, 1, 1, 2) == 0.1F);
     CHECK(texel(orm.at(0), 2, 1, 1, 3) == 1.0F);
 
-    // A flat height makes normals straight up; bricks are 0 in the mortar.
     const auto wall = run(kWall);
     CHECK(texel(wall.at(1), 64, 5, 5, 2) > 0.5F);
     jobs::Pool pool(3);
@@ -290,7 +279,6 @@ TEST_CASE("texture graphs load as textures, an output by its name") {
     CHECK(albedo.value()->width == 64);
     auto height = assets.load<render::Image>("wall.texture.json::height");
     REQUIRE_MESSAGE(height.ok(), height.error().message);
-    // Gray outputs put the red in every color channel.
     CHECK(height.value()->pixels[0] == height.value()->pixels[1]);
     CHECK(height.value()->pixels[3] == 255);
     const auto missing = assets.load<render::Image>("wall.texture.json::hieght");
@@ -298,7 +286,6 @@ TEST_CASE("texture graphs load as textures, an output by its name") {
     CHECK(missing.error().message.find("did you mean \"height\"") != std::string::npos);
     CHECK(procedural::is_texture_path("wall.texture.json::normal"));
 
-    // A graph reloads when a file it extends changes.
     files.files["small.texture.json"] =
         R"({"format": 1, "type": "graph", "extends": "wall.texture.json", "width": 8})";
     auto small = assets.load<render::Image>("small.texture.json");
@@ -327,8 +314,6 @@ TEST_CASE("every device bakes texture graphs as the CPU twin does") {
             const auto& a = baked.value()[i].pixels;
             const auto& b = expected.value()[i].pixels;
             REQUIRE(a.size() == b.size());
-            // GPUs are held to the twin within a step of 8 bits a channel, but for a few
-            // channels on a hard edge, where float rounding can tip a pixel either way.
             std::size_t off = 0;
             for (std::size_t k = 0; k < a.size(); ++k) {
                 off += std::abs(static_cast<int>(a[k]) - static_cast<int>(b[k])) > 1 ? 1U : 0U;
@@ -342,16 +327,13 @@ TEST_CASE("texture graphs that extend another are checked as patches over it") {
     const auto errors = [](std::string_view text) {
         return procedural::validate_texture_graph(parse(text));
     };
-    // A patch changes one setting of a node the base file defines, with no op of its own.
     CHECK(errors(R"({"format": 1, "type": "graph", "extends": "wall.texture.json",
                      "nodes": {"grain": {"noise": {"seed": 3}}}})")
               .empty());
-    // Or points the outputs at a node only the base file has, or drops a node.
     CHECK(errors(R"({"format": 1, "type": "graph", "extends": "wall.texture.json",
                      "nodes": {"unused": null},
                      "outputs": [{"name": "albedo", "node": "color"}]})")
               .empty());
-    // What the patch holds itself is still checked.
     CHECK_FALSE(errors(R"({"format": 1, "type": "graph", "extends": "wall.texture.json",
                            "width": 0, "nodes": {"grain": {"noise": {"seed": 3}}}})")
                     .empty());
@@ -364,7 +346,6 @@ TEST_CASE("texture graphs that extend another are checked as patches over it") {
     CHECK_FALSE(errors(R"({"format": 1, "type": "graph", "extends": "wall.texture.json",
                            "outputs": [{"name": "albedo"}]})")
                     .empty());
-    // A graph that extends nothing still needs an op on every node.
     CHECK_FALSE(errors(R"({"format": 1, "type": "graph",
                            "nodes": {"grain": {"noise": {"seed": 3}}},
                            "outputs": [{"name": "n", "node": "grain"}]})")

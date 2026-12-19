@@ -1,11 +1,3 @@
-// HTTP from game code (slash/net/http.hpp): a game that reads its leaderboard from a web API and
-// posts the player's score. Requests go out without blocking the tick; each reply comes back to
-// its callback at the start of a later tick, on the world's thread, so the callback can touch the
-// world freely.
-//
-// This program runs that game in a session as an agent does, with no server: net.http_fake
-// answers the game's requests with canned replies, step runs the ticks, and net.http lists what
-// the game asked and what came back. An exported game sends the same requests over the network.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -29,7 +21,6 @@ namespace world = slash::world;
 
 constexpr std::string_view kApi = "https://scores.example.com/v1";
 
-// The game's own state: whether it asked yet, and what it shows.
 struct Board {
     bool asked = false;
     bool posted = false;
@@ -37,7 +28,6 @@ struct Board {
 };
 Board board;
 
-// Reads the leaderboard once, then posts the player's score when it beats the last entry.
 void leaderboard(world::World& game_world, double /*tick_seconds*/) {
     if (board.asked) {
         return;
@@ -78,7 +68,6 @@ void leaderboard(world::World& game_world, double /*tick_seconds*/) {
         });
 }
 
-// Prints the call as an agent would make it, then the reply.
 void call(command::Session& session, std::string_view name, std::string_view params) {
     const json::Value value = json::parse(params).value();
     std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -88,7 +77,7 @@ void call(command::Session& session, std::string_view name, std::string_view par
                   .c_str());
 }
 
-} // namespace
+}
 
 int main() {
     world::ComponentRegistry components;
@@ -102,19 +91,16 @@ int main() {
     session.world().add_system("leaderboard", leaderboard);
     call(session, "scene.open", R"({"path": "main.scene.json"})");
 
-    // The agent stands in for the score server: the top three, and a 201 for a new score.
     call(session, "net.http_fake", R"({"url_prefix": "https://scores.example.com/v1/scores",
         "method": "GET", "body": [{"name": "Ada", "score": 9100},
         {"name": "Grace", "score": 5600}, {"name": "Linus", "score": 3900}]})");
     call(session, "net.http_fake", R"({"url_prefix": "https://scores.example.com/v1/scores",
         "method": "POST", "status": 201, "body": {"rank": 3}})");
 
-    // Tick 0 asks; tick 1 hands the reply to the game, which posts; tick 2 hands that back.
     call(session, "step", R"({"ticks": 3})");
     std::printf("shown: %s\n", board.shown.c_str());
     call(session, "net.http", "{}");
 
-    // The server going down is something the game must handle too.
     board = {};
     call(session, "net.http_fake",
          R"({"clear": true, "url_prefix": "https://scores.example.com/", "status": 503})");

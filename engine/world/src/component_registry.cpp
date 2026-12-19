@@ -9,13 +9,10 @@
 namespace slash::world {
 namespace {
 
-// A stand-in component's values (ComponentRegistry::add_stand_in).
 struct StandInValue {
     json::Value fields;
 };
 
-// Applies a field's range to its number schema, or to the items of an array or values of a map
-// of numbers.
 void apply_range(json::Value& schema, const FieldMeta& meta) {
     if (json::Value* items = schema.find("items"); items != nullptr && items->is_object()) {
         apply_range(*items, meta);
@@ -39,7 +36,6 @@ void apply_range(json::Value& schema, const FieldMeta& meta) {
     }
 }
 
-// Applies a field's doc, range and choices to its schema.
 void apply_meta(json::Value& property, const FieldMeta& meta) {
     if (!meta.doc.empty()) {
         property["description"] = meta.doc;
@@ -50,7 +46,6 @@ void apply_meta(json::Value& property, const FieldMeta& meta) {
         for (const std::string& choice : meta.choices) {
             choices.emplace_back(choice);
         }
-        // For a list of strings, each item is one of them.
         const json::Value* type = property.find("type");
         if (type != nullptr && type->is_string() && type->as_string() == "array") {
             property["items"]["enum"] = std::move(choices);
@@ -60,14 +55,10 @@ void apply_meta(json::Value& property, const FieldMeta& meta) {
     }
 }
 
-// Where a field's path starts: its name before the first ".", "[" or "{".
 std::string_view first_field(std::string_view path) {
     return path.substr(0, path.find_first_of(".[{"));
 }
 
-// The schema of a struct member a path names below a field ("items[].text", "floors[].y",
-// "joints{}.limitation", "angular_x.limit_lower"), through the definitions it refers to, or
-// nullptr where it names nothing.
 json::Value* nested_schema(json::Value& field, std::string_view rest, SchemaBuilder& builder) {
     json::Value* node = &field;
     while (!rest.empty() && node != nullptr) {
@@ -94,7 +85,7 @@ json::Value* nested_schema(json::Value& field, std::string_view rest, SchemaBuil
     return node;
 }
 
-} // namespace
+}
 
 ComponentType::ComponentType(std::string type_name, entt::id_type hash,
                              std::vector<std::string> field_names, json::Value default_values,
@@ -140,7 +131,6 @@ MemoryItem ComponentType::memory(const World& world) const {
     if (set == nullptr) {
         return item;
     }
-    // The entity list and its index; a storage's capacity() is that of its pages.
     item.count = set->size();
     item.bytes = ((set->entt::sparse_set::capacity() + set->extent()) * sizeof(entt::entity)) +
                  ops_.bytes(registry, type_hash_);
@@ -169,7 +159,6 @@ Result<void> ComponentType::assign(World& world, entt::entity entity, const json
     if (values.is_object() && std::ranges::any_of(values.as_object(), [&](const auto& entry) {
             return current_field_name(name_, entry.first) != entry.first;
         })) {
-        // Fields given by their old names (slash/world/aliases.hpp).
         json::Value upgraded;
         upgraded[name_] = values;
         upgrade_components(upgraded);
@@ -180,7 +169,6 @@ Result<void> ComponentType::assign(World& world, entt::entity entity, const json
 
 json::Value ComponentType::schema(SchemaBuilder& builder) const {
     if (ops_.schema == nullptr) {
-        // A stand-in (ComponentRegistry::add_stand_in): its fields, holding anything.
         json::Value definition;
         definition["type"] = "object";
         definition["additionalProperties"] = false;
@@ -208,8 +196,6 @@ json::Value ComponentType::schema(SchemaBuilder& builder) const {
             apply_meta(property, *meta);
         }
     }
-    // The members of structs inside fields, in the definitions of their types, which every
-    // component holding the type shares.
     for (const auto& [path, meta] : field_meta_) {
         const std::string_view field = first_field(path);
         if (field.size() == path.size()) {
@@ -234,7 +220,6 @@ const ComponentType* ComponentRegistry::find(std::string_view name) const {
     };
     auto it = named(name);
     if (it == types_.end()) {
-        // A component's old name (slash/world/aliases.hpp).
         if (const std::string_view current = current_component_name(name); current != name) {
             it = named(current);
         }
@@ -257,7 +242,6 @@ ComponentType& ComponentRegistry::insert(std::unique_ptr<ComponentType> type) {
 }
 
 ComponentType& ComponentRegistry::add_stand_in(std::string name, std::vector<std::string> fields) {
-    // Each stand-in's values are in a storage of their own, named by the type's hash.
     const ComponentType::Ops ops{
         .has =
             [](const entt::registry& registry, entt::id_type type, entt::entity entity) {
@@ -304,8 +288,6 @@ ComponentType& ComponentRegistry::add_stand_in(std::string name, std::vector<std
         },
     };
     const entt::id_type hash = entt::hashed_string::value(name.data(), name.size());
-    // A named value rather than a temporary: GCC 13 warns that the temporary's variant may be
-    // used uninitialized once make_unique is inlined.
     json::Value defaults = json::Object{};
     return insert(std::make_unique<ComponentType>(std::move(name), hash, std::move(fields),
                                                   std::move(defaults), ops));
@@ -345,4 +327,4 @@ json::Value SchemaBuilder::reference(std::string_view name) {
     return out;
 }
 
-} // namespace slash::world
+}

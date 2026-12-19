@@ -1,5 +1,3 @@
-// Commands that reach a running game beyond its world: its displays, how it presents frames and
-// how evenly they arrive. slash-cli run --serve adds them.
 
 #include "slash/canvas/canvas.hpp"
 #include "slash/command/builtin.hpp"
@@ -26,7 +24,6 @@
 namespace slash::command {
 namespace {
 
-// Two decimals are plenty for rates and times, and keep replies short.
 double round2(double value) {
     return std::round(value * 100.0) / 100.0;
 }
@@ -50,7 +47,6 @@ json::Value display_json(const platform::Display& display, bool with_modes) {
     out["scale"] = round2(display.content_scale);
     out["refresh_rate"] = round2(display.mode.refresh_rate);
     out["pixel_density"] = round2(display.mode.pixel_density);
-    // Every rate a fullscreen mode offers, fastest first, so a game can offer them as choices.
     std::vector<double> rates;
     rates.reserve(display.modes.size());
     for (const platform::DisplayMode& mode : display.modes) {
@@ -73,8 +69,6 @@ json::Value display_json(const platform::Display& display, bool with_modes) {
     return out;
 }
 
-// The settings that shape frames: V-Sync, the frame cap and the render scale, with the upscaler
-// and render size the last frame drew with.
 json::Value frame_settings(const LiveGame& game, const Session& session) {
     json::Value out;
     out["vsync"] = render::vsync_mode_name(game.renderer->vsync());
@@ -89,7 +83,6 @@ json::Value frame_settings(const LiveGame& game, const Session& session) {
         }
     }
     out["scaling"] = std::move(scaling);
-    // Frame generation, whether the last frame showed a generated one and how many have shown.
     json::Value generation;
     const canvas::Settings& shown = canvas::settings(session.world());
     generation["enabled"] = shown.frame_generation;
@@ -107,8 +100,6 @@ json::Value frame_settings(const LiveGame& game, const Session& session) {
     }
     out["frame_generation"] = std::move(generation);
     if (game.path_trace != nullptr) {
-        // The paths each pixel holds says whether the device traces them, and how far the
-        // still has come.
         if (const std::optional<render::PathTrace3D>& paths = *game.path_trace; paths) {
             json::Value traced;
             traced["samples"] = paths->samples;
@@ -122,8 +113,6 @@ json::Value frame_settings(const LiveGame& game, const Session& session) {
     return out;
 }
 
-// display.set's scaling, over the settings in effect: a mode, a scale, FSR's sharpness or a
-// game's own upscaler.
 Reply set_scaling(Session& session, const json::Value& params) {
     canvas::Settings settings = canvas::settings(session.world());
     render::Scaling& scaling = settings.scaling;
@@ -172,7 +161,6 @@ Reply display_list(const LiveGame& game, const Session& session, const json::Val
 }
 
 Reply display_set(const LiveGame& game, Session& session, const json::Value& params) {
-    // What can fail is checked before anything is applied; the schema has checked the rest.
     if (params.find("path_trace") != nullptr && game.path_trace == nullptr) {
         return param_error(code::kInvalidArgument, "/path_trace",
                            "this game's frames can't be path traced");
@@ -237,8 +225,6 @@ Reply perf_stats(const LiveGame& game, const Session& session, const json::Value
     out["renderer"] = render::backend_name(game.renderer->backend());
     const render::Stats device = game.renderer->stats();
     if (device.graph_passes + device.graph_culled > 0) {
-        // The last frame's graph of passes: what ran, what was left out, the device passes they
-        // made, and its transient textures' bytes, alone and as shared.
         json::Value graph;
         graph["passes"] = device.graph_passes;
         graph["culled"] = device.graph_culled;
@@ -248,14 +234,13 @@ Reply perf_stats(const LiveGame& game, const Session& session, const json::Value
         out["frame_graph"] = std::move(graph);
     }
     if (json::Value* memory = out.find("memory"); memory != nullptr) {
-        // The renderer's textures: sprites', glyph atlases' and render targets'.
         (*memory)["gpu"]["bytes"] = static_cast<std::int64_t>(device.texture_bytes);
         (*memory)["gpu"]["textures"] = static_cast<std::int64_t>(device.textures);
     }
     return Reply::success(std::move(out));
 }
 
-} // namespace
+}
 
 void register_live_commands(Registry& registry, const LiveGame& game) {
     SLASH_ASSERT(game.platform != nullptr && game.loop != nullptr && game.renderer != nullptr,
@@ -337,7 +322,6 @@ void register_live_commands(Registry& registry, const LiveGame& game) {
         .handler = [game](Session& session,
                           const json::Value& params) { return display_set(game, session, params); },
     });
-    // The world's perf.stats, with frame pacing.
     if (registry.find("perf.stats") == nullptr) {
         register_perf_commands(registry);
     }
@@ -353,4 +337,4 @@ void register_live_commands(Registry& registry, const LiveGame& game) {
     registry.replace(std::move(stats));
 }
 
-} // namespace slash::command
+}

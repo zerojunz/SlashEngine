@@ -24,7 +24,6 @@ namespace {
 constexpr float kPi = std::numbers::pi_v<float>;
 constexpr std::string_view kSystem = "foliage";
 
-// A pushed instance's spring: how far it leans and how fast that changes, in radians.
 struct Spring {
     Vec2 lean;
     Vec2 speed;
@@ -38,9 +37,8 @@ struct CachedType {
     std::string problem;
 };
 
-// What the foliage system and the types read through assets keep, in the world's context.
 struct FoliageState {
-    std::mutex mutex; // types are asked for from drawing and threaded systems
+    std::mutex mutex;
     std::map<std::string, CachedType, std::less<>> types;
     std::map<Key, Spring> springs;
 };
@@ -63,17 +61,14 @@ Vec2 capped(Vec2 v, float most) {
     return v;
 }
 
-// A share from 0 to 1 of an instance's hash, the bits from shift on.
 float share_of(std::uint32_t hash, int shift) {
     return static_cast<float>((hash >> shift) % 65536U) / 65536.0F;
 }
 
-// The turns of a cycle at a frequency by time, from 0 to 1.
 float turns_at(double time, float frequency) {
     return static_cast<float>(std::fmod(time * static_cast<double>(frequency), 1.0));
 }
 
-// How far downwind a place is, along the wind's way.
 float downwind(Vec2 place, Vec2 wind) {
     const real_t speed = std::sqrt((wind.x * wind.x) + (wind.y * wind.y));
     return speed > 1e-6F ? static_cast<float>(((place.x * wind.x) + (place.y * wind.y)) / speed)
@@ -94,7 +89,6 @@ Vec2 pushed(const world::World& world, entt::entity entity, std::size_t group, s
     return found != state->springs.end() ? found->second.lean : Vec2{};
 }
 
-// Steps a spring toward target by tick seconds, in small enough steps to stay steady.
 void step_spring(Spring& spring, Vec2 target, const world::FoliageType& type, float tick) {
     const int steps = std::clamp(static_cast<int>(std::ceil(tick * 240.0F)), 1, 16);
     const float dt = tick / static_cast<float>(steps);
@@ -108,7 +102,6 @@ void step_spring(Spring& spring, Vec2 target, const world::FoliageType& type, fl
     }
 }
 
-// The push of the nearest interactor within radius: away from it, harder the closer it is.
 template <typename Point>
 std::optional<Vec2> push_from(const std::vector<Point>& movers, Vec2 base, float radius,
                               float bend) {
@@ -140,7 +133,6 @@ void run_foliage(world::World& world, FoliageState& state, double tick_seconds) 
     const auto tick = static_cast<float>(tick_seconds);
     entt::registry& ecs = world.ecs();
     std::map<Key, Spring> next;
-    // An instance a body starts to push over: "foliage_parted", at most kMaxParted a tick.
     constexpr std::size_t kMaxParted = 8;
     std::size_t parted_count = 0;
     const auto parted = [&](entt::entity entity, const std::string& type, std::size_t group,
@@ -156,7 +148,6 @@ void run_foliage(world::World& world, FoliageState& state, double tick_seconds) 
         data["position"] = flat ? json::Array{at.x, at.y} : json::Array{at.x, at.y, at.z};
         world.emit("foliage_parted", world.id_of(entity), json::Value(std::move(data)));
     };
-    // Each Foliage3D's instances near a mover, in world x and z.
     if (!ecs.view<world::Foliage3D>().empty()) {
         const world::Tree3D tree(world);
         std::vector<Vec3> movers;
@@ -232,7 +223,6 @@ void run_foliage(world::World& world, FoliageState& state, double tick_seconds) 
                     std::optional<Vec2> target;
                     if (type->interaction_radius > 0.0F && !movers.empty()) {
                         const Vec2 base = place.apply(foliage_place(foliage.groups[g], i).position);
-                        // Pushed sideways, away from the mover, by how near it is.
                         std::vector<Mover2> near;
                         for (const Mover2& mover : movers) {
                             if (std::abs(mover.y - base.y) < type->interaction_radius) {
@@ -264,7 +254,7 @@ void run_foliage(world::World& world, FoliageState& state, double tick_seconds) 
     state.springs = std::move(next);
 }
 
-} // namespace
+}
 
 std::size_t foliage_count(const world::FoliageGroup3D& group) {
     return group.instances.size() / kFoliageFloats3D;
@@ -374,7 +364,6 @@ FoliagePainted paint_foliage(const world::FoliageType& type, const FoliageStroke
     layer.name = "foliage";
     const Vec3 c = stroke.center;
     const float r = stroke.radius;
-    // The circle's bounding square at the type's density, whose corners are dropped after.
     if (flat) {
         layer.area = std::array<float, 4>{static_cast<float>(c.x - r), static_cast<float>(c.y - r),
                                           static_cast<float>(c.x + r), static_cast<float>(c.y + r)};
@@ -420,7 +409,6 @@ FoliagePainted paint_foliage(const world::FoliageType& type, const FoliageStroke
     return out;
 }
 
-// An instance's own hash, from which its phase and frequency come.
 std::uint32_t foliage_hash(entt::entity entity, std::size_t group, std::size_t index) {
     std::uint32_t hash = 2166136261U;
     const auto mix = [&hash](std::uint32_t value) {
@@ -434,10 +422,6 @@ std::uint32_t foliage_hash(entt::entity entity, std::size_t group, std::size_t i
     return hash;
 }
 
-// The wind's lean on an instance before characters push it: along the wind, by its speed,
-// rocked by sway with a phase and frequency of its own, fluttered across it, with the gusts'
-// waves rolling downwind over a field and the idle rock of still air. distance is how far
-// downwind the instance's base is, in meters (3D) or pixels (2D).
 Vec2 foliage_wind_lean(const world::FoliageType& type, Vec2 wind, std::uint32_t hash,
                        float distance, double time) {
     const float phase = share_of(hash, 0) * type.phase_spread * 2.0F * kPi;
@@ -450,14 +434,12 @@ Vec2 foliage_wind_lean(const world::FoliageType& type, Vec2 wind, std::uint32_t 
         const float rock = 1.0F + (type.sway * rock_at.y);
         out = {wind.x * type.wind_bend * rock, wind.y * type.wind_bend * rock};
         if (type.flutter != 0.0F) {
-            // Across the wind, a quarter of a cycle behind, so each tip goes round.
             const float across = type.wind_bend * type.flutter * rock_at.x;
             out.x += -wind.y * across;
             out.y += wind.x * across;
         }
     }
     if (type.idle_sway != 0.0F) {
-        // Still air's rock, in a way of the instance's own.
         const Vec2 way =
             type.space == "2d" ? Vec2{1.0F, 0.0F} : Vec2(cos_sin(share_of(hash, 8) * 2.0F * kPi));
         out.x += way.x * type.idle_sway * rock_at.y;
@@ -477,7 +459,6 @@ Vec2 foliage_lean_3d(const world::World& world, entt::entity entity, std::size_t
 
 float foliage_lean_2d(const world::World& world, entt::entity entity, std::size_t group,
                       std::size_t index, const world::FoliageType& type, Vec2 base, Vec2 wind) {
-    // Wind of 100 pixels a second counts as 1 meter a second does in 3D.
     const Vec2 flat{wind.x / 100.0F, 0.0F};
     const Vec2 blown = foliage_wind_lean(type, flat, foliage_hash(entity, group, index),
                                          downwind({base.x, 0.0F}, flat), world::wind_time(world));
@@ -514,4 +495,4 @@ void install_foliage(world::World& world) {
          .priority = 970});
 }
 
-} // namespace slash::procedural
+}

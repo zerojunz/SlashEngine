@@ -33,7 +33,6 @@ constexpr std::string_view kBullet = R"({
   "format": 1
 })";
 
-// One machine's game: a level, a spawner that spawns bullets under it, and what it heard.
 struct Game {
     world::ComponentRegistry components;
     std::unique_ptr<world::World> world;
@@ -64,7 +63,6 @@ struct Game {
 
     [[nodiscard]] net::Multiplayer& multiplayer() const { return net::multiplayer(*world); }
 
-    // The replication events heard since the last call, as "<kind> <id>".
     std::vector<std::string> take() {
         std::vector<std::string> kinds;
         for (const world::Event& event : events) {
@@ -76,7 +74,6 @@ struct Game {
         return kinds;
     }
 
-    // Makes a bullet under the level, as gameplay code would.
     void fire(std::string_view id) const {
         const json::Value scene = json::Object{
             {"entities",
@@ -94,7 +91,6 @@ struct Game {
     }
 };
 
-// Steps every world until done says so, for up to five seconds of wall time.
 bool step_until(std::initializer_list<Game*> games, const std::function<bool()>& done) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (std::chrono::steady_clock::now() < deadline) {
@@ -109,7 +105,6 @@ bool step_until(std::initializer_list<Game*> games, const std::function<bool()>&
     return false;
 }
 
-// Steps every world a number of times.
 void steps(std::initializer_list<Game*> games, int count) {
     for (int i = 0; i < count; ++i) {
         for (Game* game : games) {
@@ -119,7 +114,6 @@ void steps(std::initializer_list<Game*> games, int count) {
     }
 }
 
-// Connects two clients to a server on a port the OS picks, and returns the port.
 int connect(Game& server, Game& a, Game& b) {
     auto host = std::make_shared<net::ENetPeer>();
     REQUIRE(host->set_bind_ip("127.0.0.1"));
@@ -138,7 +132,7 @@ int connect(Game& server, Game& a, Game& b) {
     return port;
 }
 
-} // namespace
+}
 
 TEST_CASE("replication: spawners spawn, synchronizers sync and despawns follow") {
     Game server;
@@ -146,7 +140,6 @@ TEST_CASE("replication: spawners spawn, synchronizers sync and despawns follow")
     Game b;
     const int port = connect(server, a, b);
 
-    // A bullet placed under the level spawns on both clients with its spawn state.
     server.fire("bullet1");
     server.transform("bullet1")->position = {30.0F, 40.0F};
     server.transform("bullet1")->scale = {1.0F, 3.0F};
@@ -155,11 +148,10 @@ TEST_CASE("replication: spawners spawn, synchronizers sync and despawns follow")
     }));
     CHECK(a.take() == std::vector<std::string>{"spawned bullet1"});
     CHECK(a.transform("bullet1")->position.x == 30.0F);
-    CHECK(a.transform("bullet1")->scale.y == 1.0F); // neither spawned nor synced
+    CHECK(a.transform("bullet1")->scale.y == 1.0F);
     const auto& children = a.world->ecs().get<world::Transform2D>(a.world->find("level")).children;
     CHECK(children == std::vector<entt::entity>{a.world->find("bullet1")});
 
-    // "always" properties follow every tick, "on_change" ones when they change.
     server.transform("bullet1")->position = {50.0F, 60.0F};
     server.transform("bullet1")->rotation = 1.5F;
     REQUIRE(step_until({&server, &a, &b}, [&] {
@@ -175,12 +167,10 @@ TEST_CASE("replication: spawners spawn, synchronizers sync and despawns follow")
     CHECK(synced);
     CHECK(delta);
 
-    // A client can't move what the server is the authority of: the server puts it back.
     a.transform("bullet1")->position = {0.0F, 0.0F};
     REQUIRE(
         step_until({&server, &a, &b}, [&] { return a.transform("bullet1")->position.x == 50.0F; }));
 
-    // Destroying it on the server despawns it everywhere.
     server.world->destroy(server.world->find("bullet1"));
     REQUIRE(step_until({&server, &a, &b}, [&] {
         return a.transform("bullet1") == nullptr && b.transform("bullet1") == nullptr;
@@ -188,7 +178,6 @@ TEST_CASE("replication: spawners spawn, synchronizers sync and despawns follow")
     CHECK(b.take() == std::vector<std::string>{"spawned bullet1", "despawned bullet1"});
     CHECK(a.world->ecs().get<world::Transform2D>(a.world->find("level")).children.empty());
 
-    // A peer that joins later is sent what was spawned before.
     server.fire("bullet2");
     REQUIRE(step_until({&server, &a, &b}, [&] { return a.transform("bullet2") != nullptr; }));
     Game late;
@@ -198,7 +187,6 @@ TEST_CASE("replication: spawners spawn, synchronizers sync and despawns follow")
     REQUIRE(
         step_until({&server, &a, &b, &late}, [&] { return late.transform("bullet2") != nullptr; }));
 
-    // A peer that leaves the game loses what the server spawned there.
     REQUIRE(late.multiplayer().set_peer(nullptr));
     CHECK(late.transform("bullet2") == nullptr);
     CHECK(late.world->ecs().get<world::Transform2D>(late.world->find("level")).children.empty());
@@ -209,7 +197,6 @@ TEST_CASE("replication: custom spawns, client authority and visibility") {
     Game a;
     Game b;
 
-    // Each peer makes a custom spawn the same way, and gives the player to the peer it names.
     for (Game* game : {&server, &a, &b}) {
         net::Multiplayer& mp = game->multiplayer();
         mp.set_spawn_function("spawner", [](world::World& w, std::string_view id,
@@ -239,7 +226,6 @@ TEST_CASE("replication: custom spawns, client authority and visibility") {
     }
     connect(server, a, b);
 
-    // The server spawns a's player, which a then moves.
     const int a_id = a.multiplayer().unique_id();
     const std::string player = "p" + std::to_string(a_id);
     server.multiplayer().set_authority(player, a_id);
@@ -256,7 +242,6 @@ TEST_CASE("replication: custom spawns, client authority and visibility") {
                b.transform(player)->position.x == 7.0F;
     }));
 
-    // A bullet hidden from everyone but b spawns only on b.
     server.fire("secret");
     server.multiplayer().set_visibility_for("secret", 0, false);
     server.multiplayer().set_visibility_for("secret", b.multiplayer().unique_id(), true);
@@ -264,7 +249,6 @@ TEST_CASE("replication: custom spawns, client authority and visibility") {
     steps({&server, &a, &b}, 20);
     CHECK(a.transform("secret") == nullptr);
 
-    // Remote calls go only to the peers that can see the entity.
     int calls = 0;
     for (Game* game : {&server, &a, &b}) {
         game->multiplayer().add_rpc(
@@ -274,7 +258,6 @@ TEST_CASE("replication: custom spawns, client authority and visibility") {
     REQUIRE(server.multiplayer().rpc("secret", "ping"));
     REQUIRE(step_until({&server, &a, &b}, [&] { return calls == 1; }));
 
-    // Hidden from b too, it despawns there; a filter can do the same.
     server.multiplayer().set_visibility_for("secret", b.multiplayer().unique_id(), false);
     REQUIRE(step_until({&server, &a, &b}, [&] { return b.transform("secret") == nullptr; }));
     server.multiplayer().add_visibility_filter(

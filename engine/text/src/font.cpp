@@ -16,10 +16,9 @@
 namespace slash::text {
 
 namespace detail {
-// The default font (cmake/embed.cmake writes them from Roboto-Regular.ttf).
 extern const unsigned char kDefaultFont[];
 extern const std::size_t kDefaultFont_size; // NOLINT(readability-identifier-naming)
-} // namespace detail
+}
 
 namespace {
 
@@ -34,7 +33,6 @@ constexpr std::array<std::pair<std::string_view, Hinting>, 3> kHinting{{
     {"normal", Hinting::Normal},
 }};
 
-// Fallbacks a .font.json file may list.
 constexpr std::int64_t kMaxFallbacks = 64;
 
 bool ends_with(std::string_view text, std::string_view suffix) {
@@ -49,7 +47,7 @@ bool is_alnum(char c) {
     return is_alpha(c) || (c >= '0' && c <= '9');
 }
 
-} // namespace
+}
 
 bool is_language_code(std::string_view code) {
     std::size_t start = 0;
@@ -121,9 +119,7 @@ T parse_choice(const json::Value* value, const std::array<std::pair<std::string_
     return fallback;
 }
 
-// Unicode's simple upper-case mapping for Latin, Greek and Cyrillic letters.
 char32_t upper_of(char32_t c) {
-    // Pairs where the upper case letter is even and the lower case one odd, or the other way.
     const auto pair = [c](char32_t first, char32_t last, bool upper_even) {
         return c >= first && c <= last && ((c % 2U == 1U) == upper_even);
     };
@@ -134,7 +130,7 @@ char32_t upper_of(char32_t c) {
         return c;
     }
     if (c == 0xB5U) {
-        return 0x39CU; // micro sign to capital mu
+        return 0x39CU;
     }
     if ((c >= 0xE0U && c <= 0xFEU && c != 0xF7U) || (c >= 0x3B1U && c <= 0x3CBU && c != 0x3C2U) ||
         (c >= 0x430U && c <= 0x44FU)) {
@@ -158,7 +154,7 @@ char32_t upper_of(char32_t c) {
         return 0x4C0U;
     }
     if (c == 0x3C2U) {
-        return 0x3A3U; // final sigma
+        return 0x3A3U;
     }
     if (c == 0x3ACU) {
         return 0x386U;
@@ -178,7 +174,7 @@ char32_t upper_of(char32_t c) {
     return c;
 }
 
-} // namespace
+}
 
 json::Value font_schema() {
     const FontSettings defaults;
@@ -389,7 +385,6 @@ std::optional<Direction> parse_direction(std::string_view name) {
 }
 
 bool stretches(const Line& line, const Glyph& glyph) {
-    // Spaces hanging out of the line sit past its width, or left of 0 on a right-to-left line.
     const float middle = glyph.x + (glyph.advance * 0.5F);
     return glyph.space && middle > 0.0F && middle < line.width;
 }
@@ -429,4 +424,4 @@ std::size_t character_index(std::string_view text, std::size_t byte) {
     return count;
 }
 
-} // namespace slash::text
+}

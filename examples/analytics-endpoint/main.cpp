@@ -1,10 +1,3 @@
-// Analytics sent to a server the developer runs, as project.json's services.analytics.endpoint
-// asks: events batched as JSON and POSTed, with sessions, and funnels counted as the player
-// goes. A collector on this machine stands in for the server (a self-hosted PostHog takes the
-// "posthog" format the same way). It is down at first, so the batch waits and goes again.
-//
-// The clock and IDs are the program's own, so the output is the same every run; a game uses the
-// system's, and engine/ai's HTTP client sends each batch on a thread of its own.
 
 #include "slash/ai/transport.hpp"
 #include "slash/core/json.hpp"
@@ -29,7 +22,6 @@ namespace json = slash::json;
 namespace services = slash::services;
 namespace world = slash::world;
 
-// The collector: answers 503 while down, then takes batches with 204.
 struct Collector {
     httplib::Server server;
     std::mutex mutex;
@@ -69,13 +61,12 @@ void print(const char* text) {
     std::printf("%s\n", text);
 }
 
-} // namespace
+}
 
 int main() {
     Collector collector;
     const std::string url = "http://127.0.0.1:" + std::to_string(collector.port) + "/v1/events";
 
-    // project.json's "services", with the collector's port.
     auto settings_json = json::parse(R"({
         "analytics": {
             "endpoint": {"url": ")" + url +
@@ -96,7 +87,6 @@ int main() {
     world::World game(components);
     services::install(game, settings);
 
-    // What main() gives an exported game, with this program's clock and IDs.
     std::int64_t now = 1'790'000'000'000;
     int ids = 0;
     services::EndpointOptions options;
@@ -121,7 +111,6 @@ int main() {
         services::make_endpoint_analytics(*settings.analytics_endpoint, std::move(options)));
     services::set_backends(game, std::move(backends));
 
-    // Steps the game until the backend's batch has an answer.
     const auto step_until_answered = [&](std::int64_t sent) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         while (std::chrono::steady_clock::now() < deadline) {

@@ -24,7 +24,6 @@
 namespace slash::audio {
 namespace {
 
-// Common subtitling guides' limits.
 constexpr double kShortestSeconds = 0.8;
 constexpr double kLongestSeconds = 7.0;
 constexpr double kMostCharactersPerSecond = 20.0;
@@ -69,7 +68,6 @@ std::string_view trim(std::string_view text) {
     return text;
 }
 
-// The file's lines, without line ends and a leading byte order mark.
 std::vector<std::string_view> lines_of(std::string_view text) {
     if (text.starts_with("\xEF\xBB\xBF")) {
         text.remove_prefix(3);
@@ -90,7 +88,6 @@ std::vector<std::string_view> lines_of(std::string_view text) {
     return lines;
 }
 
-// "01:02:03,450", "01:02:03.450" or, in WebVTT, "02:03.450", as seconds.
 std::optional<double> parse_time(std::string_view text) {
     std::vector<std::int64_t> parts;
     std::int64_t value = 0;
@@ -111,7 +108,6 @@ std::optional<double> parse_time(std::string_view text) {
         }
         if (c == ',' || c == '.') {
             parts.push_back(value);
-            // The fraction: up to three digits, read as thousandths.
             std::int64_t fraction = 0;
             int fraction_digits = 0;
             std::size_t j = i + 1;
@@ -147,7 +143,6 @@ std::optional<double> parse_time(std::string_view text) {
     return static_cast<double>((seconds * 1000) + *millis) / 1000.0;
 }
 
-// "start --> end", with WebVTT's cue settings after the end ignored.
 std::optional<std::pair<double, double>> parse_timing(std::string_view line) {
     const std::size_t arrow = line.find("-->");
     if (arrow == std::string_view::npos) {
@@ -170,8 +165,6 @@ void replace_all(std::string& text, std::string_view from, std::string_view to) 
     }
 }
 
-// A cue's text with its tags and SubRip's {\an8} placement codes dropped, a WebVTT voice span's
-// name taken as the speaker, entities decoded, and a whole cue in brackets made a caption.
 SubtitleCue clean_cue(double start, double end, std::string_view raw) {
     SubtitleCue cue;
     cue.start = start;
@@ -215,7 +208,6 @@ Result<SubtitleFile> parse_blocks(const std::vector<std::string_view>& lines, st
             ++i;
             continue;
         }
-        // A block runs to the next empty line.
         std::size_t end = i;
         while (end < lines.size() && !trim(lines[end]).empty()) {
             ++end;
@@ -225,7 +217,6 @@ Result<SubtitleFile> parse_blocks(const std::vector<std::string_view>& lines, st
             i = end;
             continue;
         }
-        // The timing is the block's first line, or its second after a cue number or name.
         std::size_t timing_line = i;
         if (lines[i].find("-->") == std::string_view::npos && i + 1 < end) {
             timing_line = i + 1;
@@ -262,26 +253,22 @@ std::size_t characters(std::string_view text) {
     return count;
 }
 
-// A number to two decimals, as JSON writes it: "0.5", "23.25".
 std::string seconds_text(double value) {
     return json::write(json::Value(std::round(value * 100.0) / 100.0), json::Style::Compact);
 }
-
-// ---- The system.
 
 struct Source {
     std::string file;
     asset::Handle<SubtitleFile> handle;
     std::string error;
-    std::uint64_t retry_tick = 0; // when a file that failed to load is read again
+    std::uint64_t retry_tick = 0;
 };
 
-// Ticks between reads of a subtitles file that could not be loaded.
 constexpr std::uint64_t kRetryTicks = 60;
 
 struct State {
     asset::Assets* assets = nullptr;
-    std::map<std::string, Source, std::less<>> sources; // by file
+    std::map<std::string, Source, std::less<>> sources;
     std::vector<ShownSubtitle> shown;
 
     const SubtitleFile* file(const std::string& path, std::uint64_t tick) {
@@ -308,7 +295,6 @@ struct Handle {
     std::shared_ptr<State> state;
 };
 
-// Where the entity's sound or video is, in seconds, while it plays.
 std::optional<double> playing_at(const world::World& world, entt::entity entity) {
     const auto& ecs = world.ecs();
     if (const auto* video = ecs.try_get<world::Video>(entity); video != nullptr) {
@@ -398,7 +384,7 @@ void run(State& state, world::World& world) {
     }
 }
 
-} // namespace
+}
 
 bool is_subtitles_path(std::string_view path) {
     return path.ends_with(kSubtitlesSuffix) || path.ends_with(".srt") || path.ends_with(".vtt");
@@ -435,7 +421,6 @@ Result<SubtitleFile> parse_vtt(std::string_view text) {
     if (lines.empty() || !lines.front().starts_with("WEBVTT")) {
         return bad("a WebVTT file starts with WEBVTT");
     }
-    // The header runs to the first empty line.
     std::size_t from = 1;
     while (from < lines.size() && !trim(lines[from]).empty()) {
         ++from;
@@ -470,7 +455,6 @@ std::vector<SubtitleProblem> check_subtitles(const SubtitleFile& file) {
             add("ends before it starts");
             continue;
         }
-        // Lines overlap lines, and captions captions; a caption may sound under a line.
         for (std::size_t before = i; before-- > 0;) {
             if (file.cues[before].caption == cue.caption) {
                 if (cue.start < file.cues[before].end) {
@@ -536,7 +520,6 @@ void install_subtitles(world::World& world, asset::Assets& assets) {
     auto state = std::make_shared<State>();
     state->assets = &assets;
     world.ecs().ctx().emplace<Handle>(Handle{state});
-    // Ticks start over with the world, so a file that failed to load is tried again at once.
     world.add_reset([state](world::World& /*world*/) {
         state->shown.clear();
         for (auto& [path, source] : state->sources) {
@@ -550,4 +533,4 @@ void install_subtitles(world::World& world, asset::Assets& assets) {
          .priority = 1210});
 }
 
-} // namespace slash::audio
+}

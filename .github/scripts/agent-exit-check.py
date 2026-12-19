@@ -115,8 +115,6 @@ def command_for(agent, project):
     if agent == "opencode":
         return ["opencode", "run", "--format", "json", PROMPT], {}
     if agent == "antigravity":
-        # Antigravity's CLI reads .agents/mcp_config.json; its only way to allow tools without
-        # asking is to allow them all.
         return ["agy", "-p", PROMPT, "--output-format", "json",
                 "--dangerously-skip-permissions"], {}
     if agent == "hermes":

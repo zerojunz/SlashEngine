@@ -1,18 +1,3 @@
-// A game's own denoiser for the ray-traced passes, as DLSS Ray Reconstruction, NVIDIA's NRD or
-// AMD's FidelityFX denoisers come in from a vendor's SDK, made with render::add_denoiser and named
-// in project.json's rendering.ray_tracing.denoiser (Scene3D::ray_tracing.denoiser here).
-//
-// Each frame that traces rays, the device hands it the passes' noisy results (shadows, ambient
-// occlusion, reflections, ambient light) with the prepass's depth and normals, and it denoises
-// them in place before the frame is lit from them. On a GPU those are the native API's objects
-// (a VkImage, an ID3D12Resource, an MTLTexture) with the command buffer, which a vendor's library
-// takes; on the software device, used here, they are float pixels, so the output below is the
-// same on every machine.
-//
-// This one, "smooth", averages each pixel's shadows and occlusion with its neighbors' within two
-// pixels on the same surface (a depth close to its own), as denoisers do over space: a light with
-// a size casts soft shadows that one ray a pixel makes grainy, and four occlusion rays a pixel
-// leave the floor around the cube speckled.
 
 #include "slash/render/denoiser.hpp"
 #include "slash/render/device.hpp"
@@ -55,8 +40,6 @@ void check(const slash::Result<void>& result) {
     }
 }
 
-// How grainy a pass's first channel is where the floor shows: the mean step between neighbors
-// across a row, in thousandths.
 long grain(std::span<const float> pixels, std::span<const float> depth, std::uint32_t width,
            std::uint32_t height) {
     double total = 0.0;
@@ -74,7 +57,6 @@ long grain(std::span<const float> pixels, std::span<const float> depth, std::uin
     return steps == 0 ? 0 : std::lround(1000.0 * total / static_cast<double>(steps));
 }
 
-// Averages each pixel of a pass with its neighbors on the same surface.
 void smooth(std::span<float> pixels, std::span<const float> depth, std::uint32_t width,
             std::uint32_t height) {
     const std::vector<float> noisy(pixels.begin(), pixels.end());
@@ -97,7 +79,6 @@ void smooth(std::span<float> pixels, std::span<const float> depth, std::uint32_t
                     }
                     const std::size_t near =
                         (static_cast<std::size_t>(ny) * width) + static_cast<std::size_t>(nx);
-                    // Only the same surface: a depth within a share of the pixel's own.
                     if (std::abs(depth[near] - depth[at]) > depth[at] * 0.05F) {
                         continue;
                     }
@@ -141,7 +122,6 @@ Float3 sum(const Float3& a, const Float3& b) {
     return {a[0] + b[0], a[1] + b[1], a[2] + b[2]};
 }
 
-// A square of side size around center, facing normal.
 std::vector<render::Vertex3D> quad(const Float3& center, const Float3& u, const Float3& up,
                                    const Float3& normal, float size) {
     const auto corner = [&](float s, float t) {
@@ -155,7 +135,6 @@ std::vector<render::Vertex3D> quad(const Float3& center, const Float3& u, const 
             corner(-1, 1), corner(1, -1), corner(-1, -1)};
 }
 
-// A cube of side 1 around the origin.
 std::vector<render::Vertex3D> cube() {
     struct Face {
         Float3 normal;
@@ -183,8 +162,6 @@ render::Mat4 moved(float x, float y, float z) {
     return {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1};
 }
 
-// Draws the floor and the cube from above, lit by a light with a size from the -X side, with
-// ray-traced shadows (one ray a pixel) and ambient occlusion (four), denoised by denoiser.
 render::Image draw(render::RenderDevice& device, const std::string& denoiser, int frames) {
     render::Scene3D scene;
     scene.camera = render::look_at({0.0F, 6.0F, 0.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, -1.0F});
@@ -222,7 +199,6 @@ render::Image draw(render::RenderDevice& device, const std::string& denoiser, in
     return image;
 }
 
-// A row of the picture through the cube's shadow: its green channel in tenths, 0 to 9.
 std::string row(const render::Image& image, std::uint32_t y) {
     std::string out;
     for (std::uint32_t x = 0; x < image.width; ++x) {
@@ -232,12 +208,9 @@ std::string row(const render::Image& image, std::uint32_t y) {
     return out;
 }
 
-} // namespace
+}
 
 int main() {
-    // A game adds its denoisers before it draws, for rendering.ray_tracing.denoiser to name; an
-    // SDK package's register function would add the vendor's, with a supports function that
-    // checks the GPU and driver.
     check(render::add_denoiser({.name = "smooth", .supports = {}, .make = [] {
                                     return std::unique_ptr<render::Denoiser>(
                                         std::make_unique<Smooth>());
@@ -249,7 +222,6 @@ int main() {
     std::printf("denoising two frames:\n");
     const render::Image denoised = draw(*device, "smooth", 2);
     std::printf("denoised   %s\n", row(denoised, kSize / 2).c_str());
-    // A name no package added keeps the engine's own: the passes as traced.
     const render::Image missing = draw(*device, "missing", 1);
     std::printf("missing    %s\n", missing.pixels == noisy.pixels ? "as traced" : "changed");
     return 0;

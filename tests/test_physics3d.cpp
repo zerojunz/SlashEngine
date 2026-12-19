@@ -54,7 +54,6 @@ world::Collider3D capsule_shape(float radius, float height) {
     return shape;
 }
 
-// A world with 3D physics and the events it emits.
 struct Physics {
     world::ComponentRegistry components;
     world::World world{components};
@@ -88,7 +87,6 @@ struct Physics {
         }
     }
 
-    // A static box between two corners.
     entt::entity block(std::string_view id, Vec3 low, Vec3 high) {
         const Vec3 size = high - low;
         const entt::entity entity = add(id, low + (size * 0.5F));
@@ -97,7 +95,6 @@ struct Physics {
         return entity;
     }
 
-    // A floor whose top is at y 0, 20 meters across.
     entt::entity floor() { return block("floor", {-10.0F, -1.0F, -10.0F}, {10.0F, 0.0F, 10.0F}); }
 
     entt::entity crate(std::string_view id, Vec3 position, float size = 1.0F) {
@@ -107,8 +104,6 @@ struct Physics {
         return entity;
     }
 
-    // A capsule character 1.8 meters tall whose velocity gains gravity off the floor, as a
-    // template script does.
     entt::entity hero(std::string_view id, Vec3 position) {
         const entt::entity entity = add(id, position);
         world.ecs().emplace<world::CharacterMover3D>(entity);
@@ -145,7 +140,6 @@ struct Physics {
 
 using Ids = std::vector<std::string>;
 
-// Settings with no gravity, and no damping unless damped.
 physics3d::Settings weightless(bool damped = true) {
     physics3d::Settings settings;
     settings.gravity = 0.0F;
@@ -160,7 +154,7 @@ float length(Vec3 v) {
     return std::sqrt((v.x * v.x) + (v.y * v.y) + (v.z * v.z));
 }
 
-} // namespace
+}
 
 TEST_CASE("a rigid body falls and comes to rest on a static floor") {
     Physics physics;
@@ -179,9 +173,6 @@ TEST_CASE("a rigid body falls and comes to rest on a static floor") {
 }
 
 TEST_CASE("bodies ten thousand kilometers out move as near the origin, in double builds") {
-    // Double-precision builds keep Jolt's positions in doubles too (JPH_DOUBLE_PRECISION),
-    // so a crate lands on a floor far out as it does at home. In single builds there are no
-    // places that far worth having, so far is the origin.
     constexpr bool kDouble = std::is_same_v<slash::real_t, double>;
     using slash::real_t;
     const real_t out_there = kDouble ? static_cast<real_t>(1.0e7) : 0;
@@ -210,7 +201,6 @@ TEST_CASE("physics settings set gravity and damping") {
     Physics physics(settings);
     physics.crate("crate", {});
     physics.step(60);
-    // One second at 2 m/s² sideways, with no damping.
     CHECK(physics.get<world::RigidBody3D>("crate").linear_velocity.x ==
           doctest::Approx(2.0F).epsilon(0.01));
     CHECK(physics.position("crate").x == doctest::Approx(1.0F).epsilon(0.05));
@@ -265,8 +255,6 @@ TEST_CASE("physics_3d takes every one of the Jolt settings") {
     CHECK(parsed.max_contact_constraints == 3000);
     CHECK(parsed.temporary_memory_buffer_size == 8);
 
-    // A crate falls no faster than max_linear_velocity, and a change on a running world makes
-    // the bodies again with the new limit.
     physics3d::Settings slow;
     slow.max_linear_velocity = 2.0F;
     Physics physics(slow);
@@ -281,7 +269,6 @@ TEST_CASE("physics_3d takes every one of the Jolt settings") {
           doctest::Approx(-1.0F).epsilon(0.001));
     CHECK(physics.position("crate").y < 99.0F);
 
-    // A crate resting on the floor sleeps, unless allow_sleep is off.
     for (const bool sleep : {true, false}) {
         physics3d::Settings settings;
         settings.allow_sleep = sleep;
@@ -296,11 +283,9 @@ TEST_CASE("physics_3d takes every one of the Jolt settings") {
 TEST_CASE("bodies collide when either one's mask has the other's layer") {
     Physics physics;
     physics.floor();
-    // On layer 2 and looking at layer 2 only: the floor is on layer 1 and looks at layer 1.
     physics.crate("ghost", {0.0F, 2.0F, 0.0F});
     physics.get<world::RigidBody3D>("ghost").collision_layer = 2;
     physics.get<world::RigidBody3D>("ghost").collision_mask = 2;
-    // Looking at layer 1 only, but on layer 2: it still lands, since its mask has the floor's.
     physics.crate("lander", {3.0F, 2.0F, 0.0F});
     physics.get<world::RigidBody3D>("lander").collision_layer = 2;
     physics.step(120);
@@ -323,7 +308,6 @@ TEST_CASE("an area reports bodies and areas entering and leaving") {
           Ids{R"(area_entered sensor {"area":"zone"})", R"(area_entered zone {"area":"sensor"})"});
     physics.events.clear();
 
-    // In and out as it falls; nothing collides with an area.
     std::vector<Ids> inside;
     physics.step(90, [&] {
         inside.push_back(physics.ids(physics3d::contacts(physics.world, zone).bodies));
@@ -333,7 +317,6 @@ TEST_CASE("an area reports bodies and areas entering and leaving") {
     CHECK(std::find(inside.begin(), inside.end(), Ids{"crate"}) != inside.end());
     CHECK(physics.position("crate").y < -5.0F);
 
-    // A body's contacts list the areas it is in.
     physics.get<world::Transform3D>("crate").position = {0.0F, -3.0F, 0.0F};
     physics.get<world::RigidBody3D>("crate").gravity_scale = 0.0F;
     physics.get<world::RigidBody3D>("crate").linear_velocity = {};
@@ -341,13 +324,11 @@ TEST_CASE("an area reports bodies and areas entering and leaving") {
     CHECK(physics.ids(physics3d::contacts(physics.world, physics.world.find("crate")).areas) ==
           Ids{"zone"});
 
-    // An area that isn't monitorable is not seen by others.
     physics.events.clear();
     physics.get<world::Zone3D>("sensor").detectable = false;
     physics.step();
     CHECK(physics.event_list() == Ids{R"(area_exited zone {"area":"sensor"})"});
 
-    // Static bodies are left out by default.
     physics.events.clear();
     physics.block("wall", {-0.2F, -3.2F, -0.2F}, {0.2F, -2.8F, 0.2F});
     physics.step();
@@ -385,14 +366,12 @@ TEST_CASE("a character lands, walks, stops at walls and stays put on slopes") {
     physics.step(60, [&] { physics.fall("hero"); });
     const auto& hero = physics.get<world::CharacterMover3D>("hero");
     REQUIRE(hero.on_floor);
-    // The capsule's bottom rests on the floor, within the safe margin.
     CHECK(physics.position("hero").y == doctest::Approx(0.9F).epsilon(0.01));
     CHECK(hero.floor_normal.y == doctest::Approx(1.0F));
     CHECK(hero.velocity.y == 0.0F);
     CHECK(physics.ids(physics3d::contacts(physics.world, physics.world.find("hero")).bodies) ==
           Ids{"floor"});
 
-    // Walking right at 4 m/s for a second, it stops against the wall.
     physics.step(60, [&] {
         physics.fall("hero");
         physics.get<world::CharacterMover3D>("hero").velocity.x = 4.0F;
@@ -403,7 +382,6 @@ TEST_CASE("a character lands, walks, stops at walls and stays put on slopes") {
     CHECK(physics.position("hero").x == doctest::Approx(2.6F).epsilon(0.01));
     CHECK(physics.position("hero").y == doctest::Approx(0.9F).epsilon(0.01));
 
-    // On a 30 degree slope, pulled down every tick, it stays put, as floor_stop_on_slope says.
     Physics slope;
     slope.block("ramp", {-5.0F, -0.5F, -5.0F}, {5.0F, 0.5F, 5.0F});
     slope.get<world::Transform3D>("ramp").rotation = {0.0F, 0.0F, 0.5235988F};
@@ -418,7 +396,6 @@ TEST_CASE("a character lands, walks, stops at walls and stays put on slopes") {
     CHECK(slope.position("hero").x == doctest::Approx(rest.x).epsilon(0.001));
     CHECK(slope.position("hero").y == doctest::Approx(rest.y).epsilon(0.001));
 
-    // Without floor_stop_on_slope it slides down.
     slope.get<world::CharacterMover3D>("hero").floor_stop_on_slope = false;
     slope.step(60, pull);
     CHECK(slope.position("hero").y < rest.y - 0.02F);
@@ -437,7 +414,6 @@ TEST_CASE("a floating character slides along walls and has no floor") {
     CHECK_FALSE(diver_body.on_floor);
     CHECK(diver_body.on_wall);
     CHECK(physics.position("diver").x == doctest::Approx(0.5F).epsilon(0.01));
-    // It slid along the wall rather than stopping.
     CHECK(physics.position("diver").z > 1.0F);
 }
 
@@ -451,7 +427,6 @@ TEST_CASE("a character rides a moving platform and keeps its velocity when it le
     REQUIRE(physics.get<world::CharacterMover3D>("hero").on_floor);
     const Vec3 start = physics.position("hero");
 
-    // The lift moves along x 0.05 meters a tick, and the hero with it.
     physics.step(30, [&] {
         physics.fall("hero");
         physics.get<world::Transform3D>("lift").position.x += 0.05F;
@@ -461,7 +436,6 @@ TEST_CASE("a character rides a moving platform and keeps its velocity when it le
     CHECK(physics.position("hero").x == doctest::Approx(start.x + 1.5F).epsilon(0.02));
     CHECK(hero.platform_velocity.x == doctest::Approx(3.0F).epsilon(0.01));
 
-    // Jumping off keeps the lift's velocity.
     physics.get<world::CharacterMover3D>("hero").velocity = {0.0F, 5.0F, 0.0F};
     physics.step(1, [&] { physics.get<world::Transform3D>("lift").position.x += 0.05F; });
     CHECK_FALSE(hero.on_floor);
@@ -483,7 +457,6 @@ TEST_CASE("a character stops at a rigid body, until an impulse pushes it") {
     CHECK(physics.ids(physics3d::contacts(physics.world, physics.world.find("hero")).bodies) ==
           Ids{"crate", "floor"});
 
-    // Gameplay code pushes what the character walks into.
     physics3d::apply_impulse(physics.world, physics.world.find("crate"), {3.0F, 0.0F, 0.0F});
     physics.step(30, walk);
     CHECK(physics.position("crate").x > 1.8F);
@@ -518,13 +491,11 @@ TEST_CASE("every shape kind collides") {
     CHECK(physics.position("body3").y == doctest::Approx(0.0F).epsilon(0.02));
     CHECK(physics.position("body4").y == doctest::Approx(0.3F).epsilon(0.02));
 
-    // A concave mesh holds a ball in its bowl; a world boundary holds what falls through all.
     Physics bowl;
     const entt::entity ground = bowl.add("ground", {});
     bowl.world.ecs().emplace<world::StaticBody3D>(ground);
     world::Collider3D mesh;
     mesh.shape = "concave_polygon";
-    // Two triangles making a V-shaped valley along z, sloping down to x 0.
     mesh.faces = {{-4.0F, 2.0F, -4.0F}, {0.0F, 0.0F, -4.0F}, {0.0F, 0.0F, 4.0F},
                   {-4.0F, 2.0F, -4.0F}, {0.0F, 0.0F, 4.0F},  {-4.0F, 2.0F, 4.0F},
                   {0.0F, 0.0F, -4.0F},  {4.0F, 2.0F, -4.0F}, {4.0F, 2.0F, 4.0F},
@@ -544,7 +515,6 @@ TEST_CASE("every shape kind collides") {
     CHECK(bowl.position("ball").y > 0.0F);
     CHECK(bowl.position("stray").y == doctest::Approx(-19.5F).epsilon(0.01));
 
-    // A shape that can't be made is left out with a warning; its body falls, touching nothing.
     world::Collider3D bad;
     bad.shape = "convex_polygon";
     bad.points = {{0.0F, 0.0F, 0.0F}, {1.0F, 0.0F, 0.0F}};
@@ -593,7 +563,6 @@ TEST_CASE("raycast finds the first hit and follows masks, areas and exclusions")
     exclude.exclude = {physics.world.find("near"), physics.world.find("floor")};
     CHECK_FALSE(
         physics3d::raycast(physics.world, {0.0F, 3.0F, 2.0F}, {0.0F, -3.0F, 2.0F}, exclude));
-    // A ray starting inside a shape doesn't hit it.
     CHECK_FALSE(
         physics3d::raycast(physics.world, {0.0F, 0.5F, 2.0F}, {0.0F, 0.5F, 3.0F}, layer_one));
 }
@@ -610,7 +579,6 @@ TEST_CASE("overlap_point and overlap_shape find what is there") {
           Ids{"floor"});
     CHECK(physics3d::overlap_point(physics.world, {1.5F, 2.0F, 0.0F}).empty());
 
-    // A sphere between the two crates touches both and the floor.
     CHECK(physics.ids(physics3d::overlap_shape(physics.world, sphere_shape(1.2F),
                                                {1.5F, 0.5F, 0.0F}, {})) == Ids{"a", "b", "floor"});
     physics3d::QueryFilter only_bodies;
@@ -620,7 +588,6 @@ TEST_CASE("overlap_point and overlap_shape find what is there") {
               .ids(physics3d::overlap_shape(physics.world, box_shape({1.0F, 0.2F, 0.2F}),
                                             {0.0F, 1.5F, 0.0F}, {}, only_bodies))
               .empty());
-    // Turned upright, the long box reaches down into a.
     CHECK(physics.ids(physics3d::overlap_shape(physics.world, box_shape({2.0F, 0.2F, 0.2F}),
                                                {0.0F, 1.5F, 0.0F}, {0.0F, 0.0F, 1.5707964F},
                                                only_bodies)) == Ids{"a"});
@@ -638,7 +605,6 @@ TEST_CASE("impulses, forces, freezing and removing bodies") {
     physics.step();
     CHECK(physics.get<world::RigidBody3D>("crate").angular_velocity.y > 0.1F);
 
-    // A constant force accelerates it: 1 N on 1 kg for a second.
     physics.get<world::RigidBody3D>("crate").linear_velocity = {};
     physics.get<world::RigidBody3D>("crate").angular_velocity = {};
     physics.get<world::RigidBody3D>("crate").constant_force = {0.0F, 0.0F, 1.0F};
@@ -646,13 +612,11 @@ TEST_CASE("impulses, forces, freezing and removing bodies") {
     CHECK(physics.get<world::RigidBody3D>("crate").linear_velocity.z ==
           doctest::Approx(1.0F).epsilon(0.02));
 
-    // Frozen, it stays where it is.
     physics.get<world::RigidBody3D>("crate").frozen = true;
     const Vec3 frozen = physics.position("crate");
     physics.step(10);
     CHECK(physics.position("crate") == frozen);
 
-    // Removed, it is no body any more.
     physics.world.ecs().remove<world::RigidBody3D>(physics.world.find("crate"));
     physics.step();
     CHECK_FALSE(physics3d::has_body(physics.world, physics.world.find("crate")));
@@ -690,7 +654,6 @@ TEST_CASE("the same scene simulates the same every time") {
 TEST_CASE("a body takes the shapes of child entities with no body of their own") {
     Physics physics;
     physics.floor();
-    // A dumbbell: a body with two sphere children a meter either side.
     const entt::entity bell = physics.add("bell", {0.0F, 2.0F, 0.0F});
     auto& rigid = physics.world.ecs().emplace<world::RigidBody3D>(bell);
     rigid.lock_rotation = true;
@@ -727,13 +690,11 @@ TEST_CASE("an area's space overrides change gravity and damping, by priority") {
     physics.step(2);
     const auto gravity = physics3d::gravity(physics.world, physics.world.find("crate"));
     REQUIRE(gravity.has_value());
-    // high combines first, then low replaces what it gave and leaves no room for the project's.
     CHECK(gravity->gravity == Vec3{4.0F, 0.0F, 0.0F});
     CHECK(gravity->linear_damp == doctest::Approx(2.0F));
     CHECK(gravity->angular_damp == doctest::Approx(0.1F));
     CHECK(physics.ids(gravity->areas) == Ids{"high", "low"});
     physics.step(30);
-    // Overrides apply from the step after a body enters, so it fell for its first step.
     CHECK(physics.position("crate").x > 0.1F);
     CHECK(physics.position("crate").y > -0.1F);
     CHECK(physics.position("crate").z == 0.0F);
@@ -774,7 +735,6 @@ TEST_CASE("3D physics reports its memory") {
 
 namespace {
 
-// The angle between two directions.
 float angle_between(Vec3 a, Vec3 b) {
     const float d = ((a.x * b.x) + (a.y * b.y) + (a.z * b.z)) / (length(a) * length(b));
     return std::acos(std::clamp(d, -1.0F, 1.0F));
@@ -784,11 +744,10 @@ float distance(Vec3 a, Vec3 b) {
     return length(a - b);
 }
 
-} // namespace
+}
 
 TEST_CASE("a pin joint swings a body from the world and holds two bodies together") {
     Physics physics;
-    // A pendulum: a ball a meter from a pin that holds it to the world.
     const entt::entity ball = physics.crate("ball", {1.0F, 0.0F, 0.0F}, 0.2F);
     const entt::entity pin = physics.add("pin", {});
     physics.world.ecs().emplace<world::PinJoint3D>(pin).body_a = ball;
@@ -798,7 +757,6 @@ TEST_CASE("a pin joint swings a body from the world and holds two bodies togethe
     physics.step(30);
     CHECK(distance(physics.position("ball"), {}) == doctest::Approx(1.0F).epsilon(0.02));
 
-    // Two crates pinned halfway between them move as one when one is pushed.
     Physics weightless_physics(weightless(false));
     const entt::entity a = weightless_physics.crate("a", {-1.0F, 0.0F, 0.0F}, 0.5F);
     const entt::entity b = weightless_physics.crate("b", {1.0F, 0.0F, 0.0F}, 0.5F);
@@ -815,7 +773,6 @@ TEST_CASE("a pin joint swings a body from the world and holds two bodies togethe
 }
 
 TEST_CASE("a hinge turns about its z axis within its limits, and its motor drives it") {
-    // A door: a slab whose hinge's z axis points up.
     const auto door = [](Physics& physics) {
         const entt::entity slab = physics.add("door", {0.5F, 0.0F, 0.0F});
         physics.world.ecs().emplace<world::RigidBody3D>(slab);
@@ -833,7 +790,6 @@ TEST_CASE("a hinge turns about its z axis within its limits, and its motor drive
         physics3d::apply_impulse(physics.world, physics.world.find("door"), {0.0F, 0.0F, 1.0F},
                                  {0.5F, 0.0F, 0.0F});
         physics.step(30);
-        // It turned about the hinge: its middle stays half a meter from the axis, at its height.
         const Vec3 p = physics.position("door");
         CHECK(p.z > 0.2F);
         CHECK(p.y == doctest::Approx(0.0F).epsilon(0.01));
@@ -843,7 +799,6 @@ TEST_CASE("a hinge turns about its z axis within its limits, and its motor drive
         CHECK(std::abs(spin.z) < 0.01F);
     }
     {
-        // Limited to half a radian either way, a hard push stops at the limit.
         Physics physics(weightless(false));
         world::HingeJoint3D* joint = door(physics);
         joint->angular_limit_enabled = true;
@@ -857,7 +812,6 @@ TEST_CASE("a hinge turns about its z axis within its limits, and its motor drive
         CHECK(angle_between({p.x, 0.0F, p.z}, {1.0F, 0.0F, 0.0F}) < 0.55F);
     }
     {
-        // Its motor turns it at its target velocity.
         Physics physics(weightless(false));
         world::HingeJoint3D* joint = door(physics);
         joint->motor_enabled = true;
@@ -882,7 +836,6 @@ TEST_CASE("a slider moves a body along its x axis within its limits and keeps it
     CHECK(std::abs(p.y) < 0.01F);
     CHECK(std::abs(p.z) < 0.01F);
     CHECK(length(physics.get<world::RigidBody3D>("crate").angular_velocity) < 0.01F);
-    // Its limits are a meter either way.
     physics.step(120);
     CHECK(physics.position("crate").x == doctest::Approx(1.0F).epsilon(0.03));
 }
@@ -890,7 +843,6 @@ TEST_CASE("a slider moves a body along its x axis within its limits and keeps it
 TEST_CASE("a cone twist joint keeps a hanging body's swing within its span") {
     Physics physics;
     const entt::entity weight = physics.crate("weight", {0.0F, -1.0F, 0.0F}, 0.2F);
-    // Its twist axis, x, points down at the weight.
     const entt::entity cone = physics.add("cone", {});
     physics.get<world::Transform3D>("cone").rotation.z = -std::numbers::pi_v<float> / 2.0F;
     auto& joint = physics.world.ecs().emplace<world::ConeJoint3D>(cone);
@@ -902,7 +854,6 @@ TEST_CASE("a cone twist joint keeps a hanging body's swing within its span") {
     physics.step(60, [&] {
         widest = std::max(widest, angle_between(physics.position("weight"), {0.0F, -1.0F, 0.0F}));
     });
-    // The limit gives a little under a push.
     CHECK(widest > 0.2F);
     CHECK(widest < 0.4F);
     CHECK(distance(physics.position("weight"), {}) == doctest::Approx(1.0F).epsilon(0.02));
@@ -910,7 +861,6 @@ TEST_CASE("a cone twist joint keeps a hanging body's swing within its span") {
 
 TEST_CASE("a 6DOF joint locks its axes, frees the ones without limits and drives them") {
     {
-        // Every axis locked, it welds two crates together.
         Physics physics(weightless(false));
         const entt::entity a = physics.crate("a", {0.0F, 0.0F, 0.0F}, 0.5F);
         const entt::entity b = physics.crate("b", {1.0F, 0.0F, 0.0F}, 0.5F);
@@ -928,7 +878,6 @@ TEST_CASE("a 6DOF joint locks its axes, frees the ones without limits and drives
             doctest::Approx(physics.get<world::RigidBody3D>("b").angular_velocity.x).epsilon(0.02));
     }
     {
-        // With y free, a crate held to the world falls straight down.
         Physics physics;
         const entt::entity crate = physics.crate("crate", {});
         auto& joint = physics.world.ecs().emplace<world::SixAxisJoint3D>(physics.add("rail", {}));
@@ -940,7 +889,6 @@ TEST_CASE("a 6DOF joint locks its axes, frees the ones without limits and drives
         CHECK(std::abs(physics.position("crate").x) < 0.01F);
     }
     {
-        // A motor on its free x axis drives it at its target velocity.
         Physics physics(weightless(false));
         const entt::entity crate = physics.crate("crate", {});
         auto& joint = physics.world.ecs().emplace<world::SixAxisJoint3D>(physics.add("drive", {}));
@@ -960,7 +908,6 @@ TEST_CASE("jointed bodies pass through each other unless the joint lets them col
         Physics physics(weightless(false));
         const entt::entity a = physics.crate("a", {0.0F, 0.0F, 0.0F});
         const entt::entity b = physics.crate("b", {0.5F, 0.0F, 0.0F});
-        // A joint that only keeps them from turning.
         auto& joint = physics.world.ecs().emplace<world::SixAxisJoint3D>(physics.add("joint", {}));
         joint.body_a = a;
         joint.body_b = b;
@@ -979,14 +926,12 @@ TEST_CASE("a joint is made again when its transform or bodies change, and goes w
     Physics physics;
     const entt::entity first = physics.crate("first", {0.0F, 5.0F, 0.0F}, 0.5F);
     const entt::entity second = physics.crate("second", {3.0F, 5.0F, 0.0F}, 0.5F);
-    // Pinned at its center, the first stays where it is while the second falls.
     const entt::entity pin = physics.add("pin", {0.0F, 5.0F, 0.0F});
     physics.world.ecs().emplace<world::PinJoint3D>(pin).body_a = first;
     physics.step(30);
     CHECK(physics.position("first").y == doctest::Approx(5.0F).epsilon(0.01));
     CHECK(physics.position("second").y < 4.5F);
 
-    // Moved to the second and naming it, the pin holds the second where it is now.
     const float held = physics.position("second").y;
     physics.get<world::Transform3D>("pin").position = physics.position("second");
     physics.get<world::PinJoint3D>("pin").body_a = second;
@@ -994,7 +939,6 @@ TEST_CASE("a joint is made again when its transform or bodies change, and goes w
     CHECK(physics.position("second").y == doctest::Approx(held).epsilon(0.01));
     CHECK(physics.position("first").y < 4.5F);
 
-    // Without the joint the second falls too.
     physics.world.ecs().remove<world::PinJoint3D>(pin);
     physics.step(30);
     CHECK(physics.position("second").y < held - 0.5F);
@@ -1002,8 +946,6 @@ TEST_CASE("a joint is made again when its transform or bodies change, and goes w
 
 namespace {
 
-// A car on a floor 400 meters across: a 40 kilogram body, with four
-// wheels, the rear ones driven and the front ones steering.
 struct Car {
     Physics physics;
 
@@ -1033,12 +975,11 @@ struct Car {
     Vec3 velocity() { return physics.get<world::RigidBody3D>("car").linear_velocity; }
 };
 
-} // namespace
+}
 
 TEST_CASE("a vehicle settles on its suspension, drives, steers and brakes") {
     Car car;
     car.physics.step(120);
-    // It rests on its springs, which hold its weight.
     for (const std::string_view id : {"front_left", "front_right", "rear_left", "rear_right"}) {
         const world::Wheel3D& wheel = car.wheel(id);
         CHECK(wheel.in_contact);
@@ -1047,17 +988,14 @@ TEST_CASE("a vehicle settles on its suspension, drives, steers and brakes") {
         CHECK(wheel.suspension_length > 0.0F);
         CHECK(wheel.suspension_length < 0.3F);
         CHECK(wheel.skid_info == doctest::Approx(1.0F));
-        // Its Transform3D shows it lowered by its suspension from where it is mounted.
         CHECK(car.physics.position(id).y ==
               doctest::Approx(-0.3F - wheel.suspension_length).epsilon(0.001));
     }
-    // Where the springs balance its weight, 0.08 meters short of their rest length, or near.
     const float resting = car.physics.position("car").y;
     CHECK(resting > 0.85F);
     CHECK(resting < 0.95F);
     CHECK(length(car.velocity()) < 0.05F);
 
-    // The engine drives it toward +z, and the wheels roll.
     car.controls().engine_force = 50.0F;
     car.physics.step(120);
     CHECK(car.wheel("rear_left").engine_force == 50.0F);
@@ -1068,20 +1006,17 @@ TEST_CASE("a vehicle settles on its suspension, drives, steers and brakes") {
     CHECK(car.wheel("rear_left").rpm > 10.0F);
     CHECK(car.wheel("front_left").rotation > 1.0F);
 
-    // Steering left turns it toward +x.
     car.controls().steering = 0.3F;
     car.physics.step(60);
     CHECK(car.wheel("front_left").steering == doctest::Approx(0.3F));
     CHECK(car.wheel("rear_left").steering == 0.0F);
     CHECK(car.physics.position("car").x > 0.3F);
     CHECK(car.physics.get<world::Transform3D>("car").rotation.y > 0.1F);
-    // The wheel turns with its steering about its suspension, rolling about its axle.
     const Vec3 axle = world::affine(car.physics.get<world::Transform3D>("front_left")).x;
     CHECK(axle.x == doctest::Approx(std::cos(0.3F)).epsilon(0.001));
     CHECK(axle.y == doctest::Approx(0.0F).epsilon(0.001));
     CHECK(axle.z == doctest::Approx(-std::sin(0.3F)).epsilon(0.001));
 
-    // Braking stops it.
     car.controls().engine_force = 0.0F;
     car.controls().steering = 0.0F;
     car.controls().brake = 2.0F;
@@ -1117,7 +1052,6 @@ TEST_CASE("a vehicle asleep wakes when it is given throttle, and drives the same
 TEST_CASE("a wheel moved by hand is mounted where it was put") {
     Car car;
     car.physics.step(60);
-    // Raised by a meter, the front left wheel's ray no longer reaches the ground.
     car.physics.get<world::Transform3D>("front_left").position.y += 1.0F;
     car.physics.step(2);
     CHECK_FALSE(car.wheel("front_left").in_contact);
@@ -1126,8 +1060,6 @@ TEST_CASE("a wheel moved by hand is mounted where it was put") {
 }
 
 TEST_CASE("a model's collision makes a static body, or is the shape of the body that draws it") {
-    // A floor that only collides, as the "-colonly" hint makes it, and a crate that collides
-    // as its convex hull and draws nothing else.
     const std::map<std::string, std::string, std::less<>> files{{"floor.obj", R"(o Floor-colonly
 v -2 0 -2
 v 2 0 -2
@@ -1170,7 +1102,6 @@ f 2 7 6
     const entt::entity ball = physics.add("ball", {0.0F, 2.0F, 0.0F});
     physics.world.ecs().emplace<world::RigidBody3D>(ball);
     physics.world.ecs().emplace<world::Collider3D>(ball, sphere_shape(0.25F));
-    // The crate's rigid body takes its model's hull as a Collider3D of its own.
     const entt::entity crate = physics.add("crate", {1.25F, 3.0F, 0.0F});
     physics.world.ecs().emplace<world::RigidBody3D>(crate);
     physics.world.ecs().emplace<world::Model3D>(crate).mesh = "crate.obj";
@@ -1182,7 +1113,6 @@ f 2 7 6
     CHECK(physics.world.id_of(hit->entity) == "floor");
     CHECK(hit->point.y == doctest::Approx(0.0F));
 
-    // Off the floor's model, the ball falls through.
     physics.get<world::Model3D>("floor").mesh = "";
     physics.step(60);
     CHECK(physics.position("ball").y < 0.0F);
@@ -1190,7 +1120,6 @@ f 2 7 6
 
 namespace {
 
-// A cloth: a plane mesh size meters square of cells by cells quads, facing up, as a soft body.
 entt::entity cloth(Physics& physics, std::string_view id, Vec3 position, float size = 2.0F,
                    int cells = 8) {
     const entt::entity entity = physics.add(id, position);
@@ -1203,7 +1132,6 @@ entt::entity cloth(Physics& physics, std::string_view id, Vec3 position, float s
     return entity;
 }
 
-// The mesh vertex nearest a point in the mesh's own space.
 int vertex_near(const slash::scene3d::Primitive& primitive, Vec3 point) {
     const auto mesh = slash::scene3d::make_mesh(primitive);
     REQUIRE(mesh);
@@ -1241,14 +1169,13 @@ physics3d::SoftBodyPoints points_of(Physics& physics, std::string_view id) {
     return *points;
 }
 
-} // namespace
+}
 
 TEST_CASE("a cloth falls, drapes over a box and comes to rest") {
     Physics physics;
     physics.floor();
     physics.block("table", {-0.5F, 0.0F, -0.5F}, {0.5F, 1.0F, 0.5F});
     cloth(physics, "cloth", {0.0F, 2.0F, 0.0F});
-    // A point for each vertex, where the mesh puts it, before the first step.
     const physics3d::SoftBodyPoints start = points_of(physics, "cloth");
     CHECK(start.points.size() == 81);
     CHECK(bounds_of(start.points).low.y == doctest::Approx(2.0F));
@@ -1257,19 +1184,16 @@ TEST_CASE("a cloth falls, drapes over a box and comes to rest") {
     physics.step(600);
     const physics3d::SoftBodyPoints rest = points_of(physics, "cloth");
     const Bounds bounds = bounds_of(rest.points);
-    // The middle lies on the table and the edges hang below its top, above the floor.
     CHECK(bounds.high.y == doctest::Approx(1.0F).epsilon(0.05));
     CHECK(bounds.low.y < 0.8F);
     CHECK(bounds.low.y > -0.05F);
-    CHECK(bounds.high.x - bounds.low.x < 1.9F); // drawn in by its fall
+    CHECK(bounds.high.x - bounds.low.x < 1.9F);
     CHECK(rest.sleeping);
-    // Its entity stays where it was.
     CHECK(physics.position("cloth") == Vec3{0.0F, 2.0F, 0.0F});
 }
 
 TEST_CASE("pinned points hold still, and those with an attachment follow it") {
     Physics physics;
-    // A curtain facing z, its top corners pinned.
     const entt::entity curtain = cloth(physics, "curtain", {0.0F, 2.0F, 0.0F});
     world::PlaneGeometry plane = physics.get<world::PlaneGeometry>("curtain");
     plane.orientation = "z";
@@ -1284,13 +1208,11 @@ TEST_CASE("pinned points hold still, and those with an attachment follow it") {
     physics3d::SoftBodyPoints points = points_of(physics, "curtain");
     CHECK(points.points[static_cast<std::size_t>(left)] == Vec3{-1.0F, 3.0F, 0.0F});
     CHECK(points.points[static_cast<std::size_t>(right)] == Vec3{1.0F, 3.0F, 0.0F});
-    // The rest hangs below the pins and has fallen no farther than the curtain is long.
     const Bounds hanging = bounds_of(points.points);
     CHECK(hanging.high.y == doctest::Approx(3.0F));
     CHECK(hanging.low.y > 0.5F);
     CHECK(hanging.low.y < 1.1F);
 
-    // Moving the hook moves its point, which carries the curtain along.
     physics.get<world::Transform3D>("hook").position = {2.0F, 3.0F, 0.5F};
     physics.step(60);
     points = points_of(physics, "curtain");
@@ -1299,7 +1221,6 @@ TEST_CASE("pinned points hold still, and those with an attachment follow it") {
     CHECK(moved.z == doctest::Approx(0.5F));
     CHECK(points.points[static_cast<std::size_t>(left)] == Vec3{-1.0F, 3.0F, 0.0F});
 
-    // Unpinned, it falls.
     const auto middle = [&] {
         Vec3 sum;
         const std::vector<Vec3> all = points_of(physics, "curtain").points;
@@ -1365,7 +1286,7 @@ TEST_CASE("a soft body passes through its parent_collision_ignore and by layers"
     };
     CHECK(drop(false, 1) == doctest::Approx(1.0F).epsilon(0.02));
     CHECK(drop(true, 1) == doctest::Approx(0.0F).epsilon(0.02));
-    CHECK(drop(false, 0) < -1.0F); // neither sees the other, nor the floor
+    CHECK(drop(false, 0) < -1.0F);
 }
 
 TEST_CASE("soft bodies simulate the same every time") {
@@ -1375,7 +1296,6 @@ TEST_CASE("soft bodies simulate the same every time") {
         physics.crate("crate", {0.3F, 0.5F, 0.2F});
         cloth(physics, "cloth", {0.0F, 2.0F, 0.0F});
         physics.step(120);
-        // As doubles, which hold a position whichever precision the engine has.
         std::vector<std::uint64_t> bits;
         for (const Vec3 p : points_of(physics, "cloth").points) {
             bits.push_back(std::bit_cast<std::uint64_t>(static_cast<double>(p.x)));
@@ -1405,7 +1325,6 @@ TEST_CASE("soft bodies are made again for a new mesh and dropped with their comp
     CHECK(found->counts.at("soft_bodies") == 1);
     physics.world.ecs().remove<world::SoftBody3D>(entity);
     CHECK_FALSE(physics3d::soft_body_points(physics.world, entity).has_value());
-    // Without a primitive mesh it has none either.
     physics.world.ecs().emplace<world::SoftBody3D>(entity);
     physics.world.ecs().get<world::Model3D>(entity).mesh = "crate.glb";
     CHECK_FALSE(physics3d::soft_body_points(physics.world, entity).has_value());

@@ -23,7 +23,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// Echoes its params, fails on "fail", and counts every call.
 struct Echo {
     int calls = 0;
 
@@ -39,7 +38,7 @@ struct Echo {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("requests get a result with the same id") {
     Echo echo;

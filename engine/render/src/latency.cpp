@@ -39,7 +39,6 @@ Result<void> add_latency_reducer(LatencyReducerInfo info) {
         return make_error(ErrorCode::InvalidArgument,
                           "latency reducer " + info.name + " makes nothing: it needs make");
     }
-    // Looked up and added under one lock, so two threads can't both add a name.
     detail::Registry<LatencyReducerInfo>& added = detail::registry<LatencyReducerInfo>();
     const std::scoped_lock lock(added.mutex);
     if (std::ranges::any_of(added.added, [&](const LatencyReducerInfo& other) {
@@ -100,4 +99,4 @@ Result<std::unique_ptr<LatencyReducer>> make_latency_reducer(std::string_view na
     return made;
 }
 
-} // namespace slash::render
+}

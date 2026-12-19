@@ -36,7 +36,6 @@ Vec3 unit(Vec3 v) {
     return size <= kTiny ? Vec3{} : v * (1.0F / size);
 }
 
-// A whole number's value from -1 to 1, as PCG's output permutation of it with the seed.
 float lattice(std::int64_t at, std::uint32_t seed) {
     std::uint32_t state = (static_cast<std::uint32_t>(at) * 747796405U) + 2891336453U + seed;
     state ^= static_cast<std::uint32_t>(static_cast<std::uint64_t>(at) >> 32U) * 2654435761U;
@@ -45,7 +44,6 @@ float lattice(std::int64_t at, std::uint32_t seed) {
     return (unit_value * 2.0F) - 1.0F;
 }
 
-// Smooth noise from -1 to 1 along a line: the lattice values on each side of x, eased together.
 float noise(double x, std::uint32_t seed) {
     const double whole = std::floor(x);
     const auto t = static_cast<float>(x - whole);
@@ -79,10 +77,8 @@ int falloff_of(std::string_view falloff) {
     return kNone;
 }
 
-// How strongly a field reaches a place, from 1 to 0, or a negative number out of its reach: the
-// share of the way from the edge of its shape to its middle (a plane's, to radius below it).
 real_t reach(const PhysicsFields3D::Field& field, Vec3 position) {
-    real_t inside = 1.0F; // 1 in the middle, 0 at the edge
+    real_t inside = 1.0F;
     switch (field.shape) {
     case kSphere: {
         if (field.radius <= 0.0F) {
@@ -129,7 +125,6 @@ real_t reach(const PhysicsFields3D::Field& field, Vec3 position) {
     }
 }
 
-// Which way a field pushes at a place, as a unit vector (zero at a radial field's middle).
 Vec3 push_way(const PhysicsFields3D::Field& field, Vec3 position) {
     switch (field.type) {
     case FieldType::RadialForce:
@@ -147,7 +142,7 @@ Vec3 noise_push(const PhysicsFields3D::Field& field, std::uint32_t seed, double 
             noise(phase + 31.0, mixed ^ 0x7F4A7C15U)};
 }
 
-} // namespace
+}
 
 std::optional<FieldType> field_type(std::string_view name) {
     static constexpr std::array<std::pair<std::string_view, FieldType>, 9> kTypes{{
@@ -196,7 +191,6 @@ PhysicsFields3D::PhysicsFields3D(const World& world, const Tree3D& tree) {
 
 namespace {
 
-// Adds what one field does at a place, weakened by weight, to effect.
 void add_effect(FieldEffect& effect, const PhysicsFields3D::Field& field, Vec3 position,
                 real_t weight, std::uint32_t seed, double time) {
     const float amount = field.magnitude * weight;
@@ -227,7 +221,7 @@ void add_effect(FieldEffect& effect, const PhysicsFields3D::Field& field, Vec3 p
     }
 }
 
-} // namespace
+}
 
 FieldEffect PhysicsFields3D::at(Vec3 position, std::uint32_t layers, std::uint32_t seed,
                                 double time) const {
@@ -287,7 +281,6 @@ PhysicsFields2D::PhysicsFields2D(const World& world, const Tree2D& tree) {
         if (!component.enabled || !type) {
             continue;
         }
-        // The 2D transform as a 3D one in the xy plane, so one sampler serves both.
         const Affine2D flat = tree.global_affine(entity);
         Affine3D global;
         global.origin = {flat.origin.x, flat.origin.y, 0.0F};
@@ -295,7 +288,6 @@ PhysicsFields2D::PhysicsFields2D(const World& world, const Tree2D& tree) {
         global.y = {flat.y.x, flat.y.y, 0.0F};
         global.z = {0.0F, 0.0F, 1.0F};
         const Vec3 along = global.basis({1.0F, 0.0F, 0.0F});
-        // y points down the screen, so a plane's up is its -y.
         const Vec3 up = global.basis({0.0F, -1.0F, 0.0F});
         fields_.add({.type = *type,
                      .magnitude = component.magnitude,
@@ -318,7 +310,6 @@ PhysicsFields2D::PhysicsFields2D(const World& world, const Tree2D& tree) {
 FieldEffect PhysicsFields2D::at(Vec2 position, std::uint32_t layers, std::uint32_t seed,
                                 double time) const {
     FieldEffect effect = fields_.at({position.x, position.y, 0.0F}, layers, seed, time);
-    // Noise pushes in the plane only.
     effect.force.z = 0.0F;
     if (effect.velocity) {
         effect.velocity->z = 0.0F;
@@ -340,4 +331,4 @@ Vec2 PhysicsFields2D::particle_force(Vec2 position, std::uint32_t seed, double t
     return {force.x, force.y};
 }
 
-} // namespace slash::world
+}

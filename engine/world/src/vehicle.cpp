@@ -1,5 +1,3 @@
-// Vehicle recipes: their files, the defaults each kind starts from, the drivetrain both
-// dimensions drive with, and the 2D side view.
 #include "slash/world/vehicle.hpp"
 
 #include "json_fields.hpp"
@@ -293,7 +291,6 @@ Result<json::Value> resolve(const json::Value& doc, const FileReader& read_file,
     return merge_patch(parent.value(), patch);
 }
 
-// What each kind starts from: its body, mass, engine and wheels' size.
 struct KindDefaults {
     float length, width, height, clearance, cabin;
     float mass, torque, max_rpm, thrust, radius;
@@ -372,7 +369,6 @@ KindDefaults defaults_of(std::string_view kind) {
             .radius = 0.35F};
 }
 
-// The wheels a kind has when the recipe names none.
 std::vector<VehicleWheel> default_wheels(const VehicleRecipe& recipe, float radius) {
     const VehicleBody& b = recipe.body;
     std::vector<VehicleWheel> out;
@@ -393,8 +389,6 @@ std::vector<VehicleWheel> default_wheels(const VehicleRecipe& recipe, float radi
             out.push_back({.position = {x, radius, -front}, .radius = radius, .handbrake = true});
         }
     } else if (recipe.kind == "tracked") {
-        // Road wheels along each side, all driven; it slews on its tracks rather than steering
-        // them.
         constexpr int kRoad = 5;
         for (const real_t x : {side, -side}) {
             for (int i = 0; i < kRoad; ++i) {
@@ -519,7 +513,6 @@ void read_physics(const json::Value& doc, VehicleRecipe& out) {
     }
 }
 
-// The recipe a resolved doc (no "extends") makes.
 VehicleRecipe recipe_of(const json::Value& doc) {
     VehicleRecipe out;
     read(doc, "name", out.name);
@@ -600,8 +593,8 @@ VehicleRecipe recipe_of(const json::Value& doc) {
         p.brake_force = 30000.0F;
         p.handbrake_force = 40000.0F;
         p.suspension_stiffness = 80.0F;
-        p.tire_friction = 0.8F; // tracks slide sideways as they slew it
-        p.max_steer = 1.0F;     // how fast it slews
+        p.tire_friction = 0.8F;
+        p.max_steer = 1.0F;
     } else if (out.kind == "boat") {
         p.drag = 0.2F;
         p.center_of_mass = {0.0F, b.height * 0.15F, -b.length * 0.05F};
@@ -650,7 +643,6 @@ VehicleRecipe recipe_of(const json::Value& doc) {
             read(wheel, "steer", made.steer);
             made.handbrake = made.position.z < 0.0F;
             read(wheel, "handbrake", made.handbrake);
-            // The differential decides, unless the wheel does.
             made.drive = driven(made);
             read(wheel, "drive", made.drive);
             out.wheels.push_back(made);
@@ -665,15 +657,13 @@ VehicleRecipe recipe_of(const json::Value& doc) {
     }
     if (out.kind == "aircraft" && doc.find("wheels") == nullptr) {
         for (VehicleWheel& wheel : out.wheels) {
-            wheel.drive = false; // its engines pull it
+            wheel.drive = false;
         }
     }
     out.vfx = read_vfx_hooks(doc);
     return out;
 }
 
-// A recipe and the text of each file it was made from, so it is parsed again only when one of
-// them changes.
 struct CacheEntry {
     std::vector<std::pair<std::string, std::string>> files;
     json::Value resolved;
@@ -756,8 +746,6 @@ std::vector<Vec2> box(real_t x0, real_t y0, real_t x1, real_t y1) {
     return {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}};
 }
 
-// Points on a part's shape a meter across: enough of them that the outline of the turned shape seen
-// from any side is its own.
 std::vector<Vec3> shape_points(std::string_view shape) {
     std::vector<Vec3> out;
     constexpr int kAround = 16;
@@ -796,8 +784,6 @@ std::vector<Vec3> shape_points(std::string_view shape) {
     return out;
 }
 
-// The convex hull of points, counterclockwise from the lowest leftmost (Andrew's monotone
-// chain), ties kept in a fixed order so outlines are the same everywhere.
 std::vector<Vec2> hull(std::vector<Vec2> points) {
     std::ranges::sort(points,
                       [](Vec2 a, Vec2 b) { return a.x < b.x || (a.x == b.x && a.y < b.y); });
@@ -824,7 +810,7 @@ std::vector<Vec2> hull(std::vector<Vec2> points) {
     return out;
 }
 
-} // namespace
+}
 
 bool is_vehicle_path(std::string_view path) {
     return path.ends_with(kVehicleSuffix);
@@ -846,7 +832,6 @@ std::vector<json::ValidationError> validate_vehicle(const json::Value& doc) {
     }
     const json::Value* kind_value = doc.find("kind");
     const bool has_extends = doc.find("extends") != nullptr;
-    // What is left out is a car's, unless it comes from the file it extends.
     std::string kind = has_extends ? "" : "car";
     if (kind_value != nullptr) {
         kind = kind_value->as_string();
@@ -870,7 +855,6 @@ std::vector<json::ValidationError> validate_vehicle(const json::Value& doc) {
         }
     }
     if (const json::Value* parts = doc.find("parts"); parts != nullptr) {
-        // Its 2D pieces are named by its parts beside the body's own and its wheels'.
         constexpr std::array<std::string_view, 8> kTaken{"body", "cabin", "hull",  "frame",
                                                          "wing", "tail",  "track", "collision"};
         std::vector<std::string> names;
@@ -948,7 +932,6 @@ std::vector<json::ValidationError> validate_vehicle(const json::Value& doc) {
             }
         }
     }
-    // A center of mass outside the body tips it over.
     if (!has_extends) {
         const VehicleRecipe recipe = recipe_of(doc);
         const bool idle_reported =
@@ -1056,8 +1039,6 @@ DriveOutput drive_step(const VehiclePhysics& physics, DriveState& state, const D
     float brake = std::clamp(input.brake, 0.0F, 1.0F);
     const VehicleGears& gears = physics.gears;
     const int top = static_cast<int>(gears.ratios.size());
-    // Backing up takes reverse once it has (nearly) stopped; throttle against the way it rolls
-    // brakes.
     if (throttle < -0.05F && speed < 0.5F) {
         state.gear = -1;
     } else if (throttle > 0.05F && speed > -0.5F && state.gear < 1) {
@@ -1091,7 +1072,6 @@ DriveOutput drive_step(const VehiclePhysics& physics, DriveState& state, const D
             state.shift_timer = gears.shift_time;
         }
     }
-    // The rev limiter cuts torque at max_rpm.
     const bool limited = turning >= engine.max_rpm;
     const float torque = limited ? 0.0F
                                  : engine.max_torque *
@@ -1121,9 +1101,7 @@ VehicleSideView vehicle_side_view(const VehicleRecipe& recipe) {
     const real_t waist = low + ((b.height - low) * (b.cabin > 0.0F ? 0.55F : 1.0F));
     const Vec4 glass{0.55F, 0.7F, 0.8F, 1.0F};
     if (!b.draw) {
-        // Only its parts draw.
     } else if (recipe.kind == "boat") {
-        // A hull narrowing to the keel, the bow raked forward.
         view.body.push_back({.name = "hull",
                              .points = {{-half, waist},
                                         {-half, low + (waist * 0.2F)},
@@ -1178,11 +1156,9 @@ VehicleSideView vehicle_side_view(const VehicleRecipe& recipe) {
                              .points = box(-half + 0.1F, 0.0F, half - 0.1F, r * 2.0F),
                              .color = b.trim});
     }
-    // Its parts, each the outline of its shape turned, stretched and placed, seen from the
-    // side: z across, y up.
     for (const VehiclePart& part : recipe.parts) {
         if (!part.model.empty()) {
-            continue; // models draw in 3D only
+            continue;
         }
         Transform3D place;
         place.position = part.position;
@@ -1204,7 +1180,6 @@ VehicleSideView vehicle_side_view(const VehicleRecipe& recipe) {
         }
         view.body.push_back({.name = part.name, .points = hull(std::move(seen)), .color = color});
     }
-    // One wheel a z: the near side's (x >= 0), or the only one there.
     for (std::size_t i = 0; i < recipe.wheels.size(); ++i) {
         const VehicleWheel& wheel = recipe.wheels[i];
         const bool taken = std::ranges::any_of(view.wheel_of, [&](std::size_t other) {
@@ -1219,4 +1194,4 @@ VehicleSideView vehicle_side_view(const VehicleRecipe& recipe) {
     return view;
 }
 
-} // namespace slash::world
+}

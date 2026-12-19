@@ -23,7 +23,7 @@ std::string random_suffix() {
     return out;
 }
 
-} // namespace
+}
 
 bool FileIndex::set(const std::string& path, const platform::FileStamp& stamp, std::string hash,
                     std::optional<std::int64_t> clock) {
@@ -73,12 +73,9 @@ Result<FileIndex> FileIndex::load(std::string state_dir) {
     }
     auto parsed = json::parse(text.value());
     if (!parsed) {
-        // The recorder makes a damaged index again from the files as they are.
         return make_error(ErrorCode::InvalidArgument,
                           "the history's file index is not JSON: " + parsed.error().message);
     }
-    // An index that parses but isn't one is as damaged as one that doesn't: read as empty, it
-    // would make every file look new.
     const json::Value* files = parsed.value().is_object() ? parsed.value().find("files") : nullptr;
     if (files == nullptr || !files->is_object()) {
         return make_error(ErrorCode::InvalidArgument,
@@ -129,4 +126,4 @@ Result<void> FileIndex::save() const {
     return {};
 }
 
-} // namespace slash::history
+}

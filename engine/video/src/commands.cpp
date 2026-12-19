@@ -1,5 +1,3 @@
-// video.encode: image files (frame.capture's PNGs, or any the project has) to an .ivf video of
-// AV1 through libaom (video::encode_lossy), so agents turn captured frames into cutscenes.
 
 #include "slash/video/commands.hpp"
 
@@ -68,8 +66,7 @@ Reply video_encode(Session& session, const json::Value& params) {
         return failure_at(target.error(), "/out");
     }
 
-    // Each entry is an image, or a folder ending in '/' whose images go in name order.
-    std::vector<std::pair<std::string, std::string>> files; // project path, its JSON Pointer
+    std::vector<std::pair<std::string, std::string>> files;
     const json::Array& entries = params.find("frames")->as_array();
     for (std::size_t i = 0; i < entries.size(); ++i) {
         const std::string& entry = entries[i].as_string();
@@ -161,7 +158,7 @@ Reply video_encode(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-} // namespace
+}
 
 void register_commands(command::Registry& registry) {
     json::Value frames = property("array", "Image files in order (such as frame.capture's PNGs), "
@@ -196,4 +193,4 @@ void register_commands(command::Registry& registry) {
     });
 }
 
-} // namespace slash::video
+}

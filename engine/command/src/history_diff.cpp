@@ -19,8 +19,6 @@ namespace slash::command {
 
 namespace {
 
-// A resolved JSON value as history.show and history.diff print it: values over the inline limit
-// are cut to a UTF-8-safe prefix with their full byte size.
 json::Value cut_inline(json::Value value) {
     const std::string compact = json::write(value, json::Style::Compact);
     if (compact.size() <= history::kInlineValueBytes) {
@@ -34,7 +32,7 @@ json::Value cut_inline(json::Value value) {
     return text;
 }
 
-} // namespace
+}
 
 IdResolution resolve_id(const std::vector<history::Change>& changes, const history::ShortIds& ids,
                         std::string_view raw, bool one_entry) {
@@ -55,7 +53,6 @@ IdResolution resolve_id(const std::vector<history::Change>& changes, const histo
         }
         c = static_cast<char>(std::tolower(byte));
     }
-    // A change's ID is its first entry's, so the entries' IDs are every ID there is.
     const std::vector<std::string_view> matches =
         hex ? ids.starting_with(prefix) : std::vector<std::string_view>{};
     if (matches.empty()) {
@@ -88,7 +85,7 @@ IdResolution resolve_id(const std::vector<history::Change>& changes, const histo
             }
             result.ok = true;
             result.change = &change;
-            if (i == 0 && !one_entry) { // The change's own ID: the whole change.
+            if (i == 0 && !one_entry) {
                 for (const history::Entry& entry : change.entries) {
                     result.entries.push_back(&entry);
                 }
@@ -288,7 +285,6 @@ Result<std::optional<json::Value>> load_stored_object(const history::Store& stor
     return std::optional<json::Value>(std::move(parsed).value());
 }
 
-// `value` itself, or the object a {"$object": hash} reference names (absent when it is missing).
 Result<std::optional<json::Value>> deref_value(const history::Store& store,
                                                const json::Value& value,
                                                std::optional<std::string>& missing) {
@@ -535,7 +531,6 @@ Result<void> apply_view_event(const history::Store& store, const std::string& po
         }
         const std::string relative = pointer.substr(ancestor.size());
         std::optional<json::Value>& target = found->second;
-        // Patching inside a stored value (setting or removing a key) needs its bytes.
         if (target.has_value() && is_object_ref(target.value())) {
             const std::string& hash =
                 target.value().as_object().find("$object")->second.as_string();
@@ -894,8 +889,6 @@ bool entity_has_component(const json::Value& scene, const std::string& id,
     return value != nullptr && !value->is_null();
 }
 
-// Post-processes diff_scenes' output into an entry range's scene shape, with no field values and
-// every list and map cut to kDiffListLimit. A component only one side has is listed as "".
 json::Value scene_changes_json(const json::Value& raw, const json::Value& from_content,
                                const json::Value& to_content) {
     std::vector<std::string> added;
@@ -1001,7 +994,7 @@ bool scene_changes_empty(const json::Value& scene) {
     return changed == nullptr || (changed->is_object() && changed->as_object().empty());
 }
 
-} // namespace
+}
 
 Result<SnapshotSide> snapshot_side(const history::Store& store, const json::Value& manifest) {
     SnapshotSide side;
@@ -1130,8 +1123,6 @@ Result<json::Value> sum_entries(const history::Store& store,
         if (!entity_form.is_object()) {
             return {};
         }
-        // The entity's own keys (such as "extends") go under "$entity", a pointer each, as the
-        // recorder diffs them.
         for (const auto& [key, value] : entity_form.as_object()) {
             if (key == "components") {
                 continue;
@@ -1507,4 +1498,4 @@ Result<json::Value> sum_entries(const history::Store& store,
     return out;
 }
 
-} // namespace slash::command
+}

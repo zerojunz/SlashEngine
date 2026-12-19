@@ -31,10 +31,7 @@ using world::Affine2D;
 using world::Affine3D;
 
 constexpr float kTau = 2.0F * std::numbers::pi_v<float>;
-// The points of the circle an obstacle's radius projects: no excessive detail.
 constexpr int kObstacleCirclePoints = 12;
-
-// ---- 3D.
 
 void add_vertex(SourceGeometry3D& out, Vec3 point) {
     out.vertices.push_back(point.x);
@@ -46,8 +43,6 @@ int vertex_count(const SourceGeometry3D& out) {
     return static_cast<int>(out.vertices.size() / 3);
 }
 
-// An indexed surface, as _add_mesh and _add_mesh_array: clockwise triangles turned to Recast's
-// counterclockwise ones.
 void add_surface(SourceGeometry3D& out, const std::vector<render::Vertex3D>& vertices,
                  const std::vector<std::uint32_t>& indices, const Affine3D& transform) {
     if (vertices.empty() || indices.empty() || indices.size() % 3 != 0) {
@@ -65,7 +60,6 @@ void add_surface(SourceGeometry3D& out, const std::vector<render::Vertex3D>& ver
     }
 }
 
-// Triangles three points each, as _add_faces.
 void add_faces(SourceGeometry3D& out, const std::vector<Vec3>& faces, const Affine3D& transform) {
     if (faces.empty() || faces.size() % 3 != 0) {
         return;
@@ -89,8 +83,6 @@ Affine3D shape_transform(const world::Collider3D& shape) {
     return world::affine(transform);
 }
 
-// A shape as StaticBody3D's parser adds it: primitives as meshes of them (with the meshes' default
-// segments), polygons as their faces. World boundaries add nothing.
 void add_shape(SourceGeometry3D& out, const world::Collider3D& shape, const Affine3D& transform) {
     std::optional<scene3d::Primitive> primitive;
     if (shape.shape == "box") {
@@ -122,9 +114,6 @@ bool parses_colliders(ParsedGeometry type) {
     return type == ParsedGeometry::StaticColliders || type == ParsedGeometry::Both;
 }
 
-// The body's collision layer when it is a static or animatable body, which the static body parsers
-// take; nullopt for any other entity, or one that is a rigid or character body first, as physics
-// takes it.
 template <typename Static, typename Animatable, typename Rigid, typename Character>
 std::optional<std::uint32_t> static_layer(const entt::registry& registry, entt::entity entity) {
     if (registry.any_of<Rigid, Character>(entity)) {
@@ -139,7 +128,6 @@ std::optional<std::uint32_t> static_layer(const entt::registry& registry, entt::
     return std::nullopt;
 }
 
-// Whether a child's shapes belong to its parent's body: it has no body or area of its own.
 bool has_own_object_3d(const entt::registry& registry, entt::entity entity) {
     return registry.any_of<world::StaticBody3D, world::MovingBody3D, world::RigidBody3D,
                            world::CharacterMover3D, world::Zone3D, world::SimulatedBone3D>(entity);
@@ -150,8 +138,6 @@ bool has_own_object_2d(const entt::registry& registry, entt::entity entity) {
                            world::CharacterMover2D, world::Zone2D>(entity);
 }
 
-// NavigationObstacle3D::navmesh_parse_source_geometry: its circle, then its outline, on the
-// ground. Only its turn about y counts.
 void add_obstacle(SourceGeometry3D& out, const world::NavObstacle3D& obstacle, const Affine3D& root,
                   const Affine3D& global) {
     if (!obstacle.affect_navigation_mesh) {
@@ -175,7 +161,6 @@ void add_obstacle(SourceGeometry3D& out, const world::NavObstacle3D& obstacle, c
             obstruction.vertices.push_back(
                 circle.apply({cs.x * obstacle.radius, 0.0F, cs.y * obstacle.radius}));
         }
-        // It is lowered by the radius as written, unscaled.
         obstruction.elevation = elevation - obstacle.radius;
         obstruction.height = max_scale * obstacle.radius;
         obstruction.carve = obstacle.carve_navigation_mesh;
@@ -184,7 +169,6 @@ void add_obstacle(SourceGeometry3D& out, const world::NavObstacle3D& obstacle, c
     if (obstacle.vertices.empty()) {
         return;
     }
-    // Basis().scaled(scale).rotated(up, rotation.y), at the obstacle.
     const Vec2 cs = cos_sin(world::euler(global).y);
     const Affine3D node = root * Affine3D{.x = {cs.x * scale.x, 0.0F, -cs.y * scale.x},
                                           .y = {0.0F, scale.y, 0.0F},
@@ -244,8 +228,6 @@ void parse_3d(const world::World& world, asset::Assets& assets, const world::Tre
             }
         }
     }
-    // CSGShape3D::navmesh_parse_source_geometry: a root's result, once, with mesh_instances or
-    // both, and with static_colliders when it collides on a layer the mask takes.
     if (const std::optional<scene3d::CsgShape> shape = scene3d::csg_shape_of(world, entity);
         shape && scene3d::is_csg_root(world, tree, entity)) {
         const scene3d::CsgSettings csg = scene3d::csg_settings(*shape);
@@ -260,8 +242,6 @@ void parse_3d(const world::World& world, asset::Assets& assets, const world::Tre
             }
         }
     }
-    // GridMap::navmesh_parse_source_geometry: its cells' meshes with mesh_instances or both,
-    // else, with static_colliders, their shapes when it is on a layer the mask takes.
     if (const auto* map = registry.try_get<world::BlockMap3D>(entity); map != nullptr) {
         const Affine3D transform = root * tree.global(entity);
         const std::shared_ptr<const scene3d::GridMesh> mesh = scene3d::grid_mesh(world, entity);
@@ -278,9 +258,6 @@ void parse_3d(const world::World& world, asset::Assets& assets, const world::Tre
             }
         }
     }
-    // An Terrain3D's heights at full detail, holes left out, with mesh_instances or both, else,
-    // with static_colliders, when it collides on a layer the mask takes: what is parsed of the
-    // height field it collides as.
     if (const auto* terrain = registry.try_get<world::Terrain3D>(entity); terrain != nullptr) {
         const bool collides = terrain->collision_enabled &&
                               (terrain->collision_layer & settings.geometry_collision_mask) != 0U;
@@ -334,9 +311,6 @@ void parse_3d(const world::World& world, asset::Assets& assets, const world::Tre
     }
 }
 
-// ---- 2D.
-
-// The points' convex hull, counterclockwise from the lowest, as Andrew's monotone chain.
 std::vector<Vec2> convex_hull(std::vector<Vec2> points) {
     std::sort(points.begin(), points.end(),
               [](Vec2 a, Vec2 b) { return a.x < b.x || (a.x == b.x && a.y < b.y); });
@@ -383,8 +357,6 @@ std::vector<Vec2> placed(const std::vector<Vec2>& points, const Affine2D& transf
     return out;
 }
 
-// A shape's outline, as StaticBody2D::navmesh_parse_source_geometry makes it: a circle has 12
-// sides and a capsule 14 corners. Segments add nothing.
 std::vector<Vec2> outline_of(const world::Collider2D& shape) {
     if (shape.shape == "rectangle") {
         const Vec2 half{shape.size.x * 0.5F, shape.size.y * 0.5F};
@@ -425,7 +397,6 @@ std::vector<Vec2> outline_of(const world::Collider2D& shape) {
     return {};
 }
 
-// NavigationObstacle2D::navmesh_parse_source_geometry: its circle, then its outline.
 void add_obstacle(SourceGeometry2D& out, const world::NavObstacle2D& obstacle, const Affine2D& root,
                   const world::Tree2D& tree, entt::entity entity) {
     if (!obstacle.affect_navigation_mesh) {
@@ -457,9 +428,6 @@ void add_obstacle(SourceGeometry2D& out, const world::NavObstacle2D& obstacle, c
                                           .carve = obstacle.carve_navigation_mesh});
 }
 
-// TileMapLayer::navmesh_parse_source_geometry: each cell's navigation outlines, layer by layer,
-// as traversable outlines, and with static_colliders or both, its collision polygons in physics
-// layers whose collision_layer shares a bit with parsed_collision_mask, as obstructions.
 void add_tiles(SourceGeometry2D& out, const world::World& world, asset::Assets& assets,
                const Affine2D& root, const world::Tree2D& tree, entt::entity entity,
                const NavigationPolygon& settings, std::vector<std::string>* warnings) {
@@ -572,7 +540,7 @@ void parse_2d(const world::World& world, asset::Assets& assets, const world::Tre
     }
 }
 
-} // namespace
+}
 
 SourceGeometry3D parse_source_geometry(const world::World& world, asset::Assets& assets,
                                        entt::entity root, const NavigationMesh& settings,
@@ -608,4 +576,4 @@ SourceGeometry2D parse_source_geometry(const world::World& world, asset::Assets&
     return out;
 }
 
-} // namespace slash::navigation
+}

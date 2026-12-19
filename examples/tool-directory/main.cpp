@@ -1,9 +1,3 @@
-// The tools an MCP client starts with, and the directory that adds the rest as a task needs them.
-//
-// An agent starts with the commands most tasks need and tools_load. Called with no arguments,
-// tools_load lists every command by group; with groups or commands, it adds them to the tools,
-// returns their params and tells the client (notifications/tools/list_changed) to list the tools
-// again. Commands that aren't listed still run by their tool name or through batch.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -38,7 +32,7 @@ std::string tool_names(mcp::Server& server) {
     return names;
 }
 
-} // namespace
+}
 
 int main() {
     slash::world::ComponentRegistry components;
@@ -53,13 +47,11 @@ int main() {
     std::printf("commands: %zu\n", commands.commands().size());
     std::printf("tools: %s\n", tool_names(server).c_str());
 
-    // The directory: each group's commands by name.
     const json::Value directory = call(server, "tools/call", R"({"name":"tools_load"})");
     const json::Value& groups = *directory.find("structuredContent")->find("groups");
     std::printf("groups: %zu\n", groups.as_object().size());
     std::printf("audio: %s\n", json::write(*groups.find("audio"), json::Style::Compact).c_str());
 
-    // Loading the audio group and one command makes them tools, with their params.
     const json::Value loaded = call(server, "tools/call",
                                     R"({"name":"tools_load","arguments":
                                         {"groups":["audio"],"commands":["light.sample"]}})");
@@ -72,7 +64,6 @@ int main() {
     }
     std::printf("tools now: %s\n", tool_names(server).c_str());
 
-    // A misspelled group is named back.
     const json::Value wrong =
         call(server, "tools/call", R"({"name":"tools_load","arguments":{"groups":["phyiscs"]}})");
     std::printf("error: %s\n",

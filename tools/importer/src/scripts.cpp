@@ -19,8 +19,6 @@
 namespace slash::importer {
 namespace {
 
-// --- Text ---------------------------------------------------------------------------------------
-
 bool is_space(char c) {
     return c == ' ' || c == '\t' || c == '\r';
 }
@@ -29,7 +27,6 @@ bool is_digit_char(char c) {
     return c >= '0' && c <= '9';
 }
 
-// The identifier text starts with, or "".
 std::string_view leading_identifier(std::string_view text) {
     std::size_t end = 0;
     while (end < text.size() && is_identifier_char(text[end])) {
@@ -38,8 +35,6 @@ std::string_view leading_identifier(std::string_view text) {
     return text.substr(0, end);
 }
 
-// Calls visit(i, depth) for each character of text outside string literals, with the depth of
-// brackets around it, and returns the depth at the end.
 template <typename Visit>
 int scan_code(std::string_view text, Visit visit) {
     int depth = 0;
@@ -59,7 +54,7 @@ int scan_code(std::string_view text, Visit visit) {
             continue;
         }
         if (c == '#') {
-            break; // a comment
+            break;
         }
         if (c == '(' || c == '[' || c == '{') {
             ++depth;
@@ -73,7 +68,6 @@ int scan_code(std::string_view text, Visit visit) {
     return depth;
 }
 
-// text without its comment.
 std::string_view without_comment(std::string_view text) {
     std::size_t end = text.size();
     char quote = '\0';
@@ -95,7 +89,6 @@ std::string_view without_comment(std::string_view text) {
     return trim_blanks(text.substr(0, end));
 }
 
-// Where the first of chars is outside brackets and strings, or npos.
 std::size_t find_top(std::string_view text, std::string_view chars) {
     std::size_t found = std::string_view::npos;
     scan_code(text, [&](std::size_t i, int depth) {
@@ -108,7 +101,6 @@ std::size_t find_top(std::string_view text, std::string_view chars) {
     return found;
 }
 
-// text split at each separator outside brackets and strings.
 std::vector<std::string_view> split_top(std::string_view text, char separator) {
     std::vector<std::string_view> parts;
     std::size_t start = 0;
@@ -126,7 +118,6 @@ std::vector<std::string_view> split_top(std::string_view text, char separator) {
     return parts;
 }
 
-// The text inside the brackets opening at text[open], or nullopt when they don't close.
 std::optional<std::string_view> bracketed(std::string_view text, std::size_t open,
                                           std::size_t* close = nullptr) {
     std::optional<std::string_view> found;
@@ -144,7 +135,6 @@ std::optional<std::string_view> bracketed(std::string_view text, std::size_t ope
     return found;
 }
 
-// text as a C++ string literal.
 std::string cpp_string(std::string_view text) {
     std::string out = "\"";
     for (const char c : text) {
@@ -162,9 +152,6 @@ std::string cpp_string(std::string_view text) {
     return out + "\"";
 }
 
-// text as C++ string literals starting at column, broken after spaces into literals on lines of
-// their own, at the same column, so no line passes 100 columns with after characters following
-// the last.
 std::string cpp_strings(std::string_view text, std::size_t column, std::size_t after) {
     constexpr std::size_t kColumns = 100;
     std::vector<std::string> words;
@@ -189,8 +176,6 @@ std::string cpp_strings(std::string_view text, std::size_t column, std::size_t a
     return out + "\"" + piece + "\"";
 }
 
-// A GDScript string literal's text, or nullopt for anything else. Takes &"..." (a StringName)
-// and ^"..." (a NodePath) too.
 std::optional<std::string> string_literal(std::string_view text) {
     if (!text.empty() && (text.front() == '&' || text.front() == '^')) {
         text.remove_prefix(1);
@@ -204,7 +189,7 @@ std::optional<std::string> string_literal(std::string_view text) {
     for (std::size_t i = 1; i + 1 < text.size(); ++i) {
         char c = text[i];
         if (c == quote) {
-            return std::nullopt; // two literals
+            return std::nullopt;
         }
         if (c == '\\' && i + 2 < text.size()) {
             c = text[++i];
@@ -224,25 +209,41 @@ std::optional<std::string> string_literal(std::string_view text) {
     return out;
 }
 
-// --- Names --------------------------------------------------------------------------------------
+constexpr auto kKeywords =
+    std::to_array<std::string_view>({"alignas",       "alignof",     "and",
+                                     "and_eq",        "asm",         "auto",
+                                     "bitand",        "bitor",       "bool",
+                                     "break",         "case",        "catch",
+                                     "char",          "char8_t",     "char16_t",
+                                     "char32_t",      "class",       "compl",
+                                     "concept",       "const",       "consteval",
+                                     "constexpr",     "constinit",   "const_cast",
+                                     "continue",      "co_await",    "co_return",
+                                     "co_yield",      "decltype",    "default",
+                                     "delete",        "do",          "double",
+                                     "dynamic_cast",  "else",        "enum",
+                                     "explicit",      "export",      "extern",
+                                     "false",         "float",       "for",
+                                     "friend",        "goto",        "if",
+                                     "inline",        "int",         "long",
+                                     "mutable",       "namespace",   "new",
+                                     "noexcept",      "not",         "not_eq",
+                                     "nullptr",       "operator",    "or",
+                                     "or_eq",         "private",     "protected",
+                                     "public",        "register",    "reinterpret_cast",
+                                     "requires",      "return",      "short",
+                                     "signed",        "sizeof",      "static",
+                                     "static_assert", "static_cast", "struct",
+                                     "switch",        "template",    "this",
+                                     "thread_local",  "throw",       "true",
+                                     "try",           "typedef",     "typeid",
+                                     "typename",      "union",       "unsigned",
+                                     "using",         "virtual",     "void",
+                                     "volatile",      "wchar_t",     "while",
+                                     "xor",           "xor_eq",      "std",
+                                     "slash",         "entt",        "imported",
+                                     "World",         "run",         "NULL"});
 
-constexpr auto kKeywords = std::to_array<std::string_view>(
-    {"alignas", "alignof", "and", "and_eq", "asm", "auto", "bitand", "bitor", "bool", "break",
-     "case", "catch", "char", "char8_t", "char16_t", "char32_t", "class", "compl", "concept",
-     "const", "consteval", "constexpr", "constinit", "const_cast", "continue", "co_await",
-     "co_return", "co_yield", "decltype", "default", "delete", "do", "double", "dynamic_cast",
-     "else", "enum", "explicit", "export", "extern", "false", "float", "for", "friend", "goto",
-     "if", "inline", "int", "long", "mutable", "namespace", "new", "noexcept", "not", "not_eq",
-     "nullptr", "operator", "or", "or_eq", "private", "protected", "public", "register",
-     "reinterpret_cast", "requires", "return", "short", "signed", "sizeof", "static",
-     "static_assert", "static_cast", "struct", "switch", "template", "this", "thread_local",
-     "throw", "true", "try", "typedef", "typeid", "typename", "union", "unsigned", "using",
-     "virtual", "void", "volatile", "wchar_t", "while", "xor", "xor_eq",
-     // Names the skeletons use themselves.
-     "std", "slash", "entt", "imported", "World", "run", "NULL"});
-
-// A variable's or function's name in C++: without the leading underscores GDScript marks private
-// names with.
 std::string member_name(std::string_view name) {
     while (name.size() > 1 && name.front() == '_') {
         name.remove_prefix(1);
@@ -250,7 +251,6 @@ std::string member_name(std::string_view name) {
     return cpp_identifier(name);
 }
 
-// "MAX_HEALTH" -> "kMaxHealth".
 std::string constant_name(std::string_view name) {
     std::string out = "k";
     for (const std::string_view part : split_path(name, '_')) {
@@ -271,7 +271,6 @@ std::string constant_name(std::string_view name) {
     return cpp_identifier(out.size() > 1 ? out : "kValue");
 }
 
-// A name not yet in taken, made from base, and now in it.
 std::string unique_name(std::string base, std::set<std::string>& taken) {
     while (taken.contains(base)) {
         base += '_';
@@ -280,15 +279,9 @@ std::string unique_name(std::string base, std::set<std::string>& taken) {
     return base;
 }
 
-// --- Types and values ---------------------------------------------------------------------------
-
-// A type a GDScript declaration names, as C++.
-// Every member has an initializer so designated initializers may skip any of them without
-// tripping GCC's -Wmissing-field-initializers.
 struct Mapped {
     std::string type{};    // NOLINT(readability-redundant-member-init)
     std::string comment{}; // NOLINT(readability-redundant-member-init): what it was, where the
-                           // C++ type doesn't say
     FieldKind kind = FieldKind::Value;
 };
 
@@ -303,7 +296,6 @@ Mapped string_map_of(const Mapped& item, const std::string& name) {
             .comment = item.comment.empty() ? "" : name};
 }
 
-// An initializer() result as a standalone C++ expression.
 std::string as_expression(const std::string& init, const std::string& type) {
     return init.starts_with(" = ") ? init.substr(3) : type + init;
 }
@@ -328,7 +320,6 @@ bool is_resource_type(std::string_view type) {
            ((ends("Shape2D") || ends("Shape3D")) && !starts("Collision"));
 }
 
-// Godot's own types SlashEngine has no field type for.
 bool is_other_builtin(std::string_view type) {
     static constexpr auto kNames = std::to_array<std::string_view>(
         {"Transform2D", "Transform3D", "Basis", "Plane", "AABB", "Projection", "Callable", "Signal",
@@ -338,11 +329,9 @@ bool is_other_builtin(std::string_view type) {
 
 struct Context {
     const GdscriptOptions* options = nullptr;
-    // Constants by their GDScript names: their C++ names and types ("" when they don't
-    // translate).
     std::map<std::string, std::pair<std::string, std::string>> constants;
-    std::set<std::string> enums;                    // GDScript names of named enums
-    std::map<std::string, std::string> enum_values; // "State.IDLE" and "IDLE" -> C++
+    std::set<std::string> enums;
+    std::map<std::string, std::string> enum_values;
 };
 
 Mapped map_type(std::string_view type, const Context& context) {
@@ -427,20 +416,15 @@ Mapped map_type(std::string_view type, const Context& context) {
     if (is_resource_type(type)) {
         return {.type = "std::string", .comment = name + ": its path"};
     }
-    // A node class, Godot's or one of the game's: the entity it is.
     return {.type = "entt::entity", .comment = name, .kind = FieldKind::Entity};
 }
 
-// A value written in GDScript, as C++.
 struct Translated {
-    // Its natural C++ type: "" for an empty list or dictionary, "null". Every member has an
-    // initializer, as Mapped's do.
     std::string type{};    // NOLINT(readability-redundant-member-init)
     std::string value{};   // NOLINT(readability-redundant-member-init): as a C++ expression
     std::string comment{}; // NOLINT(readability-redundant-member-init)
 };
 
-// A number literal: ints as written without '_', floats with an F suffix.
 std::optional<Translated> number(std::string_view text) {
     std::string digits;
     std::size_t i = 0;
@@ -511,8 +495,6 @@ std::optional<Translated> number(std::string_view text) {
     return Translated{.type = "float", .value = digits + "F"};
 }
 
-// The number a literal from number() stands for: floats lose their F suffix, hex and binary ints
-// are read in their base.
 double number_value(const Translated& value) {
     std::string text = value.value;
     if (value.type == "float") {
@@ -533,7 +515,6 @@ double number_value(const Translated& value) {
     return std::stod(text);
 }
 
-// value as a float expression: "2" -> "2.0F".
 std::string as_float(const Translated& value) {
     if (value.type == "int" && !value.value.starts_with("0x") && !value.value.starts_with("0b") &&
         !value.value.starts_with("-0x")) {
@@ -545,7 +526,6 @@ std::string as_float(const Translated& value) {
     return value.value;
 }
 
-// Godot's named colors that games use most, as Color's constants define them.
 std::optional<std::array<float, 4>> named_color(std::string_view name) {
     static const std::map<std::string_view, std::array<float, 4>> kColors{
         {"BLACK", {0.0F, 0.0F, 0.0F, 1.0F}},
@@ -576,11 +556,10 @@ std::string float_text(float value) {
 
 std::string double_text(double value) {
     std::string text = float_text(static_cast<float>(value));
-    text.pop_back(); // the F
+    text.pop_back();
     return text;
 }
 
-// Where the identifier that ends at `end` starts.
 std::size_t identifier_start(std::string_view text, std::size_t end, bool at_sign = false) {
     while (end > 0 && (is_identifier_char(text[end - 1]) || (at_sign && text[end - 1] == '@'))) {
         --end;
@@ -622,7 +601,6 @@ std::optional<std::array<float, 4>> hex_color(std::string_view text) {
 
 std::optional<Translated> translate(std::string_view text, const Context& context);
 
-// Vector2(1, 2), Vector2.ZERO and the like.
 std::optional<Translated> vector(std::string_view text, const Context& context) {
     struct Kind {
         std::string_view name;
@@ -651,7 +629,7 @@ std::optional<Translated> vector(std::string_view text, const Context& context) 
             }
             std::array<int, 3> axes = found->second;
             if (kind.size == 3 && (rest == ".UP" || rest == ".DOWN")) {
-                axes[1] = -axes[1]; // Vector3's up is +Y
+                axes[1] = -axes[1];
             }
             if (kind.size == 2 && axes[2] != 0) {
                 return std::nullopt;
@@ -686,7 +664,6 @@ std::optional<Translated> vector(std::string_view text, const Context& context) 
     return std::nullopt;
 }
 
-// Color(1, 0.5, 0), Color("#ff8000"), Color.RED and the like.
 std::optional<Translated> color(std::string_view text, const Context& context) {
     const Translated base{.type = "slash::Vec4", .comment = "Color"};
     if (text.starts_with("Color.") && !text.starts_with("Color.html")) {
@@ -800,7 +777,6 @@ std::optional<Translated> translate(std::string_view text, const Context& contex
     return std::nullopt;
 }
 
-// A translated value as the initializer of a field of a type: " = 1.0F", "{1.0F, 2.0F}" or "".
 std::optional<std::string> initializer(const Translated& value, const std::string& type) {
     if (value.type == "null" || value.type == "[]" || value.type == "{}") {
         if (type == "slash::json::Value") {
@@ -842,9 +818,6 @@ std::optional<std::string> initializer(const Translated& value, const std::strin
     return std::nullopt;
 }
 
-// --- Reading GDScript ---------------------------------------------------------------------------
-
-// A line of the file, with its number from 1.
 struct Line {
     int number = 0;
     std::string_view text;
@@ -885,7 +858,6 @@ std::string detab(std::string_view line) {
     return out;
 }
 
-// A function's body: the indented lines after its declaration, one indent less.
 std::vector<std::string> body_lines(const std::vector<Line>& lines, std::size_t from) {
     std::size_t end = from;
     while (end < lines.size()) {
@@ -895,7 +867,6 @@ std::vector<std::string> body_lines(const std::vector<Line>& lines, std::size_t 
         }
         ++end;
     }
-    // Comments and blank lines at the end belong to what follows.
     while (end > from &&
            (trim_blanks(lines[end - 1].text).empty() || lines[end - 1].text.starts_with('#'))) {
         --end;
@@ -920,9 +891,8 @@ std::vector<std::string> body_lines(const std::vector<Line>& lines, std::size_t 
     return body;
 }
 
-// The annotations at the start of a line, such as @export_range(0, 10), and what follows them.
 struct Annotated {
-    std::vector<std::pair<std::string, std::string>> annotations; // name, arguments
+    std::vector<std::pair<std::string, std::string>> annotations;
     std::string_view rest;
 };
 
@@ -947,12 +917,11 @@ Annotated annotations_of(std::string_view text) {
     return out;
 }
 
-// A declaration's name, type and value: "speed: float = 2.0", "count := 0", "x = 1", "y".
 struct Declared {
     std::string name;
-    std::string type;       // as written, or "" when inferred or left out
-    std::string value;      // as written, or ""
-    bool accessors = false; // a setter or getter follows
+    std::string type;
+    std::string value;
+    bool accessors = false;
 };
 
 Declared declared(std::string_view text) {
@@ -960,7 +929,6 @@ Declared declared(std::string_view text) {
     text = trim_blanks(text);
     out.name = std::string(leading_identifier(text));
     std::string_view rest = trim_blanks(text.substr(out.name.size()));
-    // A setter or getter starts at a ':' after the value, or right after the type.
     const auto take_value = [&](std::string_view value) {
         if (const std::size_t colon = find_top(value, ":"); colon != std::string_view::npos) {
             out.accessors = true;
@@ -985,15 +953,12 @@ Declared declared(std::string_view text) {
     return out;
 }
 
-// The C++ type and initializer of a variable or parameter.
 struct Typed {
     Mapped mapped;
-    std::string init;         // " = 1.0F", "{...}" or ""
-    std::string untranslated; // the value as written, when it didn't translate
+    std::string init;
+    std::string untranslated;
 };
 
-// The initializer of a variable of a mapped type from its value as written (in GDScript's
-// syntax), and that value when it doesn't translate.
 Typed typed(Mapped mapped, std::string_view text, const std::optional<Translated>& value,
             const Context& context) {
     Typed out;
@@ -1008,7 +973,6 @@ Typed typed(Mapped mapped, std::string_view text, const std::optional<Translated
             return out;
         }
     }
-    // A list for a typed array, item by item.
     const std::string_view list = text;
     if (!value && out.mapped.type.starts_with("std::vector<") && list.starts_with('[') &&
         list.ends_with(']')) {
@@ -1062,7 +1026,6 @@ Typed type_of(const Declared& declaration, const Context& context) {
     return typed(std::move(mapped), declaration.value, value, context);
 }
 
-// A parameter's C++ type: strings, lists and JSON by const reference.
 std::string parameter_type(const std::string& type) {
     if (type == "std::string" || type.starts_with("std::vector") || type.starts_with("std::map") ||
         type == "slash::json::Value") {
@@ -1093,7 +1056,7 @@ std::vector<ScriptParam> parameters(std::string_view text, const Context& contex
     return out;
 }
 
-} // namespace
+}
 
 std::string cpp_identifier(std::string_view name) {
     std::string out;
@@ -1189,20 +1152,17 @@ bool is_engine_system(std::string_view name) {
 
 namespace {
 
-// A top-level declaration of a GDScript file: its lines joined, without comments.
 struct Declaration {
     std::string code;
-    std::string doc;      // its ## comment
-    int line = 0;         // where it starts, from 1
-    std::size_t next = 0; // the index of the line after it
+    std::string doc;
+    int line = 0;
+    std::size_t next = 0;
 };
 
-// The file's top-level declarations, and the class's ## comment: the one before its first
-// member that a blank line or extends follows.
 std::vector<Declaration> declarations_of(const std::vector<Line>& lines, std::string& class_doc) {
     std::vector<Declaration> out;
     std::string doc;
-    bool member = false; // a declaration other than extends and class_name seen
+    bool member = false;
     for (std::size_t i = 0; i < lines.size();) {
         const std::string_view line = lines[i].text;
         if (trim_blanks(line).empty()) {
@@ -1261,7 +1221,6 @@ std::vector<Declaration> declarations_of(const std::vector<Line>& lines, std::st
     return out;
 }
 
-// Reads `const NAME := value` into a constant, translated when it can be.
 ScriptConstant read_constant(std::string_view code, const Context& context) {
     const Declared declaration = declared(code);
     ScriptConstant constant;
@@ -1287,7 +1246,6 @@ ScriptConstant read_constant(std::string_view code, const Context& context) {
     return constant;
 }
 
-// Reads `enum Name {A, B = 2}` into an enum, noting its values in the context.
 std::optional<ScriptEnum> read_enum(std::string_view code, Context& context) {
     ScriptEnum out;
     out.declaration = "enum " + std::string(code);
@@ -1331,14 +1289,12 @@ std::optional<ScriptEnum> read_enum(std::string_view code, Context& context) {
 
 using Annotations = std::vector<std::pair<std::string, std::string>>;
 
-// Whether an annotation on a line of its own belongs to the declaration after it.
 bool carries(std::string_view annotation) {
     return annotation != "tool" && annotation != "icon" && annotation != "static_unload" &&
            annotation != "export_group" && annotation != "export_subgroup" &&
            annotation != "export_category";
 }
 
-// Reads `var name: Type = value` into a field, with what its annotations say.
 ScriptField read_variable(const Declared& declaration, const Annotations& annotations,
                           const Context& context) {
     ScriptField field;
@@ -1388,7 +1344,6 @@ ScriptField read_variable(const Declared& declaration, const Annotations& annota
     return field;
 }
 
-// Reads `func name(params) -> Type:` and the body after it into a function.
 ScriptFunction read_function(std::string_view code, const Declaration& declaration,
                              const std::vector<Line>& lines, const Context& context) {
     ScriptFunction function;
@@ -1417,14 +1372,13 @@ ScriptFunction read_function(std::string_view code, const Declaration& declarati
     function.declaration = std::string(
         trim_blanks(whole.substr(0, colon == std::string_view::npos ? whole.size() : colon + 1)));
     if (rest.starts_with(':') && !trim_blanks(rest.substr(1)).empty()) {
-        function.body.emplace_back(trim_blanks(rest.substr(1))); // func f(): return 1
+        function.body.emplace_back(trim_blanks(rest.substr(1)));
     }
     std::vector<std::string> body = body_lines(lines, declaration.next);
     function.body.insert(function.body.end(), body.begin(), body.end());
     return function;
 }
 
-// Sets the script's path and the names its code takes from the file's.
 void name_script(Script& script, std::string_view path) {
     script.path = std::string(path);
     std::string stem = snake_case(file_stem(path));
@@ -1434,7 +1388,7 @@ void name_script(Script& script, std::string_view path) {
     script.component = pascal_case(file_stem(path));
 }
 
-} // namespace
+}
 
 Script read_gdscript(std::string_view path, std::string_view text, const GdscriptOptions& options) {
     Script script;
@@ -1444,7 +1398,6 @@ Script read_gdscript(std::string_view path, std::string_view text, const Gdscrip
 
     Context context;
     context.options = &options;
-    // Names a function can't take: the system's, the signals' helpers', enums' and constants'.
     std::set<std::string> functions_taken{"run"};
     for (const Declaration& declaration : declarations) {
         const std::string_view code = annotations_of(declaration.code).rest;
@@ -1459,7 +1412,6 @@ Script read_gdscript(std::string_view path, std::string_view text, const Gdscrip
         }
     }
 
-    // What the script is, its constants and its enums, which variables' values may name.
     for (const Declaration& declaration : declarations) {
         std::string_view code = annotations_of(declaration.code).rest;
         if (code.starts_with("class_name ")) {
@@ -1494,7 +1446,6 @@ Script read_gdscript(std::string_view path, std::string_view text, const Gdscrip
     script.node = !(script.extends.empty() || script.extends == "RefCounted" ||
                     script.extends == "Object" || is_resource_type(script.extends));
 
-    // Variables, signals, functions, and what the skeleton leaves out.
     std::set<std::string> fields_taken;
     Annotations carried;
     std::string carried_doc;
@@ -1583,17 +1534,12 @@ std::string_view engine_name(ScriptSource source) {
 
 namespace {
 
-// --- Reading C# ---------------------------------------------------------------------------------
-
 constexpr std::size_t kNone = std::string_view::npos;
 
 bool is_blank(char c) {
     return is_space(c) || c == '\n';
 }
 
-// C# text with its comments, preprocessor lines and the insides of its string and character
-// literals made spaces, so the brackets and semicolons in them don't count. As long as text, with
-// newlines where it has them.
 std::string csharp_code(std::string_view text) {
     std::string out(text);
     const auto blank = [&](std::size_t from, std::size_t to) {
@@ -1650,7 +1596,6 @@ std::string csharp_code(std::string_view text) {
             i = j + 1;
             continue;
         }
-        // "...", @"...", $"...", $@"..." and """...""".
         std::size_t quote = i;
         bool verbatim = false;
         while (quote < text.size() && (text[quote] == '@' || text[quote] == '$')) {
@@ -1665,7 +1610,7 @@ std::string csharp_code(std::string_view text) {
         while (quote + run < text.size() && text[quote + run] == '"') {
             ++run;
         }
-        if (run >= 3) { // a raw string, closed by as many quotes
+        if (run >= 3) {
             const std::size_t close = text.find(std::string(run, '"'), quote + run);
             const std::size_t end = close == kNone ? text.size() : close;
             blank(quote + run, end);
@@ -1676,7 +1621,7 @@ std::string csharp_code(std::string_view text) {
         while (j < text.size()) {
             const bool doubled =
                 verbatim && text[j] == '"' && j + 1 < text.size() && text[j + 1] == '"';
-            if (doubled || (!verbatim && text[j] == '\\')) { // "" in @"...", or an escape
+            if (doubled || (!verbatim && text[j] == '\\')) {
                 j += 2;
             } else if (text[j] == '"' || (!verbatim && text[j] == '\n')) {
                 break;
@@ -1691,7 +1636,6 @@ std::string csharp_code(std::string_view text) {
     return out;
 }
 
-// Where the bracket opening at code[open] closes, counting only its own kind, or kNone.
 std::size_t closing(std::string_view code, std::size_t open) {
     const char opener = code[open];
     char closer = '>';
@@ -1713,13 +1657,11 @@ std::size_t closing(std::string_view code, std::size_t open) {
     return kNone;
 }
 
-// Whether word is at code[at], not part of a longer name.
 bool word_at(std::string_view code, std::size_t at, std::string_view word) {
     return code.substr(at).starts_with(word) && (at == 0 || !is_identifier_char(code[at - 1])) &&
            (at + word.size() == code.size() || !is_identifier_char(code[at + word.size()]));
 }
 
-// text without the spaces and newlines around it.
 std::string_view stripped(std::string_view text) {
     while (!text.empty() && is_blank(text.front())) {
         text.remove_prefix(1);
@@ -1738,7 +1680,6 @@ std::size_t skip_blanks(std::string_view code, std::size_t at, std::size_t end =
     return at;
 }
 
-// text on one line: each run of spaces and newlines outside strings one space.
 std::string one_line(std::string_view text) {
     std::string out;
     bool space = false;
@@ -1770,7 +1711,6 @@ std::string one_line(std::string_view text) {
     return out;
 }
 
-// Where code has an assignment's '=' outside brackets, or kNone: not ==, =>, !=, <= or >=.
 std::size_t assignment_at(std::string_view code) {
     int depth = 0;
     for (std::size_t i = 0; i < code.size(); ++i) {
@@ -1792,7 +1732,6 @@ std::size_t assignment_at(std::string_view code) {
     return kNone;
 }
 
-// Where code has "=>" outside brackets, or kNone.
 std::size_t arrow_at(std::string_view code) {
     int depth = 0;
     for (std::size_t i = 0; i + 1 < code.size(); ++i) {
@@ -1808,8 +1747,6 @@ std::size_t arrow_at(std::string_view code) {
     return kNone;
 }
 
-// code split at each separator outside brackets, generic types' angle brackets included where
-// no '=' comes before them in the piece.
 std::vector<std::string_view> split_declarators(std::string_view code, char separator) {
     std::vector<std::string_view> parts;
     int depth = 0;
@@ -1840,8 +1777,6 @@ std::vector<std::string_view> split_declarators(std::string_view code, char sepa
     return parts;
 }
 
-// A C# member's name in C++: snake_case, without the m_ and _ that mark private fields or the @
-// that lets a keyword be a name. "moveSpeed" -> "move_speed", "_Ready" -> "ready".
 std::string csharp_member_name(std::string_view name) {
     if (name.starts_with('@')) {
         name.remove_prefix(1);
@@ -1855,8 +1790,6 @@ std::string csharp_member_name(std::string_view name) {
     return cpp_identifier(snake_case(name));
 }
 
-// A C# type's name without namespaces, global:: or nullable marks:
-// "System.Collections.Generic.List<UnityEngine.GameObject>?" -> "List<GameObject>".
 std::string plain_type(std::string_view type) {
     std::string out;
     std::size_t segment = 0;
@@ -1879,7 +1812,6 @@ std::string plain_type(std::string_view type) {
     return out;
 }
 
-// The arguments of a generic type: "Dictionary<string,int>" -> {"string", "int"}.
 std::vector<std::string_view> generic_args(std::string_view type) {
     const std::size_t open = type.find('<');
     if (open == kNone || !type.ends_with('>')) {
@@ -1888,11 +1820,10 @@ std::vector<std::string_view> generic_args(std::string_view type) {
     return split_declarators(type.substr(open + 1, type.size() - open - 2), ',');
 }
 
-// An attribute of a C# declaration: [SerializeField], [Range(0, 10)], [field: SerializeField].
 struct Attribute {
-    std::string name;              // without its namespace and the Attribute suffix
-    std::vector<std::string> args; // as written
-    std::string target;            // "field" in [field: SerializeField], or ""
+    std::string name;
+    std::vector<std::string> args;
+    std::string target;
 };
 
 std::vector<Attribute> attributes_of(std::string_view inside) {
@@ -1924,7 +1855,6 @@ std::vector<Attribute> attributes_of(std::string_view inside) {
     return out;
 }
 
-// The text of the /// comments in text, without their XML tags, on one line.
 std::string xml_doc(std::string_view text) {
     std::string out;
     std::size_t start = 0;
@@ -1960,7 +1890,6 @@ std::string xml_doc(std::string_view text) {
     return doc;
 }
 
-// A number literal of C#, without its type suffix: "2.5f" -> "2.5".
 std::string without_suffix(std::string_view text) {
     std::string out;
     for (std::size_t i = 0; i < text.size(); ++i) {
@@ -1992,7 +1921,6 @@ std::string without_suffix(std::string_view text) {
     return out;
 }
 
-// Unity's named colors, as Color's properties define them.
 std::optional<std::array<float, 4>> unity_color(std::string_view name) {
     static const std::map<std::string_view, std::array<float, 4>> kColors{
         {"black", {0.0F, 0.0F, 0.0F, 1.0F}}, {"white", {1.0F, 1.0F, 1.0F, 1.0F}},
@@ -2005,7 +1933,6 @@ std::optional<std::array<float, 4>> unity_color(std::string_view name) {
     return found != kColors.end() ? std::optional(found->second) : std::nullopt;
 }
 
-// "DarkGreen" -> "DARK_GREEN", as Godot's C# Colors name GDScript's Color constants.
 std::string upper_snake(std::string_view name) {
     std::string out = snake_case(name);
     for (char& c : out) {
@@ -2016,9 +1943,6 @@ std::string upper_snake(std::string_view name) {
     return out;
 }
 
-// A C# value as GDScript writes it, for translate(): "new Vector2(1f, 2f)" -> "Vector2(1, 2)",
-// "Vector2.zero" -> "Vector2.ZERO", "new int[] { 1, 2 }" -> "[1, 2]". type is the C# type of
-// what it initializes, for new() and new(1, 2).
 std::string gdscript_value(std::string_view text, std::string_view type, ScriptSource source) {
     std::string value = one_line(stripped(text));
     if (value.empty()) {
@@ -2030,7 +1954,6 @@ std::string gdscript_value(std::string_view text, std::string_view type, ScriptS
     if (value == "default" || value.starts_with("default(")) {
         return "null";
     }
-    // A verbatim string, with its doubled quotes.
     if (value.starts_with("@\"") && value.ends_with('"') && value.size() >= 3) {
         std::string out = "\"";
         for (std::size_t i = 2; i + 1 < value.size(); ++i) {
@@ -2049,13 +1972,11 @@ std::string gdscript_value(std::string_view text, std::string_view type, ScriptS
         return value;
     }
     value = without_suffix(value);
-    // Collections: { 1, 2 }, new int[] { 1, 2 }, new List<int> { 1, 2 }, new List<int>().
     if (value.starts_with("new ") || value.starts_with("new(") || value.starts_with('{')) {
         std::string_view rest = value;
         if (rest.starts_with("new")) {
             rest = stripped(rest.substr(3));
         }
-        // The first of each follows the type created, whatever brackets come after.
         const std::size_t brace = rest.find('{');
         const std::size_t paren = rest.find('(');
         std::string created = std::string(stripped(rest.substr(0, std::min(brace, paren))));
@@ -2118,7 +2039,6 @@ std::string gdscript_value(std::string_view text, std::string_view type, ScriptS
         }
         return created + std::string(rest);
     }
-    // Static members: Vector2.zero, Color.red, Colors.Red, Mathf.PI.
     const std::size_t dot = value.find('.');
     if (dot != kNone && dot + 1 < value.size() &&
         std::ranges::all_of(std::string_view(value).substr(dot + 1), is_identifier_char)) {
@@ -2143,7 +2063,6 @@ std::string gdscript_value(std::string_view text, std::string_view type, ScriptS
                 return "Color(" + join(parts, ", ") + ")";
             }
             if (owner.starts_with("Vector")) {
-                // Unity's directions as Unity has them, +Y up.
                 static const std::map<std::string_view, std::array<int, 3>> kAxes{
                     {"zero", {0, 0, 0}},    {"one", {1, 1, 1}},   {"up", {0, 1, 0}},
                     {"down", {0, -1, 0}},   {"left", {-1, 0, 0}}, {"right", {1, 0, 0}},
@@ -2177,7 +2096,6 @@ std::string gdscript_value(std::string_view text, std::string_view type, ScriptS
     return value;
 }
 
-// Unity's types of assets, which a field holds the path of.
 bool is_unity_asset(std::string_view type) {
     static constexpr auto kNames = std::to_array<std::string_view>({"Sprite",
                                                                     "Texture",
@@ -2215,7 +2133,6 @@ bool is_unity_asset(std::string_view type) {
     return contains(kNames, type);
 }
 
-// Unity's components and objects, which a field holds the entity of.
 bool is_unity_object(std::string_view type) {
     static constexpr auto kNames = std::to_array<std::string_view>({"GameObject",
                                                                     "Transform",
@@ -2268,7 +2185,6 @@ bool is_unity_object(std::string_view type) {
     return contains(kNames, type);
 }
 
-// Unity's enums that games' fields use most, which scenes save as numbers.
 bool is_unity_enum(std::string_view type) {
     static constexpr auto kNames = std::to_array<std::string_view>(
         {"KeyCode", "ForceMode2D", "RigidbodyType2D", "Space", "FilterMode", "TextAnchor",
@@ -2342,20 +2258,18 @@ public:
 private:
     struct Class {
         std::string name;
-        std::vector<std::string> bases; // after ':', without namespaces
-        std::size_t start = 0;          // where its attributes and modifiers start
-        std::size_t keyword = 0;        // where "class" is
-        std::size_t open = 0;           // its braces
+        std::vector<std::string> bases;
+        std::size_t start = 0;
+        std::size_t keyword = 0;
+        std::size_t open = 0;
         std::size_t close = 0;
-        int depth = 0; // braces around it
+        int depth = 0;
     };
 
-    // A member of a class: its attributes and declaration, and its braces when it has a body
-    // in them.
     struct Member {
-        std::size_t doc_from = 0; // where the comments before it start
+        std::size_t doc_from = 0;
         std::size_t start = 0;
-        std::size_t end = 0; // past its ';' or '}'
+        std::size_t end = 0;
         std::size_t open = kNone;
         std::size_t close = kNone;
     };
@@ -2378,15 +2292,15 @@ private:
             if (!keyword) {
                 continue;
             }
-            std::size_t after = i + 6; // struct or record
+            std::size_t after = i + 6;
             if (code_[i] == 'i') {
-                after = i + 9; // interface
+                after = i + 9;
             } else if (code_[i] == 'c') {
-                after = i + 5; // class
+                after = i + 5;
             }
             std::size_t p = skip_blanks(code_, after);
             if (code_.substr(p).starts_with("class") || code_.substr(p).starts_with("struct")) {
-                p = skip_blanks(code_, p + (code_[p] == 'c' ? 5 : 6)); // record class X
+                p = skip_blanks(code_, p + (code_[p] == 'c' ? 5 : 6));
             }
             const std::string_view name = leading_identifier(code_.substr(p));
             const std::size_t open = code_.find_first_of("{;", p);
@@ -2414,7 +2328,7 @@ private:
                 const std::size_t close = closing(header, 0);
                 header = close == kNone ? std::string_view() : stripped(header.substr(close + 1));
             }
-            if (header.starts_with('(')) { // a primary constructor
+            if (header.starts_with('(')) {
                 const std::size_t close = closing(header, 0);
                 header = close == kNone ? std::string_view() : stripped(header.substr(close + 1));
             }
@@ -2466,13 +2380,12 @@ private:
                     }
                     const std::string_view head = code_.substr(pos, i - pos);
                     if (assignment_at(head) != kNone || arrow_at(head) != kNone) {
-                        i = close; // braces in a value
+                        i = close;
                         continue;
                     }
                     member.open = i;
                     member.close = close;
                     member.end = close + 1;
-                    // A property's initializer: { get; set; } = 5;
                     if (const std::size_t next = skip_blanks(code_, close + 1, to);
                         next < to && code_[next] == '=' && code_[next + 1] != '>') {
                         const std::size_t semicolon = code_.find(';', next);
@@ -2495,8 +2408,6 @@ private:
                        text_.begin(), text_.begin() + static_cast<std::ptrdiff_t>(offset), '\n'));
     }
 
-    // The lines in a body's braces, one indent less than the least indented, tabs as four
-    // spaces.
     [[nodiscard]] std::vector<std::string> body_of(std::size_t open, std::size_t close) const {
         std::vector<std::string> lines;
         const std::string_view inside = text_.substr(open + 1, close - open - 1);
@@ -2528,17 +2439,15 @@ private:
         return lines;
     }
 
-    // The parameters inside a method's parentheses.
     [[nodiscard]] std::vector<ScriptParam> parameters_of(std::string_view code,
                                                          std::string_view text) const {
         std::vector<ScriptParam> out;
         std::set<std::string> taken{"world", "entity", "self", "data", "tick_seconds"};
         for (const std::string_view piece : split_declarators(code, ',')) {
-            // The same piece of the text as written, for its source.
             const auto at = static_cast<std::size_t>(piece.data() - code.data());
             std::string_view part = piece;
             std::string_view written = text.substr(at, piece.size());
-            while (part.starts_with('[')) { // [CallerMemberName] string name = ""
+            while (part.starts_with('[')) {
                 const std::size_t close = closing(part, 0);
                 if (close == kNone) {
                     break;
@@ -2572,7 +2481,6 @@ private:
         return out;
     }
 
-    // A C# type as C++.
     [[nodiscard]] Mapped map_csharp(std::string_view written) const {
         const std::string type = plain_type(written);
         if (type.empty() || type == "object" || type == "dynamic" || type == "var") {
@@ -2583,7 +2491,7 @@ private:
             return vector_of(item, type);
         }
         if (type.find('[') != std::string::npos) {
-            return {.type = "slash::json::Value", .comment = type}; // int[,] and the like
+            return {.type = "slash::json::Value", .comment = type};
         }
         if (type == "int" || type == "uint" || type == "short" || type == "ushort" ||
             type == "byte" || type == "sbyte") {
@@ -2640,7 +2548,6 @@ private:
         if (source_ == ScriptSource::UnityCsharp) {
             return map_unity(type);
         }
-        // Godot's types, as GDScript names them.
         std::string gdscript = type;
         for (const auto& [from, to] :
              {std::pair{"Vector2I", "Vector2i"}, std::pair{"Vector3I", "Vector3i"},
@@ -2682,12 +2589,9 @@ private:
         if (contains(kOther, type)) {
             return {.type = "slash::json::Value", .comment = type};
         }
-        // One of the game's own MonoBehaviours, most likely: the entity it is on. The importer
-        // makes it a path or a value when scenes set it to one.
         return {.type = "entt::entity", .comment = type, .kind = FieldKind::Entity};
     }
 
-    // A value as written in C#, translated for a field of a C# type.
     [[nodiscard]] std::optional<Translated> translate_value(std::string_view text,
                                                             std::string_view type) const {
         const std::string value = gdscript_value(text, type, source_);
@@ -2700,7 +2604,6 @@ private:
     void read_members(const Class& main) {
         const std::vector<Member> members = members_of(main.open + 1, main.close);
         functions_taken_.insert(script_.component);
-        // Enums and constants first, which fields' values may name.
         for (const Member& member : members) {
             const Parsed parsed = parse(member);
             const std::string_view first = leading_identifier(parsed.code);
@@ -2749,15 +2652,14 @@ private:
         }
     }
 
-    // A member's attributes, doc, modifiers and the declaration after them.
     struct Parsed {
         std::vector<Attribute> attributes;
         std::set<std::string> modifiers;
         std::string doc;
-        std::string_view code;   // after the modifiers, comments as spaces, up to the body or ';'
-        std::string_view text;   // the same, as written
-        std::size_t offset = 0;  // where text starts in the file
-        std::string declaration; // as written from the modifiers on, on one line
+        std::string_view code;
+        std::string_view text;
+        std::size_t offset = 0;
+        std::string declaration;
     };
 
     [[nodiscard]] Parsed parse(const Member& member) const {
@@ -2815,7 +2717,7 @@ private:
         const std::string_view inside =
             std::string_view(code_).substr(member.open + 1, member.close - member.open - 1);
         for (std::size_t i = 0; i < inside.size(); ++i) {
-            if (inside[i] == '[') { // [InspectorName("...")] on a value
+            if (inside[i] == '[') {
                 const std::size_t close = closing(inside, i);
                 i = close == kNone ? inside.size() : close;
                 continue;
@@ -2840,7 +2742,6 @@ private:
             const std::size_t name_start = identifier_start(left, left.size());
             const std::string name(left.substr(name_start));
             const std::string_view type = stripped(left.substr(0, name_start));
-            // The value as written: the same piece of the text.
             const auto at = static_cast<std::size_t>(piece.data() - parsed.code.data());
             const std::string_view value =
                 stripped(parsed.text.substr(at + equals + 1, piece.size() - equals - 1));
@@ -2861,7 +2762,6 @@ private:
         }
     }
 
-    // Godot's [Signal] delegate void NameEventHandler(...), a signal named Name.
     void read_delegate(const Parsed& parsed) {
         const std::size_t paren = parsed.code.find('(');
         if (attribute(parsed, "Signal") == nullptr || paren == kNone) {
@@ -2890,8 +2790,6 @@ private:
         script_.signals.push_back(std::move(signal));
     }
 
-    // An event, or a UnityEvent field: a signal of its name, taking what its type's arguments
-    // say.
     void read_event(const Parsed& parsed, std::string_view code) {
         for (const std::string_view piece : split_declarators(code, ',')) {
             std::size_t name_end = piece.size();
@@ -2923,7 +2821,6 @@ private:
     }
 
     void read_method(const Member& member, const Parsed& parsed, std::size_t paren) {
-        // The name before the parentheses, after any generic parameters: T Find<T>(...).
         std::size_t name_end = paren;
         while (name_end > 0 && is_blank(parsed.code[name_end - 1])) {
             --name_end;
@@ -2983,7 +2880,6 @@ private:
             function.body.push_back((function.returns == "void" ? "" : "return ") + expression +
                                     ";");
         }
-        // Unity's per-frame messages read the frame's time from Time.deltaTime.
         if (source_ == ScriptSource::UnityCsharp && function.params.empty() &&
             (source_name == "Update" || source_name == "LateUpdate" ||
              source_name == "FixedUpdate")) {
@@ -2999,7 +2895,6 @@ private:
         script_.functions.push_back(std::move(function));
     }
 
-    // A property: a field when it is automatic, a function when it only gets.
     void read_property(const Member& member, const Parsed& parsed) {
         const std::size_t arrow = arrow_at(parsed.code);
         const std::string_view head = stripped(parsed.code.substr(0, arrow));
@@ -3020,7 +2915,7 @@ private:
                                accessors.find("=>") == std::string::npos;
         if (automatic) {
             std::string value;
-            if (member.end > member.close + 1) { // { get; set; } = value;
+            if (member.end > member.close + 1) {
                 const std::string_view after =
                     std::string_view(text_).substr(member.close + 1, member.end - member.close - 2);
                 if (const std::size_t equals = after.find('='); equals != kNone) {
@@ -3039,7 +2934,6 @@ private:
         if (arrow != kNone) {
             function.body.push_back("return " + one_line(parsed.text.substr(arrow + 2)) + ";");
         } else {
-            // The getter's body: get { ... } or get => ...;
             const std::string_view inside =
                 std::string_view(code_).substr(member.open + 1, member.close - member.open - 1);
             for (std::size_t i = 0; i < inside.size(); ++i) {
@@ -3099,7 +2993,6 @@ private:
         }
     }
 
-    // A field of the component, unless it is static, a delegate or a UnityEvent.
     void add_field(const Parsed& parsed, const std::string& type, const std::string& name,
                    const std::string& value, bool property) {
         const std::string plain = plain_type(type);
@@ -3132,7 +3025,7 @@ private:
                 serializable_type && !readonly && attribute(parsed, "NonSerialized") == nullptr &&
                 (serialize_field || (!property && parsed.modifiers.contains("public")));
             if (property && serialize_field) {
-                field.source_name = "<" + name + ">k__BackingField"; // how Unity saves it
+                field.source_name = "<" + name + ">k__BackingField";
             }
             if (const Attribute* tooltip = attribute(parsed, "Tooltip");
                 tooltip != nullptr && !tooltip->args.empty() && field.doc.empty()) {
@@ -3149,7 +3042,6 @@ private:
             }
         } else if (const Attribute* exported = attribute(parsed, "Export"); exported != nullptr) {
             field.exported = true;
-            // [Export(PropertyHint.Range, "0,100,1")]
             if (exported->args.size() >= 2 && exported->args[0].ends_with("Range")) {
                 const auto hint = string_literal(exported->args[1]);
                 const auto parts = hint ? split_top(*hint, ',') : std::vector<std::string_view>();
@@ -3188,25 +3080,23 @@ private:
     }
 
     std::string_view text_;
-    std::string code_text_; // text_ with comments and literals as spaces
+    std::string code_text_;
     std::string_view code_{code_text_};
     ScriptSource source_;
     Script script_;
     Context context_;
-    std::set<std::string> nested_; // the class's nested types
+    std::set<std::string> nested_;
     std::set<std::string> fields_taken_;
     std::set<std::string> functions_taken_{"run"};
 };
 
-} // namespace
+}
 
 Script read_csharp(std::string_view path, std::string_view text, ScriptSource source) {
     return CsharpReader(path, text, source).read();
 }
 
 namespace {
-
-// --- Writing C++ --------------------------------------------------------------------------------
 
 enum class Call : std::uint8_t {
     None,
@@ -3215,7 +3105,7 @@ enum class Call : std::uint8_t {
     Input,
     Destroyed,
     Engine,
-    TriggerEntered, // Unity's messages and Unreal's notifications as bodies touch
+    TriggerEntered,
     TriggerExited,
     CollisionEntered,
     CollisionExited,
@@ -3226,7 +3116,6 @@ struct Virtual {
     Call call;
 };
 
-// Godot's calls to a script's functions, in the order Godot makes them.
 constexpr std::array<Virtual, 15> kVirtuals{{{"_init", Call::Created},
                                              {"_enter_tree", Call::Created},
                                              {"_ready", Call::Created},
@@ -3243,7 +3132,6 @@ constexpr std::array<Virtual, 15> kVirtuals{{{"_init", Call::Created},
                                              {"_gui_input", Call::Engine},
                                              {"_get_configuration_warnings", Call::Engine}}};
 
-// Unity's messages to a MonoBehaviour, in the order Unity sends them.
 constexpr std::array<Virtual, 37> kUnityMessages{{{"Awake", Call::Created},
                                                   {"OnEnable", Call::Created},
                                                   {"Start", Call::Created},
@@ -3282,7 +3170,6 @@ constexpr std::array<Virtual, 37> kUnityMessages{{{"Awake", Call::Created},
                                                   {"OnRenderObject", Call::Engine},
                                                   {"OnPostRender", Call::Engine}}};
 
-// Unreal's calls to an actor's or an actor component's functions, in the order Unreal makes them.
 constexpr std::array<Virtual, 19> kUnrealCalls{{{"PostInitializeComponents", Call::Created},
                                                 {"InitializeComponent", Call::Created},
                                                 {"BeginPlay", Call::Created},
@@ -3303,18 +3190,16 @@ constexpr std::array<Virtual, 19> kUnrealCalls{{{"PostInitializeComponents", Cal
                                                 {"NotifyActorBeginCursorOver", Call::Engine},
                                                 {"NotifyActorEndCursorOver", Call::Engine}}};
 
-// When the engine calls a function of a script, and where in the order it calls them.
 std::pair<Call, int> call_and_order(const Script& script, const ScriptFunction& function) {
     if (function.is_static) {
         return {Call::None, 0};
     }
-    // A C# class's constructor, first of all.
     if (script.source != ScriptSource::Gdscript && function.source_name == script.class_name) {
         return {Call::Created, -1};
     }
     std::string name = function.source_name;
     if (script.source == ScriptSource::GodotCsharp && name.starts_with('_')) {
-        name = "_" + snake_case(name); // _PhysicsProcess -> _physics_process
+        name = "_" + snake_case(name);
     }
     std::span<const Virtual> table = kVirtuals;
     if (script.source == ScriptSource::UnityCsharp) {
@@ -3330,15 +3215,14 @@ std::pair<Call, int> call_and_order(const Script& script, const ScriptFunction& 
     return {Call::None, static_cast<int>(table.size())};
 }
 
-// What the skeleton of a script from an engine calls the parts of the script.
 struct Words {
-    std::string_view variables; // the members a component keeps
+    std::string_view variables;
     std::string_view signals;
     std::string_view function;
     std::string_view functions;
     std::string_view language;
-    std::string_view exported; // what scenes set
-    std::string_view node;     // what a script extends to go on objects
+    std::string_view exported;
+    std::string_view node;
 };
 
 Words words_of(ScriptSource source) {
@@ -3379,7 +3263,6 @@ Words words_of(ScriptSource source) {
             .node = "node"};
 }
 
-// The helper that emits a signal: emit_died.
 std::string emitter_of(const Script& script, const ScriptSignal& signal) {
     return "emit_" + (script.source == ScriptSource::Gdscript ? member_name(signal.name)
                                                               : csharp_member_name(signal.name));
@@ -3513,7 +3396,6 @@ private:
         return out;
     }
 
-    // text in comment lines of at most 100 columns.
     static std::string wrap(const std::string& text, std::string_view first,
                             std::string_view rest = {}) {
         if (rest.empty()) {
@@ -3568,7 +3450,6 @@ private:
         }
     }
 
-    // A type with no constructor, which C++ would leave unset.
     [[nodiscard]] bool scalar(const std::string& type) const {
         return type == "int" || type == "float" || type == "double" || type == "bool" ||
                type == "std::int64_t" ||
@@ -3591,7 +3472,7 @@ private:
             }
             std::string init = field.init;
             if (init.empty() && scalar(field.type)) {
-                init = "{}"; // as the script's language starts it: zero, false or its first value
+                init = "{}";
             }
             std::string line = "    " + field.type + " " + field.name + init + ";";
             std::string comment = field.comment;
@@ -3646,9 +3527,6 @@ private:
         return slash == std::string::npos ? script_.path : script_.path.substr(slash + 1);
     }
 
-    // The function's C++ parameters, their names commented out until its body uses them.
-    // "head(a, b) {" on one line when it fits in 100 columns, else with the parameters packed
-    // onto lines under the first, as clang-format writes them.
     static std::string signature(const std::string& head, const std::vector<std::string>& params) {
         constexpr std::size_t kColumns = 100;
         std::string line = head + "(";
@@ -3703,7 +3581,6 @@ private:
         return params;
     }
 
-    // Why and when the system calls a function, or "".
     [[nodiscard]] std::string when(const ScriptFunction& function) const {
         const std::string& name = function.source_name;
         const std::string unity_other =
@@ -3800,7 +3677,6 @@ private:
         out += "}\n\n";
     }
 
-    // The calls to a function from run(): its arguments after the entity's.
     [[nodiscard]] std::string call(const ScriptFunction& function, const std::string& self,
                                    const std::string& argument) const {
         std::string text = function.name + "(world, entity";
@@ -3813,7 +3689,6 @@ private:
         return text + ");";
     }
 
-    // Lines that call body on entity when it has the component.
     [[nodiscard]] std::string with_component(const std::string& indent,
                                              const std::vector<std::string>& calls) const {
         std::string out;
@@ -3837,7 +3712,6 @@ private:
         std::vector<const ScriptFunction*> ticks;
         std::vector<const ScriptFunction*> inputs;
         std::vector<const ScriptFunction*> destroyed;
-        // Unity's trigger and collision messages, as bodies start and stop touching.
         std::array<const ScriptFunction*, 4> contacts{};
         for (const ScriptFunction& function : script_.functions) {
             switch (call_of(function)) {
@@ -4077,10 +3951,8 @@ private:
 
     [[nodiscard]] bool unreal() const { return script_.source == ScriptSource::UnrealCpp; }
 
-    // What the skeleton was read from: a script, or Unreal's C++ class.
     [[nodiscard]] std::string kind_word() const { return unreal() ? "class" : "script"; }
 
-    // What a script goes on in its engine.
     [[nodiscard]] std::string object_word() const {
         switch (script_.source) {
         case ScriptSource::UnityCsharp:
@@ -4110,8 +3982,6 @@ private:
         return found != script_.functions.end() ? &*found : nullptr;
     }
 
-    // Whether run() calls a connected function with its own parameters: a Unity UI call that
-    // passes nothing to a method that takes nothing, or a value of its own to one that takes one.
     [[nodiscard]] bool direct(const ScriptConnection& connection,
                               const ScriptFunction& function) const {
         return script_.source == ScriptSource::UnityCsharp &&
@@ -4119,7 +3989,6 @@ private:
                                             : function.params.size() == 1);
     }
 
-    // A Unity UI call's argument, as JSON, as a C++ argument for a parameter.
     static std::string cpp_argument(const std::string& argument, const ScriptParam& param) {
         if (argument.empty()) {
             return argument;
@@ -4144,11 +4013,11 @@ private:
     Words words_;
     std::string engine_;
     bool has_self_;
-    std::set<std::string> connected_; // functions a scene's signal calls
-    std::set<std::string> by_event_;  // those of them run() passes the signal's event
+    std::set<std::string> connected_;
+    std::set<std::string> by_event_;
 };
 
-} // namespace
+}
 
 std::string skeleton(const Script& script) {
     return Writer(script).write();
@@ -4182,4 +4051,4 @@ std::string module_source() {
            "SLASH_GAME_MODULE(game) {\n    imported::register_scripts(game);\n}\n";
 }
 
-} // namespace slash::importer
+}

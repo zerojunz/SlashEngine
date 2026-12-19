@@ -39,7 +39,6 @@ services::LobbyMember member(std::string name) {
     return out;
 }
 
-// A world with the services on the test online backend, and the online events it hears.
 struct Scene {
     world::ComponentRegistry components;
     world::World world{components};
@@ -50,7 +49,6 @@ struct Scene {
         services::use_test_online(world, std::move(settings));
     }
 
-    // The events of the next ticks, as "kind id key=value...".
     Lines run(int ticks = 1) {
         Lines out;
         for (int i = 0; i < ticks; ++i) {
@@ -69,7 +67,6 @@ struct Scene {
     }
 };
 
-// A backend that remembers the calls made to it, as an SDK package's would be made.
 class Recorder final : public services::OnlineBackend {
 public:
     explicit Recorder(std::shared_ptr<Lines> calls) : calls_(std::move(calls)) {}
@@ -108,7 +105,7 @@ private:
     std::shared_ptr<Lines> calls_;
 };
 
-} // namespace
+}
 
 TEST_CASE("the player logs in, creates a lobby others join, and hears who talks") {
     services::OnlineTestSettings settings;
@@ -116,7 +113,6 @@ TEST_CASE("the player logs in, creates a lobby others join, and hears who talks"
     settings.join_ticks = 10;
     settings.talkers = {"Bo"};
     Scene scene(settings);
-    // The test service logs the player in at once, with no event.
     CHECK(services::online_status(scene.world) == services::OnlineStatus::LoggedIn);
     CHECK(services::online_player_id(scene.world) == "test-player");
 
@@ -136,7 +132,6 @@ TEST_CASE("the player logs in, creates a lobby others join, and hears who talks"
     CHECK(scene.run() == Lines{R"(voice_talking lobby-1 player="test-Bo" talking=true)"});
     CHECK(services::lobby(scene.world, "lobby-1")->members.size() == 3);
 
-    // The owner changes the lobby, mutes Bo for themselves and kicks Ana.
     REQUIRE(
         services::set_lobby_attribute(scene.world, "lobby-1", "track", json::Value("coast")).ok());
     REQUIRE(services::set_player_muted(scene.world, "lobby-1", "test-Bo", true).ok());
@@ -149,7 +144,6 @@ TEST_CASE("the player logs in, creates a lobby others join, and hears who talks"
     CHECK(lobby->members.size() == 2);
     CHECK(lobby->members[1].muted);
 
-    // What can't work fails at once.
     CHECK(services::kick_member(scene.world, "lobby-1", "test-player").error().message ==
           "the owner can't kick themselves; leave");
     CHECK(services::join_lobby(scene.world, "lobby-1").error().message ==
@@ -193,7 +187,6 @@ TEST_CASE("the player finds lobbies others host and joins one") {
     CHECK(scene.run() == Lines{R"(lobby_joined hosted-1 members=2 owner="test-hosted-1-1")"});
     CHECK(scene.run() == Lines{R"(voice_talking hosted-1 player="test-hosted-1-1" talking=true)"});
     CHECK(services::found_lobbies(scene.world).empty());
-    // A member can't change the lobby, but can change their own attributes.
     CHECK(services::set_lobby_attribute(scene.world, "hosted-1", "track", json::Value("x"))
               .error()
               .message == "only the lobby's owner can change its attributes");
@@ -202,7 +195,6 @@ TEST_CASE("the player finds lobbies others host and joins one") {
     scene.run();
     CHECK(services::lobby(scene.world, "hosted-1")->members[1].attributes.at("car") ==
           json::Value("red"));
-    // A full lobby fails to join.
     REQUIRE(services::join_lobby(scene.world, "hosted-2").ok());
     CHECK(scene.run() == Lines{R"(lobby_failed hosted-2 error="the lobby is full")"});
 }
@@ -212,7 +204,6 @@ TEST_CASE("an SDK package's online backend gets the game's requests") {
     world::register_builtin_components(components);
     world::World world{components};
     services::install(world);
-    // With no backend every request fails.
     world.step(kTick);
     CHECK(services::find_lobbies(world, {}).error().message == "no online backend");
 
@@ -247,7 +238,6 @@ TEST_CASE("online.test and online.state drive the test service like the game wou
     command::Reply reply = call("online.test", R"({"joiners": ["Ana"], "join_ticks": 5})");
     REQUIRE_MESSAGE(reply.ok, reply.message);
     CHECK(reply.value["test"]["joiners"] == parse(R"(["Ana"])"));
-    // A refused login fails requests.
     REQUIRE(call("online.test", R"({"accept_login": false})").ok);
     reply = call("online.test", R"({"create": {"bucket": "coop"}})");
     CHECK_FALSE(reply.ok);

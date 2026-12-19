@@ -23,10 +23,6 @@
 #include <utility>
 #include <vector>
 
-// Tooltips and drag and drop in the viewport, widgets (get_drag_data, can_drop_data, drop_data,
-// set_drag_preview, force_drag) and the text fields' own drag and drop. The sizes expected here
-// follow the default theme.
-
 namespace asset = slash::asset;
 namespace command = slash::command;
 namespace input = slash::input;
@@ -39,10 +35,7 @@ using slash::Vec2;
 namespace {
 
 constexpr double kTick = 1.0 / 60.0;
-// Ticks of rest before a tooltip shows: the default 0.5 seconds.
 constexpr int kRest = 30;
-// The box font at 20 pixels: 12 pixels a letter, 5 a space; a text field's text starts 4 pixels
-// in.
 constexpr float kBox = 12.0F;
 constexpr float kLeft = 4.0F;
 constexpr float kRow = 24.0F;
@@ -84,7 +77,6 @@ std::string bytes_of(const std::vector<std::uint8_t>& bytes) {
     return {bytes.begin(), bytes.end()};
 }
 
-// A number as JSON writes it, whole numbers without ".0".
 std::string number(double value) {
     if (value == std::floor(value) && std::abs(value) < 1e15) {
         return std::to_string(static_cast<std::int64_t>(value));
@@ -102,7 +94,6 @@ std::string numbers(std::initializer_list<double> values) {
 std::string point(float x, float y) {
     return "[" + number(x) + ", " + number(y) + "]";
 }
-// Mouse motion; how far it moved and the buttons held come from the input state.
 std::string move(float x, float y) {
     return R"({"type": "mouse_motion", "position": )" + point(x, y) + "}";
 }
@@ -126,13 +117,10 @@ std::string key(std::string_view name, bool pressed) {
     return R"({"type": "key", "key": ")" + std::string(name) +
            "\", \"pressed\": " + (pressed ? "true" : "false") + "}";
 }
-// The key that copies a dragged selection instead of moving it: Command on a Mac, Ctrl elsewhere.
 std::string_view copy_key() {
     return input::host_keyboard() == input::Keyboard::Mac ? "Meta" : "Ctrl";
 }
 
-// A world with the built-in components, ui and input with a PC keyboard's shortcuts, in a 400
-// x 300 viewport, with a theme that draws tooltips and text fields in a box font.
 struct Gui {
     MemoryFiles files;
     asset::Assets assets{files.source()};
@@ -161,7 +149,6 @@ struct Gui {
         return entity;
     }
 
-    // A ColorFill at [x, y, w, h] with more components.
     entt::entity box(std::string_view id, std::array<int, 4> rect, std::string_view control = "",
                      std::string_view more = "") {
         return create(id, "{\"Widget\": {\"offset_left\": " + std::to_string(rect[0]) +
@@ -188,7 +175,6 @@ struct Gui {
         input::push(world, std::move(parsed).value());
     }
 
-    // Queues events, steps one tick and returns that tick's UI events.
     std::string send(std::initializer_list<std::string_view> events) {
         for (const std::string_view event : events) {
             push(event);
@@ -202,7 +188,6 @@ struct Gui {
         world.step(kTick);
         return events();
     }
-    // Steps n ticks, returning their UI events.
     std::string steps(int n) {
         std::string out;
         for (int i = 0; i < n; ++i) {
@@ -212,7 +197,6 @@ struct Gui {
         return out;
     }
 
-    // This tick's UI events, with what drags carry.
     [[nodiscard]] std::string events() const {
         std::string out;
         for (const ui::UiEvent& event : ui::events(world)) {
@@ -237,7 +221,6 @@ struct Gui {
     text::Fonts& fonts() { return *ui::fonts(world); }
     ui::Layout layout() { return ui::layout(world, fonts(), ui::settings(world).viewport); }
 
-    // A control's rect as [x, y, w, h].
     std::string rect(std::string_view id) {
         const ui::Layout placed = layout();
         const ui::Placed* found = placed.find(world.find(id));
@@ -251,7 +234,6 @@ struct Gui {
         return numbers({origin.x, origin.y, found->size.x, found->size.y});
     }
 
-    // The tooltip shown: its control and text, or "none".
     [[nodiscard]] std::string tooltip() const {
         const ui::Tooltip shown = ui::tooltip(world);
         if (shown.owner == entt::null) {
@@ -259,7 +241,6 @@ struct Gui {
         }
         return std::string(world.id_of(shown.owner)) + ": " + shown.text;
     }
-    // The tooltip's rect as [x, y, w, h].
     std::string tooltip_rect() {
         const ui::Layout placed = layout();
         REQUIRE(placed.tooltip.has_value());
@@ -267,7 +248,6 @@ struct Gui {
         return numbers({view.position.x, view.position.y, view.size.x, view.size.y});
     }
 
-    // The control a drag going on would drop on, or "none"; "no drag" with none going on.
     [[nodiscard]] std::string over() const {
         const std::optional<ui::Drag> going = ui::drag(world);
         if (!going) {
@@ -276,7 +256,6 @@ struct Gui {
         return going->over == entt::null ? "none" : std::string(world.id_of(going->over));
     }
 
-    // A text field's text and selection.
     [[nodiscard]] std::string text_of(std::string_view id) const {
         const entt::entity entity = world.find(id);
         if (const auto* edit = world.ecs().try_get<world::TextField>(entity)) {
@@ -287,7 +266,6 @@ struct Gui {
     [[nodiscard]] std::optional<std::pair<int, int>> selection(std::string_view id) const {
         return ui::selection(world, world.find(id));
     }
-    // A TextArea's selection, as [from_line, from_column, to_line, to_column].
     std::optional<std::array<int, 4>> text_selection(std::string_view id) {
         const ui::Layout placed = layout();
         const auto found = placed.text_edits.find(world.find(id));
@@ -305,8 +283,6 @@ std::vector<std::string> problem_lines(const std::vector<ui::Problem>& problems)
     return lines;
 }
 
-// An inventory: a sword that drags with a hidden icon as its preview, a slot that takes weapons
-// and a bag that takes potions and gold.
 void inventory(Gui& gui) {
     gui.box("icon", {0, 0, 16, 16}, R"("visible": false)");
     gui.box("sword", {20, 20, 40, 40}, "",
@@ -317,14 +293,13 @@ void inventory(Gui& gui) {
             R"("DragAndDrop": {"can_drop": [{"kind": "potion"}, "gold"]})");
 }
 
-// Presses on the sword and moves past the drag threshold, which starts its drag.
 std::string drag_sword(Gui& gui) {
     gui.send(move(30, 30));
     gui.send(press(30, 30));
     return gui.send(move(42, 30));
 }
 
-} // namespace
+}
 
 TEST_CASE("a tooltip shows once the pointer rests on a control, beside where it came to rest") {
     Gui gui;
@@ -334,11 +309,8 @@ TEST_CASE("a tooltip shows once the pointer rests on a control, beside where it 
     gui.steps(kRest - 1);
     CHECK(gui.tooltip() == "none");
     gui.step();
-    // Its text without the blanks at its ends.
     CHECK(gui.tooltip() == "play: Start a new game");
     CHECK(ui::tooltip(gui.world).position == Vec2{30.0F, 30.0F});
-    // tooltip_position_offset from the pointer, as big as its label (13 letters and 3 spaces)
-    // and TooltipPanel's margins of 8 and 2 pixels.
     CHECK(gui.tooltip_rect() == "[40,40,187,24]");
     const ui::TooltipView view = *gui.layout().tooltip;
     CHECK(view.owner == gui.world.find("play"));
@@ -348,7 +320,6 @@ TEST_CASE("a tooltip shows once the pointer rests on a control, beside where it 
     CHECK(view.label.source == "Start a new game");
     CHECK(view.label.pens.at(0).x == 8.0F);
 
-    // Moving over the same tooltip keeps it; another control without one hides it.
     gui.send(move(60, 35));
     CHECK(gui.tooltip() == "play: Start a new game");
     CHECK(gui.send(move(30, 70)) == "mouse_exited play, mouse_entered quit");
@@ -356,7 +327,6 @@ TEST_CASE("a tooltip shows once the pointer rests on a control, beside where it 
     gui.steps(kRest);
     CHECK(gui.tooltip() == "none");
 
-    // Back on it, the pointer must rest again; moving more than 5 pixels starts the wait over.
     gui.send(move(30, 30));
     gui.steps(kRest - 5);
     gui.send(move(40, 30));
@@ -366,7 +336,6 @@ TEST_CASE("a tooltip shows once the pointer rests on a control, beside where it 
     CHECK(gui.tooltip() == "play: Start a new game");
     CHECK(ui::tooltip(gui.world).position == Vec2{40.0F, 30.0F});
 
-    // Hidden, the control takes its tooltip with it.
     gui.set("play", R"({"Widget": {"visible": false}})");
     gui.step();
     CHECK(gui.tooltip() == "none");
@@ -377,9 +346,7 @@ TEST_CASE("a tooltip that would leave the viewport shows on the other side of th
     gui.box("corner", {300, 250, 100, 50}, R"("tooltip_text": "Corner")");
     gui.send(move(390, 290));
     gui.steps(kRest);
-    // Left of and above the pointer by the offset.
     CHECK(gui.tooltip_rect() == "[292,256,88,24]");
-    // Too wide for either side, it hugs the viewport's right edge.
     gui.set("corner", R"({"Widget": {"tooltip_text": "A tooltip far too long to fit"}})");
     gui.send(move(310, 290));
     gui.steps(kRest);
@@ -395,8 +362,6 @@ TEST_CASE("a press or Escape hides a tooltip, and a parent's shows through a chi
     gui.set("panel", R"({"Widget": {"children": ["pass", "stop"]}})");
     gui.box("button", {20, 200, 100, 30}, R"("focus_mode": "all")");
 
-    // Over a child that passes the mouse on, the panel's tooltip shows; over one that stops it,
-    // none does.
     gui.send(move(30, 30));
     gui.steps(kRest);
     CHECK(gui.tooltip() == "panel: The panel");
@@ -405,14 +370,12 @@ TEST_CASE("a press or Escape hides a tooltip, and a parent's shows through a chi
     gui.steps(kRest);
     CHECK(gui.tooltip() == "none");
 
-    // A press hides it.
     gui.send(move(30, 30));
     gui.steps(kRest);
     CHECK(gui.tooltip() == "panel: The panel");
     gui.send({press(30, 30), release(30, 30)});
     CHECK(gui.tooltip() == "none");
 
-    // Escape hides it and goes no further, and it doesn't show again until the pointer moves.
     gui.send(move(31, 30));
     gui.steps(kRest);
     CHECK(gui.tooltip() == "panel: The panel");
@@ -424,13 +387,11 @@ TEST_CASE("a press or Escape hides a tooltip, and a parent's shows through a chi
     gui.steps(kRest);
     CHECK(gui.tooltip() == "panel: The panel");
 
-    // ui::show_tooltip shows it below a control's middle at once.
     ui::cancel_tooltip(gui.world);
     CHECK(gui.tooltip() == "none");
     ui::show_tooltip(gui.world, gui.world.find("pass"));
     CHECK(gui.tooltip() == "panel: The panel");
     CHECK(ui::tooltip(gui.world).position == Vec2{45.0F, 45.0F});
-    // A control without one shows nothing.
     ui::cancel_tooltip(gui.world);
     ui::show_tooltip(gui.world, gui.world.find("button"));
     CHECK(gui.tooltip() == "none");
@@ -452,13 +413,11 @@ TEST_CASE("an item of an open list shows its tooltip, and the tooltip goes with 
     gui.send(move(x, item_y(0)));
     gui.steps(kRest);
     CHECK(gui.tooltip() == "size: For phones");
-    // Over an item without one, it goes.
     gui.send(move(x, item_y(1)));
     CHECK(gui.tooltip() == "none");
     gui.send(move(x, item_y(0)));
     gui.steps(kRest);
     CHECK(gui.tooltip() == "size: For phones");
-    // Tooltips draw over the list.
     const ui::DrawList drawn = ui::draw_calls(gui.layout(), gui.world, gui.fonts());
     REQUIRE_FALSE(drawn.spans.empty());
     CHECK(drawn.spans.back().tooltip);
@@ -473,15 +432,11 @@ TEST_CASE("a control is dragged past the threshold and dropped on one that takes
     inventory(gui);
     gui.send(move(30, 30));
     gui.send(press(30, 30));
-    // Within the threshold of 10 pixels, nothing starts.
     CHECK(gui.send(move(35, 30)).empty());
     CHECK_FALSE(ui::is_dragging(gui.world));
-    // Past it, the drag starts with what the press point gives.
     CHECK(gui.send(move(42, 30)) == R"(drag_begin sword {"item":"sword","kind":"weapon"})");
     CHECK(ui::is_dragging(gui.world));
     CHECK(compact(ui::drag_data(gui.world)) == R"({"item":"sword","kind":"weapon"})");
-    // The preview shows at the pointer though it is hidden, and the pointer finds what is
-    // under it.
     CHECK(gui.rect("icon") == "[42,30,16,16]");
     const ui::Layout placed = gui.layout();
     REQUIRE(placed.drag.has_value());
@@ -490,14 +445,12 @@ TEST_CASE("a control is dragged past the threshold and dropped on one that takes
     CHECK(placed.drag->position == Vec2{42.0F, 30.0F});
     CHECK(gui.over() == "none");
 
-    // The bag doesn't take weapons; the slot does.
     CHECK(gui.send(move(210, 110)) == "mouse_exited sword, mouse_entered bag");
     CHECK(gui.over() == "none");
     CHECK(gui.rect("icon") == "[210,110,16,16]");
     gui.send(move(215, 30));
     CHECK(gui.over() == "slot");
 
-    // Let go over it, it drops there, at the point in its rect.
     CHECK(gui.send(release(215, 30)) ==
           R"(drop_data slot {"item":"sword","kind":"weapon"} from sword at [15,10], )"
           "drag_end sword dropped");
@@ -524,7 +477,6 @@ TEST_CASE("a right click or Escape cancels a drag, and a drop where nothing take
     gui.send(move(210, 110));
     CHECK(gui.send(release(210, 110)) == "drag_end sword cancelled");
 
-    // The bag takes gold, and anything that has its members.
     gui.set("sword", R"({"DragAndDrop": {"drag_data": "gold"}})");
     drag_sword(gui);
     gui.send(move(210, 110));
@@ -537,7 +489,6 @@ TEST_CASE("a right click or Escape cancels a drag, and a drop where nothing take
           R"(drop_data bag {"heals":5,"kind":"potion"} from sword at [10,10], )"
           "drag_end sword dropped");
 
-    // A child that passes the mouse on drops on its parent; one that stops it doesn't.
     gui.box("gem", {5, 5, 10, 10}, R"("mouse_filter": "pass")");
     gui.set("bag", R"({"Widget": {"children": ["gem"]}})");
     drag_sword(gui);
@@ -552,7 +503,6 @@ TEST_CASE("a right click or Escape cancels a drag, and a drop where nothing take
     CHECK(gui.over() == "none");
     gui.send(release(207, 107));
 
-    // A control that gives nothing doesn't drag, and its parent is asked instead.
     gui.box("handle", {0, 0, 10, 10}, R"("mouse_filter": "pass")");
     gui.set("sword", R"({"Widget": {"children": ["handle"]}})");
     gui.send(move(25, 25));
@@ -599,21 +549,17 @@ TEST_CASE("drag forwarding, drag previews and force_drag let gameplay code drive
     CHECK(gui.over() == "none");
     gui.send(move(210, 30));
     CHECK(gui.over() == "slot");
-    // The game's drop_data runs before drop_data is emitted.
     CHECK(gui.send(release(210, 30)) ==
           R"(drop_data slot "forwarded" from sword at [10,10], drag_end sword dropped)");
     CHECK(calls == std::vector<std::string>{"get [10,10]", "drop \"forwarded\" at [10,10]"});
 
-    // No calls take the forwarding away.
     ui::set_drag_forwarding(gui.world, gui.world.find("sword"), {});
     CHECK(drag_sword(gui) == R"(drag_begin sword {"item":"sword","kind":"weapon"})");
     gui.send(release(42, 30));
 
-    // force_drag starts a drag without the mouse; it drops where the left button goes down.
     gui.send(move(100, 200));
     ui::force_drag(gui.world, gui.world.find("bag"), json::Value("gold"), gui.world.find("icon"));
     CHECK(ui::is_dragging(gui.world));
-    // Its events come with the next tick's.
     CHECK(gui.send(move(220, 120)) == R"(drag_begin bag "gold", mouse_entered bag)");
     CHECK(gui.rect("icon") == "[220,120,16,16]");
     CHECK(gui.send(press(220, 120)) ==
@@ -630,7 +576,6 @@ TEST_CASE("a TextField's selection drags into another, moving it, or copying it 
     field("a", 20, "hello world");
     field("b", 80, "");
     const auto at = [](float x) { return 20.0F + kLeft + x; };
-    // "hello " is 5 letters and a space; a double click on "world" selects it.
     const float world_x = at((5.0F * kBox) + 5.0F + (2.0F * kBox) + 1.0F);
     gui.send({press(world_x, 40), release(world_x, 40)});
     gui.send({click(world_x, 40, true, "left", R"("double_click": true)"), release(world_x, 40)});
@@ -639,8 +584,6 @@ TEST_CASE("a TextField's selection drags into another, moving it, or copying it 
         gui.step();
     }
 
-    // A press on the selection keeps it, and a drag carries its text, shown at the pointer in
-    // the field's font.
     gui.send(press(world_x, 40));
     CHECK(gui.selection("a") == std::pair{6, 11});
     CHECK(gui.send(move(100, 100)) == R"(mouse_exited a, mouse_entered b, drag_begin a "world")");
@@ -650,7 +593,6 @@ TEST_CASE("a TextField's selection drags into another, moving it, or copying it 
     CHECK(placed.drag->text->source == "world");
     CHECK(placed.drag->text->font == "boxes.ttf");
     CHECK(gui.over() == "b");
-    // Dropped on the other field, it moves there, selected and focused.
     CHECK(gui.send(release(100, 100)) ==
           R"(drop_data b "world" from a at [80,20], focus_exited a, editing_toggled a, )"
           R"(focus_entered b, editing_toggled b, drag_end a dropped, text_changed a "hello ", )"
@@ -660,7 +602,6 @@ TEST_CASE("a TextField's selection drags into another, moving it, or copying it 
     CHECK(gui.selection("b") == std::pair{0, 5});
     CHECK(ui::focus_owner(gui.world) == gui.world.find("b"));
 
-    // With Ctrl held, it is copied.
     for (int i = 0; i < 40; ++i) {
         gui.step();
     }
@@ -676,7 +617,6 @@ TEST_CASE("a TextField's selection drags into another, moving it, or copying it 
     CHECK(gui.selection("a") == std::pair{6, 11});
     CHECK(gui.selection("b") == std::nullopt);
 
-    // Dropped on its own selection, nothing changes; within the field, it moves.
     for (int i = 0; i < 40; ++i) {
         gui.step();
     }
@@ -695,7 +635,6 @@ TEST_CASE("a TextField's selection drags into another, moving it, or copying it 
     CHECK(gui.text_of("a") == "worldhello ");
     CHECK(gui.selection("a") == std::pair{0, 5});
 
-    // With drag_and_drop_selection_enabled off, a press on the selection selects anew.
     gui.set("a", R"({"TextField": {"drag_and_drop_selection_enabled": false}})");
     for (int i = 0; i < 40; ++i) {
         gui.step();
@@ -719,7 +658,6 @@ TEST_CASE("a TextArea's selection drags within it, onto a TextField, and back") 
     const auto y_of = [](int line) {
         return 20.0F + kLeft + (static_cast<float>(line) * kRow) + (kRow / 2.0F);
     };
-    // "one " is 3 letters and a space, so "two" starts 41 pixels in; a double click selects it.
     const float two_x = 20.0F + kLeft + (3.0F * kBox) + 5.0F + kBox + 2.0F;
     gui.send({press(two_x, y_of(0)), release(two_x, y_of(0))});
     gui.send(
@@ -729,7 +667,6 @@ TEST_CASE("a TextArea's selection drags within it, onto a TextField, and back") 
         gui.step();
     }
 
-    // A press and release on the selection without a drag puts the caret there.
     gui.send({press(two_x, y_of(0)), release(two_x, y_of(0))});
     CHECK(gui.text_selection("notes") == std::nullopt);
     gui.send(
@@ -738,8 +675,6 @@ TEST_CASE("a TextArea's selection drags within it, onto a TextField, and back") 
         gui.step();
     }
 
-    // Dragged to the start of the second line, it moves there, selected; a drag caret shows
-    // where it would go.
     gui.send(press(two_x, y_of(0)));
     CHECK(gui.send(move(x_of(0), y_of(1))) == R"(drag_begin notes "two")");
     CHECK(gui.over() == "notes");
@@ -748,7 +683,6 @@ TEST_CASE("a TextArea's selection drags within it, onto a TextField, and back") 
     CHECK(gui.text_of("notes") == "one \ntwothree");
     CHECK(gui.text_selection("notes") == std::array{1, 0, 1, 3});
 
-    // Onto the TextField, it leaves the TextArea.
     for (int i = 0; i < 40; ++i) {
         gui.step();
     }
@@ -817,7 +751,7 @@ struct Session {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("ui.drag, ui.tooltip and ui.layout drag controls, show tooltips and report them") {
     Session s;
@@ -847,7 +781,6 @@ TEST_CASE("ui.drag, ui.tooltip and ui.layout drag controls, show tooltips and re
         {"seq": 3, "tick": 0, "kind": "drag_end", "id": "sword", "data": {"successful": true}}
     ])"));
 
-    // ui.tooltip shows one below a control's middle; ui.layout and frame.summary report it.
     CHECK(s.ok("ui.tooltip", R"({"id": "sword"})") ==
           parse(R"({"tooltip": {"id": "sword", "text": "A sword"}})"));
     const json::Value layout = s.ok("ui.layout", R"({"ids": ["sword"]})");
@@ -881,7 +814,6 @@ TEST_CASE("project.json's ui object sets the tooltip delay, its offset and the d
     CHECK(settings.tooltip_delay_sec == 1.5);
     CHECK(settings.tooltip_position_offset == Vec2{4.0F, 6.0F});
     CHECK(settings.drag_threshold == 3);
-    // Of the wrong type, it keeps its value.
     CHECK(settings.theme.empty());
 
     Gui gui;

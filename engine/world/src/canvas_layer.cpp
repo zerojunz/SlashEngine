@@ -10,7 +10,6 @@
 namespace slash::world {
 namespace {
 
-// x modulo y with y's sign.
 float fposmod(float x, float y) {
     float value = std::fmod(x, y);
     if ((value < 0.0F && y > 0.0F) || (value > 0.0F && y < 0.0F)) {
@@ -19,7 +18,6 @@ float fposmod(float x, float y) {
     return value + 0.0F;
 }
 
-// Value limited to low and high.
 float clamped(float value, float low, float high) {
     if (value < low) {
         return low;
@@ -27,16 +25,14 @@ float clamped(float value, float low, float high) {
     return value > high ? high : value;
 }
 
-// The repeat size with negative sizes taken as no repeat.
 Vec2 repeat_of(const Parallax2D& parallax) {
     return Vec2{std::max<real_t>(parallax.repeat_size.x, 0.0F),
                 std::max<real_t>(parallax.repeat_size.y, 0.0F)};
 }
 
-} // namespace
+}
 
 Affine2D canvas_layer_transform(const ScreenLayer& layer, const Affine2D& world, Vec2 screen_size) {
-    // CanvasLayer::_update_xform: set_rotation_and_scale, then set_origin.
     Transform2D own;
     own.position = layer.offset;
     own.rotation = layer.rotation;
@@ -45,8 +41,6 @@ Affine2D canvas_layer_transform(const ScreenLayer& layer, const Affine2D& world,
     if (!layer.follow_viewport_enabled) {
         return out;
     }
-    // _canvas_get_transform: the parent canvas's transform, then the layer's, then the parent
-    // scale around the middle of the viewport.
     out = world * out;
     if (const float scale = layer.follow_viewport_scale; scale != 1.0F) {
         const Vec2 pivot = screen_size * 0.5F;
@@ -66,8 +60,6 @@ Canvases::Canvases(const World& world, const Tree2D& tree, const CameraView& vie
         canvases_.push_back(scene);
         return;
     }
-    // The layers in the order their entities were made, then stacked by layer with the world
-    // first among layer 0.
     std::vector<entt::entity> made(layers.begin(), layers.end());
     std::ranges::sort(made, {}, [](entt::entity entity) { return entt::to_entity(entity); });
     std::vector<entt::entity> stacked = made;
@@ -102,7 +94,6 @@ Canvases::Canvases(const World& world, const Tree2D& tree, const CameraView& vie
     if (held_.empty()) {
         return;
     }
-    // Each entity's parent: through Transform2D children, else through Widget children.
     for (const entt::entity entity : ecs.view<const Transform2D>()) {
         if (const entt::entity parent = tree.parent(entity); parent != entt::null) {
             parents_.emplace(entity, parent);
@@ -126,7 +117,6 @@ std::size_t Canvases::of(entt::entity entity) const {
     if (held_.empty()) {
         return world_;
     }
-    // Up through the parents, as far as there are links, so a loop of Widget children ends.
     entt::entity at = entity;
     for (std::size_t steps = 0; steps <= parents_.size() && at != entt::null; ++steps) {
         if (const auto found = held_.find(at); found != held_.end()) {
@@ -157,7 +147,6 @@ Vec2 parallax_screen_offset(const CameraView& view, Vec2 screen_size) {
 }
 
 Vec2 parallax_position(const Parallax2D& parallax, Vec2 scale, Vec2 screen_size) {
-    // The parallax scroll, step by step.
     const Vec2 screen_offset = parallax.screen_offset;
     Vec2 scroll = screen_offset;
     if (parallax.limit_begin.x <= parallax.limit_end.x - screen_size.x) {
@@ -200,7 +189,6 @@ void add_parallax_system(World& world, std::function<Vec2(const World&)> screen_
                          const Vec2 camera_offset = parallax_screen_offset(view, screen);
                          const auto delta = static_cast<float>(tick_seconds);
                          for (const auto [entity, parallax, transform] : parallaxes.each()) {
-                             // NOTIFICATION_INTERNAL_PROCESS, which runs only with both set.
                              const Vec2 repeat = repeat_of(parallax);
                              if ((repeat.x != 0.0F || repeat.y != 0.0F) &&
                                  (parallax.autoscroll.x != 0.0F || parallax.autoscroll.y != 0.0F)) {
@@ -214,7 +202,6 @@ void add_parallax_system(World& world, std::function<Vec2(const World&)> screen_
                                  }
                                  parallax.scroll_offset = offset;
                              }
-                             // _camera_moved, which only the current camera calls.
                              if (view.camera != entt::null && !parallax.ignore_camera_scroll) {
                                  parallax.screen_offset = camera_offset;
                              }
@@ -226,4 +213,4 @@ void add_parallax_system(World& world, std::function<Vec2(const World&)> screen_
                       .priority = 1060});
 }
 
-} // namespace slash::world
+}

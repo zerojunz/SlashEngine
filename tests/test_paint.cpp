@@ -65,7 +65,6 @@ struct Engine {
     }
 };
 
-// Two squares side by side facing +z, each its own part and half of the texture.
 constexpr std::string_view kPanels = R"(# two panels
 mtllib panels.mtl
 o left
@@ -104,8 +103,6 @@ std::string make_project(const std::string& root) {
     return root;
 }
 
-// A surface of width x height texels, every one covered, the left half part 0 and the right
-// part 1, places across a 2 x 1 rectangle facing +z.
 procedural::PaintSurface flat_surface(std::uint32_t width, std::uint32_t height) {
     procedural::PaintSurface s;
     s.width = width;
@@ -127,7 +124,6 @@ procedural::PaintSurface flat_surface(std::uint32_t width, std::uint32_t height)
     s.max = {2.0F, 1.0F, 0.0F};
     s.part_names = {"left", "right"};
     s.material_names = {"wood"};
-    // Ambient occlusion falling off to the right.
     std::vector<float> ao(texels);
     for (std::size_t i = 0; i < texels; ++i) {
         ao[i] = 1.0F - (static_cast<float>(i % width) / static_cast<float>(width - 1));
@@ -136,7 +132,6 @@ procedural::PaintSurface flat_surface(std::uint32_t width, std::uint32_t height)
     return s;
 }
 
-// Bakes a stack over a surface with the CPU twin: each output by name.
 std::vector<std::pair<std::string, render::Image>> bake(const json::Value& stack,
                                                         const procedural::PaintSurface& surface,
                                                         const json::Object& overrides = {}) {
@@ -172,7 +167,7 @@ const std::uint8_t* texel(const render::Image& image, std::uint32_t x, std::uint
     return &image.pixels[((std::size_t{y} * image.width) + x) * 4];
 }
 
-} // namespace
+}
 
 TEST_CASE("paint stacks are checked before anything bakes") {
     const auto errors_of = [](std::string_view text) {
@@ -181,28 +176,23 @@ TEST_CASE("paint stacks are checked before anything bakes") {
     CHECK(errors_of(R"({"format": 1, "type": "paint", "model": "a.obj",
         "layers": [{"name": "base", "fill": {"roughness": 0.5}}]})")
               .empty());
-    // A layer named twice.
     auto errors = errors_of(R"({"format": 1, "type": "paint", "layers": [
         {"name": "a", "fill": {"roughness": 0.5}}, {"name": "a", "fill": {"metallic": 1}}]})");
     REQUIRE(errors.size() == 1);
     CHECK(errors[0].path == "/layers/1/name");
-    // A model and a sprite; a sprite's size.
     CHECK(errors_of(R"({"format": 1, "type": "paint", "model": "a.obj", "sprite": "a.png"})")
               .front()
               .path == "/sprite");
     CHECK(errors_of(R"({"format": 1, "type": "paint", "sprite": "a.png", "size": 64})")
               .front()
               .path == "/size");
-    // A model's points have three numbers, a sprite's two.
     errors = errors_of(R"({"format": 1, "type": "paint", "model": "a.obj", "layers": [
         {"name": "s", "fill": {"roughness": 1}, "strokes": [{"points": [[0, 0]], "size": 1}]}]})");
     REQUIRE(errors.size() == 1);
     CHECK(errors[0].path == "/layers/0/strokes/0/points/0");
-    // A base starts from a map that fits it.
     CHECK(errors_of(R"({"format": 1, "type": "paint", "base": {"roughness": "sprite"}})")
               .front()
               .path == "/base/roughness");
-    // An unknown map is the schema's.
     CHECK_FALSE(errors_of(R"({"format": 1, "type": "paint", "layers": [
         {"name": "a", "fill": {"roughness": 1}, "mask": {"map": "curvy"}}]})")
                     .empty());
@@ -219,28 +209,23 @@ TEST_CASE("a paint stack extends another, layers merging by name") {
     const json::Value& out = resolved.value();
     CHECK(out.find("extends") == nullptr);
     CHECK(out.find("model")->as_string() == "a.obj");
-    // The parameters merge; the paint color stays the smart material's.
     CHECK(out.find("parameters")->find("wear")->as_double() == 0.9);
     CHECK(out.find("parameters")->find("paint") != nullptr);
     const json::Array& layers = out.find("layers")->as_array();
     REQUIRE(layers.size() == 5);
     CHECK(layers[3].find("name")->as_string() == "dirt");
     CHECK_FALSE(layers[3].find("enabled")->as_bool());
-    CHECK(layers[3].find("mask") != nullptr); // changed in place, the rest kept
+    CHECK(layers[3].find("mask") != nullptr);
     CHECK(layers[4].find("name")->as_string() == "decal");
-    // The maps it reads: the curvature its wear masks with, and the model's own ambient
-    // occlusion under everything; with no high model, no normal map.
     const std::vector<std::string> needs = procedural::paint_needs(out);
     CHECK(std::ranges::find(needs, "curvature") != needs.end());
     CHECK(std::ranges::find(needs, "ao") != needs.end());
     CHECK(std::ranges::find(needs, "normal") == needs.end());
-    // Every smart material the engine ships is a valid stack.
     for (const std::string_view name : procedural::builtin_paint_names()) {
         const auto text = procedural::builtin_paint("builtin:paint/" + std::string(name));
         REQUIRE(text.has_value());
         CHECK_MESSAGE(procedural::validate_paint(parse(*text)).empty(), name);
     }
-    // An unknown one names the nearest.
     auto missing = procedural::resolve_paint(
         parse(R"({"format": 1, "type": "paint", "extends": "builtin:paint/rusty_irn"})"), {});
     REQUIRE_FALSE(missing.ok());
@@ -264,36 +249,29 @@ TEST_CASE("paint layers blend through masks of parts, maps and strokes") {
     const auto baked = bake(stack, surface);
     const render::Image& albedo = output(baked, "albedo");
     const render::Image& orm = output(baked, "orm");
-    // Left: wood. Right: iron, then half blue where the occlusion is under 0.5.
     CHECK(texel(albedo, 1, 4)[0] == 51);
     CHECK(texel(albedo, 1, 4)[2] == 51);
-    CHECK(std::abs(texel(albedo, 9, 4)[0] - 128) <= 1); // red, half covered by blue
+    CHECK(std::abs(texel(albedo, 9, 4)[0] - 128) <= 1);
     CHECK(std::abs(texel(albedo, 9, 4)[2] - 128) <= 1);
     CHECK(texel(albedo, 1, 4)[3] == 255);
-    // orm: the model's own occlusion (1 - 1/15 at x = 1), the wood's roughness everywhere,
-    // metal on the right.
     CHECK(texel(orm, 1, 4)[0] == 238);
     CHECK(texel(orm, 1, 4)[1] == 204);
     CHECK(texel(orm, 1, 4)[2] == 0);
     CHECK(texel(orm, 12, 4)[2] == 255);
-    // The masks' coverage: half the panels, then where ao < 0.5.
     const json::Value iron = procedural::measure_paint(output(baked, "mask.iron"), surface);
     CHECK(iron.find("r")->as_double() == doctest::Approx(0.5));
     const json::Value dark = procedural::measure_paint(output(baked, "mask.dark"), surface);
     CHECK(dark.find("r")->as_double() == doctest::Approx(0.5).epsilon(0.1));
-    // The stroke's dab: a disc of radius 0.3 round (0.5, 0.5) on the 2 x 1 panels.
     const render::Image& emission = output(baked, "emission");
     CHECK(texel(emission, 4, 4)[1] == 255);
     CHECK(texel(emission, 12, 4)[1] == 0);
     const json::Value dab = procedural::measure_paint(output(baked, "mask.dab"), surface);
     CHECK(dab.find("r")->as_double() == doctest::Approx(3.14159 * 0.09 / 2).epsilon(0.35));
-    // A parameter moved: the ao threshold at 1 covers the whole right half.
     json::Object moved;
     moved.emplace("edge", json::Value(1.01));
     const auto again = bake(stack, surface, moved);
     CHECK(procedural::measure_paint(output(again, "mask.dark"), surface).find("r")->as_double() >
           0.95);
-    // An unknown part names the nearest, pointing into the stack.
     auto resolved = procedural::resolve_paint(parse(R"({"format": 1, "type": "paint", "layers": [
             {"name": "a", "fill": {"roughness": 1}, "mask": {"part": "rigth"}}]})"),
                                               {});
@@ -305,7 +283,6 @@ TEST_CASE("paint layers blend through masks of parts, maps and strokes") {
 }
 
 TEST_CASE("a sprite's paint stack wears its outline and keeps its alpha") {
-    // A disc 12 pixels across on a 16 x 16 sprite.
     render::Image disc;
     disc.width = 16;
     disc.height = 16;
@@ -328,7 +305,6 @@ TEST_CASE("a sprite's paint stack wears its outline and keeps its alpha") {
                     "mask": {"map": "curvature", "above": 0.8, "softness": 0.01}}]})");
     const auto baked = bake(stack, surface.value());
     const render::Image& albedo = output(baked, "albedo");
-    // The center keeps the sprite's color, the edge turns white, outside stays clear.
     CHECK(texel(albedo, 8, 8)[0] == 200);
     CHECK(texel(albedo, 8, 2)[0] == 255);
     CHECK(texel(albedo, 8, 2)[3] == 255);
@@ -344,7 +320,6 @@ TEST_CASE("paint.edit, paint.bake and paint.preview paint a model") {
     const std::string root = make_project("command_paint_project");
     Engine engine(root);
 
-    // A new stack, its layers added by name.
     const json::Value made = engine.ok("paint.edit", R"({"path": "props/panels.paint.json",
         "patch": {"model": "props/panels.obj", "size": 32, "maps": {"rays": 2}},
         "layers": {"base": {"fill": {"albedo": [0.2, 0.2, 0.2]}},
@@ -356,7 +331,6 @@ TEST_CASE("paint.edit, paint.bake and paint.preview paint a model") {
           doctest::Approx(0.6).epsilon(0.05));
     CHECK(std::filesystem::exists(root + "/props/panels.paint.json"));
 
-    // A stroke appended to a new layer, placed below iron.
     const json::Value stroked = engine.ok("paint.edit", R"({"path": "props/panels.paint.json",
         "layers": {"dab": {"fill": {"albedo": [0, 1, 0]}, "below": "iron",
                            "add_strokes": [{"points": [[0.5, 0.5, 0]], "size": 0.25,
@@ -365,13 +339,11 @@ TEST_CASE("paint.edit, paint.bake and paint.preview paint a model") {
     CHECK(*stroked.find("changed") == parse(R"(["/layers/dab"])"));
     CHECK(stroked.find("masks")->find("dab")->as_double() ==
           doctest::Approx(3.14159 * 0.0625 / 2).epsilon(0.3));
-    // A part that isn't there is refused, nothing written.
     const command::Reply refused = engine.call("paint.edit", R"({"path": "props/panels.paint.json",
         "layers": {"iron": {"mask": {"part": "rihgt"}}}})");
     CHECK_FALSE(refused.ok);
     CHECK(refused.message.find("\"right\"") != std::string::npos);
 
-    // The bake writes textures beside the stack and a material that names them.
     const json::Value baked = engine.ok("paint.bake", R"({"path": "props/panels.paint.json"})");
     CHECK(baked.find("material")->as_string() == "props/panels.standard_material.json");
     CHECK(baked.find("textures")->find("albedo")->as_string() == "props/panels_albedo.png");
@@ -382,14 +354,12 @@ TEST_CASE("paint.edit, paint.bake and paint.preview paint a model") {
     const json::Value doc = parse(material.value());
     CHECK(doc.find("metallic_texture_channel")->as_string() == "blue");
     CHECK(doc.find("normal_texture")->as_string() == "props/panels_normal.png");
-    // The same bake again changes nothing; undo takes the files away.
     CHECK(engine.ok("paint.bake", R"({"path": "props/panels.paint.json"})")
               .find("unchanged")
               ->as_bool());
     engine.ok("undo", "{}");
     CHECK_FALSE(std::filesystem::exists(root + "/props/panels_orm.png"));
 
-    // texture.check holds it to its expect.
     engine.ok("paint.edit", R"({"path": "props/panels.paint.json", "measure": false,
         "patch": {"expect": {"mask.iron": [0.45, 0.55], "albedo.r": [0.9, 1]}}})");
     const json::Value checked =
@@ -398,7 +368,6 @@ TEST_CASE("paint.edit, paint.bake and paint.preview paint a model") {
     REQUIRE(checked.find("errors")->size() == 1);
     CHECK(checked.find("errors")->as_array()[0].find("path")->as_string() == "/expect/albedo.r");
 
-    // A preview draws it from two sides.
     const json::Value preview = engine.ok("paint.preview", R"({"path": "props/panels.paint.json",
         "views": 2, "size": [32, 32], "out": "previews/panels.png"})");
     CHECK(preview.find("views")->size() == 2);
@@ -417,7 +386,6 @@ TEST_CASE("a model's stack starts from a smart material and reads its mesh maps"
     const json::Value baked = engine.ok("paint.bake", R"({"path": "props/worn.paint.json"})");
     CHECK(baked.find("masks")->find("worn") != nullptr);
     CHECK(baked.find("masks")->find("dirt") != nullptr);
-    // The mesh maps baked beside the model, as model.bake_maps would.
     CHECK(std::filesystem::exists(root + "/props/panels.maps/maps.json"));
     CHECK(engine.ok("model.bake_maps", R"({"path": "props/panels.obj", "size": 32, "rays": 2})")
               .find("cached")
@@ -427,7 +395,6 @@ TEST_CASE("a model's stack starts from a smart material and reads its mesh maps"
 
 namespace {
 
-// The flat surface, its left part turned to face up.
 procedural::PaintSurface split_surface(std::uint32_t width, std::uint32_t height) {
     procedural::PaintSurface s = flat_surface(width, height);
     for (std::size_t i = 0; i < s.covered.size(); ++i) {
@@ -436,9 +403,7 @@ procedural::PaintSurface split_surface(std::uint32_t width, std::uint32_t height
             s.normal[(i * 3) + 2] = 0.0F;
         }
     }
-    // Open sky everywhere.
     s.maps.emplace("sky", std::vector<float>(s.covered.size(), 1.0F));
-    // Edges along the top and bottom rows.
     std::vector<float> curvature(s.covered.size(), 0.5F);
     for (std::size_t i = 0; i < curvature.size(); ++i) {
         const std::size_t y = i / width;
@@ -450,7 +415,6 @@ procedural::PaintSurface split_surface(std::uint32_t width, std::uint32_t height
     return s;
 }
 
-// The mean red of the columns [x0, x1), 0 to 1.
 double share(const render::Image& image, std::uint32_t x0, std::uint32_t x1) {
     double sum = 0.0;
     for (std::uint32_t y = 0; y < image.height; ++y) {
@@ -461,7 +425,7 @@ double share(const render::Image& image, std::uint32_t x0, std::uint32_t x1) {
     return sum / (255.0 * image.height * (x1 - x0));
 }
 
-} // namespace
+}
 
 TEST_CASE("paint masks read which way faces turn, streaks, points and groups") {
     procedural::PaintSurface surface = split_surface(32, 16);
@@ -479,23 +443,18 @@ TEST_CASE("paint masks read which way faces turn, streaks, points and groups") {
                   {"group": [{"map": "ao", "below": 0.5, "softness": 0.01}], "op": "add"}]}
         ]})");
     const auto baked = bake(stack, surface);
-    // facing: the left part faces up, the right faces +z.
     CHECK(share(output(baked, "mask.up"), 0, 16) == doctest::Approx(1.0));
     CHECK(share(output(baked, "mask.up"), 16, 32) == doctest::Approx(0.0));
     CHECK(share(output(baked, "mask.side"), 16, 32) == doctest::Approx(1.0));
-    // streaks run down the faces that stand, never across the ones that face up.
     CHECK(share(output(baked, "mask.runs"), 0, 16) == doctest::Approx(0.0));
     const double runs = share(output(baked, "mask.runs"), 16, 32);
     CHECK(runs > 0.05);
     CHECK(runs < 0.95);
-    // A point: 1 at the center, 0 past its radius; by name, at the model's node.
     CHECK(texel(output(baked, "mask.dot"), 8, 8)[0] > 200);
     CHECK(texel(output(baked, "mask.dot"), 24, 8)[0] == 0);
     CHECK(texel(output(baked, "mask.hinge"), 24, 8)[0] > 200);
     CHECK(texel(output(baked, "mask.hinge"), 8, 8)[0] == 0);
-    // A group joins as one term: the left part, plus where the occlusion is low.
     CHECK(share(output(baked, "mask.either"), 0, 32) > 0.95);
-    // A point that isn't there names the nearest.
     auto resolved = procedural::resolve_paint(parse(R"({"format": 1, "type": "paint", "layers": [
             {"name": "a", "fill": {"roughness": 1}, "mask": {"point": "hinge_r"}}]})"),
                                               {});
@@ -516,25 +475,21 @@ TEST_CASE("a weather layer ages a surface by one number") {
     };
     REQUIRE(procedural::validate_paint(stack_aged(0.5)).empty());
     const auto old = bake(stack_aged(1.0), surface);
-    // Dust settles on the faces turned up, rain streaks down the faces that stand.
     CHECK(share(output(old, "mask.weather.dust"), 0, 16) >
           share(output(old, "mask.weather.dust"), 16, 32) + 0.3);
     CHECK(share(output(old, "mask.weather.rain"), 16, 32) >
           share(output(old, "mask.weather.rain"), 0, 16));
-    // New, nothing shows; older, more.
     const auto young = bake(stack_aged(0.0), surface);
     const render::Image& fresh = output(young, "albedo");
     CHECK(texel(fresh, 4, 4)[0] == 204);
     CHECK(texel(fresh, 20, 4)[0] == 204);
     CHECK(share(output(old, "albedo"), 0, 32) < share(fresh, 0, 32) - 0.05);
-    // Its own mask keeps it to the right part.
     const json::Value masked = parse(R"({"format": 1, "type": "paint", "layers": [
         {"name": "base", "fill": {"albedo": [0.8, 0.2, 0.2]}},
         {"name": "w", "weather": {"age": 1, "dust": 1, "rain": 0},
          "mask": {"part": "right"}}]})");
     const auto right = bake(masked, surface);
     CHECK(share(output(right, "mask.w.dust"), 0, 16) == doctest::Approx(0.0));
-    // A weather layer paints by its own rules: no fill.
     const auto errors = procedural::validate_paint(parse(R"({"format": 1, "type": "paint",
         "layers": [{"name": "w", "weather": {}, "fill": {"roughness": 1}}]})"));
     REQUIRE_FALSE(errors.empty());
@@ -574,9 +529,8 @@ TEST_CASE("a stack's seed and variants draw the same on every run") {
     CHECK(one.find("parameters")->find("wear")->as_double() !=
           two.find("parameters")->find("wear")->as_double());
     const json::Array& paint = one.find("parameters")->find("paint")->as_array();
-    CHECK(paint.size() == 3); // as long as its ends
+    CHECK(paint.size() == 3);
     CHECK(paint[0].as_double() + paint[2].as_double() == doctest::Approx(1.0).epsilon(0.01));
-    // A range names a parameter the stack has.
     const auto errors = procedural::validate_paint(parse(R"({"format": 1, "type": "paint",
         "parameters": {"wear": 0.5}, "variants": {"count": 2, "ranges": {"waer": [0, 1]}}})"));
     REQUIRE(errors.size() == 1);
@@ -595,11 +549,9 @@ TEST_CASE("paint.bake writes variants, and text stamps paint words") {
                             "decals": [{"text": {"text": "OPEN", "size": 24,
                                                  "color": [1, 0, 0]},
                                         "at": [0.5, 0.5, 0.1], "size": 0.8}]}}})");
-    // The words paint the left panel red, and only there.
     const json::Value baked = engine.ok("paint.bake", R"({"path": "props/panels.paint.json"})");
     CHECK(baked.find("masks")->find("sign")->as_double() > 0.01);
     CHECK(baked.find("masks")->find("sign")->as_double() < 0.4);
-    // Every variant, each its own textures and material.
     const json::Value all =
         engine.ok("paint.bake", R"({"path": "props/panels.paint.json", "variant": "all"})");
     REQUIRE(all.find("variants")->size() == 2);
@@ -610,24 +562,20 @@ TEST_CASE("paint.bake writes variants, and text stamps paint words") {
     CHECK(std::filesystem::exists(root + "/props/panels_v1_albedo.png"));
     CHECK(all.find("variants")->as_array()[0].find("parameters")->find("tone")->as_double() !=
           second.find("parameters")->find("tone")->as_double());
-    // One by number; one past the last is refused.
     CHECK(engine.ok("paint.bake", R"({"path": "props/panels.paint.json", "variant": 1})")
               .find("variants")
               ->size() == 1);
     CHECK_FALSE(
         engine.call("paint.bake", R"({"path": "props/panels.paint.json", "variant": 3})").ok);
-    // A decal is an image or text, not both.
     const command::Reply both = engine.call("paint.edit", R"({"path": "props/panels.paint.json",
         "layers": {"sign": {"decals": [{"image": "a.png", "text": {"text": "A"},
                                         "at": [0, 0, 0]}]}}})");
     CHECK_FALSE(both.ok);
 
-    // A texture graph's image node draws text too.
     const json::Value drawn = engine.ok("texture.generate", R"({"texture": {"format": 1,
         "type": "graph", "width": 64, "height": 32,
         "nodes": {"words": {"op": "image", "text": {"text": "HI", "size": 24}}},
         "outputs": [{"name": "albedo", "node": "words"}]}, "pixels": [[0, 0]]})");
-    // White words (the default color) on clear.
     CHECK(*drawn.find("pixels") == parse("[[255, 255, 255, 0]]"));
     CHECK(drawn.find("channels")->find("a")->as_array()[2].as_double() == 255);
     std::filesystem::remove_all(root);
@@ -636,7 +584,6 @@ TEST_CASE("paint.bake writes variants, and text stamps paint words") {
 TEST_CASE("paint.bake wears a stack by damage into a profile's states") {
     const std::string root = make_project("command_paint_damage_project");
     Engine engine(root);
-    // A profile that tints its first state already; the tint stays.
     REQUIRE(slash::platform::write_file(root + "/props/panels.damage.json",
                                         R"({"format": 1, "material": "wood",
                                             "states": [{"below": 0.9, "tint": [1, 0.5, 0.5]}]})")
@@ -655,14 +602,12 @@ TEST_CASE("paint.bake wears a stack by damage into a profile's states") {
     REQUIRE(damage.find("states")->size() == 2);
     const json::Value& worst = damage.find("states")->as_array()[1];
     CHECK(worst.find("material")->as_string() == "props/panels_d2.standard_material.json");
-    // More wear, more scratches: none new, some at half, more at full.
     CHECK(baked.find("masks")->find("scratches")->as_double() < 0.01);
     const double half =
         damage.find("states")->as_array()[0].find("masks")->find("scratches")->as_double();
     CHECK(half > 0.01);
     CHECK(worst.find("masks")->find("scratches")->as_double() > half);
     CHECK(std::filesystem::exists(root + "/props/panels_d1_albedo.png"));
-    // The profile's states draw the worn materials, the first keeping its tint.
     auto text = slash::platform::read_file(root + "/props/panels.damage.json");
     REQUIRE(text.ok());
     const json::Value profile = parse(text.value());
@@ -672,7 +617,6 @@ TEST_CASE("paint.bake wears a stack by damage into a profile's states") {
     CHECK(states[0].find("below")->as_double() == doctest::Approx(0.66));
     CHECK(states[0].find("tint") != nullptr);
     CHECK(states[1].find("material")->as_string() == "props/panels_d2.standard_material.json");
-    // Damage moves a parameter the stack has.
     const command::Reply refused = engine.call("paint.edit", R"({"path": "props/panels.paint.json",
         "patch": {"damage": {"profile": "props/panels.damage.json", "parameter": "waer"}}})");
     CHECK_FALSE(refused.ok);
@@ -682,7 +626,6 @@ TEST_CASE("paint.bake wears a stack by damage into a profile's states") {
 
 namespace {
 
-// A project holding a 16 x 16 sprite, a disc of orange, as disc.png.
 std::string make_sprite_project(const std::string& root) {
     std::filesystem::remove_all(root);
     REQUIRE(slash::platform::create_directories(root).ok());
@@ -707,7 +650,7 @@ std::string make_sprite_project(const std::string& root) {
     return root;
 }
 
-} // namespace
+}
 
 TEST_CASE("paint.bake refuses a sprite's damage states when the stack bakes no albedo") {
     const std::string root = make_sprite_project("command_paint_sprite_damage_project");
@@ -749,7 +692,6 @@ TEST_CASE("paint.preview draws a sprite's albedo wherever its outputs list it") 
 
 namespace {
 
-// Two boxes with different materials, unwrapped into one atlas.
 slash::scene3d::Model two_unwrapped_boxes() {
     auto built = slash::scene3d::build_model_recipe(parse(R"({
       "format": 1,
@@ -766,7 +708,7 @@ slash::scene3d::Model two_unwrapped_boxes() {
     return model;
 }
 
-} // namespace
+}
 
 TEST_CASE("bake_paint bakes a stack onto a model in memory and writes nothing") {
     const std::string root = "command_paint_memory_project";
@@ -789,7 +731,6 @@ TEST_CASE("bake_paint bakes a stack onto a model in memory and writes nothing") 
         CHECK_FALSE(file.bytes.empty());
     }
     CHECK(std::ranges::find(paths, "props/crate_albedo.png") != paths.end());
-    // The textures come first, in the stack's output order, then the material.
     CHECK(paths == std::vector<std::string>{"props/crate_normal.png", "props/crate_albedo.png",
                                             "props/crate_roughness.png",
                                             "props/crate.standard_material.json"});
@@ -802,7 +743,6 @@ TEST_CASE("bake_paint bakes a stack onto a model in memory and writes nothing") 
             CHECK(image.value().width == 64);
         }
     }
-    // Nothing was written, staged or recorded.
     for (const std::string& path : paths) {
         auto held = engine.session->read_project_file(path);
         REQUIRE(held.ok());
@@ -810,7 +750,6 @@ TEST_CASE("bake_paint bakes a stack onto a model in memory and writes nothing") 
         CHECK_FALSE(std::filesystem::exists(root + "/" + path));
     }
 
-    // The material in the project is kept, with its other fields.
     REQUIRE(slash::platform::create_directories(root + "/props").ok());
     REQUIRE(slash::platform::write_file(root + "/props/crate.standard_material.json",
                                         R"({"format": 1, "cull_mode": "disabled"})")
@@ -819,8 +758,6 @@ TEST_CASE("bake_paint bakes a stack onto a model in memory and writes nothing") 
     REQUIRE(again.ok());
     CHECK(parse(again.value().back().bytes).find("cull_mode")->as_string() == "disabled");
 
-    // A stack that paints a sprite isn't baked onto a model. The sprite exists, so it is
-    // bake_paint's own message that says so.
     render::Image dot;
     dot.width = 2;
     dot.height = 2;

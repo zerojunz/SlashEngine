@@ -19,7 +19,6 @@
 namespace slash::services {
 namespace {
 
-// How many logged analytics events services.state can show.
 constexpr std::size_t kMaxLogged = 256;
 constexpr std::size_t kMaxEventName = 40;
 constexpr std::size_t kMaxParams = 25;
@@ -45,7 +44,6 @@ struct AdState {
     std::string error;
 };
 
-// A report the test backend, or a missing backend, makes at a tick.
 struct Scheduled {
     std::uint64_t due = 0;
     Report report;
@@ -60,10 +58,9 @@ struct Logged {
 
 struct LeaderboardState {
     std::optional<std::int64_t> best;
-    bool unsent = false; // submitted while the player was signed out
+    bool unsent = false;
 };
 
-// Everything snapshots copy: the game's view of the services and the test store.
 struct State {
     Settings settings;
     TestSettings test_settings;
@@ -79,22 +76,18 @@ struct State {
     std::uint64_t logged_count = 0;
     std::map<std::string, std::string, std::less<>> user_properties;
     std::string user_id;
-    std::map<std::string, int, std::less<>> funnels; // steps reached, by funnel
+    std::map<std::string, int, std::less<>> funnels;
     std::vector<Scheduled> scheduled;
     std::vector<ServiceEvent> events;
-    // The test store's own records.
     std::set<std::string, std::less<>> store_owned;
     std::uint64_t next_transaction = 1;
-    // Games.
     std::string sign_in_error;
     services::Player player;
     std::map<std::string, AchievementProgress, std::less<>> achievements;
     std::map<std::string, LeaderboardState, std::less<>> leaderboards;
     std::map<std::string, ScoreQuery, std::less<>> loading_scores;
-    // The test games service's own records.
     std::map<std::string, AchievementProgress, std::less<>> store_achievements;
     std::map<std::string, std::int64_t, std::less<>> store_scores;
-    // The small fields last, so they pack together.
     ConsentState consent;
     ProductsStatus products_status = ProductsStatus::None;
     SignIn sign_in = SignIn::SignedOut;
@@ -106,7 +99,6 @@ struct State {
 
 using Handle = std::shared_ptr<State>;
 
-// Kept apart from State so snapshots leave the backends alone.
 struct BackendHolder {
     Backends backends;
     std::shared_ptr<Reports> reports = std::make_shared<Reports>();
@@ -134,8 +126,6 @@ Error not_installed() {
     return make_error(ErrorCode::InvalidArgument, "the services are not installed");
 }
 
-// The first tick that reports made now can reach: this one before the system runs, the next one
-// from inside a system.
 std::uint64_t next_tick(const world::World& world) {
     return world.stepping() ? world.tick() + 1 : world.tick();
 }
@@ -219,7 +209,6 @@ Error unknown_product(const State& state, std::string_view id) {
     return make_error(ErrorCode::NotFound, std::move(message));
 }
 
-// No achievement or leaderboard by that name, with the closest one.
 template <typename Item>
 Error unknown_name(std::string_view what, std::string_view name, const std::vector<Item>& items,
                    std::string_view where) {
@@ -262,7 +251,6 @@ Error not_signed_in(const State& state) {
     return make_error(ErrorCode::InvalidArgument, "the player isn't signed in; sign_in first");
 }
 
-// This platform's ID in a placement's, achievement's or leaderboard's ids, or "".
 std::string platform_id(const std::map<std::string, std::string, std::less<>>& ids) {
     const auto it = ids.find(platform::os_name());
     return it != ids.end() ? it->second : std::string();
@@ -280,7 +268,6 @@ LeaderboardUnit unit_of(const Leaderboard& leaderboard) {
             .sort_order = leaderboard.sort_order};
 }
 
-// Whether score ranks above than on a leaderboard sorted so.
 bool ranks_above(SortOrder order, std::int64_t score, std::int64_t than) {
     return order == SortOrder::HighToLow ? score > than : score < than;
 }
@@ -298,7 +285,6 @@ AdUnit unit_of(const Placement& placement) {
             .position = placement.position};
 }
 
-// "$1.99" for 1.99.
 std::string dollars(double amount) {
     std::array<char, 32> text{};
     (void)std::snprintf(text.data(), text.size(), "$%.2f", amount);
@@ -382,7 +368,6 @@ void request_sign_in(world::World& world, State& state, bool interactive) {
     }
 }
 
-// Asks for the player's progress on the platform, once they are signed in.
 void request_achievements(world::World& world, State& state) {
     if (state.settings.achievements.empty()) {
         return;
@@ -404,7 +389,6 @@ void request_achievements(world::World& world, State& state) {
     }
 }
 
-// Sends an achievement's progress to the platform.
 void send_progress(world::World& world, State& state, const Achievement& achievement) {
     const AchievementProgress& progress = state.achievements[achievement.name];
     if (state.test) {
@@ -438,8 +422,6 @@ void send_score(world::World& world, State& state, const Leaderboard& leaderboar
     }
 }
 
-// What the test games service's leaderboard holds: the other players' scores the test settings
-// give it, and the player's best.
 Scores test_scores(const State& state, const Leaderboard& leaderboard, const ScoreQuery& query) {
     const TestSettings& test = state.test_settings;
     std::vector<Score> all;
@@ -479,8 +461,6 @@ Scores test_scores(const State& state, const Leaderboard& leaderboard, const Sco
     return out;
 }
 
-// Keeps the progress and best scores of the achievements and leaderboards the settings still
-// have, then signs the player in again.
 void start_games(world::World& world, State& state) {
     std::map<std::string, AchievementProgress, std::less<>> achievements;
     for (const Achievement& achievement : state.settings.achievements) {
@@ -510,10 +490,6 @@ void start_games(world::World& world, State& state) {
         request_sign_in(world, state, false);
     }
 }
-
-// Starts the services over: forgets ads and the store's answers, then fetches products, loads
-// auto_load placements and signs the player in. What the player owns and hasn't finished, and
-// their progress, stays.
 
 void start(world::World& world, State& state) {
     state.ads.clear();
@@ -556,7 +532,6 @@ bool sends_analytics(const world::World& world, const State& state) {
            (state.test || !holder_of(world).backends.analytics.empty());
 }
 
-// Sends the user ID and properties the game set while nothing was sent.
 void send_user(world::World& world, const State& state) {
     for (const auto& analytics : holder_of(world).backends.analytics) {
         if (!state.user_id.empty()) {
@@ -589,7 +564,6 @@ void apply_purchase(world::World& world, State& state, const Purchase& purchase)
     switch (purchase.state) {
     case PurchaseState::Purchased:
     case PurchaseState::Restored: {
-        // A store delivering a purchase again, as at each start until it is finished.
         if (!purchase.transaction.empty() &&
             std::ranges::find(state.unfinished, purchase.transaction, &Purchase::transaction) !=
                 state.unfinished.end()) {
@@ -663,8 +637,6 @@ json::Value scores_json(const Scores& scores) {
     return out;
 }
 
-// Merges the platform's progress with the game's, and sends the platform what it lacks: progress
-// made before the player signed in.
 void merge_achievements(world::World& world, State& state, const Report& report,
                         ServiceEvent& event) {
     for (const Achievement& achievement : state.settings.achievements) {
@@ -717,7 +689,6 @@ void apply_games(world::World& world, State& state, Report& report) {
         data["name"] = report.player.name;
         emit(world, state, std::move(event), std::move(data));
         request_achievements(world, state);
-        // Best scores submitted while the player was signed out.
         for (const Leaderboard& leaderboard : state.settings.leaderboards) {
             LeaderboardState& board = state.leaderboards[leaderboard.name];
             if (board.unsent && board.best) {
@@ -896,7 +867,6 @@ void apply(world::World& world, State& state, Report& report) {
         return;
     case Report::Kind::Tracking: {
         state.tracking = report.tracking;
-        // Apple doesn't let a game personalize ads for a player who didn't allow tracking.
         if (report.tracking != TrackingStatus::Authorized &&
             report.tracking != TrackingStatus::Unavailable &&
             state.consent.personalized_ads == Consent::Granted) {
@@ -935,7 +905,6 @@ void run(world::World& world) {
             holder.backends.games->poll();
         }
     }
-    // Reports due by now, in the order they were made, then what the backends reported.
     std::vector<Report> reports;
     const auto due = std::ranges::stable_partition(
         state->scheduled, [&](const Scheduled& each) { return each.due > state->tick; });
@@ -959,7 +928,7 @@ Error bad_name(std::string_view what, std::string_view name) {
                           "most 40 of them");
 }
 
-} // namespace
+}
 
 bool valid_event_name(std::string_view name) {
     return !name.empty() && name.size() <= kMaxEventName &&
@@ -970,9 +939,6 @@ bool valid_event_name(std::string_view name) {
                       c == '_';
            });
 }
-
-// ---------------------------------------------------------------------------------------------
-// Reports
 
 void Reports::add(Report report) {
     const std::scoped_lock lock(mutex_);
@@ -1108,9 +1074,6 @@ std::vector<Report> Reports::take() {
     return out;
 }
 
-// ---------------------------------------------------------------------------------------------
-// Names
-
 std::string_view state_name(PurchaseState state) {
     return kStates.at(static_cast<std::size_t>(state));
 }
@@ -1140,16 +1103,11 @@ std::string_view collection_name(Collection collection) {
     return kCollections.at(static_cast<std::size_t>(collection));
 }
 
-// ---------------------------------------------------------------------------------------------
-// Worlds
-
 void install(world::World& world, Settings settings) {
     if (State* state = state_of(world); state != nullptr) {
         if (settings == state->settings) {
             return;
         }
-        // A project.json edit that changes the consent written there is the new consent; one
-        // that doesn't keeps what the game set.
         if (settings.consent != state->settings.consent) {
             state->consent = settings.consent;
             tell_consent(world, state->consent);
@@ -1222,7 +1180,6 @@ void set_backends(world::World& world, Backends backends) {
         return;
     }
     if (state->test) {
-        // What the test store sold, and the test games service kept, is not the real one's.
         state->test = false;
         state->owned.clear();
         state->unfinished.clear();
@@ -1345,9 +1302,6 @@ const Settings* settings(const world::World& world) {
     const State* state = state_of(world);
     return state != nullptr ? &state->settings : nullptr;
 }
-
-// ---------------------------------------------------------------------------------------------
-// Ads
 
 Result<void> load_ad(world::World& world, std::string_view name) {
     State* state = state_of(world);
@@ -1478,9 +1432,6 @@ bool is_ad_loaded(const world::World& world, std::string_view placement) {
     return ad_status(world, placement) == AdStatus::Loaded;
 }
 
-// ---------------------------------------------------------------------------------------------
-// Analytics
-
 Result<void> log_event(world::World& world, std::string_view name, const json::Value& params) {
     State* state = state_of(world);
     if (state == nullptr) {
@@ -1519,7 +1470,6 @@ Result<void> log_event(world::World& world, std::string_view name, const json::V
                              .name = std::string(name),
                              .params = params.is_object() ? params : json::Value(),
                              .sent = sent});
-    // A funnel moves on when its next step is logged, as Unity Analytics' funnels count players.
     for (const Funnel& funnel : state->settings.funnels) {
         int& reached = state->funnels[funnel.name];
         if (reached < static_cast<int>(funnel.steps.size()) &&
@@ -1583,9 +1533,6 @@ void flush_analytics(world::World& world) {
         analytics->flush();
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Purchases
 
 Result<void> buy(world::World& world, std::string_view id) {
     State* state = state_of(world);
@@ -1729,9 +1676,6 @@ std::vector<Purchase> unfinished(const world::World& world) {
     return state != nullptr ? state->unfinished : std::vector<Purchase>{};
 }
 
-// ---------------------------------------------------------------------------------------------
-// Games
-
 Result<void> sign_in(world::World& world) {
     State* state = state_of(world);
     if (state == nullptr) {
@@ -1755,8 +1699,6 @@ const Player* player(const world::World& world) {
 
 namespace {
 
-// The game hears of an unlock at the next tick, and the platform of the progress if the player
-// is signed in.
 void progressed(world::World& world, State& state, const Achievement& achievement) {
     if (state.achievements[achievement.name].unlocked) {
         Report report;
@@ -1796,7 +1738,7 @@ Result<void> show_games_ui(world::World& world, State& state, const Leaderboard*
     return {};
 }
 
-} // namespace
+}
 
 Result<void> unlock_achievement(world::World& world, std::string_view name) {
     State* state = state_of(world);
@@ -1940,9 +1882,6 @@ Result<void> show_leaderboards(world::World& world, std::string_view leaderboard
     return show_games_ui(world, *state, found, false);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Consent
-
 void set_consent(world::World& world, ConsentState consent) {
     State* state = state_of(world);
     if (state == nullptr || consent == state->consent) {
@@ -1951,7 +1890,6 @@ void set_consent(world::World& world, ConsentState consent) {
     const bool was_sending = sends_analytics(world, *state);
     state->consent = consent;
     tell_consent(world, consent);
-    // What the game set before the player agreed goes out now.
     if (!was_sending && sends_analytics(world, *state)) {
         send_user(world, *state);
     }
@@ -1980,7 +1918,6 @@ Result<void> request_tracking(world::World& world) {
         return {};
     }
     if (state->settings.tracking_usage.empty()) {
-        // Apple stops a game that asks without saying why.
         return make_error(ErrorCode::InvalidArgument,
                           "Apple's tracking prompt needs a reason: set project.json's "
                           "services.consent.tracking_usage");
@@ -2015,11 +1952,8 @@ void request_platform_tracking(std::function<void(TrackingStatus status)> done) 
     answer(TrackingStatus::Unavailable);
 }
 
-} // namespace detail
+}
 #endif
-
-// ---------------------------------------------------------------------------------------------
-// Events, state and snapshots
 
 std::span<const ServiceEvent> events(const world::World& world) {
     const State* state = state_of(world);
@@ -2096,7 +2030,7 @@ json::Value games_json(const State& state) {
     return games;
 }
 
-} // namespace
+}
 
 json::Value backends_json(const world::World& world) {
     const State* state = state_of(world);
@@ -2240,4 +2174,4 @@ void restore(world::World& world, const Snapshot& snapshot) {
     *state = *static_cast<const State*>(snapshot.data.get());
 }
 
-} // namespace slash::services
+}

@@ -37,7 +37,6 @@ bool contains(std::string_view text, std::string_view part) {
     return text.find(part) != std::string_view::npos;
 }
 
-// Sets an environment variable, or unsets it for an empty value, and puts it back on scope exit.
 class Variable {
 public:
     Variable(std::string name, const std::string& value) : name_(std::move(name)) {
@@ -70,7 +69,6 @@ std::string read(const std::filesystem::path& path) {
     return text ? text.value() : std::string();
 }
 
-// A game with four presets, one of them for iOS, which itch.io doesn't take.
 void write_game(const std::string& root, std::string_view stores) {
     std::filesystem::remove_all(root);
     REQUIRE(slash::platform::create_directories(root).ok());
@@ -112,7 +110,7 @@ std::vector<std::string> field(const json::Value& builds, std::string_view key) 
     return out;
 }
 
-} // namespace
+}
 
 TEST_CASE("export presets say where stores take each build") {
     CHECK(exporter::itch_channel("macos") == "mac");
@@ -129,7 +127,6 @@ TEST_CASE("export presets say where stores take each build") {
     CHECK(stores.itch->project == "player/space-game");
     CHECK(stores.itch->channels.at("pc") == "windows-beta");
 
-    // Each channel names a preset or a platform itch.io takes; the project is "user/game".
     const json::Value bad = parse(R"({"format": 1, "presets": {"phone": {"platform": "ios"}},
         "stores": {"itch": {"project": "player/space-game",
                             "channels": {"phnoe": "x", "phone": "iphone", "ios": "ios", "web": "html 5"}}}})");
@@ -158,7 +155,6 @@ TEST_CASE("publish plans each build's channel and push") {
     options.store = "itch";
     options.project = root;
 
-    // Without channels, every preset itch.io takes goes on its platform's channel.
     exporter::PublishResult plan = exporter::publish_game(options);
     REQUIRE_MESSAGE(plan.ok, json::write(plan.json));
     CHECK(plan.json.find("version")->as_string() == "1.2.0");
@@ -172,7 +168,6 @@ TEST_CASE("publish plans each build's channel and push") {
           parse(R"(["butler", "push", "dist/pc", "player/space-game:windows", "--userversion",
                     "1.2.0", "--if-changed"])"));
 
-    // Named presets and platforms, with their own channels where the file gives them.
     write_game(root, R"({"itch": {"project": "player/space-game",
                                   "channels": {"pc": "windows-beta", "web": "html5"}}})");
     plan = exporter::publish_game(options);
@@ -187,7 +182,6 @@ TEST_CASE("publish plans each build's channel and push") {
           std::vector<std::string>{"mac", "windows-beta"});
     CHECK(plan.json.find("version")->as_string() == "1.2.1-beta");
 
-    // What the plan can't publish.
     options.targets = {"phone"};
     plan = exporter::publish_game(options);
     REQUIRE_FALSE(plan.ok);
@@ -226,21 +220,18 @@ TEST_CASE("publish uploads exports through butler") {
     options.upload = true;
     options.build = false;
 
-    // butler's key comes from the environment, and is checked before anything is built.
     exporter::PublishResult result = exporter::publish_game(options);
     REQUIRE_FALSE(result.ok);
     CHECK(result.json.find("error")->find("step")->as_string() == "setup");
     CHECK(contains(result.json.find("error")->find("message")->as_string(), "BUTLER_API_KEY"));
     key.set("test-key");
 
-    // With no export there, nothing is pushed.
     result = exporter::publish_game(options);
     REQUIRE_FALSE(result.ok);
     CHECK(contains(result.json.find("error")->find("message")->as_string(),
                    "there's no export of \"mac-release\""));
     CHECK(result.json.find("pushed") == nullptr);
 
-    // The outputs earlier exports left go to their channels.
     REQUIRE(slash::platform::create_directories(root + "/build/export/mac-release/Space Game.app")
                 .ok());
     REQUIRE(slash::platform::write_file(
@@ -265,7 +256,6 @@ TEST_CASE("publish uploads exports through butler") {
                         "--if-changed 1"));
     CHECK(contains(pc, "dist/pc player/space-game:windows --userversion 1.2.0 --if-changed 2"));
 
-    // A push itch.io refuses stops the publish, saying which builds went up before it.
     options.targets = {"pc", "mac-release"};
     refuse.set("");
     std::filesystem::remove_all(root + "/build/export/mac-release");
@@ -300,7 +290,6 @@ TEST_CASE("publish.run plans without asking and uploads only with the capabiliti
     CHECK(*reply.value.find("needs") ==
           parse(R"(["butler on PATH or in SLASH_BUTLER_PATH", "BUTLER_API_KEY"])"));
 
-    // An upload builds and sends the game where players see it.
     reply = engine.session->call("publish.run", parse(R"({"store": "itch", "upload": true})"));
     REQUIRE_FALSE(reply.ok);
     CHECK(reply.code == command::code::kPermissionDenied);
@@ -331,8 +320,6 @@ TEST_CASE("export presets say which Steam depot takes each build") {
     CHECK(stores.steam->depots.at("macos") == "482");
     CHECK(stores.steam->branch == "beta");
 
-    // Ids are digits, each depot names a desktop preset or platform, and builds can't be set live
-    // on the default branch from here.
     const json::Value bad = parse(R"({"format": 1, "presets": {"phone": {"platform": "ios"}},
         "stores": {"steam": {"app": "app-480", "branch": "default",
                              "depots": {"pc": "481", "windows": "x1", "phone": "483",
@@ -387,7 +374,6 @@ TEST_CASE("publish plans one Steam app build for every depot") {
     CHECK(*plan.json.find("needs") ==
           parse(R"(["steamcmd on PATH or in SLASH_STEAMCMD_PATH", "STEAM_USERNAME"])"));
 
-    // Named presets take their depot by name, else by their platform's.
     write_game(root, R"({"steam": {"app": "480", "depots": {"windows": "482"}}})");
     options.targets = {"pc"};
     plan = exporter::publish_game(options);
@@ -395,7 +381,6 @@ TEST_CASE("publish plans one Steam app build for every depot") {
     CHECK(field(*plan.json.find("builds"), "depot") == std::vector<std::string>{"482"});
     CHECK(plan.json.find("branch") == nullptr);
 
-    // What the plan can't publish.
     options.targets = {"phone"};
     CHECK(contains(json::write(exporter::publish_game(options).json), "which Steam doesn't take"));
     options.targets = {"pc", "windows"};
@@ -425,7 +410,6 @@ TEST_CASE("publish uploads exports to Steam through steamcmd") {
     options.upload = true;
     options.build = false;
 
-    // steamcmd and the account come from the environment, before anything is built.
     exporter::PublishResult result = exporter::publish_game(options);
     REQUIRE_FALSE(result.ok);
     CHECK(result.json.find("error")->find("step")->as_string() == "setup");
@@ -436,13 +420,11 @@ TEST_CASE("publish uploads exports to Steam through steamcmd") {
     CHECK(contains(result.json.find("error")->find("message")->as_string(), "STEAM_USERNAME"));
     user.set("builder");
 
-    // With no export there, nothing is uploaded.
     result = exporter::publish_game(options);
     REQUIRE_FALSE(result.ok);
     CHECK(contains(result.json.find("error")->find("message")->as_string(),
                    "there's no export of \"mac-release\""));
 
-    // The outputs earlier exports left go up in one app build.
     REQUIRE(slash::platform::create_directories(root + "/build/export/mac-release/Space Game.app")
                 .ok());
     REQUIRE(slash::platform::write_file(
@@ -460,7 +442,6 @@ TEST_CASE("publish uploads exports to Steam through steamcmd") {
     std::getline(lines, line);
     CHECK(line == "builder 480 481 1 482 2");
 
-    // A build Steam refuses fails the publish, with steamcmd's words.
     refuse.set("Invalid depot ID");
     result = exporter::publish_game(options);
     REQUIRE_FALSE(result.ok);
@@ -489,7 +470,6 @@ TEST_CASE("export presets say which Epic Games Store artifact takes each build")
     CHECK(stores.epic->label == "Live");
     CHECK(stores.epic->sandbox == "s1");
 
-    // Ids are the Portal's, artifacts name Windows or macOS builds, and a label needs its sandbox.
     const json::Value bad = parse(R"({"format": 1, "presets": {"pi": {"platform": "linux"}},
         "stores": {"epic": {"organization": "o abc", "product": "p1", "label": "Live!",
                             "artifacts": {"pc": "a1", "pi": "a2", "windows": "a/3"}}}})");
@@ -529,7 +509,6 @@ TEST_CASE("publish plans each build's Epic Games Store upload and label") {
     const json::Value& builds = *plan.json.find("builds");
     CHECK(field(builds, "preset") == std::vector<std::string>{"mac-release", "windows"});
     CHECK(field(builds, "artifact") == std::vector<std::string>{"a1", "a1"});
-    // One artifact takes both platforms, each under a version of its own.
     CHECK(field(builds, "build_version") == std::vector<std::string>{"1.2.0-Mac", "1.2.0-Windows"});
     CHECK(field(builds, "app_launch") ==
           std::vector<std::string>{"SpaceGame.app/Contents/MacOS/SpaceGame", "SpaceGame.exe"});
@@ -548,7 +527,6 @@ TEST_CASE("publish plans each build's Epic Games Store upload and label") {
           parse(R"(["BuildPatchTool on PATH or in SLASH_BUILDPATCHTOOL_PATH", "EPIC_CLIENT_ID",
                     "EPIC_CLIENT_SECRET"])"));
 
-    // Without a label, builds are only uploaded.
     write_game(root, R"({"epic": {"organization": "o-abc", "product": "p1",
         "artifacts": {"pc": "a2"}}})");
     options.version = "2.0";
@@ -559,7 +537,6 @@ TEST_CASE("publish plans each build's Epic Games Store upload and label") {
     CHECK(pc.find("build_version")->as_string() == "2.0-Windows");
     CHECK(pc.find("commands")->as_array().size() == 1);
 
-    // What the plan can't publish.
     options.targets = {"pi"};
     CHECK(contains(json::write(exporter::publish_game(options).json),
                    "which the Epic Games Store doesn't take"));
@@ -592,7 +569,6 @@ TEST_CASE("publish uploads exports to the Epic Games Store through BuildPatchToo
     options.upload = true;
     options.build = false;
 
-    // BuildPatchTool and its client come from the environment, before anything is built.
     exporter::PublishResult result = exporter::publish_game(options);
     REQUIRE_FALSE(result.ok);
     CHECK(result.json.find("error")->find("step")->as_string() == "setup");
@@ -604,13 +580,11 @@ TEST_CASE("publish uploads exports to the Epic Games Store through BuildPatchToo
     CHECK(contains(result.json.find("error")->find("message")->as_string(), "EPIC_CLIENT_SECRET"));
     secret.set("hidden");
 
-    // With no export there, nothing is uploaded.
     result = exporter::publish_game(options);
     REQUIRE_FALSE(result.ok);
     CHECK(contains(result.json.find("error")->find("message")->as_string(),
                    "there's no export of \"mac-release\""));
 
-    // The outputs earlier exports left go up one by one, each labelled live.
     const std::string app = root + "/build/export/mac-release/SpaceGame.app/Contents";
     REQUIRE(slash::platform::create_directories(app + "/MacOS").ok());
     REQUIRE(slash::platform::write_file(app + "/MacOS/SpaceGame", "game").ok());
@@ -631,10 +605,8 @@ TEST_CASE("publish uploads exports to the Epic Games Store through BuildPatchToo
                        "label a1 1.2.0-Windows Live Windows s1"});
     const json::Value& pushed = *result.json.find("builds")->as_array()[1].find("push");
     CHECK(contains(pushed.find("tail")->as_string(), "Labeled binary 1.2.0-Windows"));
-    // The secret stays in its variable, out of every command line.
     CHECK_FALSE(contains(json::write(result.json), "hidden"));
 
-    // A label Epic refuses fails the publish, saying the upload went up.
     refuse.set("LabelBinary");
     result = exporter::publish_game(options);
     REQUIRE_FALSE(result.ok);
@@ -666,7 +638,6 @@ TEST_CASE("export presets say what GOG takes") {
         "stores": {"gog": {"product": "1"}}})"))
               .gog->languages == std::vector<std::string>{"en-US"});
 
-    // The id is digits, presets are Windows or macOS ones, and master is set live in the Portal.
     const json::Value bad = parse(R"({"format": 1, "presets": {"pi": {"platform": "linux"}},
         "stores": {"gog": {"product": "gog-1", "presets": ["pc", "pi"],
                            "languages": ["en US"], "branch": "Master"}}})");
@@ -692,7 +663,6 @@ TEST_CASE("publish plans a Pipeline Builder project for each GOG build") {
     options.store = "gog";
     options.project = root;
 
-    // Without presets listed, every Windows and macOS preset goes.
     exporter::PublishResult plan = exporter::publish_game(options);
     REQUIRE_MESSAGE(plan.ok, json::write(plan.json));
     CHECK(plan.json.find("product")->as_string() == "1207658924");
@@ -725,7 +695,6 @@ TEST_CASE("publish plans a Pipeline Builder project for each GOG build") {
           parse(R"(["GOGGalaxyPipelineBuilder on PATH or in SLASH_GOG_PIPELINE_BUILDER_PATH",
                     "GOG_USERNAME", "GOG_PASSWORD"])"));
 
-    // What the plan can't publish.
     options.targets = {"pi"};
     CHECK(contains(json::write(exporter::publish_game(options).json), "which GOG doesn't take"));
     options.targets = {"pc", "windows"};
@@ -753,7 +722,6 @@ TEST_CASE("publish uploads exports to GOG through Pipeline Builder") {
     options.upload = true;
     options.build = false;
 
-    // Pipeline Builder and the account come from the environment, before anything is built.
     exporter::PublishResult result = exporter::publish_game(options);
     REQUIRE_FALSE(result.ok);
     CHECK(result.json.find("error")->find("step")->as_string() == "setup");
@@ -765,7 +733,6 @@ TEST_CASE("publish uploads exports to GOG through Pipeline Builder") {
     CHECK(contains(result.json.find("error")->find("message")->as_string(), "GOG_PASSWORD"));
     password.set("hunter22");
 
-    // The output an earlier export left goes up with the project written beside it.
     REQUIRE(slash::platform::create_directories(root + "/dist/pc").ok());
     REQUIRE(slash::platform::write_file(root + "/dist/pc/SpaceGame.exe", "MZ").ok());
     REQUIRE(slash::platform::write_file(root + "/dist/pc/game.pck", "data").ok());
@@ -777,7 +744,6 @@ TEST_CASE("publish uploads exports to GOG through Pipeline Builder") {
     std::getline(lines, line);
     CHECK(line == "builder windows 1207658924 1.2.0 2 SpaceGame.exe");
 
-    // A refused upload fails the publish, with the password taken out of the tool's words.
     refuse.set("wrong password");
     result = exporter::publish_game(options);
     REQUIRE_FALSE(result.ok);

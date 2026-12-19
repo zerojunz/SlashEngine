@@ -15,19 +15,14 @@ namespace slash::importer::godot {
 
 namespace {
 
-// HTerrainData's map types' names, which name their files.
 constexpr std::array<std::string_view, kTerrainMapTypes> kMapNames{
     "height", "normal", "splat", "color", "detail", "global_albedo", "splat_index", "splat_weight"};
 
-// HTerrainData::_get_map_filename's sizes: a power of two plus one, from 65 to 4097. Larger
-// images are refused before their bytes are read.
 constexpr int kMaxResolution = 4097;
 
-// The RGB8 height encoding's constants (_V2_UNIT_STEPS and _V2_MIN).
 constexpr double kUnitSteps = 1024.0;
 constexpr double kLowest = -8192.0;
 
-// A PackedByteArray's bytes: base64, as Godot 4.3 and later write them, or a number each.
 std::optional<std::string> packed_bytes(const Value& value) {
     if (!value.is_call("PackedByteArray")) {
         return std::nullopt;
@@ -49,7 +44,7 @@ std::optional<std::string> packed_bytes(const Value& value) {
     return out;
 }
 
-} // namespace
+}
 
 Result<TerrainMetadata> parse_terrain_metadata(std::string_view text) {
     auto parsed = json::parse(text);
@@ -111,7 +106,6 @@ Result<TerrainHeights> terrain_heights_of_image(const Value& data) {
     out.resolution = static_cast<int>(width->integer);
     const std::size_t count =
         static_cast<std::size_t>(out.resolution) * static_cast<std::size_t>(out.resolution);
-    // A mipmapped image keeps its levels after the first.
     if (!bytes || bytes->size() < count * size) {
         return invalid_argument("an Image with fewer bytes than pixels");
     }
@@ -144,7 +138,6 @@ Result<TerrainHeights> terrain_heights_of_rgb8(int width, int height,
     }
     out.heights.resize(count);
     for (std::size_t i = 0; i < count; ++i) {
-        // (r + g * 256 + b * 65536) / 1024 - 8192, as decode_height_from_rgb8_unorm works out.
         const double steps = static_cast<double>(rgba[i * 4]) +
                              (static_cast<double>(rgba[(i * 4) + 1]) * 256.0) +
                              (static_cast<double>(rgba[(i * 4) + 2]) * 65536.0);
@@ -153,4 +146,4 @@ Result<TerrainHeights> terrain_heights_of_rgb8(int width, int height,
     return out;
 }
 
-} // namespace slash::importer::godot
+}

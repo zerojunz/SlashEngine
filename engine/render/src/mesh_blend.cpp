@@ -20,7 +20,6 @@
 namespace slash::render {
 
 std::vector<MeshBlendProfile> MeshBlendSettings::default_profiles() {
-    // MeshBlend for Unreal's four sizes, in meters.
     return {{.name = "small", .size = 0.06F},
             {.name = "medium", .size = 0.1F},
             {.name = "large", .size = 0.2F},
@@ -70,7 +69,7 @@ void read_count(const json::Value& value, std::string_view key, std::uint32_t hi
     }
 }
 
-} // namespace
+}
 
 MeshBlendSettings mesh_blend_settings_from_json(const json::Value& value) {
     MeshBlendSettings out;
@@ -100,7 +99,6 @@ MeshBlendSettings mesh_blend_settings_from_json(const json::Value& value) {
     }
     if (const json::Value* found = value.find("profiles"); found != nullptr && found->is_object()) {
         for (const auto& [name, fields] : found->as_object()) {
-            // A loop, not a lambda: clang's analyzer loses a structured binding a lambda captures.
             MeshBlendProfile* was = nullptr;
             for (MeshBlendProfile& profile : out.profiles) {
                 if (profile.name == name) {
@@ -126,7 +124,7 @@ MeshBlendSettings mesh_blend_settings_from_json(const json::Value& value) {
     return out;
 }
 
-} // namespace slash::render
+}
 
 namespace slash::render::detail {
 
@@ -184,12 +182,11 @@ bool touches(const MeshBlendDraw& a, const MeshBlendDraw& b, float reach) {
     return true;
 }
 
-} // namespace
+}
 
 MeshBlendTable mesh_blend_table(std::span<const MeshBlendDraw> draws) {
     MeshBlendTable out;
     out.slots.assign(draws.size(), 0);
-    // Each slot's shading and the draws in it.
     std::vector<MeshBlendShading> shading;
     std::vector<std::vector<std::size_t>> members;
     const auto fill = [&](std::uint32_t slot, const MeshBlendShading& blend) {
@@ -217,7 +214,6 @@ MeshBlendTable mesh_blend_table(std::span<const MeshBlendDraw> draws) {
             fill(slot, blend);
         }
         if (slot == 0) {
-            // The table is full: share a slot alike but for its id whose draws are out of reach.
             for (std::size_t s = 0; s < shading.size() && slot == 0; ++s) {
                 if (!alike_but_id(shading[s], blend)) {
                     continue;
@@ -299,7 +295,6 @@ MeshBlendUniforms mesh_blend_uniforms(const Scene3D& scene, std::uint32_t width,
                               static_cast<float>(place.at(12 + r))};
     }
     out.projection_w = {m[3], m[7], m[11], m[15]};
-    // The directions, turned by the golden ratio's share of a step each frame.
     const double turned = static_cast<double>(seed) * 0.6180339887498949;
     const double turn = turned - std::floor(turned);
     for (std::uint32_t i = 0; i < search.directions; ++i) {
@@ -313,8 +308,6 @@ MeshBlendUniforms mesh_blend_uniforms(const Scene3D& scene, std::uint32_t width,
 
 namespace {
 
-// The 32-bit integer hash mesh_blend.hlsl shares, which keeps its dither and noise the same on
-// every device.
 std::uint32_t mesh_blend_hash(std::uint32_t value) {
     std::uint32_t x = value;
     x ^= x >> 16U;
@@ -325,7 +318,6 @@ std::uint32_t mesh_blend_hash(std::uint32_t value) {
     return x;
 }
 
-// The hash of a lattice point, 0 to 1 in steps of 2^-24.
 float lattice(std::int32_t x, std::int32_t y, std::int32_t z) {
     const std::uint32_t h =
         mesh_blend_hash(static_cast<std::uint32_t>(x) +
@@ -338,7 +330,6 @@ float saturate(float v) {
     return std::clamp(v, 0.0F, 1.0F);
 }
 
-// World-space value noise at point, 0 to 1, as mesh_blend.hlsl has it.
 float mesh_blend_noise(std::array<float, 3> point) {
     const float fx = std::floor(point[0]);
     const float fy = std::floor(point[1]);
@@ -369,7 +360,6 @@ float length3(const Float3& a) {
     return std::sqrt(dot3(a, a));
 }
 
-// The pass's view of its textures and uniforms, mesh_blend.hlsl's functions as methods.
 struct Pass {
     const MeshBlendUniforms& u;
     const MeshBlendRecords& records;
@@ -396,7 +386,6 @@ struct Pass {
         const std::size_t i = at(x, y) * 4;
         return {world[i], world[i + 1], world[i + 2], world[i + 3]};
     }
-    // The point a pixel shows, in the camera's space.
     [[nodiscard]] Float3 view_position(int x, int y) const {
         const float d = depth[at(x, y)];
         const Float4 clip{
@@ -406,7 +395,6 @@ struct Pass {
         return {dot4(u.inv_projection[0], clip) / w, dot4(u.inv_projection[1], clip) / w,
                 dot4(u.inv_projection[2], clip) / w};
     }
-    // The surface's normal at a pixel, from its neighbors' points, each axis's nearer side.
     [[nodiscard]] Float3 normal(int x, int y, const Float3& p) const {
         const auto side = [&](int dx, int dy) {
             const int ax = std::clamp(x + dx, 0, width - 1);
@@ -506,8 +494,6 @@ Float4 blend_pixel(const Pass& pass, int x, int y) {
                         (u.frame[0] * 0x9E3779B9U));
     const float jitter = static_cast<float>(seed >> 8U) * (1.0F / 16777216.0F);
     const auto steps = static_cast<float>(u.size[3]);
-    // The nearest pixel of another mesh by its distance on screen, and how far along its
-    // direction it was.
     float best = 1.0e30F;
     float best_t = 0.0F;
     std::uint32_t best_slot = 0;
@@ -588,7 +574,7 @@ Float4 blend_pixel(const Pass& pass, int x, int y) {
     size = std::clamp(size, u.params[2] / per_meter, u.params[3] / per_meter);
     const float apart = length3(sub(q, p));
     if (apart > (size * (1.0F + u.noise[3])) + (1.0F / per_meter)) {
-        return finish(); // an edge in front or behind, not a seam
+        return finish();
     }
     float along = std::max(apart - (0.5F / per_meter), 0.0F) / size;
     const Float4 world_point{dot4(u.inv_view[0], {p[0], p[1], p[2], 1.0F}),
@@ -609,7 +595,6 @@ Float4 blend_pixel(const Pass& pass, int x, int y) {
     }
     const float strength = std::min(bit_cast<float>(own_info[3]), bit_cast<float>(their_info[3]));
     weight = (1.0F - mine) * strength * u.params[0] * fade;
-    // The other side's color as far past the seam as this pixel is before it.
     int mx = pass.step_to(x, best_dir[0] * ((2.0F * best_t) - 1.0F));
     int my = pass.step_to(y, best_dir[1] * ((2.0F * best_t) - 1.0F));
     if (!pass.inside(mx, my) || pass.slot(mx, my) != best_slot) {
@@ -620,7 +605,7 @@ Float4 blend_pixel(const Pass& pass, int x, int y) {
     return finish();
 }
 
-} // namespace
+}
 
 std::vector<float> run_mesh_blend(const MeshBlendUniforms& uniforms,
                                   const MeshBlendRecords& records, std::span<const float> world,
@@ -643,4 +628,4 @@ std::vector<float> run_mesh_blend(const MeshBlendUniforms& uniforms,
     return out;
 }
 
-} // namespace slash::render::detail
+}

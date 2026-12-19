@@ -1,10 +1,3 @@
-// Textures in the forms each platform's GPUs sample, made once and cached.
-//
-// project.json's rendering.textures says how exports ship textures: as their files ("lossless"), as
-// BC7 or ASTC 4x4 blocks ("vram_compressed") or as RGBA8 texels ("vram_uncompressed").
-// texture.forms makes each texture's forms, keeps them in the asset library's cache, where exports
-// find them, and reports their sizes and how close their colors stay. An exported game then reads,
-// for each texture, the form its GPU samples.
 
 #include "slash/asset/assets.hpp"
 #include "slash/canvas/canvas.hpp"
@@ -32,7 +25,6 @@ namespace command = slash::command;
 namespace json = slash::json;
 namespace render = slash::render;
 
-// Prints the call as an agent would make it, then the result or the error.
 command::Reply call(command::Session& session, std::string_view name, std::string_view params) {
     const json::Value value = json::parse(params).value();
     std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -53,7 +45,6 @@ void write(const std::string& path, std::string_view text) {
     }
 }
 
-// A sprite drawn in code: a soft round blob in two colors, with smooth edges in its alpha.
 render::Image blob(std::uint32_t size) {
     render::Image image{.width = size, .height = size, .pixels = {}};
     const std::int64_t center = size / 2;
@@ -77,10 +68,9 @@ std::string png(const render::Image& image) {
     return render::encode_png(image).value();
 }
 
-} // namespace
+}
 
 int main() {
-    // A project with a sprite, a UI icon that stays exact, and a texture blocks don't fit.
     (void)slash::platform::create_directories("game/sprites");
     (void)slash::platform::create_directories("game/ui");
     write("game/project.json", R"({"format": 1, "name": "Forms", "main_scene": "main.scene.json",
@@ -99,7 +89,7 @@ int main() {
     slash::exporter::register_export_commands(commands);
     command::SessionOptions options;
     options.project_root = "game";
-    options.library_dir = "library"; // where the cache is, as SLASH_LIBRARY_DIR says
+    options.library_dir = "library";
     options.capture_logs = false;
     command::Session session(components, commands, std::move(options));
 
@@ -109,8 +99,6 @@ int main() {
     std::puts("--- the next time, read from the cache");
     call(session, "texture.forms", R"({"paths": ["sprites/hero.png"], "platforms": ["web"]})");
 
-    // What a web export ships in place of hero.png: one form for each format a browser's GPU
-    // may sample, beside where the file was. Scenes still name sprites/hero.png.
     std::puts("--- a game reads the form its GPU samples");
     (void)slash::platform::create_directories("data/sprites");
     const std::string hero = slash::platform::read_file("game/sprites/hero.png").value();

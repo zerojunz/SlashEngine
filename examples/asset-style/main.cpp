@@ -1,10 +1,3 @@
-// One style per game, refined from the assets agents accept: asset.style drafts the storyboard's
-// palette, budgets and references from them, and from then on storyboard.check holds new models
-// to the triangle budget and generation requests carry the palette and the references.
-//
-// The cafe starts with a tone and nothing else. Its stool, cup and chalkboard sign are added to
-// the library and accepted with reasons; asset.style turns them into edits, storyboard.edit
-// keeps them, and a brass lamp of a few thousand triangles then breaks the budget they set.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -26,7 +19,6 @@ namespace {
 namespace command = slash::command;
 namespace json = slash::json;
 
-// Prints the call as an agent would make it, then the reply.
 json::Value call(command::Session& session, std::string_view name, std::string_view params) {
     const json::Value value = json::parse(params).value();
     std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -37,7 +29,6 @@ json::Value call(command::Session& session, std::string_view name, std::string_v
     return shown;
 }
 
-// A chalkboard sign drawn in two flat colors: a dark board in a light frame.
 void write_sign(const std::string& path) {
     slash::render::Image image;
     image.width = 24;
@@ -56,7 +47,7 @@ void write_sign(const std::string& path) {
     (void)slash::platform::write_file(path, slash::render::encode_png(image).value());
 }
 
-} // namespace
+}
 
 int main() {
     slash::world::ComponentRegistry components;
@@ -65,7 +56,6 @@ int main() {
     command::register_builtin_commands(commands);
     slash::library::register_commands(commands);
 
-    // The library would be ~/.slash/library; the example keeps its own.
     command::SessionOptions options;
     options.capture_logs = false;
     options.library_dir = "library";
@@ -94,14 +84,11 @@ int main() {
          R"({"id": ")" + sign +
              R"(", "verdict": "accepted", "reason": "two flat colors, a thick frame"})");
 
-    // The style drafted from them, kept as it is.
     json::Value edits;
     edits["edits"] = call(game, "asset.style", "{}")["edits"];
     edits["why"] = "the style of the accepted stool, cup and sign";
     call(game, "storyboard.edit", json::write(edits, json::Style::Compact));
 
-    // A lamp far over the budget is caught, and a new image request carries the palette and the
-    // references.
     call(game, "asset.add", R"({"path": "props/lamp.model.json", "description": "A brass lamp"})");
     call(game, "storyboard.check", "{}");
     json::Value made = call(game, "asset.generate", R"({"prompt": "a coffee menu board",

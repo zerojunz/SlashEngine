@@ -1,8 +1,3 @@
-// NPC senses, as Unreal's AI Perception: main.scene.json has a guard with a Perceiver and an
-// NpcAgent, a player with a PerceptionSource and a wall between them. The guard's brain gets what
-// it senses as its sees and hears facts: it searches where it hears a noise (go_to "$heard") and
-// chases what it sees (go_to "$seen"). The program throws a stone with perception.noise, as
-// gameplay code's npc::make_noise would, and asks perception.check what the guard sees and why.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -22,7 +17,6 @@ namespace command = slash::command;
 namespace json = slash::json;
 namespace world = slash::world;
 
-// Prints the call as an agent would make it, then the reply.
 void call(command::Session& session, std::string_view name, std::string_view params) {
     const json::Value value = json::parse(params).value();
     std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -50,7 +44,7 @@ void run(command::Session& session, int half_seconds) {
     }
 }
 
-} // namespace
+}
 
 int main() {
     world::ComponentRegistry components;
@@ -66,16 +60,13 @@ int main() {
          R"({"kinds": ["perception_seen", "perception_lost", "perception_heard",
                        "npc_goal_changed"]})");
 
-    // The player is in front of the guard, but behind the wall.
     run(session, 1);
     call(session, "perception.check", R"({"id": "guard", "target": "player"})");
 
-    // A stone lands to the guard's right: too quiet at 7 meters, heard when thrown harder.
     call(session, "perception.noise", R"({"position": [6, 0, -2]})");
     run(session, 1);
     call(session, "perception.noise", R"({"position": [6, 0, -2], "loudness": 1.5})");
 
-    // It goes to look; from beside the wall it sees the player and runs at it.
     run(session, 10);
     call(session, "perception.check", R"({"id": "guard", "target": "player"})");
     call(session, "events.read", R"({"subscription": "events_1"})");

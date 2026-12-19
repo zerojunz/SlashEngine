@@ -26,9 +26,6 @@ namespace slash::scene3d {
 
 namespace {
 
-// ---- Random numbers ----
-
-// FNV-1a over the bytes of the text, 64 bits (command's hash_text, which scene3d can't include).
 std::uint64_t hash_text(std::string_view text) {
     std::uint64_t h = 1469598103934665603ULL;
     for (const char c : text) {
@@ -37,7 +34,6 @@ std::uint64_t hash_text(std::string_view text) {
     return h;
 }
 
-// splitmix64, the same everywhere (as character.generate's).
 struct Random {
     std::uint64_t state;
 
@@ -48,14 +44,9 @@ struct Random {
         z = (z ^ (z >> 27U)) * 0x94d049bb133111ebULL;
         return z ^ (z >> 31U);
     }
-    // In [0, 1).
     double unit() { return static_cast<double>(next() >> 40U) / 16777216.0; }
 };
 
-// ---- Words ----
-
-// The words of a text: lowercase letters and digits, split by anything else (bytes of non-ASCII
-// letters count as letters).
 std::vector<std::string> words_of(std::string_view text) {
     std::vector<std::string> words;
     std::string word;
@@ -87,8 +78,6 @@ std::string joined(const std::vector<std::string>& words, std::size_t first, std
 constexpr std::array<std::string_view, 10> kStopWords{"a",  "an", "the", "with", "and",
                                                       "of", "in", "on",  "some", "very"};
 
-// A sized word: the parameters it puts at an end of their range. A word whose parameters the
-// kind lacks is ignored. "length" stands for "depth" in a kind with no depth.
 struct SizeWord {
     std::string_view word;
     std::vector<std::pair<std::string_view, float>> leans;
@@ -143,7 +132,6 @@ constexpr std::array<std::string_view, 12> kNumberWords{"one",  "two", "three", 
                                                         "five", "six", "seven",  "eight",
                                                         "nine", "ten", "eleven", "twelve"};
 
-// The number a word says, if it says one: "three", "3" (1 to 12 in words, 1 to 99 in digits).
 std::optional<int> number_of(std::string_view word) {
     for (std::size_t i = 0; i < kNumberWords.size(); ++i) {
         if (word == kNumberWords[i]) {
@@ -158,8 +146,6 @@ std::optional<int> number_of(std::string_view word) {
     return value >= 1 ? std::optional<int>(value) : std::nullopt;
 }
 
-// ---- A kind's prop block ----
-
 struct Range {
     double low = 0;
     double high = 0;
@@ -171,7 +157,6 @@ const json::Value* prop_block(const json::Value& recipe) {
     return prop != nullptr && prop->is_object() ? prop : nullptr;
 }
 
-// The ranges that are well-formed pairs of numbers (parse_prop_kind reports the others).
 Ranges ranges_of(const json::Value& prop) {
     Ranges out;
     const json::Value* ranges = prop.find("ranges");
@@ -187,7 +172,6 @@ Ranges ranges_of(const json::Value& prop) {
     return out;
 }
 
-// A top-level part's node name, as recipes name them.
 std::string part_name(const json::Value& part) {
     if (const json::Value* name = part.find("name"); name != nullptr && name->is_string()) {
         return name->as_string();
@@ -200,7 +184,6 @@ std::string part_name(const json::Value& part) {
 
 constexpr std::string_view kCollisionSuffix = "-convcolonly";
 
-// The slot a material or color word with no slot after it applies to.
 std::string primary_slot(const json::Value& prop) {
     if (const json::Value* primary = prop.find("primary");
         primary != nullptr && primary->is_string()) {
@@ -213,10 +196,6 @@ std::string primary_slot(const json::Value& prop) {
     return "";
 }
 
-// ---- The brief ----
-
-// What one phrase of a brief does; the brief's phrases apply in the order they are read, so the
-// later of two that set the same thing wins.
 struct Effect {
     std::size_t at = 0;
     std::string phrase;
@@ -232,8 +211,6 @@ struct Effect {
     bool weather = false;
 };
 
-// What became of a word of the brief: still free, part of a phrase, a word that needs no meaning
-// (neither is ignored) or one the kind has no use for.
 enum class State : std::uint8_t { Free, Used, Silent, Ignored };
 
 struct Token {
@@ -241,8 +218,6 @@ struct Token {
     State state = State::Free;
 };
 
-// The words that mean nothing in a brief for this kind: the stop words, its name, the words of
-// its name and their plurals ("lamp post": lamp, post, lamppost, and each with an "s").
 bool is_silent(std::string_view word, const PropKind& kind) {
     if (has_word(kStopWords, word)) {
         return true;
@@ -261,14 +236,12 @@ bool is_silent(std::string_view word, const PropKind& kind) {
 
 float clamped_count(float number, const Ranges& ranges, const std::string& parameter) {
     double value = std::round(static_cast<double>(number));
-    // Clamped after rounding, so a bound that isn't a whole number is never left.
     if (const auto found = ranges.find(parameter); found != ranges.end()) {
         value = std::clamp(value, found->second.low, found->second.high);
     }
     return static_cast<float>(value);
 }
 
-// The parameters a size word puts at an end of their range in a kind, if it has them.
 std::vector<std::pair<std::string, float>> size_leans(const SizeWord& size, const Ranges& ranges) {
     std::vector<std::pair<std::string, float>> out;
     for (const auto& [parameter, lean] : size.leans) {
@@ -276,14 +249,12 @@ std::vector<std::pair<std::string, float>> size_leans(const SizeWord& size, cons
             out.emplace_back(std::string(parameter), lean);
         }
     }
-    // "long" is along depth, or along length in a kind with no depth.
     if (size.word == "long" && out.empty() && ranges.contains("length")) {
         out.emplace_back("length", 1.0F);
     }
     return out;
 }
 
-// Appends the names a kind word's field lists.
 void names_of(const json::Value& meaning, std::string_view field, std::vector<std::string>& into) {
     const json::Value* names = meaning.find(field);
     if (names == nullptr || !names->is_array()) {
@@ -294,13 +265,11 @@ void names_of(const json::Value& meaning, std::string_view field, std::vector<st
     }
 }
 
-// A kind's own phrase and what it does.
 struct KindWord {
     std::vector<std::string> words;
     const json::Value* meaning;
 };
 
-// The kind's phrases, longest first, in the order the file writes equals.
 std::vector<KindWord> kind_words_of(const json::Value& prop) {
     std::vector<KindWord> out;
     const json::Value* known = prop.find("words");
@@ -318,7 +287,6 @@ std::vector<KindWord> kind_words_of(const json::Value& prop) {
     return out;
 }
 
-// Puts a kind phrase found at tokens[at...] in an effect, taking the number before a count word.
 Effect effect_of(const KindWord& word, std::size_t at, std::vector<Token>& tokens,
                  const Ranges& ranges) {
     Effect effect;
@@ -334,7 +302,6 @@ Effect effect_of(const KindWord& word, std::size_t at, std::vector<Token>& token
     names_of(*word.meaning, "remove", effect.remove);
     if (const json::Value* count = word.meaning->find("count");
         count != nullptr && count->is_string() && at > 0 && tokens[at - 1].state == State::Free) {
-        // The number written right before the word is part of the phrase.
         if (const auto number = number_of(tokens[at - 1].word)) {
             effect.counted = count->as_string();
             effect.count = clamped_count(static_cast<float>(*number), ranges, effect.counted);
@@ -346,8 +313,6 @@ Effect effect_of(const KindWord& word, std::size_t at, std::vector<Token>& token
     return effect;
 }
 
-// Finds a table word at tokens[i], which is free: what it does, or no effect for a word the
-// tables lack. A word of the tables the kind can't use is put aside as ignored.
 std::optional<Effect> table_effect(std::vector<Token>& tokens, std::size_t i, const Ranges& ranges,
                                    const std::string& primary,
                                    const std::vector<std::string>& slot_names) {
@@ -366,7 +331,6 @@ std::optional<Effect> table_effect(std::vector<Token>& tokens, std::size_t i, co
     } else if (has_word(kMaterialWords, word) || has_word(kColorWords, word)) {
         effect.material = token.word;
         effect.slot = primary;
-        // "iron trim": a slot named right after the word is the one it applies to.
         if (i + 1 < tokens.size() && tokens[i + 1].state == State::Free &&
             std::ranges::find(slot_names, tokens[i + 1].word) != slot_names.end()) {
             effect.slot = tokens[i + 1].word;
@@ -390,7 +354,6 @@ std::optional<Effect> table_effect(std::vector<Token>& tokens, std::size_t i, co
     return effect;
 }
 
-// Puts an effect in the wish.
 void apply(const Effect& effect, PropWish& wish) {
     if (std::ranges::find(wish.understood, effect.phrase) == wish.understood.end()) {
         wish.understood.push_back(effect.phrase);
@@ -426,7 +389,7 @@ void apply(const Effect& effect, PropWish& wish) {
     }
 }
 
-} // namespace
+}
 
 PropWish read_prop_brief(std::string_view brief, const PropKind& kind) {
     PropWish wish;
@@ -448,7 +411,6 @@ PropWish read_prop_brief(std::string_view brief, const PropKind& kind) {
     }
 
     std::vector<Effect> effects;
-    // The kind's own phrases first, longest first; a word one uses is used up.
     for (const KindWord& word : kind_words_of(*prop)) {
         const std::size_t length = word.words.size();
         for (std::size_t i = 0; i + length <= tokens.size(); ++i) {
@@ -464,7 +426,6 @@ PropWish read_prop_brief(std::string_view brief, const PropKind& kind) {
             }
         }
     }
-    // Then the shared tables.
     for (std::size_t i = 0; i < tokens.size(); ++i) {
         if (tokens[i].state != State::Free) {
             continue;
@@ -475,7 +436,6 @@ PropWish read_prop_brief(std::string_view brief, const PropKind& kind) {
             tokens[i].state = State::Silent;
         }
     }
-    // The phrases apply as the brief reads them, so the later of two that set one thing wins.
     std::ranges::stable_sort(effects, [](const Effect& a, const Effect& b) { return a.at < b.at; });
     for (const Effect& effect : effects) {
         apply(effect, wish);
@@ -499,7 +459,6 @@ std::string quote(std::string_view text) {
     return "\"" + std::string(text) + "\"";
 }
 
-// "the recipe has no <what> <name>", with the closest of names.
 std::string lacks(std::string_view what, std::string_view name,
                   const std::vector<std::string>& names) {
     std::string message = "the recipe has no " + std::string(what) + " " + quote(name);
@@ -519,7 +478,6 @@ std::vector<std::string> keys_of(const json::Value* object) {
     return keys;
 }
 
-// The names of a recipe's top-level parts.
 std::vector<std::string> top_level_parts(const json::Value& recipe) {
     std::vector<std::string> names;
     const json::Value* parts = recipe.find("parts");
@@ -533,7 +491,6 @@ std::vector<std::string> top_level_parts(const json::Value& recipe) {
     return names;
 }
 
-// Checks a words entry's lists of names against what they must name.
 Result<void> check_names(const json::Value& meaning, std::string_view field, std::string_view what,
                          const std::vector<std::string>& known, const std::string& at) {
     const json::Value* names = meaning.find(field);
@@ -556,7 +513,6 @@ Result<void> check_names(const json::Value& meaning, std::string_view field, std
     return {};
 }
 
-// The index in "/parts/<index>/...", or none for a pointer elsewhere.
 std::optional<std::size_t> part_index_of(std::string_view pointer, std::string_view& rest) {
     constexpr std::string_view kPrefix = "/parts/";
     if (!pointer.starts_with(kPrefix)) {
@@ -576,10 +532,6 @@ std::optional<std::size_t> part_index_of(std::string_view pointer, std::string_v
     return index;
 }
 
-// Checks the extras as the parts a word adds: the recipe with every extra appended to its parts
-// and no prop block, validated with no files. The first error in an extra is reported at
-// /prop/extras/<name> and the rest of its pointer. (validate_model_recipe skips the prop block,
-// so an extra that names a missing parameter or material would pass otherwise.)
 Result<void> check_extras(const json::Value& recipe, const json::Object& extras) {
     json::Value copy = recipe;
     copy.as_object().erase("prop");
@@ -655,7 +607,7 @@ Result<void> check_word(const json::Value& recipe, const json::Value& prop, cons
     return {};
 }
 
-} // namespace
+}
 
 Result<PropKind> parse_prop_kind(std::string name, const json::Value& recipe) {
     if (name.empty()) {
@@ -789,7 +741,7 @@ bool is_whole(double value) {
     return std::floor(value) == value;
 }
 
-} // namespace
+}
 
 Result<json::Value> make_prop_recipe(const PropKind& kind, const PropWish& wish,
                                      std::uint64_t seed) {
@@ -798,7 +750,6 @@ Result<json::Value> make_prop_recipe(const PropKind& kind, const PropWish& wish,
     if (prop == nullptr) {
         return invalid("/prop", "the kind's recipe has no prop block");
     }
-    // Every ranged parameter is drawn, in name order, so a lean or a count moves no other draw.
     Random random{hash_text(kind.name) ^ (seed * 0x9e3779b97f4a7c15ULL)};
     json::Value* parameters = out.find("parameters");
     for (const auto& [name, range] : ranges_of(*prop)) {
@@ -807,8 +758,6 @@ Result<json::Value> make_prop_recipe(const PropKind& kind, const PropWish& wish,
         if (value == nullptr) {
             continue;
         }
-        // A parameter is a whole number (a count of shelves) when its value and both ends of its
-        // range are written as whole numbers; one with a fractional end is drawn as a real.
         const bool whole = value->is_int() && is_whole(range.low) && is_whole(range.high);
         double number =
             whole ? std::min(std::floor(range.low + (draw * (range.high - range.low + 1))),
@@ -818,7 +767,6 @@ Result<json::Value> make_prop_recipe(const PropKind& kind, const PropWish& wish,
             number = range.low + (static_cast<double>(lean->second) * (range.high - range.low));
         }
         if (const auto count = wish.counts.find(name); count != wish.counts.end()) {
-            // Rounded, then held in the range, so a fractional end is never left.
             number =
                 std::clamp(std::round(static_cast<double>(count->second)), range.low, range.high);
         }
@@ -846,7 +794,6 @@ Result<json::Value> make_prop_recipe(const PropKind& kind, const PropWish& wish,
             return invalid("/parts", lacks("top-level part", name, top_level_parts(out)));
         }
         parts.erase(found);
-        // Points that sit on a part that is gone go with it.
         if (json::Value* points = out.find("points"); points != nullptr && points->is_array()) {
             std::erase_if(points->as_array(), [&name](const json::Value& point) {
                 const json::Value* on = point.find("part");
@@ -858,19 +805,14 @@ Result<json::Value> make_prop_recipe(const PropKind& kind, const PropWish& wish,
     return out;
 }
 
-// ---- Materials and weathering ----
-
 namespace {
 
-// What a material word looks like: sRGB albedo (as albedo_color), roughness and metallic.
 struct Look {
     std::array<double, 3> albedo;
     double roughness;
     double metallic;
 };
 
-// The material words and the ten colors, which are painted in that color. Plain "painted" is a
-// cream, and a word in no table is painted too, since a project kind's slot may hold any word.
 const std::map<std::string, Look, std::less<>>& look_table() {
     static const std::map<std::string, Look, std::less<>> table{
         {"wood", {{0.42, 0.27, 0.15}, 0.7, 0.0}},    {"oak", {{0.36, 0.23, 0.12}, 0.65, 0.0}},
@@ -888,20 +830,17 @@ const std::map<std::string, Look, std::less<>>& look_table() {
     return table;
 }
 
-// How near a palette color must be to replace a material's own: an Oklab difference of 0.12, which
-// world::color_difference counts times 100.
 constexpr float kPaletteReach = 12.0F;
 
 json::Value numbers(const std::array<double, 3>& values) {
     return json::Array{rounded(values[0]), rounded(values[1]), rounded(values[2])};
 }
 
-} // namespace
+}
 
 json::Value prop_material(std::string_view material_word, std::span<const Vec4> palette,
                           std::uint64_t seed) {
     const auto& table = look_table();
-    // "gray" is "grey", and a word in no table is plain painted, seeded as it is.
     auto found =
         table.find(material_word == "gray" ? std::string("grey") : std::string(material_word));
     if (found == table.end()) {
@@ -943,13 +882,11 @@ json::Value prop_material(std::string_view material_word, std::span<const Vec4> 
 
 namespace {
 
-// A number of a material document, or the field's default.
 double material_number(const json::Value& material, std::string_view field, double fallback) {
     const json::Value* value = material.find(field);
     return value != nullptr && value->is_number() ? value->as_double() : fallback;
 }
 
-// A base layer's fill, from a slot's material document.
 json::Value fill_of(const json::Value& material) {
     std::array<double, 3> albedo{1.0, 1.0, 1.0};
     const json::Value* color = material.find("albedo_color");
@@ -967,7 +904,7 @@ json::Value fill_of(const json::Value& material) {
     return fill;
 }
 
-} // namespace
+}
 
 std::optional<json::Value> prop_paint(const PropWish& wish, std::string_view model_path,
                                       const std::map<std::string, json::Value>& slot_materials) {
@@ -1009,4 +946,4 @@ std::optional<json::Value> prop_paint(const PropWish& wish, std::string_view mod
     return stack;
 }
 
-} // namespace slash::scene3d
+}

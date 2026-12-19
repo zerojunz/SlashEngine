@@ -1,10 +1,5 @@
-// VoiceOver's backend on iOS (slash/accessibility/mobile.hpp): the controls' tree as
-// UIAccessibilityElements in SDL's view, made by ios_element, and VoiceOver's gestures on them
-// queued as ios_request makes them for the next update. UIKit asks for the elements on the main
-// thread, where SDL runs the game on iOS. Built with ARC.
 
 #include "slash/accessibility/mobile.hpp"
-
 #include "slash/core/log.hpp"
 #include "slash/ui/ui.hpp"
 
@@ -12,6 +7,7 @@
 #include <SDL3/SDL_properties.h>
 #include <SDL3/SDL_video.h>
 
+#import <UIKit/UIKit.h>
 #include <memory>
 #include <optional>
 #include <string>
@@ -19,12 +15,9 @@
 #include <utility>
 #include <vector>
 
-#import <UIKit/UIKit.h>
-
 namespace slash::accessibility {
 namespace {
 
-// What VoiceOver asked since the last update, and the snapshot it asked it of.
 struct Gestures {
     Snapshot sent;
     std::vector<Request> queued;
@@ -69,10 +62,9 @@ UIAccessibilityTraits traits_of(const std::vector<std::string>& names) {
     return traits;
 }
 
-} // namespace
-} // namespace slash::accessibility
+}
+}
 
-// A node: its frame in the game's viewport, placed over the view each time VoiceOver asks.
 @interface SlashAccessibilityElement : UIAccessibilityElement
 @property(nonatomic) std::uint64_t node;
 @property(nonatomic) CGRect viewportFrame;
@@ -112,22 +104,21 @@ UIAccessibilityTraits traits_of(const std::vector<std::string>& names) {
     }
 }
 
-// Three fingers: a swipe up shows the page below, as UIScrollView turns pages.
 - (BOOL)accessibilityScroll:(UIAccessibilityScrollDirection)direction {
     if (self.gestures == nullptr) {
         return NO;
     }
     switch (direction) {
-        case UIAccessibilityScrollDirectionUp:
-        case UIAccessibilityScrollDirectionNext:
-            return self.gestures->ask(self.node, "scroll_down");
-        case UIAccessibilityScrollDirectionDown:
-        case UIAccessibilityScrollDirectionPrevious:
-            return self.gestures->ask(self.node, "scroll_up");
-        case UIAccessibilityScrollDirectionLeft:
-            return self.gestures->ask(self.node, "scroll_right");
-        case UIAccessibilityScrollDirectionRight:
-            return self.gestures->ask(self.node, "scroll_left");
+    case UIAccessibilityScrollDirectionUp:
+    case UIAccessibilityScrollDirectionNext:
+        return self.gestures->ask(self.node, "scroll_down");
+    case UIAccessibilityScrollDirectionDown:
+    case UIAccessibilityScrollDirectionPrevious:
+        return self.gestures->ask(self.node, "scroll_up");
+    case UIAccessibilityScrollDirectionLeft:
+        return self.gestures->ask(self.node, "scroll_right");
+    case UIAccessibilityScrollDirectionRight:
+        return self.gestures->ask(self.node, "scroll_left");
     }
     return NO;
 }
@@ -183,19 +174,16 @@ public:
         if (first) {
             UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, nil);
         } else if (focus_moved) {
-            // VoiceOver follows the game's focus.
             SlashAccessibilityElement* focused = elements_[@(gestures_.sent.focus)];
             UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, focused);
         }
     }
 
-    // Elements place themselves from the view's size each time VoiceOver asks.
     void handle_event(const SDL_Event& /*event*/) override {}
 
     [[nodiscard]] bool active() const override { return reading_; }
 
 private:
-    // Whether a node the elements have is gone.
     bool gone(const Snapshot& now) const {
         std::unordered_map<std::uint64_t, bool> kept;
         for (const auto& [id, node] : now.nodes) {
@@ -219,7 +207,6 @@ private:
                 parents.emplace(child, id);
             }
         }
-        // Live regions announce what changed in them, as a page's aria-live does.
         const auto live = [&](std::uint64_t id) {
             for (std::size_t steps = 0; steps <= now.nodes.size(); ++steps) {
                 const auto node = by_id.find(id);
@@ -267,7 +254,6 @@ private:
                 }
             }
         }
-        // The elements in the tree's order, the window and containers left out.
         NSMutableArray* ordered = [NSMutableArray arrayWithCapacity:now.nodes.size()];
         NSMutableDictionary* kept = [NSMutableDictionary dictionaryWithCapacity:now.nodes.size()];
         for (const auto& [id, node] : now.nodes) {
@@ -305,7 +291,7 @@ private:
     bool reading_ = false;
 };
 
-} // namespace
+}
 
 bool available() {
     return false;
@@ -325,4 +311,4 @@ std::unique_ptr<Backend> Backend::attach(SDL_Window* window, std::string name) {
     return std::make_unique<IosBackend>(view, std::move(name));
 }
 
-} // namespace slash::accessibility
+}

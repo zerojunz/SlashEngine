@@ -1,10 +1,3 @@
-// Live texture graphs: a graph's outputs as a game shader's fragment(), worked out per pixel as it
-// draws instead of baked. Each pass of the compiled program becomes its own copy of
-// shaders/texture_graph_ops.hlsl (the compute pass's ops, which the shader tools' compiler finds
-// by name), with the pass's op, size and inputs as constants, so the shader compiler keeps only
-// that op's code, and its inputs are the earlier passes' functions, called at the pixels they
-// read. Settings that follow live parameters are found by compiling the graph again with each
-// parameter moved, and must move with it in a straight line.
 
 #include "slash/core/json.hpp"
 #include "slash/procedural/texture_graph.hpp"
@@ -24,7 +17,6 @@
 namespace slash::procedural {
 namespace {
 
-// Appends the pieces to out one at a time, with no strings made between them.
 void append(std::string& out, std::initializer_list<std::string_view> pieces) {
     for (const std::string_view piece : pieces) {
         out += piece;
@@ -33,13 +25,9 @@ void append(std::string& out, std::initializer_list<std::string_view> pieces) {
 
 using render::GraphOp;
 
-// The steps a parameter moves by when the graph is compiled again: small, so settings with
-// ranges stay inside them, and a power of two, so values move exactly.
 constexpr float kProbeStep = 1.0F / 64.0F;
-// How far a setting may stray from a straight line through the probes, against its size.
 constexpr float kLinearTolerance = 1e-3F;
 
-// A float as an HLSL literal that reads back as the same float.
 std::string literal(float value) {
     std::string text = json::write(json::Value(static_cast<double>(value)), json::Style::Compact);
     if (text.find_first_of(".eE") == std::string::npos) {
@@ -48,22 +36,18 @@ std::string literal(float value) {
     return text;
 }
 
-// One component of a live parameter, and the HLSL that reads it.
 struct LiveComponent {
     std::string param;
     std::size_t component = 0;
-    std::string read;  // "lava_speed", "tint.y" or "TIME"
-    float base = 0.0F; // the parameter's value in the graph
+    std::string read;
+    float base = 0.0F;
 };
 
-// A setting that follows live parameters: its value at the graph's values, plus each
-// component's slope times how far the material moved it.
 struct LiveSetting {
     float base = 0.0F;
-    std::vector<std::pair<std::size_t, float>> slopes; // LiveComponent index, slope
+    std::vector<std::pair<std::size_t, float>> slopes;
 };
 
-// How far floats of these sizes can be apart from rounding alone, a few steps of the largest.
 float rounding(float a, float b, float c) {
     return 16.0F * std::numeric_limits<float>::epsilon() *
            std::max({std::abs(a), std::abs(b), std::abs(c)});
@@ -93,7 +77,6 @@ bool same_shape(const render::TextureGraphProgram& a, const render::TextureGraph
     return true;
 }
 
-// The graph compiled with one live parameter component moved by step.
 Result<render::TextureGraphProgram> moved(const json::Value& doc, const GraphReader& reader,
                                           const json::Value& values,
                                           const std::vector<LiveComponent>& live,
@@ -120,8 +103,6 @@ Result<render::TextureGraphProgram> moved(const json::Value& doc, const GraphRea
     return std::move(compiled.value().program);
 }
 
-// Evaluations of passes one evaluation of each pass makes, its own included: a pass reads its
-// inputs at the pixels its op taps, and each tap is the input's pass worked out again.
 std::vector<double> costs(const render::TextureGraphProgram& program,
                           const std::vector<std::array<int, 4>>& writers) {
     std::vector<double> cost(program.passes.size(), 1.0);
@@ -167,10 +148,9 @@ std::vector<double> costs(const render::TextureGraphProgram& program,
     return cost;
 }
 
-// What a spatial shader does with an output, by its name.
 struct SpatialUse {
     std::string_view name;
-    std::string_view code; // with "c" the output's color
+    std::string_view code;
 };
 constexpr std::array<SpatialUse, 9> kSpatialUses{{
     {"albedo", "ALBEDO = tg_linear(c.rgb);"},
@@ -193,7 +173,7 @@ const SpatialUse* spatial_use(std::string_view name) {
     return nullptr;
 }
 
-} // namespace
+}
 
 Result<std::string> texture_graph_shader(const json::Value& doc, const GraphReader& reader,
                                          render::ShaderType type,
@@ -221,8 +201,6 @@ Result<std::string> texture_graph_shader(const json::Value& doc, const GraphRead
     const CompiledGraph& graph = compiled.value();
     const render::TextureGraphProgram& program = graph.program;
 
-    // The parameters the material moves: its number params named as the graph's, and "time"
-    // as the shader's TIME unless the material has a param of that name.
     json::Value values = json::Object{};
     const json::Value* listed = described.value().find("parameters");
     for (const auto& [name, item] : listed->as_object()) {
@@ -271,8 +249,6 @@ Result<std::string> texture_graph_shader(const json::Value& doc, const GraphRead
         }
     }
 
-    // Each setting's slope for each live component, from compiles with it moved one and two
-    // steps. A move that leaves the setting's range is tried the other way.
     std::vector<std::vector<LiveSetting>> settings(program.passes.size());
     for (std::size_t p = 0; p < program.passes.size(); ++p) {
         for (const float param : program.passes[p].params) {
@@ -334,7 +310,6 @@ Result<std::string> texture_graph_shader(const json::Value& doc, const GraphRead
             }
         }
     }
-    // Parameters that only work together, as one times another, show when all move at once.
     if (live.size() > 1) {
         auto together = moved(doc, reader, values, live, combined);
         if (together) {
@@ -364,10 +339,9 @@ Result<std::string> texture_graph_shader(const json::Value& doc, const GraphRead
         }
     }
 
-    // The outputs drawn, and the passes they need.
     struct Drawn {
         const GraphOutput* output = nullptr;
-        std::string code; // for spatial outputs
+        std::string code;
         int pass = -1;
     };
     std::vector<Drawn> drawn;
@@ -423,7 +397,6 @@ Result<std::string> texture_graph_shader(const json::Value& doc, const GraphRead
     }
     const std::vector<double> cost = costs(program, writers);
     for (const Drawn& each : drawn) {
-        // Four texels a pixel, filtered.
         const double per_pixel = 4.0 * cost[static_cast<std::size_t>(each.pass)];
         if (per_pixel > static_cast<double>(kMaxLiveGraphCost)) {
             return make_error(ErrorCode::InvalidArgument,
@@ -435,8 +408,6 @@ Result<std::string> texture_graph_shader(const json::Value& doc, const GraphRead
         }
     }
 
-    // The kinds of noise, fractal and domain warp the graph's noise uses, so the shader holds
-    // only their code (FastNoiseLite's FNL_USED_*); all of them where a parameter moves a kind.
     unsigned used_noise = 0;
     unsigned used_fractal = 0;
     unsigned used_warp = 0;
@@ -455,7 +426,6 @@ Result<std::string> texture_graph_shader(const json::Value& doc, const GraphRead
         used_fractal |= 1U << kind(3);
         if (program.passes[p].params[12] > 0.5F || !settings[p][12].slopes.empty()) {
             used_warp |= 1U << kind(13);
-            // The domain warp fractal types: none, progressive, independent.
             constexpr std::array<unsigned, 3> kWarpFractals{0, 4, 5};
             used_fractal |= 1U << kWarpFractals.at(std::min(kind(16), 2U));
         }
@@ -516,8 +486,6 @@ Result<std::string> texture_graph_shader(const json::Value& doc, const GraphRead
                "#undef TG_HEIGHT\n#undef TG_TILING\n#undef TG_HAS_INPUT\n#undef TG_INPUT\n\n";
     }
 
-    // Each drawn output filtered as a texture of the graph's size is, each texel clamped to 0-1
-    // as a baked texel is.
     const std::string wrap = program.tiling ? "tg_wrap_int(v, n)" : "clamp(v, 0, n - 1)";
     out += "int tg_wrap(int v, int n) {\n    return " + wrap + ";\n}\n";
     out += "float3 tg_linear(float3 c) {\n"
@@ -532,8 +500,6 @@ Result<std::string> texture_graph_shader(const json::Value& doc, const GraphRead
         const std::string index = std::to_string(o);
         append(out, {"float4 tg_texel_", index, "(int x, int y) {\n    x = tg_wrap(x, ", width,
                      ");\n    y = tg_wrap(y, ", height, ");\n    return ", texel, ";\n}\n"});
-        // The four texels come from one call site in a loop the compiler keeps, so the shader
-        // holds the graph once rather than four times.
         append(out, {"float4 tg_output_", index, "(float2 uv) {\n    float fx = uv.x * ", width,
                      ".0 - 0.5;\n    float fy = uv.y * ", height,
                      ".0 - 0.5;\n"
@@ -574,4 +540,4 @@ Result<std::string> texture_graph_shader(const json::Value& doc, const GraphRead
     return out;
 }
 
-} // namespace slash::procedural
+}

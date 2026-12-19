@@ -104,11 +104,9 @@ void write_number(std::string& out, std::int64_t number) {
 
 void write_number(std::string& out, double number) {
     if (!std::isfinite(number)) {
-        out += "null"; // JSON has no NaN or infinity
+        out += "null";
         return;
     }
-    // yyjson writes the shortest text that reads back as the same double, independent of the C
-    // locale, and keeps a ".0" on whole numbers so they stay recognizably real.
     yyjson_val node{};
     yyjson_set_double(&node, number);
     char buffer[40];
@@ -154,7 +152,6 @@ void write_value(std::string& out, const Value& value, Style style, int depth) {
             out += "[]";
             return;
         }
-        // Pretty arrays stay on one line unless they hold objects or arrays.
         const bool multiline = style == Style::Pretty && std::ranges::any_of(items, is_container);
         out += '[';
         bool first = true;
@@ -210,7 +207,7 @@ void write_value(std::string& out, const Value& value, Style style, int depth) {
     }
 }
 
-} // namespace
+}
 
 std::string_view to_string(Type type) noexcept {
     switch (type) {
@@ -361,7 +358,6 @@ bool operator==(const Value& a, const Value& b) {
 
 Result<Value> parse(std::string_view text) {
     yyjson_read_err error{};
-    // yyjson only reads the buffer unless YYJSON_READ_INSITU is set, so the cast is safe.
     const std::unique_ptr<yyjson_doc, DocumentDeleter> document(yyjson_read_opts(
         const_cast<char*>(text.data()), text.size(), YYJSON_READ_NOFLAG, nullptr, &error));
     if (!document) {
@@ -437,7 +433,6 @@ std::size_t heap_bytes(const Value& value) {
             bytes += heap_bytes(item);
         }
     } else if (value.is_object()) {
-        // A tree node: its color and three links, then the key and value.
         constexpr std::size_t kNode = (4 * sizeof(void*)) + sizeof(Object::value_type);
         for (const auto& [key, member] : value.as_object()) {
             bytes += kNode + heap_bytes(key) + heap_bytes(member);
@@ -446,4 +441,4 @@ std::size_t heap_bytes(const Value& value) {
     return bytes;
 }
 
-} // namespace slash::json
+}

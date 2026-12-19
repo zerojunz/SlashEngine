@@ -22,7 +22,6 @@
 
 #include "fsr3.hlsl"
 
-// The shading change pyramid's first three levels.
 Texture2D<float4> level0 : register(t0, space2);
 Texture2D<float4> level1 : register(t1, space2);
 Texture2D<float4> level2 : register(t2, space2);
@@ -41,7 +40,6 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     int2 iPxPos = int2(position.xy);
     float2 fUv = (float2(iPxPos) + 0.5) / float2(ShadingChangeRenderSize());
     float2 fUvJittered = fUv + Jitter() / float2(RenderSize());
-    // ComputeShadingChangeLuma, with the levels sampled at the first's coordinates.
     float2 fMipUv = ClampUv(fUvJittered, ShadingChangeRenderSize(), GetSPDMipDimensions(0));
     float fSamples[3];
     float2 fSample = SampleLevel0(fMipUv, GetSPDMipDimensions(0)).xy;

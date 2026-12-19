@@ -1,7 +1,3 @@
-// WebRTC on one machine: two connections signal each other through a mailbox, as a game's own
-// signaling server would carry their offer, answer and candidates, then trade text and bytes on
-// a channel one side announces and on a negotiated unreliable one; then three worlds whose
-// multiplayer runs over WebRTC and relays a remote call between two clients through the server.
 #include "slash/net/multiplayer.hpp"
 #include "slash/net/webrtc.hpp"
 #include "slash/world/component_registry.hpp"
@@ -23,7 +19,6 @@ using namespace slash;
 
 namespace {
 
-// Polls until done says so, for up to five seconds.
 bool poll_until(const std::function<void()>& poll, const std::function<bool()>& done) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (std::chrono::steady_clock::now() < deadline) {
@@ -68,15 +63,13 @@ const char* state_name(net::WebRtcPeerConnection::ConnectionState state) {
     return "closed";
 }
 
-// What one side hands the other through the signaling server.
 struct Letter {
-    std::string kind; // "offer", "answer" or "candidate"
+    std::string kind;
     std::string media;
     int index = 0;
     std::string body;
 };
 
-// Passes a connection's descriptions and candidates to the other side's mailbox.
 void post_to(net::WebRtcPeerConnection& from, std::deque<Letter>& mailbox, int& candidates) {
     from.set_on_session_description(
         [&from, &mailbox](const std::string& type, const std::string& sdp) {
@@ -90,7 +83,6 @@ void post_to(net::WebRtcPeerConnection& from, std::deque<Letter>& mailbox, int& 
         });
 }
 
-// Reads a mailbox into a connection.
 void read_mail(net::WebRtcPeerConnection& to, std::deque<Letter>& mailbox,
                std::vector<std::string>& log, const char* name) {
     while (!mailbox.empty()) {
@@ -105,7 +97,7 @@ void read_mail(net::WebRtcPeerConnection& to, std::deque<Letter>& mailbox,
     }
 }
 
-} // namespace
+}
 
 int main() {
     if (!net::webrtc_supported()) {
@@ -128,7 +120,6 @@ int main() {
     net::DataChannelOptions chat_options;
     chat_options.protocol = "chat";
     auto chat = host.create_data_channel("lobby", chat_options).value();
-    // Positions: negotiated on both sides as stream 5, unordered, never resent.
     net::DataChannelOptions fast;
     fast.negotiated = true;
     fast.id = 5;

@@ -20,7 +20,6 @@
 namespace slash::render {
 namespace {
 
-// A property's type in a .ply file, by its size in bytes and how it reads.
 enum class PlyType : std::uint8_t { Int8, UInt8, Int16, UInt16, Int32, UInt32, Float32, Float64 };
 
 std::optional<PlyType> ply_type(std::string_view name) {
@@ -78,12 +77,11 @@ struct PlyElement {
     std::string name;
     std::size_t count = 0;
     std::vector<PlyProperty> properties;
-    bool lists = false; // has a list property, which only elements after the vertices may
+    bool lists = false;
 };
 
 enum class PlyFormat : std::uint8_t { Ascii, Little, Big };
 
-// The next line of the header from at, without its end.
 std::string_view next_line(std::string_view bytes, std::size_t& at) {
     const std::size_t end = bytes.find('\n', at);
     const std::size_t stop = end == std::string_view::npos ? bytes.size() : end;
@@ -170,7 +168,7 @@ float sigmoid(float x) {
     return 1.0F / (1.0F + slash::exp(-x));
 }
 
-} // namespace
+}
 
 Result<GaussianSplats> read_splat_ply(std::string_view bytes) {
     std::size_t at = 0;
@@ -207,7 +205,6 @@ Result<GaussianSplats> read_splat_ply(std::string_view bytes) {
         }
         if (w[0] == "element" && w.size() == 3) {
             const std::optional<double> count = parse_decimal(w[2]);
-            // Counts above 2^53 are not whole numbers a size_t can be made of exactly.
             if (!count || *count < 0.0 || *count > 9.0e15 || *count != std::floor(*count)) {
                 return make_error(ErrorCode::InvalidArgument,
                                   "the .ply file's element " + std::string(w[1]) + " has no count");
@@ -250,8 +247,6 @@ Result<GaussianSplats> read_splat_ply(std::string_view bytes) {
         }
     }
 
-    // A row with properties takes at least a byte, and a row of text its line's end, so a count
-    // above the file's size is a file that ends early.
     for (auto e = elements.begin(); e != vertex + 1; ++e) {
         if ((!e->properties.empty() || *format == PlyFormat::Ascii) && e->count > bytes.size()) {
             return make_error(ErrorCode::InvalidArgument, "the .ply file ends before its " +
@@ -260,7 +255,6 @@ Result<GaussianSplats> read_splat_ply(std::string_view bytes) {
         }
     }
 
-    // Where each value a splat needs is among the vertex's properties.
     const auto index_of = [&](std::string_view name) -> std::optional<std::size_t> {
         for (std::size_t i = 0; i < vertex->properties.size(); ++i) {
             if (vertex->properties[i].name == name) {
@@ -287,7 +281,6 @@ Result<GaussianSplats> read_splat_ply(std::string_view bytes) {
         ++rest;
     }
     GaussianSplats out;
-    // Degree d has 3 * ((d + 1)^2 - 1) rest coefficients.
     constexpr std::array<std::size_t, 4> kRests = {0, 9, 24, 45};
     const auto degree = static_cast<std::size_t>(std::ranges::find(kRests, rest) - kRests.begin());
     if (degree < kRests.size()) {
@@ -302,7 +295,6 @@ Result<GaussianSplats> read_splat_ply(std::string_view bytes) {
         rests[i] = *index_of("f_rest_" + std::to_string(i));
     }
 
-    // Each vertex's values, read in order; elements before the vertices are skipped.
     const std::size_t props = vertex->properties.size();
     std::vector<double> values(props);
     std::size_t row_size = 0;
@@ -390,7 +382,6 @@ Result<GaussianSplats> read_splat_ply(std::string_view bytes) {
         }
         out.rotations.push_back(q);
         out.opacities.push_back(sigmoid(get(6)));
-        // The trainer keeps the rest coefficients a channel at a time: f_rest_(c * (k - 1) + j).
         for (std::uint32_t c = 0; c < k; ++c) {
             for (std::size_t channel = 0; channel < 3; ++channel) {
                 out.sh.push_back(
@@ -459,7 +450,7 @@ namespace detail {
 namespace {
 
 using Vec3f3 = std::array<float, 3>;
-using Mat3 = std::array<float, 9>; // row-major: (row, column) at row * 3 + column
+using Mat3 = std::array<float, 9>;
 
 constexpr float kSh0 = 0.28209479177387814F;
 constexpr float kSh1 = 0.4886025119029199F;
@@ -469,8 +460,6 @@ constexpr std::array<float, 5> kSh2 = {1.0925484305920792F, -1.0925484305920792F
 constexpr std::array<float, 7> kSh3 = {
     -0.5900435899266435F, 2.890611442640554F, -0.4570457994644658F, 0.3731763325901154F,
     -0.4570457994644658F, 1.445305721320277F, -0.5900435899266435F};
-// The trainer's limits: alpha at most 0.99, skipped under 1/255, and a pixel done once under
-// 1/10000 of the light behind it shows.
 constexpr float kMostAlpha = 0.99F;
 constexpr float kLeastAlpha = 1.0F / 255.0F;
 constexpr float kLeastShowing = 0.0001F;
@@ -529,10 +518,6 @@ Vec3f3 normalized(const Vec3f3& v) {
     return {v[0] / length, v[1] / length, v[2] / length};
 }
 
-// A splat projected to the frame: its center in pixels, the inverse of its covariance there
-// (a, b, c of [[a, b], [b, c]]), its linear color, opacity, the depth the opaque meshes are
-// tested with, its distance along the view, the tiles it covers and its place in the frame's
-// clouds.
 struct Projected {
     float u = 0.0F;
     float v = 0.0F;
@@ -541,11 +526,11 @@ struct Projected {
     float opacity = 0.0F;
     float depth = 0.0F;
     float distance = 0.0F;
-    std::array<std::uint32_t, 4> tiles{}; // first x, first y, last x, last y
+    std::array<std::uint32_t, 4> tiles{};
     std::size_t order = 0;
 };
 
-} // namespace
+}
 
 std::array<float, 3> splat_color(const GaussianSplats& splats, std::size_t index,
                                  std::uint32_t degree, const std::array<float, 3>& direction) {
@@ -629,7 +614,7 @@ std::vector<float> run_splats(const Splats3D& splats, const SplatFrame& frame,
             }
             const float w = clip[3];
             if (!(w > 1e-6F)) {
-                continue; // behind the camera
+                continue;
             }
             const float nx = clip[0] / w;
             const float ny = clip[1] / w;
@@ -638,7 +623,6 @@ std::vector<float> run_splats(const Splats3D& splats, const SplatFrame& frame,
                 std::abs(ny) > kFrustumMargin) {
                 continue;
             }
-            // Its covariance in the world: (M R S)(M R S)^T.
             const std::array<float, 4>& q = cloud_splats.rotations[i];
             const float qw = q[0];
             const float qx = q[1];
@@ -653,15 +637,12 @@ std::vector<float> run_splats(const Splats3D& splats, const SplatFrame& frame,
             const Vec3f3& s = cloud_splats.scales[i];
             const Mat3 scale{s[0], 0.0F, 0.0F, 0.0F, s[1], 0.0F, 0.0F, 0.0F, s[2]};
             const Mat3 a = mul3(model, mul3(rotation, scale));
-            // The Jacobian of its pixel position by its place in the world, from the whole view
-            // projection: d(clip.x / clip.w) = (row 0 - ndc.x * row 3) / w.
             Vec3f3 jx{};
             Vec3f3 jy{};
             for (std::size_t c = 0; c < 3; ++c) {
                 jx.at(c) = (vp.at((c * 4) + 0) - (nx * vp.at((c * 4) + 3))) / w * (w_size * 0.5F);
                 jy.at(c) = -(vp.at((c * 4) + 1) - (ny * vp.at((c * 4) + 3))) / w * (h_size * 0.5F);
             }
-            // J A, then (J A)(J A)^T.
             Vec3f3 ja{};
             Vec3f3 jb{};
             for (std::size_t c = 0; c < 3; ++c) {
@@ -745,7 +726,7 @@ std::vector<float> run_splats(const Splats3D& splats, const SplatFrame& frame,
                 for (const std::uint32_t i : list) {
                     const Projected& s = projected[i];
                     if (s.depth < opaque) {
-                        continue; // behind what the meshes drew here
+                        continue;
                     }
                     const float dx = s.u - static_cast<float>(x);
                     const float dy = s.v - static_cast<float>(y);
@@ -785,5 +766,5 @@ std::vector<float> run_splats(const Splats3D& splats, const SplatFrame& frame,
     return out;
 }
 
-} // namespace detail
-} // namespace slash::render
+}
+}

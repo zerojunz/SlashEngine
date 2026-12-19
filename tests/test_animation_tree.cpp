@@ -35,7 +35,6 @@ using slash::Vec3;
 
 namespace {
 
-// Files in memory; editing one gives it a new stamp, so poll() reloads it.
 struct MemoryFiles {
     std::map<std::string, std::string, std::less<>> files;
     std::map<std::string, std::int64_t, std::less<>> edits;
@@ -82,7 +81,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// A world with the built-in components, models and the animation systems, and its events.
 struct Scene {
     MemoryFiles files;
     asset::Assets assets{files.source()};
@@ -118,7 +116,6 @@ struct Scene {
         tree(entity).parameters[parameter] = std::move(value);
     }
 
-    // The gameplay events since the last call, as "kind data" lines, without entity events.
     std::vector<std::string> take_events() {
         std::vector<std::string> out;
         for (const world::Event& event : events) {
@@ -130,7 +127,6 @@ struct Scene {
         return out;
     }
 
-    // What the tree played on its last tick, as "animation@time*weight" items.
     std::string playing(entt::entity entity) {
         std::string out;
         for (const world::TreeAnimation& played : tree(entity).playing) {
@@ -143,8 +139,6 @@ struct Scene {
     }
 };
 
-// Animations that each hold Transform2D/position/x at one value, looping over a second, and a
-// RESET that puts it at 0.
 constexpr std::string_view kHolds = R"({"format": 1, "animations": {
     "RESET": {"length": 1, "tracks": [{"path": "Transform2D/position/x", "keys": [{"time": 0, "value": 0}]}]},
     "ten": {"length": 1, "loop": "linear", "tracks": [{"path": "Transform2D/position/x",
@@ -175,7 +169,7 @@ bool near(Vec3 a, Vec3 b) {
            std::abs(a.z - b.z) < 1e-4F;
 }
 
-} // namespace
+}
 
 TEST_CASE("a Blend2 mixes two animations by its blend_amount, from their start on the first "
           "tick") {
@@ -195,7 +189,6 @@ TEST_CASE("a Blend2 mixes two animations by its blend_amount, from their start o
     const entt::entity hero = scene.create("hero", kTreeComponent);
     scene.set(hero, "speed/blend_amount", 0.25);
 
-    // The first tick seeks to the start: nothing has moved yet.
     scene.world.step(0.1);
     CHECK(scene.tree(hero).invalid.empty());
     CHECK(scene.transform(hero).position.x == doctest::Approx(0.0));
@@ -203,18 +196,15 @@ TEST_CASE("a Blend2 mixes two animations by its blend_amount, from their start o
     scene.world.step(0.1);
     CHECK(scene.transform(hero).position.x == doctest::Approx(1.5));
     CHECK(scene.playing(hero) == "walk@0.1*0.75 run@0.1*0.25");
-    // The tree keeps each node's time in state, and only what differs from its default.
     const json::Object& state = scene.tree(hero).state;
     CHECK(state.at("walk/current_position").as_double() == doctest::Approx(0.1));
     CHECK(state.at("walk/current_length").as_double() == doctest::Approx(1.0));
     CHECK_FALSE(state.contains("walk/backward"));
 
-    // A new blend amount takes effect on the next tick.
     scene.set(hero, "speed/blend_amount", 1.0);
     scene.world.step(0.1);
     CHECK(scene.transform(hero).position.x == doctest::Approx(6.0));
 
-    // Clearing state starts the tree over, and turning it off clears what it reported.
     scene.tree(hero).state.clear();
     scene.world.step(0.1);
     CHECK(scene.transform(hero).position.x == doctest::Approx(0.0));
@@ -242,8 +232,6 @@ TEST_CASE("a OneShot fires on request, fades in and out over its input and repor
     CHECK(x() == doctest::Approx(10.0));
     CHECK(scene.take_events().empty());
 
-    // Fired, the shot starts with a weight just above 0, so its first keys play, and the tree
-    // sets the request back to none.
     scene.set(hero, "shot/request", "fire");
     scene.world.step(0.1);
     CHECK(x() == doctest::Approx(10.0002).epsilon(1e-6));
@@ -251,14 +239,12 @@ TEST_CASE("a OneShot fires on request, fades in and out over its input and repor
     CHECK(scene.tree(hero).state.at("shot/active").as_bool());
     CHECK(scene.take_events() ==
           std::vector<std::string>{R"(animation_started {"animation":"twenty"})"});
-    // It fades in over 0.2 seconds, a tick behind its time.
     scene.world.step(0.1);
     CHECK(x() == doctest::Approx(10.0002).epsilon(1e-6));
     scene.world.step(0.1);
     CHECK(x() == doctest::Approx(15.0));
     scene.world.step(0.1);
     CHECK(x() == doctest::Approx(20.0));
-    // With 0.2 seconds left, it fades out.
     scene.world.step(0.1);
     CHECK(x() == doctest::Approx(15.0));
     scene.world.step(0.1);
@@ -268,7 +254,6 @@ TEST_CASE("a OneShot fires on request, fades in and out over its input and repor
     scene.world.step(0.1);
     CHECK(x() == doctest::Approx(10.0));
     CHECK_FALSE(scene.tree(hero).state.contains("shot/active"));
-    // The input didn't move on while the shot hid it, as it doesn't sync.
     CHECK(scene.playing(hero) == "ten@0.6*1");
 }
 
@@ -290,7 +275,7 @@ TEST_CASE("a Transition cross-fades to the input a request names, starting it ov
 
     scene.set(hero, "state/transition_request", "jump");
     scene.world.step(0.1);
-    CHECK(x() == doctest::Approx(10.0)); // no such input: the request is dropped
+    CHECK(x() == doctest::Approx(10.0));
     CHECK(scene.tree(hero).parameters.empty());
 
     scene.set(hero, "state/transition_request", "run");
@@ -323,10 +308,8 @@ TEST_CASE("blend spaces blend the points around their position, or play the clos
     scene.set(hero, "blend_position", -3.0);
     scene.world.step(0.1);
     CHECK(x() == doctest::Approx(10.0));
-    // A point's parameters are named by its index.
     CHECK(scene.tree(hero).state.contains("0/current_position"));
 
-    // In two dimensions, by the triangle the position is in.
     scene.files.write("hero.animtree.json", R"({"format": 1, "root": {"type": "BlendSpace2D",
         "points": [{"position": [0, 0], "node": {"type": "Animation", "animation": "RESET"}},
                    {"position": [1, 0], "node": {"type": "Animation", "animation": "ten"}},
@@ -336,12 +319,10 @@ TEST_CASE("blend spaces blend the points around their position, or play the clos
     scene.set(hero, "blend_position", json::Array{0.25, 0.25});
     scene.world.step(0.1);
     CHECK(x() == doctest::Approx(7.5));
-    // Outside every triangle, by the closest point on its edges.
     scene.set(hero, "blend_position", json::Array{2.0, -1.0});
     scene.world.step(0.1);
     CHECK(x() == doctest::Approx(10.0));
 
-    // Discrete, only the closest point plays.
     scene.files.write("hero.animtree.json", R"({"format": 1, "root": {"type": "BlendSpace2D",
         "blend_mode": "discrete",
         "points": [{"position": [0, 0], "node": {"type": "Animation", "animation": "RESET"}},
@@ -373,7 +354,6 @@ TEST_CASE("filters choose the tracks a node blends; the rest pass through") {
     const entt::entity hero = scene.create("hero", kTreeComponent);
     scene.set(hero, "mix/blend_amount", 1.0);
     scene.world.step(0.1);
-    // The whole position is one track, which the filter doesn't name, so low keeps it.
     CHECK(scene.transform(hero).position.x == doctest::Approx(10.0));
     CHECK(scene.transform(hero).position.y == doctest::Approx(30.0));
 }
@@ -402,7 +382,6 @@ TEST_CASE("deterministic trees put unplayed tracks back to RESET once; others sc
     scene.world.step(0.1);
     CHECK(scene.transform(hero).position.x == doctest::Approx(5.0));
     CHECK(scene.transform(hero).position.y == doctest::Approx(15.0));
-    // No animation plays rotation: the first tick puts it to RESET's, then leaves it.
     CHECK(scene.transform(hero).rotation == doctest::Approx(1.0));
     scene.transform(hero).rotation = 5.0F;
     scene.world.step(0.1);
@@ -476,11 +455,8 @@ TEST_CASE("a tree's animation tracks play and stop another Animator's animations
     CHECK(scene.transform(door).position.x == doctest::Approx(3.0));
     scene.world.step(0.1);
     scene.world.step(0.1);
-    // At the "[stop]" key: stopped, and back at the start.
     CHECK_FALSE(player.playing);
     CHECK(scene.transform(door).position.x == doctest::Approx(0.0));
-    // Animation tracks emit no events of their own, and filters name them
-    // "<target>:[animation]".
     CHECK(scene.take_events() ==
           std::vector<std::string>{R"(animation_started {"animation":"cut"})"});
     CHECK(animation::track_name(animation::parse_animation_library(parse(R"({"format": 1,
@@ -509,20 +485,15 @@ TEST_CASE("a tree's audio tracks play as loud as their animations count") {
     const entt::entity hero = scene.create("hero", R"({"SoundPlayer": {},
         "AnimationGraph": {"tree_root": "hero.animtree.json", "libraries": {"": "hero.anim.json"}}})");
     scene.set(hero, "mix/blend_amount", 0.25);
-    // The first tick seeks to the start, which starts the step there, at three quarters'
-    // volume: 20 log10(0.75) dB.
     scene.world.step(0.1);
     CHECK(sound.take() == std::vector<std::string>{"play hero step.wav 0", "volume 1 -2.49877"});
     for (int tick = 0; tick < 5; ++tick) {
         scene.world.step(0.1);
     }
-    // The creak's track doesn't blend, so it plays at full volume however little sneak counts.
     CHECK(sound.take() == std::vector<std::string>{"play hero creak.wav 0", "volume 2 0"});
-    // Once walk counts for nothing, its step goes quiet but plays on.
     scene.set(hero, "mix/blend_amount", 1.0);
     scene.world.step(0.1);
     CHECK(sound.take() == std::vector<std::string>{"volume 1 -inf"});
-    // Turning the tree off stops them.
     scene.tree(hero).active = false;
     scene.world.step(0.1);
     CHECK(sound.take() == std::vector<std::string>{"stop 2", "stop 1"});
@@ -583,8 +554,6 @@ TEST_CASE("a model node's motion is reported as root motion rather than posed") 
         {"tree_root": "hero.animtree.json", "libraries": {"": "hero.anim.json"},
          "root_motion_track": "Root"}, "Model3D": {"mesh": "walker.gltf"}})");
 
-    // Seeking to the start moves nothing; then a quarter second walks half a unit, round the
-    // loop's end too.
     scene.world.step(0.25);
     CHECK(near(scene.tree(hero).root_motion_position, {0.0F, 0.0F, 0.0F}));
     Vec3 walked;
@@ -599,7 +568,6 @@ TEST_CASE("a model node's motion is reported as root motion rather than posed") 
     CHECK(std::abs(scene.tree(hero).root_motion_rotation.w - 1.0F) < 1e-4F);
     CHECK(std::abs(scene.tree(hero).root_motion_rotation_accumulator.y - kHalfRoot2) < 1e-4F);
 
-    // The model is posed without the root's motion, but with the rest of the animation.
     const std::vector<scene3d::ClipSample> clips = scene3d::clips(scene.world, hero);
     REQUIRE(clips.size() == 1);
     CHECK(clips[0].animation == "Walk");
@@ -614,14 +582,13 @@ TEST_CASE("a model node's motion is reported as root motion rather than posed") 
         }
         return found.value().share();
     };
-    scene.world.step(0.25); // a quarter of the way through
+    scene.world.step(0.25);
     const auto pose =
         scene3d::pose_of(*model.value(), scene3d::clips(scene.world, hero), nullptr, load);
     CHECK(near(pose[0].position, {0.0F, 0.0F, 0.0F}));
     CHECK(std::abs(pose[0].rotation.w - 1.0F) < 1e-4F);
     CHECK(near(pose[1].position, {0.0F, 1.25F, 0.0F}));
 
-    // In the node's own frame, a quarter turn about y, the walk goes along -x.
     scene.tree(hero).root_motion_local = true;
     scene.world.step(0.25);
     CHECK(near(scene.tree(hero).root_motion_position, {-0.5F, 0.0F, 0.0F}));
@@ -636,7 +603,6 @@ TEST_CASE("a tree plays node tracks as it plays a model's animations, from the d
     walker.document["scenes"] = slash::test::gltf_json(R"([{"nodes": [0]}])");
     walker.document["scene"] = 0;
     scene.files.write("walker.gltf", walker.gltf());
-    // The walk of the test before, as node tracks.
     scene.files.write("hero.anim.json", R"({"format": 1, "animations": {
         "walk": {"length": 1, "loop": "linear", "tracks": [
             {"node": "Root", "property": "position",
@@ -663,8 +629,6 @@ TEST_CASE("a tree plays node tracks as it plays a model's animations, from the d
     CHECK(near(pose[0].position, {0.0F, 0.0F, 0.0F}));
     CHECK(near(pose[1].position, {0.0F, 1.25F, 0.0F}));
 
-    // Half blended in, the root's accumulated position is half way from its rest in the drawn
-    // model to the track's value; the mixer starts from the skeleton's rest.
     walker.document["nodes"] = slash::test::gltf_json(R"([
         {"name": "Root", "translation": [4, 0, 0], "children": [1]},
         {"name": "Body", "translation": [0, 1, 0]}])");
@@ -742,8 +706,6 @@ TEST_CASE("AnimationTrees in a scene are checked against their trees and librari
               "\"speed/scale\"?"});
 }
 
-// Animations for state machines: each holds Transform2D/position/x at one value, idle, walk and
-// run looping over a second, jump once over half a second; RESET puts it at 0.
 constexpr std::string_view kMoves = R"({"format": 1, "animations": {
     "RESET": {"length": 1, "tracks": [{"path": "Transform2D/position/x", "keys": [{"time": 0, "value": 0}]}]},
     "idle": {"length": 1, "loop": "linear", "tracks": [{"path": "Transform2D/position/x",
@@ -760,7 +722,6 @@ TEST_CASE("a state machine starts at the state after Start and travels the cheap
           "its transitions, cross-fading") {
     Scene scene;
     scene.files.write("hero.anim.json", std::string(kMoves));
-    // Walking is the shorter way to run, unless leaving idle for walk costs more.
     const std::string machine = R"({"format": 1, "root": {"type": "StateMachine",
         "states": {"idle": {"node": {"type": "Animation", "animation": "idle"}, "position": [0, 0]},
                    "walk": {"node": {"type": "Animation", "animation": "walk"}, "position": [100, 0]},
@@ -791,7 +752,6 @@ TEST_CASE("a state machine starts at the state after Start and travels the cheap
     scene.world.step(0.1);
     CHECK(scene.playing(hero) == "idle@0.1*1");
 
-    // A travel finds its path, then takes the first transition at the end of the tick.
     scene.set(hero, "travel", "run");
     scene.world.step(0.1);
     CHECK(scene.tree(hero).parameters.empty());
@@ -799,7 +759,6 @@ TEST_CASE("a state machine starts at the state after Start and travels the cheap
     CHECK(
         playback() ==
         R"({"current":"walk","fading_from":"idle","fading_time":0.2,"path":["run"],"playing":true,"reset_request":true})");
-    // Walk starts over and cross-fades in; the next transition waits for the cross-fade.
     scene.world.step(0.1);
     CHECK(x() == doctest::Approx(15.0));
     CHECK(scene.playing(hero) == "walk@0*0.5 idle@0.3*0.5");
@@ -812,7 +771,6 @@ TEST_CASE("a state machine starts at the state after Start and travels the cheap
     CHECK(x() == doctest::Approx(30.0));
     CHECK(playback() == R"({"current":"run","playing":true})");
 
-    // Back at idle, a costly first step sends the travel the other way.
     write("6");
     scene.assets.poll();
     scene.set(hero, "start", "idle");
@@ -820,8 +778,6 @@ TEST_CASE("a state machine starts at the state after Start and travels the cheap
     CHECK(x() == doctest::Approx(10.0));
     scene.set(hero, "travel", "run");
     scene.world.step(0.1);
-    // Without cross-fades, every step is taken at the end of the tick: sneak counts for nothing
-    // and run starts over on the next tick.
     CHECK(x() == doctest::Approx(10.0));
     CHECK(scene.playing(hero) == "idle@0.1*1 jump@0*0");
     CHECK(
@@ -831,7 +787,6 @@ TEST_CASE("a state machine starts at the state after Start and travels the cheap
     CHECK(x() == doctest::Approx(30.0));
     CHECK(scene.playing(hero) == "run@0*1");
 
-    // A travel to the state playing does nothing; to one with no way there, it jumps there.
     scene.set(hero, "travel", "run");
     scene.world.step(0.1);
     CHECK(scene.playing(hero) == "run@0.1*1");
@@ -862,7 +817,6 @@ TEST_CASE("auto transitions wait for their conditions or the end of the state, a
     CHECK(x() == doctest::Approx(10.0));
     scene.take_events();
 
-    // The condition lets the transition go at the end of the tick; jump starts on the next.
     scene.set(hero, "conditions/jumping", true);
     scene.world.step(0.1);
     CHECK(x() == doctest::Approx(10.0));
@@ -871,7 +825,6 @@ TEST_CASE("auto transitions wait for their conditions or the end of the state, a
     CHECK(x() == doctest::Approx(40.0));
     CHECK(scene.take_events() ==
           std::vector<std::string>{R"(animation_started {"animation":"jump"})"});
-    // At its end less the cross-fade, it goes back to idle, cross-fading.
     scene.world.step(0.1);
     scene.world.step(0.1);
     scene.world.step(0.1);
@@ -886,7 +839,6 @@ TEST_CASE("auto transitions wait for their conditions or the end of the state, a
     CHECK(x() == doctest::Approx(10.0));
     CHECK(scene.playing(hero) == "idle@0.2*1");
 
-    // End plays nothing, as the tree's RESET values show.
     scene.set(hero, "conditions/done", true);
     scene.world.step(0.1);
     scene.world.step(0.1);
@@ -894,20 +846,16 @@ TEST_CASE("auto transitions wait for their conditions or the end of the state, a
     CHECK(scene.playing(hero).empty());
     CHECK(json::write(scene.tree(hero).state.at("playback"), json::Style::Compact) ==
           R"({"current":"End","playing":true})");
-    // A start plays it again, and a stop plays nothing, keeping where it was.
     scene.set(hero, "conditions/done", false);
     scene.set(hero, "start", "jump");
     scene.world.step(0.1);
     CHECK(x() == doctest::Approx(40.0));
-    // next takes the transition now, without waiting for jump's end.
     scene.set(hero, "next", true);
     scene.world.step(0.1);
     scene.world.step(0.1);
     CHECK(x() == doctest::Approx(25.0));
     scene.world.step(0.1);
     CHECK(x() == doctest::Approx(10.0).epsilon(1e-4));
-    // A stop plays nothing for a tick, then the state machine goes on, stopped: a travel then
-    // starts over from Start.
     scene.set(hero, "stop", true);
     scene.world.step(0.1);
     CHECK(x() == doctest::Approx(0.0));
@@ -948,7 +896,6 @@ TEST_CASE("a travel into a grouped state machine goes on through its Start, and 
     scene.world.step(0.1);
     CHECK(x() == doctest::Approx(10.0));
 
-    // A travel to a state in the group finds the way inside it too: Start, aim, then shoot.
     scene.set(hero, "travel", "combat/shoot");
     scene.world.step(0.1);
     CHECK(playback("playback") == R"({"current":"combat","playing":true,"reset_request":true})");
@@ -958,14 +905,12 @@ TEST_CASE("a travel into a grouped state machine goes on through its Start, and 
     scene.world.step(0.1);
     CHECK(x() == doctest::Approx(40.0));
     CHECK(playback("combat/playback") == R"({"current":"aim","path":["shoot"],"playing":true})");
-    // aim goes on to shoot at its end.
     for (int i = 0; i < 6; ++i) {
         scene.world.step(0.1);
     }
     CHECK(x() == doctest::Approx(30.0));
     CHECK(playback("combat/playback") == R"({"current":"shoot","playing":true})");
 
-    // A travel out of the group goes on to its End and leaves it.
     scene.set(hero, "travel", "idle");
     scene.world.step(0.1);
     CHECK(playback("combat/playback") == R"({"current":"End","playing":true})");
@@ -996,14 +941,12 @@ TEST_CASE("a nested state machine carries on when its parent seeks to its start,
     scene.world.step(0.1);
     scene.world.step(0.1);
     CHECK(x() == doctest::Approx(30.0));
-    // Switched away and back, the Transition starts it over: a nested machine keeps its state.
     scene.set(hero, "pick/transition_request", "wave");
     scene.world.step(0.1);
     CHECK(x() == doctest::Approx(40.0));
     scene.set(hero, "pick/transition_request", "legs");
     scene.world.step(0.1);
     CHECK(x() == doctest::Approx(30.0));
-    // The Transition fades wave out over no time.
     CHECK(scene.playing(hero) == "run@0*1 jump@0.1*0");
 }
 
@@ -1122,27 +1065,23 @@ TEST_CASE("advance expressions read the tree's variables, and transitions use up
 
     scene.world.step(0.1);
     CHECK(x() == doctest::Approx(10.0));
-    // The expression lets the transition go at the end of the tick; run starts on the next.
     scene.set(hero, "speed", 2);
     scene.world.step(0.1);
     scene.world.step(0.1);
     CHECK(x() == doctest::Approx(30.0));
 
-    // A trigger waits, set, until the rest of its expression holds.
     scene.set(hero, "speed", 6);
     scene.set(hero, "jump", true);
     scene.world.step(0.1);
     scene.world.step(0.1);
     CHECK(x() == doctest::Approx(30.0));
     CHECK(parameters() == R"({"jump":true,"speed":6})");
-    // Taking the transition uses it up.
     scene.set(hero, "speed", 3.5);
     scene.world.step(0.1);
     CHECK(parameters() == R"({"speed":3.5})");
     scene.world.step(0.1);
     CHECK(x() == doctest::Approx(40.0));
 
-    // An expression that can't run, here comparing a number with null, isn't taken.
     scene.set(hero, "speed", 0.5);
     for (int i = 0; i < 8; ++i) {
         scene.world.step(0.1);
@@ -1176,7 +1115,6 @@ TEST_CASE("advance expressions, variables and triggers are checked") {
           "/root/transitions/0/advance_expression: \"lnd\" isn't one of the tree's variables or "
           "triggers; did you mean \"land\"?\n"
           "/root/transitions/1/advance_expression: at character 8: expected a value");
-    // Variables are parameters of the tree, beside the root node's own.
     CHECK(errors_of(parse(R"({"format": 1, "variables": {"travel": 0}, "triggers": ["next"],
         "root": {"type": "StateMachine",
         "states": {"idle": {"node": {"type": "Animation", "animation": "idle"}}}}})")) ==
@@ -1226,7 +1164,6 @@ TEST_CASE(
     CHECK(animation::check_parameter(tree.value(), parameters[1], 5).empty());
     CHECK(animation::check_parameter(tree.value(), parameters[0], "fire") == "expected a number");
 
-    // A OneShot's own request still takes the names of requests.
     const auto shot = animation::parse_tree(parse(R"({"format": 1, "root": {"type": "BlendTree",
         "nodes": {"idle": {"type": "Animation", "animation": "ten"},
                   "wave": {"type": "Animation", "animation": "twenty"},

@@ -8,7 +8,6 @@
 #include <numbers>
 #include <string>
 
-// Each maker builds its mesh loop for loop, leaving out the second texture coordinates (UV2).
 namespace slash::scene3d {
 
 namespace {
@@ -18,7 +17,6 @@ constexpr float kPi = std::numbers::pi_v<float>;
 constexpr float kOneThird = 1.0F / 3.0F;
 constexpr float kTwoThirds = 2.0F / 3.0F;
 
-// Builds a mesh corner by corner, into arrays.
 struct Builder {
     MeshData mesh;
     std::uint32_t point = 0;
@@ -46,13 +44,10 @@ Vec3 normalized(Vec3 v) {
     return length == 0.0F ? v : Vec3{v.x / length, v.y / length, v.z / length};
 }
 
-// The angle's cosine and sine as read going round: x = sin, z = cos.
 Vec2 around(float u) {
     return cos_sin(u * kTau);
 }
 
-// Turns a mesh inside out, as PrimitiveMesh::_update does for flip_faces: each triangle's first
-// two corners swap and the normals point the other way.
 MeshData flipped(MeshData mesh, bool flip) {
     if (!flip) {
         return mesh;
@@ -68,13 +63,12 @@ MeshData flipped(MeshData mesh, bool flip) {
     return mesh;
 }
 
-// The four index pattern of a strip of quads between two rows of corners.
 void quad(Builder& b, int prev_a, int prev_b, int this_a, int this_b) {
     b.triangle(prev_a, prev_b, this_a);
     b.triangle(prev_b, this_b, this_a);
 }
 
-} // namespace
+}
 
 MeshData box_mesh(const world::BoxGeometry& box) {
     Builder b;
@@ -87,7 +81,6 @@ MeshData box_mesh(const world::BoxGeometry& box) {
     const auto h1 = static_cast<float>(subdivide_h + 1);
     const auto d1 = static_cast<float>(subdivide_d + 1);
 
-    // front + back
     float y = start_pos.y;
     int thisrow = 0;
     int prevrow = 0;
@@ -111,7 +104,6 @@ MeshData box_mesh(const world::BoxGeometry& box) {
         thisrow = static_cast<int>(b.point);
     }
 
-    // left + right
     y = start_pos.y;
     thisrow = static_cast<int>(b.point);
     prevrow = 0;
@@ -136,7 +128,6 @@ MeshData box_mesh(const world::BoxGeometry& box) {
         thisrow = static_cast<int>(b.point);
     }
 
-    // top + bottom
     float z = start_pos.z;
     thisrow = static_cast<int>(b.point);
     prevrow = 0;
@@ -289,7 +280,6 @@ MeshData capsule_mesh(const world::CapsuleGeometry& capsule) {
         return std::array<float, 3>{u, static_cast<float>(-cs.y), static_cast<float>(cs.x)};
     };
 
-    // top hemisphere
     int thisrow = 0;
     int prevrow = 0;
     for (int j = 0; j <= rings + 1; ++j) {
@@ -314,7 +304,6 @@ MeshData capsule_mesh(const world::CapsuleGeometry& capsule) {
         thisrow = static_cast<int>(b.point);
     }
 
-    // cylinder
     thisrow = static_cast<int>(b.point);
     prevrow = 0;
     for (int j = 0; j <= rings + 1; ++j) {
@@ -332,7 +321,6 @@ MeshData capsule_mesh(const world::CapsuleGeometry& capsule) {
         thisrow = static_cast<int>(b.point);
     }
 
-    // bottom hemisphere
     thisrow = static_cast<int>(b.point);
     prevrow = 0;
     for (int j = 0; j <= rings + 1; ++j) {
@@ -361,7 +349,6 @@ MeshData capsule_mesh(const world::CapsuleGeometry& capsule) {
 
 namespace {
 
-// PlaneMesh::_create_mesh_array, which QuadGeometry shares.
 MeshData flat_mesh(Vec2 size, int subdivide_w, int subdivide_d, Vec3 center_offset,
                    const std::string& orientation, bool flip_faces) {
     Builder b;
@@ -393,7 +380,6 @@ MeshData flat_mesh(Vec2 size, int subdivide_w, int subdivide_d, Vec3 center_offs
             const std::array<float, 4> tangent = orientation == "x"
                                                      ? std::array{0.0F, 0.0F, -1.0F, 1.0F}
                                                      : std::array{1.0F, 0.0F, 0.0F, 1.0F};
-            // 1 - uv to match orientation with Quad.
             b.add(point + center_offset, normal, tangent, {1.0F - u, 1.0F - v});
             if (i > 0 && j > 0) {
                 quad(b, prevrow + i - 1, prevrow + i, thisrow + i - 1, thisrow + i);
@@ -407,7 +393,7 @@ MeshData flat_mesh(Vec2 size, int subdivide_w, int subdivide_d, Vec3 center_offs
     return flipped(std::move(b.mesh), flip_faces);
 }
 
-} // namespace
+}
 
 MeshData plane_mesh(const world::PlaneGeometry& plane) {
     return flat_mesh(plane.size, plane.subdivide_width, plane.subdivide_depth, plane.center_offset,
@@ -431,7 +417,6 @@ MeshData prism_mesh(const world::PrismGeometry& prism) {
     const auto h1 = static_cast<float>(subdivide_h + 1);
     const auto d1 = static_cast<float>(subdivide_d + 1);
 
-    // front + back
     float y = start_pos.y;
     int thisrow = 0;
     int prevrow = 0;
@@ -465,7 +450,6 @@ MeshData prism_mesh(const world::PrismGeometry& prism) {
         thisrow = static_cast<int>(b.point);
     }
 
-    // left + right
     const Vec3 normal_left = normalized({-size.y, size.x * left_to_right, 0.0F});
     const Vec3 normal_right = normalized({size.y, size.x * (1.0F - left_to_right), 0.0F});
     y = start_pos.y;
@@ -493,7 +477,6 @@ MeshData prism_mesh(const world::PrismGeometry& prism) {
         thisrow = static_cast<int>(b.point);
     }
 
-    // bottom
     float z = start_pos.z;
     thisrow = static_cast<int>(b.point);
     prevrow = 0;
@@ -570,7 +553,7 @@ void find_primitives(const world::World& world, entt::entity entity,
     }
 }
 
-} // namespace
+}
 
 Result<std::optional<Primitive>> primitive_of(const world::World& world, entt::entity entity) {
     std::vector<std::size_t> found;
@@ -625,4 +608,4 @@ Result<MeshData> make_mesh(const Primitive& primitive) {
         primitive);
 }
 
-} // namespace slash::scene3d
+}

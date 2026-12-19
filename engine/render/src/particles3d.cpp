@@ -17,8 +17,6 @@
 #include <utility>
 #include <vector>
 
-// The particles shader, the code generated for 3D, the particles copy shader and the billboard and
-// particle animation code, step for step, on the CPU.
 namespace slash::render {
 namespace {
 
@@ -53,7 +51,6 @@ Vec4 with_w(Vec3f v, float w = 0.0F) {
     return {v.x, v.y, v.z, w};
 }
 
-// v at length 1, or fallback for exactly zero.
 Vec3f normalize_or_else(Vec3f v, Vec3f fallback) {
     if (v.x == 0.0F && v.y == 0.0F && v.z == 0.0F) {
         return fallback;
@@ -61,13 +58,11 @@ Vec3f normalize_or_else(Vec3f v, Vec3f fallback) {
     return normalize(v);
 }
 
-// tan from the engine's own sine and cosine, the same on every machine.
 float tangent_of(float radians) {
     const Vec2f cs = cos_sin(radians);
     return cs.y / cs.x;
 }
 
-// GLSL's pow for a base from 0 to 1, through the engine's own exp and ln.
 float power(float base, float exponent) {
     if (base <= 0.0F) {
         return 0.0F;
@@ -75,7 +70,6 @@ float power(float base, float exponent) {
     return slash::exp(exponent * slash::ln(base));
 }
 
-// A transform's basis applied to a vector, and the whole of it to a point.
 struct Affine {
     Vec3f x{1.0F, 0.0F, 0.0F};
     Vec3f y{0.0F, 1.0F, 0.0F};
@@ -93,11 +87,9 @@ struct Affine {
     [[nodiscard]] Vec3f apply(Vec3f p) const { return basis(p) + origin; }
     [[nodiscard]] Vec3f to_local(Vec3f v) const { return {dot(v, x), dot(v, y), dot(v, z)}; }
 
-    // The inverse, as GLSL's inverse() of the 4x4 matrix.
     [[nodiscard]] Affine inverse() const {
         const float det = dot(x, cross(y, z));
         const float inv = det != 0.0F ? 1.0F / det : 0.0F;
-        // Rows of the inverse are the cross products of the columns, over the determinant.
         const Vec3f r0 = cross(y, z) * inv;
         const Vec3f r1 = cross(z, x) * inv;
         const Vec3f r2 = cross(x, y) * inv;
@@ -130,13 +122,11 @@ const ParticleCurve& curve(const ParticleProcess3D& p, ParticleParam param) {
     return p.param_curve[static_cast<std::size_t>(param)];
 }
 
-// A curve's x, y and z at an offset; fallback for an axis with no points.
 Vec3f sample3(const ParticleCurve3& c, float offset, float fallback) {
     return {sample_curve(c.axes[0], offset, fallback), sample_curve(c.axes[1], offset, fallback),
             sample_curve(c.axes[2], offset, fallback)};
 }
 
-// The display, dynamics and physical parameters.
 struct Display {
     Vec3f scale{1.0F, 1.0F, 1.0F};
     float hue_rotation = 0.0F;
@@ -169,7 +159,6 @@ bool point_shape(const ParticleProcess3D& p) {
            p.emission_shape == EmissionShape::DirectedPoints;
 }
 
-// The emission point a display's emission_position picks, or none when there are no points.
 std::optional<std::size_t> emission_point(const ParticleProcess3D& p, const Display& display) {
     if (p.emission_points.empty()) {
         return std::nullopt;
@@ -181,8 +170,6 @@ std::optional<std::size_t> emission_point(const ParticleProcess3D& p, const Disp
                  0));
 }
 
-// calculate_initial_display_params, calculate_initial_dynamics_params and
-// calculate_initial_physical_params, in that order, from the particle's seed.
 void initial_params(const ParticleProcess3D& p, std::uint32_t& seed, Display& display,
                     Dynamics& dynamics, Physical& physical) {
     float scale = random_param(p, ParticleParam::Scale, seed);
@@ -224,7 +211,6 @@ void initial_params(const ParticleProcess3D& p, std::uint32_t& seed, Display& di
     physical.damping = random_param(p, ParticleParam::Damping, seed);
 }
 
-// process_display_param.
 void display_at(const ParticleProcess3D& p, Display& display, float life) {
     if (!p.scale_curve.empty()) {
         display.scale = times(display.scale, sample3(p.scale_curve, life, 0.0F));
@@ -244,7 +230,6 @@ void display_at(const ParticleProcess3D& p, Display& display, float life) {
     }
 }
 
-// get_random_direction_from_spread.
 Vec3f random_direction(const ParticleProcess3D& p, std::uint32_t& seed, float spread) {
     const float spread_rad = spread * kDegreesToRadians;
     if (p.disable_z) {
@@ -273,7 +258,6 @@ Vec3f random_direction(const ParticleProcess3D& p, std::uint32_t& seed, float sp
                      (forward * spread_direction.z));
 }
 
-// calculate_initial_position.
 Vec3f initial_position(const ParticleProcess3D& p, const Display& display, std::uint32_t& seed) {
     Vec3f pos;
     switch (p.emission_shape) {
@@ -333,7 +317,6 @@ Vec3f initial_position(const ParticleProcess3D& p, const Display& display, std::
         const float s = turn.y;
         const float c = turn.x;
         const float oc = 1.0F - c;
-        // The matrix of these three columns, times ortho: a turn of angle about axis.
         const Vec3f c0{c + (axis.x * axis.x * oc), (axis.x * axis.y * oc) - (axis.z * s),
                        (axis.x * axis.z * oc) + (axis.y * s)};
         const Vec3f c1{(axis.x * axis.y * oc) + (s * axis.z), c + (axis.y * axis.y * oc),
@@ -349,7 +332,6 @@ Vec3f initial_position(const ParticleProcess3D& p, const Display& display, std::
     return times(pos, p.emission_shape_scale) + p.emission_shape_offset;
 }
 
-// The noise direction.
 Vec3f noise_direction(const ParticleProcess3D& p, const ParticleStep3D& step, Vec3f pos) {
     const float contrast = std::max(p.turbulence_noise_strength - 1.0F, 0.0F) * 70.0F;
     const float frequency = turbulence_frequency(p.turbulence_noise_scale);
@@ -361,7 +343,6 @@ Vec3f noise_direction(const ParticleProcess3D& p, const ParticleStep3D& step, Ve
     return particle_math::mix(direction * 0.9F, direction, p.turbulence_noise_strength - 9.0F);
 }
 
-// The generated start(): a particle's place, velocity, color and life at its restart.
 void start(Particle3D& particle, const ParticleProcess3D& p, const ParticleStep3D& step,
            std::uint32_t number, bool& active) {
     std::uint32_t seed = hash(number + 1U + step.seed);
@@ -380,7 +361,6 @@ void start(Particle3D& particle, const ParticleProcess3D& p, const ParticleStep3
         const float displacement = random_param(p, ParticleParam::TurbulenceDisplacement, seed);
         origin = origin + (noise_direction(p, step, origin) * displacement);
     }
-    // TRANSFORM = EMISSION_TRANSFORM * TRANSFORM, from an identity basis.
     const Affine emission = Affine::of(step.emission);
     particle.x = with_w(emission.x);
     particle.y = with_w(emission.y);
@@ -389,7 +369,6 @@ void start(Particle3D& particle, const ParticleProcess3D& p, const ParticleStep3
     Vec3f velocity = random_direction(p, seed, p.spread) * dynamics.initial_velocity;
     if (p.emission_shape == EmissionShape::DirectedPoints) {
         if (const auto point = emission_point(p, display)) {
-            // Like a black default texture, a point with no normal doesn't move.
             const Vec3f normal =
                 *point < p.emission_normals.size() ? p.emission_normals[*point] : Vec3f{};
             if (p.disable_z) {
@@ -417,7 +396,6 @@ void start(Particle3D& particle, const ParticleProcess3D& p, const ParticleStep3
     particle.origin = with_w(origin);
 }
 
-// process_orbit_displacement: 2D's with disable_z, and in 3D only with a curve.
 Vec3f orbit_displacement(const ParticleProcess3D& p, const Dynamics& dynamics, float life,
                          const Vec3f& origin, const Affine& emission, float delta) {
     if ((p.orbit_velocity_curve.empty() && !p.disable_z) ||
@@ -428,7 +406,6 @@ Vec3f orbit_displacement(const ParticleProcess3D& p, const Dynamics& dynamics, f
     if (p.disable_z) {
         float amount = dynamics.orbit_velocity;
         if (!p.orbit_velocity_curve.empty()) {
-            // A CurveTexture's red, or a CurveXYZTexture's blue: its z.
             amount *= sample_curve(p.orbit_velocity_curve.axes[2], life, 0.0F);
         }
         if (amount != 0.0F) {
@@ -441,7 +418,6 @@ Vec3f orbit_displacement(const ParticleProcess3D& p, const Dynamics& dynamics, f
         const Vec3f turns = sample3(p.orbit_velocity_curve, life, 0.0F) *
                             (dynamics.orbit_velocity * kPi * 2.0F * delta);
         const Vec3f at = emission.inverse().apply(origin) - p.velocity_pivot;
-        // About x, y and z in turn, each from where the particle is.
         Vec3f local{0.0F, at.y, at.z};
         Vec2f cs = cos_sin(turns.x);
         displacement = Vec3f{local.x, (cs.x * local.y) - (cs.y * local.z),
@@ -461,7 +437,6 @@ Vec3f orbit_displacement(const ParticleProcess3D& p, const Dynamics& dynamics, f
     return emission.basis(displacement * (1.0F / delta));
 }
 
-// process_radial_displacement.
 Vec3f radial_displacement(const ParticleProcess3D& p, const Dynamics& dynamics, float life,
                           std::uint32_t& seed, const Vec3f& origin, const Affine& emission,
                           float delta) {
@@ -478,20 +453,16 @@ Vec3f radial_displacement(const ParticleProcess3D& p, const Dynamics& dynamics, 
         out = random_direction(p, seed, 360.0F) * dynamics.radial_velocity;
     }
     if (multiplier * dynamics.radial_velocity < 0.0F) {
-        // Inward speed stops at the pivot instead of flickering past it.
         out = normalize(out) *
               std::min(std::abs(multiplier * dynamics.radial_velocity), length(away) / delta);
     }
     return out;
 }
 
-// The generated process(): one step of a live particle's life. Zero below a length of 0.001.
 Vec3f safe_normalize(Vec3f v) {
     return length(v) < 0.001F ? Vec3f{} : normalize(v);
 }
 
-// Where a linear sampler that clamps to the edge reads along one axis of size texels at at (from
-// 0 to 1): the texels either side and how far it is from low to high.
 float filter_axis(float at, std::uint32_t size, std::uint32_t& low, std::uint32_t& high) {
     const float texel =
         std::clamp((at * static_cast<float>(size)) - 0.5F, 0.0F, static_cast<float>(size - 1U));
@@ -500,8 +471,6 @@ float filter_axis(float at, std::uint32_t size, std::uint32_t& low, std::uint32_
     return texel - static_cast<float>(low);
 }
 
-// A value at uvw (each from 0 to 1) of a w by h by d volume, filtered as a linear sampler that
-// clamps to the edge filters a Texture3D's first level; at fetches a texel.
 template <typename Value, typename At>
 Value trilinear(std::uint32_t w, std::uint32_t h, std::uint32_t d, Vec3f uvw, const At& at) {
     std::uint32_t x0 = 0;
@@ -520,7 +489,6 @@ Value trilinear(std::uint32_t w, std::uint32_t h, std::uint32_t d, Vec3f uvw, co
     return mix(near, far, tz);
 }
 
-// A vector field's texel at uvw (each from 0 to 1).
 Vec3f sample_field(const ParticleField3D& field, Vec3f uvw) {
     return trilinear<Vec3f>(field.width, field.height, field.depth, uvw,
                             [&](std::uint32_t x, std::uint32_t y, std::uint32_t z) {
@@ -529,12 +497,10 @@ Vec3f sample_field(const ParticleField3D& field, Vec3f uvw) {
                             });
 }
 
-// An SDF's distance from a half float's bits; subnormal halves, which GPUs may flush, read as 0.
 float sdf_value(std::uint16_t bits) {
     return (bits & 0x7C00U) == 0 ? 0.0F : half_to_float(bits);
 }
 
-// An SDF's distance at uvw, filtered as sample_field filters a field's texels.
 float sample_sdf(const ParticleSdf3D& sdf, Vec3f uvw) {
     return trilinear<float>(sdf.width, sdf.height, sdf.depth, uvw,
                             [&](std::uint32_t x, std::uint32_t y, std::uint32_t z) {
@@ -543,7 +509,6 @@ float sample_sdf(const ParticleSdf3D& sdf, Vec3f uvw) {
                             });
 }
 
-// A height field's height at uv, filtered as a linear sampler that clamps to the edge.
 float sample_heights(const ParticleHeightField3D& field, float u, float v) {
     std::uint32_t x0 = 0;
     std::uint32_t x1 = 0;
@@ -557,8 +522,6 @@ float sample_heights(const ParticleHeightField3D& field, float u, float v) {
     return mix(mix(at(x0, z0), at(x1, z0), tx), mix(at(x0, z1), at(x1, z1), tx), tz);
 }
 
-// What a step's attractors push a particle at pos with, as particles.glsl's attractor loop (its
-// mass is 1).
 Vec3f attractor_force(std::span<const ParticleAttractor3D> attractors, Vec3f pos) {
     Vec3f force;
     for (const ParticleAttractor3D& attractor : attractors) {
@@ -602,15 +565,12 @@ Vec3f attractor_force(std::span<const ParticleAttractor3D> attractors, Vec3f pos
     return force;
 }
 
-// Where a particle touches the step's colliders: the way out of them and how deep it is.
 struct Contact {
     bool collided = false;
     Vec3f normal;
     float depth = 0.0F;
 };
 
-// How near a particle comes to a collider before it touches: collision_size, times the average of
-// its axes' lengths with collision_use_scale.
 float collision_size(const Particle3D& particle, const ParticleProcess3D& p,
                      const ParticleStep3D& step) {
     if (!p.collision_use_scale) {
@@ -620,10 +580,7 @@ float collision_size(const Particle3D& particle, const ParticleProcess3D& p,
     return step.collision_size * (scale * 0.33333333333F);
 }
 
-// particles.glsl's collider loop: each sphere, box, SDF and height field the particle at pos of
-// the given size touches, their ways out added up so it leaves them all.
 Contact collider_contact(std::span<const ParticleCollider3D> colliders, Vec3f pos, float size) {
-    // Particles just touching a collider count as touching it.
     constexpr float kEpsilon = 0.001F;
     Contact contact;
     for (const ParticleCollider3D& collider : colliders) {
@@ -645,7 +602,6 @@ Contact collider_contact(std::span<const ParticleCollider3D> colliders, Vec3f po
             const Vec3f abs_pos{std::abs(local.x), std::abs(local.y), std::abs(local.z)};
             float extra = 0.0F;
             if (abs_pos.x > ext.x || abs_pos.y > ext.y || abs_pos.z > ext.z) {
-                // Outside the box: as far again as its nearest point.
                 const Vec3f closest{std::min(abs_pos.x, ext.x), std::min(abs_pos.y, ext.y),
                                     std::min(abs_pos.z, ext.z)};
                 extra = length(abs_pos - closest);
@@ -668,7 +624,6 @@ Contact collider_contact(std::span<const ParticleCollider3D> colliders, Vec3f po
                                     across({0.0F, 0.0F, kEpsilon})}));
             }
         } else if (collider.shape == ColliderShape3D::HeightField) {
-            // The height field's normal and depth are read in its space and left there, unturned.
             const Vec3f local = place.to_local(rel);
             const Vec3f ext = collider.extents;
             const Vec3f bottom{local.x, local.y - size, local.z};
@@ -701,7 +656,6 @@ Contact collider_contact(std::span<const ParticleCollider3D> colliders, Vec3f po
             const Vec3f sgn{sign(local.x), sign(local.y), sign(local.z)};
             const Vec3f ext = collider.extents;
             if (abs_pos.x > ext.x || abs_pos.y > ext.y || abs_pos.z > ext.z) {
-                // Outside the box: from its nearest point.
                 const Vec3f closest{std::min(abs_pos.x, ext.x), std::min(abs_pos.y, ext.y),
                                     std::min(abs_pos.z, ext.z)};
                 const Vec3f out = abs_pos - closest;
@@ -712,7 +666,6 @@ Contact collider_contact(std::span<const ParticleCollider3D> colliders, Vec3f po
                     depth = -depth;
                 }
             } else {
-                // Inside: out through the nearest face.
                 const Vec3f axis_len = ext - abs_pos;
                 Vec3f axis{0.0F, 0.0F, 1.0F};
                 if (axis_len.x < axis_len.y && axis_len.x < axis_len.z) {
@@ -787,7 +740,6 @@ void process(Particle3D& particle, const ParticleProcess3D& p, const ParticleSte
             force = force + (normalize(Vec3f{-diff.y, diff.x, 0.0F}) * physical.tangent_accel);
         }
     } else {
-        // The normalize of a zero vector makes NaNs, which the length test then skips.
         const Vec3f across = cross(normalize(diff), normalize(p.gravity));
         if (length(across) > 0.0F) {
             force = force + (normalize(across) * physical.tangent_accel);
@@ -805,7 +757,6 @@ void process(Particle3D& particle, const ParticleProcess3D& p, const ParticleSte
         if (!p.damping_as_friction) {
             v -= physical.damping * delta;
         } else if (v > 0.001F) {
-            // Friction, for a particle of 0.05 kg.
             v -= v * v * physical.damping * 0.05F * delta;
         }
         velocity = v < 0.0F ? Vec3f{} : normalize(velocity) * v;
@@ -825,7 +776,6 @@ void process(Particle3D& particle, const ParticleProcess3D& p, const ParticleSte
         active = false;
     }
 
-    // Turbulence before limiting, but not in a bounce.
     if (p.turbulence_enabled && !bounced) {
         const float influence =
             sample_curve(curve(p, ParticleParam::TurbulenceInfluence), life, 1.0F);
@@ -903,7 +853,6 @@ void process(Particle3D& particle, const ParticleProcess3D& p, const ParticleSte
                 : 0.0F;
         display.scale = times(display.scale, sample3(p.scale_over_velocity_curve, at, 0.0F));
     }
-    // A scale of 0 keeps its sign as positive, at the smallest scale.
     const auto scaled = [](float s) {
         return (s < 0.0F ? -1.0F : 1.0F) * std::max(std::abs(s), 0.001F);
     };
@@ -917,8 +866,6 @@ void process(Particle3D& particle, const ParticleProcess3D& p, const ParticleSte
     }
 }
 
-// One step of a particle, as particles.glsl runs it: restarts it in its turn while emitting,
-// then moves it.
 void step_particle(Particle3D& particle, std::uint32_t index, std::uint32_t total,
                    const ParticleProcess3D& p, const ParticleStep3D& step) {
     if (step.clear) {
@@ -985,8 +932,6 @@ void step_particle(Particle3D& particle, std::uint32_t index, std::uint32_t tota
     }
 }
 
-// The simulation stages' noise, as world's particle_sim.cpp makes it: a whole-number hash,
-// lattice values from -1 to 1 and quintic smoothing, so its slope is smooth too.
 std::uint32_t stage_hash(std::uint32_t x) {
     x ^= x >> 16U;
     x *= 0x7FEB352DU;
@@ -1012,7 +957,6 @@ float stage_fade_slope(float t) {
     return 30.0F * t * t * ((t * (t - 2.0F)) + 1.0F);
 }
 
-// Smooth value noise's slope along each axis at p.
 Vec3f stage_noise_slope(Vec3f p, std::uint32_t seed, bool flat) {
     const float fx = std::floor(p.x);
     const float fy = std::floor(p.y);
@@ -1055,17 +999,15 @@ Vec3f stage_noise_slope(Vec3f p, std::uint32_t seed, bool flat) {
             dw * (k3 + (k6 * u) + (k5 * v) + (k7 * u * v))};
 }
 
-// The cell a coordinate is in, for cells inverse across; far places share the last cells.
 std::int32_t stage_cell(float at, float inverse) {
     return static_cast<std::int32_t>(std::floor(std::clamp(at * inverse, -1.0e9F, 1.0e9F)));
 }
 
-// Whether neighbor (d, i) is nearer than (e, j): by distance, ties by index.
 bool stage_nearer(float d, std::uint32_t i, float e, std::uint32_t j) {
     return d < e || (d == e && i < j);
 }
 
-} // namespace
+}
 
 void process_particles_3d(std::span<Particle3D> particles, const ParticleProcess3D& process,
                           std::span<const ParticleStep3D> steps) {
@@ -1104,9 +1046,6 @@ Vec3f particle_curl_3d(Vec3f p, float time, std::uint32_t seed, bool flat) {
     return {c.y - b.z, a.z - c.x, b.x - a.y};
 }
 
-// particles_stages_3d.hlsl's passes in turn: each particle's place, velocity and cell key, the
-// keys sorted as its bitonic sort leaves them (by cell, then index; particles not live last),
-// then each live particle's stages from what the others were before any moved.
 void run_particle_stages_3d(std::span<Particle3D> particles, const ParticleStep3D& step,
                             bool flat) {
     const ParticleStages3D& s = step.stages;
@@ -1154,7 +1093,6 @@ void run_particle_stages_3d(std::span<Particle3D> particles, const ParticleStep3
                 for (std::int32_t dy = -1; dy <= 1; ++dy) {
                     for (std::int32_t dx = -1; dx <= 1; ++dx) {
                         const std::uint32_t code = particle_cell_code_3d(cx + dx, cy + dy, cz + dz);
-                        // The first key of the cell, by a binary search.
                         std::uint32_t low = 0;
                         std::uint32_t high = total;
                         while (low < high) {
@@ -1174,7 +1112,6 @@ void run_particle_stages_3d(std::span<Particle3D> particles, const ParticleStep3
                             if (!(d < radius)) {
                                 continue;
                             }
-                            // Into the list of the nearest, kept in order.
                             std::uint32_t at = count;
                             if (count < limit) {
                                 ++count;
@@ -1260,8 +1197,6 @@ void particle_mesh_vertices_3d(std::span<const Particle3D> particles,
     if (total == 0 || corners == 0 || out.size() < total * corners) {
         return;
     }
-    // View depth: back to front along the camera's z, ties in slot order, over a sort buffer of
-    // every particle.
     std::vector<std::uint32_t> sorted;
     if (draw.order == ParticleOrder3D::ViewDepth) {
         sorted.resize(total);
@@ -1281,7 +1216,6 @@ void particle_mesh_vertices_3d(std::span<const Particle3D> particles,
         const Particle3D& particle = particles[index];
         Vertex3D* const first = out.data() + (static_cast<std::size_t>(slot) * corners);
         if (!particle.active()) {
-            // Folded onto one point, like a zero scale.
             for (std::size_t c = 0; c < corners; ++c) {
                 first[c] = source[c];
                 first[c].position = {0.0F, 0.0F, 0.0F};
@@ -1328,7 +1262,6 @@ void particle_mesh_vertices_3d(std::span<const Particle3D> particles,
         }
         place.origin = place.origin + (v * draw.remainder);
         const Affine model = emitter * place;
-        // BaseMaterial3D's billboard: the camera's basis in place of the model's.
         Affine placed = model;
         if (draw.billboard != ParticleBillboard::Disabled) {
             if (draw.billboard == ParticleBillboard::Enabled) {
@@ -1353,8 +1286,6 @@ void particle_mesh_vertices_3d(std::span<const Particle3D> particles,
                 placed.z = placed.z * length(model.z);
             }
         }
-        // Normals turn with the basis: as it is for a billboard, by its inverse's transpose
-        // otherwise.
         const Affine inverse = placed.inverse();
         const bool billboard = draw.billboard != ParticleBillboard::Disabled;
         const auto normal_of = [&](Vec3f n) {
@@ -1368,7 +1299,6 @@ void particle_mesh_vertices_3d(std::span<const Particle3D> particles,
         const std::array<float, 4> tint{
             std::clamp(particle.color.x, 0.0F, 1.0F), std::clamp(particle.color.y, 0.0F, 1.0F),
             std::clamp(particle.color.z, 0.0F, 1.0F), std::clamp(particle.color.w, 0.0F, 1.0F)};
-        // The frame a Particles billboard shows.
         const float h = static_cast<float>(std::max(draw.h_frames, 1U));
         const float vf = static_cast<float>(std::max(draw.v_frames, 1U));
         float frame = 0.0F;
@@ -1446,7 +1376,7 @@ Result<std::span<const Particle3D>> ParticleStore3D::particles(Particles3DId par
     return std::span<const Particle3D>(found->second);
 }
 
-} // namespace detail
+}
 
 ParticleContact3D particle_contact_3d(std::span<const ParticleCollider3D> colliders, Vec3f position,
                                       float size) {
@@ -1458,4 +1388,4 @@ Vec3f particle_attraction_3d(std::span<const ParticleAttractor3D> attractors, Ve
     return attractor_force(attractors, position);
 }
 
-} // namespace slash::render
+}

@@ -24,7 +24,6 @@ namespace slash::command {
 namespace {
 
 json::Array numbers(Vec3 v) {
-    // Rounded to a tenth of a millimeter, as summaries round sizes.
     const auto round = [](float x) {
         return static_cast<double>(static_cast<long long>((static_cast<double>(x) * 1e4) +
                                                           (x < 0.0F ? -0.5 : 0.5))) /
@@ -33,7 +32,6 @@ json::Array numbers(Vec3 v) {
     return json::Array{round(v.x), round(v.y), round(v.z)};
 }
 
-// A model file's path with its extensions replaced by ".glb": where a cleanup goes by default.
 std::string glb_path(std::string_view path) {
     const std::size_t slash = path.rfind('/');
     const std::size_t name = slash == std::string_view::npos ? 0 : slash + 1;
@@ -41,9 +39,6 @@ std::string glb_path(std::string_view path) {
     return std::string(path.substr(0, dot)) + ".glb";
 }
 
-// Where model.export writes a model by default: the model file's path with its extensions replaced
-// by the form it names, if any, and ".glb" ("props/crate.model.json::broken" is
-// "props/crate.broken.glb").
 std::string export_path(std::string_view path) {
     std::string out = glb_path(asset::file_of(path));
     const std::string_view form = asset::subresource_of(path);
@@ -145,7 +140,6 @@ Reply model_cleanup(Session& session, const json::Value& params) {
     scene3d::Model model = *loaded.value();
     scene3d::CleanupReport report;
     if (Reply cleaned = clean_up(request, model, "", "/path", report); !cleaned.ok) {
-        // A budget from the storyboard is the one for out.
         if (!request.budget.empty() && cleaned.data["path"] == "/triangles") {
             return param_error(code::kInvalidParams, "/out",
                                cleaned.message.substr(std::string_view("/triangles: ").size()));
@@ -188,7 +182,6 @@ Reply model_retarget(Session& session, const json::Value& params) {
                            quoted(path) + " has no skin: only a rigged model can be retargeted");
     }
 
-    // The guessed map, then the call's changes to it.
     scene3d::RetargetOptions options;
     options.bone_map = scene3d::auto_map_bones(model);
     if (const json::Value* map = params.find("bone_map"); map != nullptr) {
@@ -273,7 +266,7 @@ Reply model_retarget(Session& session, const json::Value& params) {
     return write_glb_result(session, out, std::move(glb).value(), std::move(result));
 }
 
-} // namespace
+}
 
 json::Object cleanup_properties() {
     json::Value up = property("string", "The axis the model's up is along in its file, turned to "
@@ -347,7 +340,6 @@ Reply read_cleanup(Session& session, const json::Value& params, const std::strin
             Vec3{static_cast<float>(point[0].as_double()), static_cast<float>(point[1].as_double()),
                  static_cast<float>(point[2].as_double())};
     }
-    // The budget: the params', else the storyboard's tightest for the file written.
     if (const json::Value* triangles = params.find("triangles"); triangles != nullptr) {
         options.triangles = static_cast<std::size_t>(triangles->as_int());
     } else {
@@ -440,7 +432,6 @@ json::Value cleanup_result(const CleanupRequest& request, const scene3d::Cleanup
         }
     }
     if (!summary.collision.empty()) {
-        // How many shapes of each kind it collides as.
         std::int64_t convex = 0;
         for (const scene3d::ModelSummary::Collision& shape : summary.collision) {
             convex += shape.convex ? 1 : 0;
@@ -530,4 +521,4 @@ void register_model_cleanup_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

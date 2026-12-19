@@ -41,7 +41,6 @@ using slash::Vec3i;
 
 namespace {
 
-// A position as the library's JSON reads it: decimals rounded to slash::real_t.
 Vec3 real(double x, double y, double z) {
     return {static_cast<slash::real_t>(x), static_cast<slash::real_t>(y),
             static_cast<slash::real_t>(z)};
@@ -87,9 +86,6 @@ struct MemoryFiles {
     }
 };
 
-// Three boxes and a triangle from an OBJ file: a block and a pillar of one material, a thin
-// green floor tile whose top is at the cell's center, which walks on a navigation mesh, and a
-// ramp of the model's own triangle.
 constexpr std::string_view kLibrary = R"({
   "format": 1,
   "items": {
@@ -122,8 +118,6 @@ constexpr std::string_view kFloorNavigation = R"({
 
 constexpr std::string_view kRamp = "v 0 0 0\nv 1 0 0\nv 0 1 1\nf 1 2 3\n";
 
-// A world with the built-in components and the library's files; installed keeps BlockMap3D meshes
-// as sessions and games do.
 struct Scene {
     MemoryFiles files;
     asset::Assets assets{files.source()};
@@ -173,7 +167,6 @@ Vec3 vec(const std::array<float, 3>& v) {
     return {v[0], v[1], v[2]};
 }
 
-// The corners of the box around a surface's vertices.
 std::pair<Vec3, Vec3> bounds(const scene3d::MeshSurface& surface) {
     Vec3 low{1e9F, 1e9F, 1e9F};
     Vec3 high{-1e9F, -1e9F, -1e9F};
@@ -225,11 +218,10 @@ Rgba pixel(const render::Image& image, std::uint32_t x, std::uint32_t y) {
     return {image.pixels[at], image.pixels[at + 1], image.pixels[at + 2], image.pixels[at + 3]};
 }
 
-} // namespace
+}
 
 TEST_CASE("a cell's orientation is one of 24 turns") {
     CHECK(scene3d::orientation_basis(0) == world::Affine3D{});
-    // 16, 10 and 22 turn 90, 180 and 270 degrees about y.
     const auto turned = [](int orientation, Vec3 v) {
         return scene3d::orientation_basis(orientation).basis(v);
     };
@@ -237,7 +229,6 @@ TEST_CASE("a cell's orientation is one of 24 turns") {
     CHECK(near(turned(10, {1, 0, 0}), {-1, 0, 0}));
     CHECK(near(turned(22, {1, 0, 0}), {0, 0, 1}));
     CHECK(near(turned(16, {0, 1, 0}), {0, 1, 0}));
-    // Every one is a turn, none mirrors, all differ, and each is found again from its basis.
     std::set<std::array<float, 9>> seen;
     for (int i = 0; i < scene3d::kOrientations; ++i) {
         const world::Affine3D basis = scene3d::orientation_basis(i);
@@ -250,7 +241,6 @@ TEST_CASE("a cell's orientation is one of 24 turns") {
         CHECK(scene3d::orientation_index(basis) == i);
     }
     CHECK(seen.size() == 24);
-    // A basis near one is rounded to it; none near any, and indices out of range, are no turn.
     world::Affine3D tilted = scene3d::orientation_basis(16);
     tilted.x.y = 0.2F;
     CHECK(scene3d::orientation_index(tilted) == 16);
@@ -292,13 +282,11 @@ TEST_CASE("BlockMap3D cells are floors of rows of legend keys, and encode back i
                                               {{-1, 0, 4}, wall},
                                               {{0, 2, 0}, wall}});
 
-    // Encoded afresh: the most used item gets its first letter first.
     world::BlockMap3D fresh;
     scene3d::encode_grid_cells(cells.value(), fresh);
     CHECK(fresh.legend == map.legend);
     CHECK(fresh.floors == map.floors);
 
-    // Keys keep what they stand for, floors go lowest first, and each starts at its cells.
     world::BlockMap3D messy = grid(R"({
         "legend": {"x": "wall", "f": "floor:16", "u": "unused"},
         "floors": [{"y": 2, "origin": [-3, -1], "rows": ["", "...x."]},
@@ -314,12 +302,10 @@ TEST_CASE("BlockMap3D cells are floors of rows of legend keys, and encode back i
     CHECK(messy.floors[1] == world::GridFloor{.y = 2, .origin = {0, 0}, .rows = {"x"}});
     CHECK(scene3d::decode_grid_cells(messy).value() == read.value());
 
-    // No cells, no legend or floors.
     scene3d::encode_grid_cells({}, messy);
     CHECK(messy.legend.empty());
     CHECK(messy.floors.empty());
 
-    // Past 91 items, keys are two characters.
     scene3d::GridCells many;
     for (int i = 0; i < 100; ++i) {
         many.emplace(Vec3i{i, 0, 0}, scene3d::GridItem{.item = "item" + std::to_string(i)});
@@ -366,13 +352,11 @@ TEST_CASE("cells and points convert to and from local space") {
     CHECK(scene3d::local_to_map(map, {-0.1F, 0.0F, 2.99F}) == Vec3i{-1, 0, 0});
     map.cell_center_y = false;
     CHECK(scene3d::map_to_local(map, {1, -1, 2}) == Vec3{3.0F, -1.0F, 7.5F});
-    // A cell's transform turns its item, scales it by cell_scale and puts it at the cell.
     map.cell_scale = 0.5F;
     const world::Affine3D placed = scene3d::cell_transform(map, {1, -1, 2}, 16);
     CHECK(near(placed.x, {0, 0, -0.5F}));
     CHECK(near(placed.y, {0, 0.5F, 0}));
     CHECK(placed.origin == Vec3{3.0F, -1.0F, 7.5F});
-    // Octants of 8 cells each way, the cells below 0 in their own.
     const auto octant = [&](int x) { return scene3d::octant_of(map, {x, 0, 0}).x; };
     CHECK(octant(0) == 0);
     CHECK(octant(7) == 0);
@@ -438,7 +422,6 @@ TEST_CASE("a BlockMap3D's octants merge their cells' meshes by material, kept un
     REQUIRE(mesh->octants.size() == 2);
     const scene3d::GridOctant& first = *mesh->octants[0];
     CHECK(first.key == Vec3i{0, 0, 0});
-    // Red blocks and the pillar share a surface; the floor and the ramp have their own.
     REQUIRE(first.surfaces.size() == 3);
     const scene3d::GridSurface& red = first.surfaces[0];
     CHECK(red.mesh.material.standard->albedo_color.x == 1.0F);
@@ -447,11 +430,9 @@ TEST_CASE("a BlockMap3D's octants merge their cells' meshes by material, kept un
     const auto [low, high] = bounds(red.mesh);
     CHECK(near(low, {0, 0, 0}));
     CHECK(near(high, {5.5F, 2, 2}));
-    // The floor tile's top is at its cell's center.
     const auto [floor_low, floor_high] = bounds(first.surfaces[1].mesh);
     CHECK(near(floor_low, {0, 0.8F, 2}));
     CHECK(near(floor_high, {2, 1, 4}));
-    // The ramp's triangle is the model's, in the default material, casting no shadow.
     const scene3d::GridSurface& ramp = first.surfaces[2];
     CHECK_FALSE(ramp.mesh.material.standard);
     CHECK(ramp.cast_shadow == "off");
@@ -459,7 +440,6 @@ TEST_CASE("a BlockMap3D's octants merge their cells' meshes by material, kept un
     CHECK(first.triangles == 36 + 12 + 1);
     CHECK(mesh->octants[1]->key == Vec3i{1, 0, 0});
     CHECK(mesh->triangles == 36 + 12 + 1 + 12);
-    // Shapes in every cell that has them, and the floor's navigation region.
     REQUIRE(mesh->shapes->size() == 4);
     CHECK(mesh->shapes->at(3).cell == Vec3i{0, 0, 1});
     CHECK(mesh->shapes->at(3).local.origin == real(1.0, 0.9, 3.0));
@@ -468,7 +448,6 @@ TEST_CASE("a BlockMap3D's octants merge their cells' meshes by material, kept un
     CHECK(mesh->regions[0].navigation_layers == 3);
     CHECK(mesh->regions[0].local.origin == Vec3{1.0F, 1.0F, 3.0F});
 
-    // Kept until a cell changes, then only its octant is made again.
     CHECK(scene.mesh(entity) == mesh);
     scene.map(entity).floors[0].rows[0] = "bbp......p";
     const auto changed = scene.mesh(entity);
@@ -476,7 +455,6 @@ TEST_CASE("a BlockMap3D's octants merge their cells' meshes by material, kept un
     CHECK(changed->octants[0] == mesh->octants[0]);
     CHECK(changed->octants[1] != mesh->octants[1]);
     CHECK(changed->octants[1]->version > mesh->octants[1]->version);
-    // A new cell size moves every cell.
     scene.map(entity).cell_size = {1.0F, 1.0F, 1.0F};
     CHECK(scene.mesh(entity)->octants[0] != changed->octants[0]);
     const auto memory = scene.world.memory();
@@ -487,7 +465,6 @@ TEST_CASE("a BlockMap3D's octants merge their cells' meshes by material, kept un
     CHECK(part->counts.at("cells") == 6);
     CHECK(part->bytes > 0);
 
-    // A world without install_gridmap makes them on each call, reading its files.
     Scene bare(false);
     const entt::entity loose = bare.create("grid", R"({"Transform3D": {},
         "BlockMap3D": {"mesh_library": "lib.blocks.json", "legend": {"b": "block"},
@@ -504,7 +481,6 @@ TEST_CASE("orientation and cell_scale turn and scale items; mirrored ones keep f
     const entt::entity entity = scene.create("grid", R"({"Transform3D": {},
         "BlockMap3D": {"mesh_library": "long.blocks.json", "cell_scale": 0.5,
                     "legend": {"b": "beam:16"}, "floors": [{"y": 0, "rows": ["b"]}]}})");
-    // Turned to run along z, at half size.
     const auto [low, high] = bounds(scene.mesh(entity)->octants[0]->surfaces[0].mesh);
     CHECK(near(low, {0.875F, 0.875F, 0.5F}));
     CHECK(near(high, {1.125F, 1.125F, 1.5F}));
@@ -517,8 +493,8 @@ TEST_CASE("orientation and cell_scale turn and scale items; mirrored ones keep f
         const Vec3 b = vec(surface.vertices[surface.indices[i + 1]].position);
         const Vec3 c = vec(surface.vertices[surface.indices[i + 2]].position);
         const Vec3 n = vec(surface.vertices[surface.indices[i]].normal);
-        CHECK(dot(cross(b - a, c - a), n) < 0.0F); // clockwise from outside
-        CHECK(dot(n, a - Vec3{1, 1, 1}) > 0.0F);   // normals point out of the box
+        CHECK(dot(cross(b - a, c - a), n) < 0.0F);
+        CHECK(dot(n, a - Vec3{1, 1, 1}) > 0.0F);
     }
 }
 
@@ -557,13 +533,11 @@ TEST_CASE("check_gridmaps reports cells that can't be made") {
 TEST_CASE("a BlockMap3D's cells' shapes are a static body that bodies rest on and rays hit") {
     Scene scene;
     physics3d::install(scene.world);
-    // A floor of 3 by 3 tiles whose tops are at y 1, with a block on the middle one.
     const entt::entity entity = scene.create("grid", R"({"Transform3D": {"position": [-3, 0, -3]},
         "BlockMap3D": {"mesh_library": "lib.blocks.json", "collision_layer": 2, "friction": 0.5,
                     "legend": {"f": "floor", "b": "block"},
                     "floors": [{"y": 0, "rows": ["fff", "fff", "fff"]},
                                {"y": 1, "origin": [1, 1], "rows": ["b"]}]}})");
-    // A body is only stopped by what its mask names.
     scene.create("crate", R"({"Transform3D": {"position": [-2, 3, -2]},
         "RigidBody3D": {"collision_mask": 2}, "Collider3D": {}})");
     scene.create("ghost", R"({"Transform3D": {"position": [2, 3, -2]}, "RigidBody3D": {},
@@ -577,7 +551,6 @@ TEST_CASE("a BlockMap3D's cells' shapes are a static body that bodies rest on an
     CHECK(y("crate") == doctest::Approx(1.5F).epsilon(0.02));
     CHECK(y("ghost") < -10.0F);
 
-    // Rays name the cell they hit, even where a shape reaches out of its cell.
     const auto down = [&](float x, float z) {
         return physics3d::raycast(scene.world, {x, 9.0F, z}, {x, -9.0F, z});
     };
@@ -590,13 +563,11 @@ TEST_CASE("a BlockMap3D's cells' shapes are a static body that bodies rest on an
     REQUIRE(block.has_value());
     CHECK(block->point.y == doctest::Approx(4.0F).epsilon(0.001));
     CHECK(block->cell == Vec3i{1, 1, 1});
-    // Other bodies have no cell.
     const auto crate = physics3d::raycast(scene.world, {-2.0F, 9.0F, -2.0F}, {-2.0F, -9.0F, -2.0F});
     REQUIRE(crate.has_value());
     CHECK(crate->entity == scene.world.find("crate"));
     CHECK_FALSE(crate->cell.has_value());
 
-    // A BlockMap3D with one shape is a body too.
     scene.map(entity).floors = {world::GridFloor{.y = 0, .origin = {2, 2}, .rows = {"f"}}};
     scene.world.step(1.0 / 60.0);
     const auto alone = down(2.0F, 2.0F);
@@ -604,7 +575,6 @@ TEST_CASE("a BlockMap3D's cells' shapes are a static body that bodies rest on an
     CHECK(alone->cell == Vec3i{2, 0, 2});
     CHECK_FALSE(down(0.0F, 0.0F).has_value());
 
-    // Without cells it is no body at all.
     scene.map(entity).floors.clear();
     scene.world.step(1.0 / 60.0);
     CHECK_FALSE(down(2.0F, 2.0F).has_value());
@@ -630,7 +600,6 @@ TEST_CASE("with bake_navigation, cells whose items have navigation meshes are re
     CHECK(info.regions == 5);
     CHECK(info.polygons == 5);
     CHECK(info.errors.empty());
-    // Only on the item's layers.
     options.navigation_layers = 4;
     CHECK(
         navigation::query_path(scene.world, Vec3{1, 1, 1}, Vec3{7, 1, 3}, options).points.empty());
@@ -653,7 +622,6 @@ TEST_CASE("navigation bakes take a BlockMap3D's meshes, and its shapes when it c
                    .indices.size() /
                3;
     };
-    // Both tiles' meshes; only the floor has a shape, a box of 12 triangles.
     CHECK(parsed("mesh_instances", 1) == 24);
     CHECK(parsed("both", 1) == 24);
     CHECK(parsed("static_colliders", 1) == 0);
@@ -700,7 +668,6 @@ TEST_CASE("GridMaps draw their octants, the same pixels as a mesh in the cell") 
     }
     CHECK(lit > 100);
 
-    // Meshes stay on the device until their octant changes; a hidden BlockMap3D draws nothing.
     Scene scene;
     scene.create("camera", R"({"Transform3D": {"position": [0, 0, 9]}, "Camera3D": {}})");
     const entt::entity entity = scene.create("grid", R"({"Transform3D": {},

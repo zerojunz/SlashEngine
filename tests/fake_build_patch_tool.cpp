@@ -1,11 +1,3 @@
-// A stand-in for Epic's BuildPatchTool, for the publish tests. It takes "-Name=value" arguments
-// as BuildPatchTool does. -mode=UploadBinary needs the organization, product and artifact ids, a
-// client whose secret is in the variable -ClientSecretEnvVar names, a -BuildRoot folder with
-// files, a -CloudDir and an -AppLaunch program inside the build root. -mode=LabelBinary needs a
-// -BuildVersion, -Label, -Platform and -SandboxId. Each mode appends a line to the file
-// FAKE_BUILDPATCHTOOL_LOG names ("upload <client> <artifact> <version> <files> <launch>" or
-// "label <artifact> <version> <label> <platform> <sandbox>"). FAKE_BUILDPATCHTOOL_FAIL names a
-// mode that fails as BuildPatchTool does when Epic refuses it.
 
 #include <cstddef>
 #include <cstdio>
@@ -21,7 +13,6 @@ namespace {
 
 std::string environment(const std::string& name) {
 #if defined(_MSC_VER)
-    // MSVC deprecates getenv.
     char* value = nullptr;
     std::size_t size = 0;
     if (_dupenv_s(&value, &size, name.c_str()) != 0 || value == nullptr) {
@@ -49,7 +40,7 @@ void record(const std::string& line) {
     }
 }
 
-} // namespace
+}
 
 int main(int argc, char** argv) {
     std::map<std::string, std::string> args;

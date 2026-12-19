@@ -38,7 +38,6 @@ std::int64_t count_lines(std::string_view text) {
     return static_cast<std::int64_t>(breaks + (text.ends_with('\n') ? 0 : 1));
 }
 
-// project.json's gameplay.sources: the folders and files of the game's C++.
 std::vector<std::string> source_roots(Session& session) {
     std::vector<std::string> roots;
     auto text = session.read_project_file("project.json");
@@ -71,13 +70,11 @@ bool in_sources(std::string_view path, const std::vector<std::string>& roots) {
     return std::ranges::any_of(roots, [&](const std::string& root) { return inside(path, root); });
 }
 
-// The most a whole file read sends back; longer ones are read in parts (from, count).
 constexpr std::size_t kMaxWholeRead = std::size_t{1} << 20U;
 
-// A path as one spelling, so src/./a.cpp and src//a.cpp are the same file to undo and conflicts.
 std::string tidy(std::string_view path) {
     if (path.starts_with('/')) {
-        return std::string(path); // not the project's: resolve_path says so
+        return std::string(path);
     }
     std::string out;
     std::size_t at = 0;
@@ -92,8 +89,6 @@ std::string tidy(std::string_view path) {
     return out;
 }
 
-// Whether the path, followed through links, ends up outside the project folder, as a link such
-// as src/vendor -> /elsewhere would take it.
 bool leads_out(const Session& session, std::string_view path) {
     std::error_code error;
     const std::filesystem::path root =
@@ -112,8 +107,6 @@ bool leads_out(const Session& session, std::string_view path) {
     return in_root != root.end();
 }
 
-// Reads a source file for code.read, code.write and code.edit: the text, nullopt for none, or a
-// failure naming /path.
 Result<std::optional<std::string>> read_source(Session& session, std::string_view path) {
     if (!source_file(path)) {
         return make_error(ErrorCode::InvalidArgument,
@@ -130,7 +123,6 @@ Result<std::optional<std::string>> read_source(Session& session, std::string_vie
     return session.read_project_file(path);
 }
 
-// Stages new text for a gameplay source, as one undo step.
 Reply write_source(Session& session, const std::string& path, std::optional<std::string> before,
                    std::string after) {
     if (!in_sources(path, source_roots(session))) {
@@ -211,7 +203,6 @@ Reply code_read(Session& session, const json::Value& params) {
         result["text"] = whole;
         return Reply::success(std::move(result));
     }
-    // Lines from..from+count-1, counted from 1.
     const std::int64_t first = from != nullptr ? from->as_int() : 1;
     const std::int64_t wanted = count != nullptr ? count->as_int() : result["lines"].as_int();
     std::size_t at = 0;
@@ -284,7 +275,7 @@ json::Value path_param() {
     return param;
 }
 
-} // namespace
+}
 
 void register_code_commands(Registry& registry) {
     json::Value none;
@@ -371,4 +362,4 @@ void register_code_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

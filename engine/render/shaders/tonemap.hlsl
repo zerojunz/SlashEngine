@@ -2,7 +2,6 @@
 // Color conversions and tonemappers, which mesh.hlsl and post.hlsl share. Keep it in step with
 // tonemap in src/post.cpp, its CPU twin.
 
-// Approximations of the sRGB curves, for colors from 0 to 1.
 float3 srgb_to_linear(float3 color) {
     return color * (color * (color * 0.305306011 + 0.682171111) + 0.012522878);
 }
@@ -24,7 +23,6 @@ float3 tonemap_reinhard(float3 color, float white) {
 }
 
 float3 tonemap_filmic(float3 color, float white) {
-    // An exposure bias of 2, baked into the constants, for brightness like the others'.
     const float A = 0.22 * 2.0 * 2.0;
     const float B = 0.30 * 2.0;
     const float C = 0.10;
@@ -62,7 +60,6 @@ float3 tonemap_aces(float3 color, float white) {
     return mapped / mapped_white;
 }
 
-// A polynomial for EaryChow's AgX sigmoid, for x from 0 to 1.
 float3 agx_contrast_approx(float3 x) {
     float3 x2 = x * x;
     float3 x4 = x2 * x2;
@@ -70,11 +67,8 @@ float3 agx_contrast_approx(float3 x) {
            27.069 * x4 * x2;
 }
 
-// A simplification of EaryChow's AgX, as Blender uses it
 // (https://github.com/EaryChow/AgX_LUT_Gen/blob/main/AgXBasesRGB.py).
 float3 tonemap_agx(float3 color) {
-    // Linear sRGB to linear Rec. 2020 with AgX's inset, and back with its outset; the rows are
-    // GLSL's columns, so the color multiplies from the left.
     const float3x3 inset = float3x3(
         float3(0.54490813676363087053, 0.14044005884001287035, 0.088827411851915368603),
         float3(0.37377945959812267119, 0.75410959864013760045, 0.17887712465043811023),
@@ -94,7 +88,6 @@ float3 tonemap_agx(float3 color) {
     return mul(color, outset);
 }
 
-// Linear colors in, linear colors out.
 float3 apply_tonemapping(float3 color, float white, uint tonemapper) {
     if (tonemapper == kTonemapLinear) {
         return color;

@@ -1,11 +1,3 @@
-// Drawing the world at a lower resolution and scaling it up to the window, while the controls stay
-// sharp at the window's size.
-//
-// project.json's rendering.scaling draws this game's world at half size and scales it up with AMD's
-// FidelityFX Super Resolution 1. An agent changes the settings while the game runs with
-// display.set, which slash-cli run --serve adds, and frame.capture shows what each draws. A game
-// can add an upscaler of its own with render::add_upscaler: here a nearest-neighbor one for pixel
-// art. Everything draws on the CPU, so the output is the same on every machine.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -33,7 +25,6 @@ namespace command = slash::command;
 namespace json = slash::json;
 namespace render = slash::render;
 
-// Calls a command and prints its result or error, as an agent would see it.
 void call(command::Session& session, std::string_view name, std::string_view params) {
     const command::Reply reply = session.call(name, json::parse(params).value());
     const std::string shown =
@@ -42,13 +33,10 @@ void call(command::Session& session, std::string_view name, std::string_view par
                 static_cast<int>(params.size()), params.data(), shown.c_str());
 }
 
-// A 40x40 planet: an orange disc with a dark band across it. Games ship PNG files made in an
-// image editor or by a generator; this one is made here so the example has no binary file.
 void write_planet(const char* path) {
     render::Image image{.width = 40, .height = 40, .pixels = {}};
     for (int y = 0; y < 40; ++y) {
         for (int x = 0; x < 40; ++x) {
-            // Distances from the center (19.5, 19.5), doubled to stay whole numbers.
             const int dx = (2 * x) - 39;
             const int dy = (2 * y) - 39;
             const bool inside = (dx * dx) + (dy * dy) <= 36 * 36;
@@ -67,9 +55,6 @@ void write_planet(const char* path) {
     }
 }
 
-// Scales the render up with no filtering, so each of its pixels becomes a square of the
-// window's: what pixel art wants. An upscaler makes its textures on the device it is given; a
-// vendor's (DLSS, XeSS) would call the vendor's library here, from an SDK package's glue code.
 class PixelUpscaler final : public render::Upscaler {
 public:
     slash::Result<render::TextureId> input(render::RenderDevice& device,
@@ -92,7 +77,6 @@ public:
         return input_;
     }
 
-    // The input, drawn over the window as it is: the nearest filter does the scaling.
     slash::Result<render::UpscaleDraw> upscale(render::RenderDevice& /*device*/,
                                                const render::UpscaleSize& /*size*/,
                                                const render::Scaling& /*scaling*/) override {
@@ -112,14 +96,11 @@ private:
     std::uint32_t height_ = 0;
 };
 
-} // namespace
+}
 
 int main() {
     write_planet("planet.png");
 
-    // A game adds its upscalers before it draws, for project.json and display.set to name.
-    // Temporal ones (DLSS, XeSS) take the 3D renderer's depth and motion vectors instead, as
-    // examples/temporal-upscaler shows.
     if (auto added = render::add_upscaler({.name = "pixel",
                                            .temporal = false,
                                            .supports = {},
@@ -150,36 +131,27 @@ int main() {
     command::Session session(components, commands, options);
     call(session, "scene.open", R"({"path": "main.scene.json"})");
 
-    // Pixels across the planet's left edge (the band's row), then across the health bar's left
-    // edge. The bar is a control: it draws at the window's size whatever the world's scale.
     const std::string_view points =
         R"({"points": [[11, 31], [12, 31], [13, 31], [14, 31], [15, 31], [63, 6], [64, 6]]})";
 
-    // project.json: FSR from half size. The world draws at 48x32.
     call(session, "display.list", "{}");
     call(session, "frame.capture", points);
 
-    // Full size: no upscaler runs, and the planet's edge is one sharp step.
     call(session, "display.set", R"({"scaling": {"mode": "bilinear", "scale": 1.0}})");
     call(session, "frame.capture", points);
 
-    // Half size with a filtered stretch: the edge blurs over two pixels.
     call(session, "display.set", R"({"scaling": {"scale": 0.5}})");
     call(session, "frame.capture", points);
 
-    // FSR at its softest (sharpness 2 stops): RCAS sharpens less than the project's 0.2.
     call(session, "display.set", R"({"scaling": {"mode": "fsr", "sharpness": 2.0}})");
     call(session, "frame.capture", points);
 
-    // The game's own upscaler at a quarter size: blocks of four pixels.
     call(session, "display.set", R"({"scaling": {"upscaler": "pixel", "scale": 0.25}})");
     call(session, "frame.capture", points);
 
-    // MetalFX's spatial scaler where the device has it; here, FSR.
     call(session, "display.set", R"({"scaling": {"mode": "metalfx_spatial", "upscaler": ""}})");
     call(session, "frame.capture", points);
 
-    // Unknown upscalers get the closest name.
     call(session, "display.set", R"({"scaling": {"upscaler": "pixle"}})");
     return 0;
 }

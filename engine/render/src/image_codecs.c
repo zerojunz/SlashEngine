@@ -1,7 +1,3 @@
-/* stb_image's JPEG decoder and PNG decoder, for decode_image and decode_gray16 (image.cpp), and
-   a 16-bit gray PNG encoder on stb_image_write's zlib compressor, for encode_gray16_png. They
-   work with integer math and no SIMD, so a file decodes and encodes to the same bytes on every
-   machine. */
 #define STB_IMAGE_IMPLEMENTATION
 #define STB_IMAGE_STATIC
 #define STBI_ONLY_JPEG
@@ -40,7 +36,6 @@ void slash_free_image(void* pixels) {
     stbi_image_free(pixels);
 }
 
-/* PNG's CRC-32 of the bytes, continued from crc (0 to start). */
 static unsigned int png_crc(unsigned int crc, const unsigned char* bytes, size_t size) {
     static unsigned int table[256];
     static int made = 0;
@@ -68,7 +63,6 @@ static void put_u32(unsigned char* at, unsigned int value) {
     at[3] = (unsigned char)value;
 }
 
-/* Appends a chunk of the type and data at out, returning where it ends. */
 static unsigned char* put_chunk(unsigned char* out, const char* type, const unsigned char* data,
                                 unsigned int size) {
     put_u32(out, size);
@@ -107,8 +101,6 @@ unsigned char* slash_encode_gray16_png(const unsigned short* pixels, int width, 
         raw[i * 2] = (unsigned char)(pixels[i] >> 8);
         raw[(i * 2) + 1] = (unsigned char)(pixels[i] & 0xFFU);
     }
-    /* Each row takes the filter whose bytes add up least as signed values, the heuristic PNG's
-       specification suggests; two bytes a pixel. */
     for (int y = 0; y < height; ++y) {
         const unsigned char* now = raw + (row * (size_t)y);
         const unsigned char* up = y > 0 ? now - row : NULL;
@@ -166,11 +158,11 @@ unsigned char* slash_encode_gray16_png(const unsigned short* pixels, int width, 
     unsigned char header[13];
     put_u32(header, (unsigned int)width);
     put_u32(header + 4, (unsigned int)height);
-    header[8] = 16; /* bits a sample */
+    header[8] = 16;
     header[9] = 0;  /* gray */
     header[10] = 0; /* deflate */
-    header[11] = 0; /* adaptive filters */
-    header[12] = 0; /* not interlaced */
+    header[11] = 0;
+    header[12] = 0;
     unsigned char* end = put_chunk(png + 8, "IHDR", header, 13);
     end = put_chunk(end, "IDAT", compressed, (unsigned int)compressed_size);
     end = put_chunk(end, "IEND", NULL, 0);

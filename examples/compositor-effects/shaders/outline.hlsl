@@ -1,4 +1,3 @@
-// Inks the edges between things, found where the depth jumps or the prepass's normals turn.
 void fragment() {
     float2 step = SCREEN_PIXEL_SIZE * width;
     float d = depth_texture(SCREEN_UV);

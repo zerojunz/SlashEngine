@@ -1,8 +1,3 @@
-# Compressed textures (src/texture_codec.cpp) through bc7enc_rdo and astc-encoder. Both decode
-# exactly as the formats specify, so pixels are the same on every platform. Games only decode,
-# so their builds leave the encoders out; slash-cli, slash-mcp and the tests compress too, with
-# slash::texture_encoder. astc-encoder is built without SIMD, so it makes the same blocks on
-# every machine.
 set(slash_texture_encoders OFF)
 if(SLASH_BUILD_TOOLS OR SLASH_BUILD_TESTS)
     set(slash_texture_encoders ON)
@@ -31,8 +26,6 @@ endif()
 target_compile_options(slash_astcenc PRIVATE
     "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-w;-ffp-contract=off>")
 
-# JPEG textures and 16-bit heightmaps through stb_image and stb_image_write (src/image_codecs.c),
-# with no SIMD, so a file decodes and encodes to the same bytes everywhere.
 add_library(slash_image_codecs STATIC src/image_codecs.c)
 target_include_directories(slash_image_codecs SYSTEM PRIVATE ${stb_SOURCE_DIR})
 target_compile_options(slash_image_codecs PRIVATE
@@ -99,8 +92,6 @@ add_library(slash_render
     src/voxel_gi.cpp
     src/vulkan_rays.cpp)
 add_library(slash::render ALIAS slash_render)
-# Rays decide which triangles they meet, splats blend in order, color temperatures tint lights and
-# grains' CPU twin stands for the engine's own solver, so their math is the same on every machine.
 set_source_files_properties(src/grains_solve.cpp src/light_units.cpp src/path_trace.cpp
     src/ray_shadows.cpp src/restir.cpp src/splats.cpp src/texture_graph.cpp
     PROPERTIES
@@ -111,14 +102,9 @@ target_link_libraries(slash_render
     PUBLIC slash::core
     PRIVATE slash_astcenc slash_bc7 slash_image_codecs SDL3::SDL3-static)
 slash_engine_target(slash_render)
-# Vulkan's headers, which SDL carries, for the ray queries the GPU device records itself
-# (src/vulkan_rays.cpp).
 target_include_directories(slash_render SYSTEM PRIVATE ${SDL3_SOURCE_DIR}/src/video/khronos)
-# FastNoiseLite for texture graphs' noise passes (src/texture_graph.cpp), as engine/procedural.
 target_include_directories(slash_render SYSTEM PRIVATE ${FastNoiseLite_SOURCE_DIR}/Cpp)
 
-# Apple's MetalFX scalers (src/metalfx.mm), linked weakly so games still start on macOS 11 and
-# iOS 14, where MetalFX isn't. The iOS Simulator has none.
 if(APPLE AND NOT CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
     target_sources(slash_render PRIVATE src/metalfx.mm)
     set_source_files_properties(src/metalfx.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
@@ -127,15 +113,12 @@ else()
     target_sources(slash_render PRIVATE src/metalfx_none.cpp)
 endif()
 
-# Copies into OpenXR swapchains' Metal textures (src/native_copy_metal.mm).
 if(APPLE)
     target_sources(slash_render PRIVATE src/native_copy_metal.mm)
     set_source_files_properties(src/native_copy_metal.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(slash_render PRIVATE "-framework Metal")
 endif()
 
-# Ray tracing on macOS's Metal (src/metal_rays.mm), on GPUs that support it from macOS 13, which
-# make_metal_rays checks once for the whole file.
 if(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     target_sources(slash_render PRIVATE src/metal_rays.mm)
     set_source_files_properties(src/metal_rays.mm PROPERTIES
@@ -144,9 +127,6 @@ else()
     target_sources(slash_render PRIVATE src/metal_rays_none.cpp)
 endif()
 
-# Web builds draw with WebGPU where the browser has it, through Dawn's webgpu.h for Emscripten
-# (emdawnwebgpu), which Emscripten fetches as a port pinned to its version. web/webgpu.js asks the
-# browser for the device before main() runs.
 if(EMSCRIPTEN)
     target_sources(slash_render PRIVATE src/webgpu_device.cpp)
     target_compile_options(slash_render PRIVATE --use-port=emdawnwebgpu)
@@ -162,9 +142,6 @@ if(slash_texture_encoders)
     set_source_files_properties(src/texture_encoder.cpp PROPERTIES
         COMPILE_OPTIONS "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>")
 endif()
-# The software device draws the same pixels, and particles and their graphs move the same, on
-# every platform: no fused multiply-adds, which arm64 compilers would otherwise emit and x86-64
-# ones not.
 set_source_files_properties(src/clusters.cpp src/compositor.cpp src/decal.cpp src/device.cpp src/forward_post.cpp
     src/frame_generation.cpp src/fsr2.cpp src/fsr3.cpp src/ies.cpp src/material.cpp src/mesh.cpp
     src/mesh_blend.cpp
@@ -178,41 +155,10 @@ set_source_files_properties(src/clusters.cpp src/compositor.cpp src/decal.cpp sr
     PROPERTIES
     COMPILE_OPTIONS "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>")
 
-# Regenerates src/*_shaders.hpp from shaders/*.hlsl. The headers are committed, so only someone
-# changing a shader needs glslang, SPIRV-Cross and Tint.
 find_program(SLASH_GLSLANG NAMES glslangValidator glslang)
 find_program(SLASH_SPIRV_CROSS NAMES spirv-cross)
 find_program(SLASH_TINT NAMES tint)
 set(slash_shader_headers "")
-# Each shader as file:Name, then compute for compute shaders (compute3d for the 3D particle
-# shaders, which include particles_3d.hlsl), and 3d for the mesh shader and depth for the shadow
-# pass shader, whose varyings GLSL names apart from the canvas shaders' and
-# whose depth it maps to OpenGL's, and post for the post passes and the radiance filter, which
-# have no varyings, as sky, the sky's, whose atmosphere and clouds make its code come in pieces. The mesh shader's code is long enough to come in pieces, and its fifteen
-# textures put its WGSL samplers 16 bindings after them instead of 8, as the thirteen textures of
-# the clustered renderer's post passes (post16) do. clustered is the mesh shader's clustered
-# fragment stage, which reads storage buffers, and normal its fragment stage for the clustered
-# renderer's normal-roughness
-# prepass; motion is that prepass with TAA's motion vectors, whose vertex stage reads where each
-# vertex was in the frame before and whose varyings carry it. The SSAO and SSR passes (ssao) are post passes with twelve and eight textures whose
-# code comes in pieces; ssr_trace is the SSR trace's fragment stage, which draws with ssr's vertex
-# stage. FSR 2's passes (fsr2) share fsr2.hlsl and have no GLSL ES, as the OpenGL devices upscale
-# bilinearly instead; fsr2_storage is its depth clip pass, which reads a storage buffer, and
-# fsr2_compute its reconstruct pass. FSR 3's (fsr3, fsr3_storage, fsr3_compute) share fsr3.hlsl
-# the same way, its prepare reactivity pass reading the storage buffer. Volumetric fog's passes (fog_compute) are a compute shader
-# over the shadow atlases and the sky's radiance, which takes tonemap.hlsl's colors, and fog_sky
-# the pass that draws the sky through the fog, whose fragment stage reads it as a storage buffer.
-# Frame generation's passes are one compute shader that includes nothing (compute_alone), and
-# its draw pass reads the generated frame as fog_sky reads the fog. SDFGI's passes over its
-# cascades (sdfgi_compute) include sdfgi_common.hlsl, as its gather pass (sdfgi_draw) does, whose
-# fragment stage reads the cascades as storage buffers and which the OpenGL devices don't draw;
-# its voxelization is a compute shader of its own. mesh_plain and shadow_plain
-# (3d_plain and depth_plain) are the mesh and shadow shaders without alpha hash, GLSL ES only.
-# mesh_instanced and mesh_motion_instanced (instanced) are the mesh and motion shaders' vertex
-# stages that read the draws of a run as instances from storage buffers, with no GLSL ES.
-# mesh_blend_id (normal_alone) is the prepass's fragment stage writing a draw's mesh blending slot,
-# and mesh_blend (post_alone) the mesh blending pass, neither with GLSL ES, as the OpenGL devices
-# draw with the compatibility renderer, which doesn't blend meshes.
 set(slash_shaders sprite:Sprite material:Material mesh:Mesh:3d
     mesh_clustered:MeshClustered:clustered mesh_normal:MeshNormal:normal
     mesh_motion:MeshMotion:motion mesh_subsurface:MeshSubsurface:clustered
@@ -273,7 +219,6 @@ foreach(entry IN LISTS slash_shaders)
             set(compute ON)
             set(include ${shader})
         elseif(kind STREQUAL "compute_pieces")
-            # The same, its HLSL too long for one literal (MSVC takes 64 KiB).
             set(compute ON)
             set(include ${shader})
             set(pieces ON)
@@ -375,8 +320,6 @@ foreach(entry IN LISTS slash_shaders)
         VERBATIM)
     list(APPEND slash_shader_headers ${stamp})
 endforeach()
-# The GLSL compute shaders that trace rays, as glslang's HLSL has none; see
-# cmake/compile_ray_shaders.cmake.
 foreach(entry IN ITEMS ray_shadows:RayShadows ray_light:RayLight lightmap_light:LightmapLight)
     string(REPLACE ":" ";" parts ${entry})
     list(GET parts 0 shader)

@@ -13,7 +13,6 @@
 namespace slash::history {
 namespace {
 
-// A change with what it is ordered by: its first entry's time, then its writer's key.
 struct Collected {
     Change change;
     std::string first_time;
@@ -27,33 +26,30 @@ bool comes_before(const Collected& a, const Collected& b) {
     return a.key < b.key;
 }
 
-} // namespace
+}
 
 const std::string& Change::id() const {
     SLASH_ASSERT(!entries.empty(), "a change has at least one entry");
     return entries.front().id;
 }
 
-// How far into each writer's log a ChangeLog goes, and what it needs to go on from there.
 struct ChangeLog::Progress {
     struct Seen {
         std::uint64_t epoch = 0;
-        std::size_t lines = 0;                           // the lines of the log it has taken in
-        std::map<std::int64_t, std::string> first_times; // each change's first entry's time
-        std::map<std::int64_t, std::string> labels;      // the last label line's text
+        std::size_t lines = 0;
+        std::map<std::int64_t, std::string> first_times;
+        std::map<std::int64_t, std::string> labels;
     };
-    std::map<std::string, Seen> writers; // by writer key
+    std::map<std::string, Seen> writers;
 };
 
 namespace {
 
-// The change id of a log line, or 0 when it names none.
 std::int64_t change_number(const json::Value& line) {
     const json::Value* change = line.find("change");
     return change != nullptr && change->is_int() ? change->as_int() : 0;
 }
 
-// The entry's ID of a line, or null when it isn't an entry line.
 const std::string* entry_id(const json::Value& line) {
     const json::Value* id = line.find("id");
     return id != nullptr && id->is_string() && !id->as_string().empty() ? &id->as_string()
@@ -65,7 +61,6 @@ struct Label {
     const std::string* text = nullptr;
 };
 
-// The label a line sets, if it is a label line.
 std::optional<Label> label_of(const json::Value& line) {
     const json::Value* label = line.find("label");
     if (label == nullptr || !label->is_object()) {
@@ -79,8 +74,6 @@ std::optional<Label> label_of(const json::Value& line) {
     return std::nullopt;
 }
 
-// Every writer's changes made whole from their logs' lines from the first on, as read_changes
-// always made them. The lines are moved into the entries.
 std::shared_ptr<ChangeLog> build_change_log(std::vector<Store::LoggedWriter>& logs) {
     auto progress = std::make_shared<ChangeLog::Progress>();
     std::vector<Collected> changes;
@@ -147,13 +140,10 @@ std::shared_ptr<ChangeLog> build_change_log(std::vector<Store::LoggedWriter>& lo
     return made;
 }
 
-// Changes are ordered by their first entry's time, then writer key, and by when they were first
-// seen among those equal.
 std::string first_time_of(const Change& change) {
     return json::string_at(change.entries.front().line, "time");
 }
 
-// The first change that doesn't come before (moment, key), or, with `after`, that comes after it.
 std::vector<Change>::iterator place_of(std::vector<Change>& changes, const std::string& moment,
                                        const std::string& key, bool after) {
     return std::partition_point(changes.begin(), changes.end(), [&](const Change& change) {
@@ -178,15 +168,12 @@ Change* find_change(std::vector<Change>& changes, const Writer& writer, std::int
     return nullptr;
 }
 
-// What one call adds to a change log, kept apart until it is merged in once.
 struct Batch {
-    std::vector<Collected> changes; // first seen in this batch, in the order they were
-    std::vector<std::string> ids;   // of the entries in this batch
-    std::map<std::int64_t, std::size_t> writer_changes; // this writer's in `changes`, by number
+    std::vector<Collected> changes;
+    std::vector<std::string> ids;
+    std::map<std::int64_t, std::size_t> writer_changes;
 };
 
-// Takes one more line of a writer's log in, as build_change_log would have: entries of changes the
-// log already has go into them, and new changes into the batch. The line is moved into its entry.
 void apply_line(ChangeLog& log, Batch& batch, ChangeLog::Progress::Seen& seen, const Writer& writer,
                 const std::string& key, json::Value& line) {
     if (!line.is_object()) {
@@ -243,10 +230,6 @@ void apply_line(ChangeLog& log, Batch& batch, ChangeLog::Progress::Seen& seen, c
     }
 }
 
-// Puts the changes first seen in a batch among the others, each after every change it doesn't
-// come before, as build_change_log's stable sort would: old changes come first among equals, as
-// their lines came first in their log. Costs the new changes' sort plus a walk of the changes
-// from where the first of them goes, not a move of every change per new one.
 void merge_changes(std::vector<Change>& changes, std::vector<Collected>& added) {
     if (added.empty()) {
         return;
@@ -274,8 +257,6 @@ void merge_changes(std::vector<Change>& changes, std::vector<Collected>& added) 
     }
 }
 
-// Whether `logs` go on from where `log` got to: each log it took in is there in the same epoch with
-// the lines after those it took, and each other log is there from its first line.
 bool follows(const ChangeLog& log, const std::vector<Store::LoggedWriter>& logs) {
     const ChangeLog::Progress& progress = *log.progress;
     std::size_t known = 0;
@@ -292,11 +273,9 @@ bool follows(const ChangeLog& log, const std::vector<Store::LoggedWriter>& logs)
         }
         ++known;
     }
-    return known == progress.writers.size(); // and no log it took in was removed
+    return known == progress.writers.size();
 }
 
-// Goes on from `log` with the lines `logs` add, which follows() said go on from it. The lines are
-// moved into the entries.
 void extend_change_log(ChangeLog& log, std::vector<Store::LoggedWriter>& logs) {
     ChangeLog::Progress& progress = *log.progress;
     Batch batch;
@@ -321,7 +300,7 @@ bool from_first_lines(const std::vector<Store::LoggedWriter>& logs) {
                                [](const Store::LoggedWriter& logged) { return logged.start == 0; });
 }
 
-} // namespace
+}
 
 Result<std::shared_ptr<const ChangeLog>> read_change_log(const Store& store) {
     auto logs = store.logs();
@@ -335,7 +314,6 @@ Result<std::shared_ptr<const ChangeLog>> read_change_log(const Store& store) {
     std::shared_ptr<ChangeLog> log = store.take_changes();
     if (log != nullptr && follows(*log, logs.value().writers)) {
         if (log.use_count() != 1) {
-            // Someone still holds the last changes, which must not change: go on in a copy.
             log = std::make_shared<ChangeLog>(*log);
             log->progress = std::make_shared<ChangeLog::Progress>(*log->progress);
         }
@@ -343,8 +321,6 @@ Result<std::shared_ptr<const ChangeLog>> read_change_log(const Store& store) {
     } else if (from_first_lines(logs.value().writers)) {
         log = build_change_log(logs.value().writers);
     } else {
-        // A log was rewritten or removed, or lines handed out before weren't taken in: the
-        // changes are made again from every log read whole.
         auto whole = store.whole_logs();
         if (!whole) {
             return whole.error();
@@ -375,12 +351,11 @@ std::size_t common_prefix(std::string_view a, std::string_view b) {
     return length;
 }
 
-// 8 digits, or one more than the longest prefix id shares with another ID, at most all of it.
 std::string short_form(std::string_view id, std::size_t shared) {
     return std::string(id.substr(0, std::min(id.size(), std::max<std::size_t>(8, shared + 1))));
 }
 
-} // namespace
+}
 
 std::string short_id(std::string_view id, const std::vector<std::string>& all) {
     std::size_t shared = 0;
@@ -404,7 +379,6 @@ void ShortIds::add(std::vector<std::string> ids) {
     ids.erase(first, last);
     std::erase_if(
         ids, [this](const std::string& id) { return std::ranges::binary_search(sorted_, id); });
-    // Merged from the back into the room made at the end, so each ID moves once.
     std::size_t old_at = sorted_.size();
     std::size_t new_at = ids.size();
     sorted_.resize(old_at + new_at);
@@ -419,7 +393,6 @@ void ShortIds::add(std::vector<std::string> ids) {
 }
 
 std::string ShortIds::of(std::string_view id) const {
-    // In sorted order the ID sharing the longest prefix with id is next to where it goes.
     const auto at = std::ranges::lower_bound(sorted_, id);
     std::size_t shared = 0;
     if (at != sorted_.begin()) {
@@ -444,4 +417,4 @@ std::vector<std::string_view> ShortIds::starting_with(std::string_view prefix) c
     return out;
 }
 
-} // namespace slash::history
+}

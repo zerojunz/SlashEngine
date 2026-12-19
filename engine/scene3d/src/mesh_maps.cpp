@@ -1,11 +1,3 @@
-// The mesh map baker, on the CPU: the twin of the lightmap light shader's mesh map passes
-// (engine/render/shaders/lightmap_light.comp, kPass 3 and 4), which trace the same rays with the
-// same random numbers on the GPU. The low mesh is rastered into its texture coordinates; each
-// covered texel takes its point, normal and tangent frame, and with a high mesh, the high
-// surface where a ray from the cage (the low surface pushed out along its normal) inward meets
-// it. Rays from there find the ambient occlusion, sky and thickness; curvature comes from the
-// angles of the edges near each point; the rest from the surface itself. Every texel's rays come
-// from its own random numbers, so threads can't change what it gets.
 
 #include "slash/scene3d/mesh_maps.hpp"
 
@@ -46,7 +38,7 @@ using bake::random_seed;
 using bake::ray_dir_from_normal;
 
 constexpr std::uint32_t kMaxSize = 8192;
-constexpr std::size_t kMaxTriangles = std::size_t{1} << 24U; // a hit's triangle is a float
+constexpr std::size_t kMaxTriangles = std::size_t{1} << 24U;
 
 constexpr std::array<std::string_view, 10> kNames{
     "ao",       "curvature", "thickness",   "sky",    "world_normal",
@@ -60,7 +52,6 @@ Vec3 lerp3(Vec3 a, Vec3 b, Vec3 c, Vec3 w) {
     return (a * w.x) + (b * w.y) + (c * w.z);
 }
 
-// What a mesh's triangles are to rays, every one met from either side.
 struct Scene {
     std::vector<bake::Vertex> vertices;
     std::vector<bake::Triangle> triangles;
@@ -87,9 +78,6 @@ struct Scene {
     }
 };
 
-// The edges where a mesh bends, for curvature: each edge two triangles share (corners welded
-// where they lie together), with the angle between their faces, plus where they bend outward
-// and minus inward, found through a grid of cells as wide as the radius.
 class Edges {
 public:
     Edges(const MeshMapMesh& mesh, float weld, float radius) : radius_(radius) {
@@ -109,7 +97,7 @@ public:
         }
         struct Side {
             std::uint32_t face = 0;
-            std::uint32_t other = 0; // the corner across from the edge
+            std::uint32_t other = 0;
         };
         std::vector<Vec3> normals;
         std::unordered_map<std::uint64_t, std::vector<Side>> sides;
@@ -124,7 +112,6 @@ public:
             if (length(n) == 0.0F) {
                 continue;
             }
-            // Facing the way its corners' normals do, whichever way it winds.
             const Vec3 facing = vec(mesh.vertices[mesh.indices[i]].normal) +
                                 vec(mesh.vertices[mesh.indices[i + 1]].normal) +
                                 vec(mesh.vertices[mesh.indices[i + 2]].normal);
@@ -148,7 +135,7 @@ public:
         for (const std::uint64_t key : order) {
             const std::vector<Side>& list = sides[key];
             if (list.size() != 2) {
-                continue; // an open or non-manifold edge
+                continue;
             }
             const Vec3 a = points[key >> 32U];
             const Vec3 b = points[key & 0xFFFFFFFFU];
@@ -158,12 +145,10 @@ public:
             if (!(angle > 1e-4F)) {
                 continue;
             }
-            // Convex where the second face falls away below the first's plane.
             const Vec3 middle = (a + b) * 0.5F;
             const bool convex = dot(n0, points[list[1].other] - middle) < 0.0F;
             const auto index = static_cast<std::uint32_t>(edges_.size());
             edges_.push_back({a, b, convex ? angle : -angle});
-            // Into each cell the edge's box, grown by the radius, touches.
             const Vec3 lo{std::min(a.x, b.x) - radius_, std::min(a.y, b.y) - radius_,
                           std::min(a.z, b.z) - radius_};
             const Vec3 hi{std::max(a.x, b.x) + radius_, std::max(a.y, b.y) + radius_,
@@ -180,9 +165,6 @@ public:
         }
     }
 
-    // From -1 (a sharp concave edge through the point) to 1 (a convex one): the angles of the
-    // edges within the radius, each by its length inside the radius's sphere and by how near it
-    // comes (1 through the point, 0 at the radius), over pi times the radius.
     [[nodiscard]] float at(Vec3 p) const {
         const auto found = cells_.find(pack(cell(p, 1.0F / radius_)));
         if (found == cells_.end()) {
@@ -200,7 +182,6 @@ public:
             if (!(nearest < radius_)) {
                 continue;
             }
-            // Where the edge's line enters and leaves the sphere, kept to the edge.
             const float half_b = dot(f, d);
             const float disc = (half_b * half_b) - (dd * (dot(f, f) - r2));
             if (!(disc > 0.0F)) {
@@ -244,18 +225,15 @@ private:
     std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> cells_;
 };
 
-// A texel's place on a surface.
 struct Sample {
     bool covered = false;
     Vec3 position;
     Vec3 normal;
     std::array<float, 4> tangent{};
-    std::uint32_t triangle = 0; // in the mesh the surface is
-    bool high = false;          // on the high mesh
+    std::uint32_t triangle = 0;
+    bool high = false;
 };
 
-// The kind of rays a texel traces, as the shader's mesh map passes: kPass 3's occlusion, sky and
-// thickness, into x, y and z.
 std::array<float, 4> trace_occlusion(const Bvh& bvh, const render::MeshMapTrace& t, int x, int y,
                                      Vec3 position, Vec3 normal) {
     const std::uint32_t rays = std::max(t.rays, 1U);
@@ -291,8 +269,6 @@ std::array<float, 4> trace_occlusion(const Bvh& bvh, const render::MeshMapTrace&
     return {open / count, sky / count, through / (count * t.thickness_distance), 1.0F};
 }
 
-// kPass 4's: the nearest triangle the ray from the cage meets, plus 1, its barycentrics y and z,
-// and how far from the cage.
 std::array<float, 4> trace_hit(const Bvh& bvh, const render::MeshMapTrace& t, Vec3 position,
                                Vec3 normal) {
     const Vec3 outside = position + (normal * t.cage_distance);
@@ -304,7 +280,6 @@ std::array<float, 4> trace_hit(const Bvh& bvh, const render::MeshMapTrace& t, Ve
             static_cast<float>(hit.barycentric.z), static_cast<float>(hit.distance)};
 }
 
-// Traces on the device where it can, else on the CPU.
 std::vector<std::array<float, 4>> trace(const render::MeshMapTrace& t, const Scene& scene,
                                         render::RenderDevice* device, jobs::Pool* pool,
                                         bool& on_gpu) {
@@ -358,9 +333,6 @@ std::uint8_t unorm8(float v) {
     return static_cast<std::uint8_t>(std::lround(v * 255.0F));
 }
 
-// Grows filled texels into the empty ones around them, a texel a round: each empty texel next to
-// filled ones takes the first of them, left, right, up, down, then the corners, as the round
-// before left them. filled(at) reads the state a round started with; take(at, from) copies.
 template <class Snapshot, class Filled, class Take>
 void grow_texels(int w, int h, std::uint32_t rounds, Snapshot&& snapshot, Filled&& filled,
                  Take&& take) {
@@ -399,7 +371,6 @@ void grow_texels(int w, int h, std::uint32_t rounds, Snapshot&& snapshot, Filled
     }
 }
 
-// Grows the covered texels (alpha 255) into the empty ones around them.
 void dilate(render::Image& image, std::uint32_t rounds) {
     std::vector<std::uint8_t> before;
     grow_texels(
@@ -449,7 +420,7 @@ Result<void> check_mesh(const MeshMapMesh& mesh, std::string_view which) {
     return {};
 }
 
-} // namespace
+}
 
 std::string_view mesh_map_name(MeshMap map) {
     return kNames.at(static_cast<std::size_t>(map));
@@ -469,10 +440,8 @@ bool mesh_map_needs_high(MeshMap map) {
 }
 
 std::array<std::uint8_t, 3> mesh_map_id_color(std::uint32_t id) {
-    // Hue in sixths of a turn as fixed point, so every machine rounds alike: hue = id times the
-    // golden ratio's fraction, saturation 0.65, value 0.95.
-    const std::uint32_t hue = (id * 2654435769U) >> 8U; // 24 bits of a turn
-    const std::uint32_t sixths = hue * 6U;              // the sector in its top 8 bits
+    const std::uint32_t hue = (id * 2654435769U) >> 8U;
+    const std::uint32_t sixths = hue * 6U;
     const std::uint32_t sector = sixths >> 24U;
     const float f = static_cast<float>(sixths & 0xFFFFFFU) / 16777216.0F;
     const float v = 0.95F;
@@ -603,7 +572,6 @@ Result<MeshMapBake> bake_mesh_maps(const MeshMapMesh& low, const MeshMapMesh* hi
     const std::uint32_t height = settings.height;
     const std::size_t texels = std::size_t{width} * height;
 
-    // The low mesh rastered into its texture coordinates: each texel's triangle and barycentrics.
     std::vector<std::int64_t> owner(texels, -1);
     std::vector<Vec3> weights(texels);
     std::vector<std::uint8_t> overlapped(texels, 0);
@@ -620,8 +588,6 @@ Result<MeshMapBake> bake_mesh_maps(const MeshMapMesh& low, const MeshMapMesh* hi
                           const std::size_t at =
                               (static_cast<std::size_t>(y) * width) + static_cast<std::size_t>(x);
                           if (owner[at] >= 0) {
-                              // Overlap, unless the texel lies on an edge both triangles share,
-                              // which rounding can give to both.
                               constexpr float kInside = 1e-3F;
                               if (w.x > kInside && w.y > kInside && w.z > kInside) {
                                   overlapped[at] = 1;
@@ -633,7 +599,6 @@ Result<MeshMapBake> bake_mesh_maps(const MeshMapMesh& low, const MeshMapMesh* hi
                       });
     }
 
-    // Each covered texel's point, normal and tangent frame on the low mesh.
     std::vector<Sample> samples(texels);
     std::vector<std::array<float, 4>> positions(texels);
     std::vector<std::array<float, 4>> normals(texels);
@@ -651,7 +616,7 @@ Result<MeshMapBake> bake_mesh_maps(const MeshMapMesh& low, const MeshMapMesh* hi
         s.position = lerp3(vec(a.position), vec(b.position), vec(c.position), w);
         s.normal = normalize(lerp3(vec(a.normal), vec(b.normal), vec(c.normal), w));
         if (length(s.normal) == 0.0F) {
-            continue; // normals that cancel out: nothing to face
+            continue;
         }
         const Vec3 tangent = lerp3({a.tangent[0], a.tangent[1], a.tangent[2]},
                                    {b.tangent[0], b.tangent[1], b.tangent[2]},
@@ -693,7 +658,6 @@ Result<MeshMapBake> bake_mesh_maps(const MeshMapMesh& low, const MeshMapMesh* hi
     base.sky_distance = size * 2.0F;
     base.cage_distance = cage_distance;
 
-    // With a high mesh, each texel moves to where its ray from the cage meets it.
     const MeshMapMesh& surface_mesh = high != nullptr ? *high : low;
     const std::optional<Scene> high_scene =
         high != nullptr ? std::optional<Scene>(std::in_place, *high) : std::nullopt;
@@ -747,7 +711,6 @@ Result<MeshMapBake> bake_mesh_maps(const MeshMapMesh& low, const MeshMapMesh* hi
         out.height_range = cage_distance;
     }
 
-    // Ambient occlusion, sky and thickness from each texel's surface point.
     std::vector<std::array<float, 4>> occlusion;
     if (wants(MeshMap::Ao) || wants(MeshMap::Sky) || wants(MeshMap::Thickness)) {
         render::MeshMapTrace rays = base;
@@ -833,8 +796,6 @@ Result<MeshMapBake> bake_mesh_maps(const MeshMapMesh& low, const MeshMapMesh* hi
                 rgb.fill(0.5F + (0.5F * std::clamp(heights[at] / cage_distance, -1.0F, 1.0F)));
                 break;
             case MeshMap::Normal: {
-                // The surface's normal in the low mesh's tangent frame, as the mesh shader
-                // reads a normal map: tangent, binormal (normal x tangent, by its sign), normal.
                 const Sample& low_sample = samples[at];
                 const auto tri = static_cast<std::size_t>(owner[at]);
                 const render::Vertex3D& a = low.vertices[low.indices[tri * 3]];
@@ -954,7 +915,6 @@ Result<MeshMapSurface> mesh_map_surface(const MeshMapMesh& low, std::uint32_t wi
         area > 0.0 ? static_cast<float>(std::sqrt(uv_area * static_cast<double>(texels) / area))
                    : 0.0F;
 
-    // Padding, as dilate grows the baked maps.
     std::vector<std::uint8_t> before;
     grow_texels(
         static_cast<int>(width), static_cast<int>(height), padding, [&] { before = out.covered; },
@@ -969,4 +929,4 @@ Result<MeshMapSurface> mesh_map_surface(const MeshMapMesh& low, std::uint32_t wi
     return out;
 }
 
-} // namespace slash::scene3d
+}

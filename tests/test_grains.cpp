@@ -1,8 +1,3 @@
-// Grains (slash/world/grains.hpp): recipes, sand that piles with friction, glue that holds,
-// tears and gives, dormant bodies that ride their entity and wake by activators, damage and
-// infection, attachments that break, 2D grains, steps that repeat on any number of threads,
-// drawing (discs, upres points, strands, surfaces), the GPU particles' colliders, VFX hooks and
-// the grains.place, grains.state, grains.check and grains.preview commands.
 
 #include "devices.hpp"
 
@@ -76,7 +71,6 @@ constexpr std::string_view kCrate = R"({"format": 1,
     "materials": {"wood": {"albedo_color": [0.6, 0.4, 0.2, 1]}},
     "parts": [{"name": "crate", "shape": "box", "size": [0.6, 0.4, 0.4], "material": "wood"}]})";
 
-// A box a meter wide as grains fill it, its texture coordinates each corner's x and y plus a half.
 world::GrainsVolume uv_box() {
     const scene3d::MeshData mesh = scene3d::box_mesh(world::BoxGeometry{});
     world::GrainsVolume out;
@@ -88,7 +82,6 @@ world::GrainsVolume uv_box() {
     return out;
 }
 
-// A world with files in memory and every canvas system.
 struct Scene {
     std::map<std::string, std::string, std::less<>> files;
     asset::Assets assets{asset::FileSource{
@@ -168,7 +161,6 @@ float closest_pair(const world::Grains& grains) {
     return best;
 }
 
-// A project on disk opened in a command session, for drawing through frame.capture.
 struct Project {
     std::string root;
     world::ComponentRegistry components;
@@ -216,7 +208,7 @@ struct Project {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("grains: recipes take their space's defaults, and validation finds bad fields") {
     const auto sand = world::parse_grains(parse(kSand));
@@ -257,7 +249,7 @@ TEST_CASE("grains: recipes take their space's defaults, and validation finds bad
         world::load_grains(scene.world, "mud.grains.json", parse(R"({"friction": 0.9})"));
     REQUIRE(mud.ok());
     CHECK(mud.value()->clumping == doctest::Approx(0.3F));
-    CHECK(mud.value()->friction == doctest::Approx(0.9F)); // the override over sand's
+    CHECK(mud.value()->friction == doctest::Approx(0.9F));
     CHECK_FALSE(world::load_grains(scene.world, "missing.grains.json").ok());
 }
 
@@ -271,9 +263,8 @@ TEST_CASE("grains: hex packing fills more grains than cubic, and glue links neig
     recipe.hex = true;
     world::Grains hex;
     world::fill_grains(recipe, hex, world::GrainsShape::Box, {4.0F, 4.4F, 4.4F}, {}, 1);
-    CHECK(hex.size() == 88); // 25 rows 0.87 apart, every other one a grain short
+    CHECK(hex.size() == 88);
     CHECK(hex.size() > cubic.size());
-    // A sphere keeps the grains within its radius.
     recipe.hex = false;
     recipe.glue_reach = 1.0F;
     world::Grains ball;
@@ -283,7 +274,6 @@ TEST_CASE("grains: hex packing fills more grains than cubic, and glue links neig
     for (const Vec3f& p : ball.position) {
         CHECK(std::sqrt((p.x * p.x) + (p.y * p.y) + (p.z * p.z)) <= 2.0F + 0.02F);
     }
-    // Reach 1 links face neighbors only, each link its rest length a spacing.
     REQUIRE_FALSE(ball.links.empty());
     for (const world::GrainLink& link : ball.links) {
         CHECK(link.rest == doctest::Approx(1.0F).epsilon(0.03));
@@ -302,7 +292,6 @@ TEST_CASE("grains: sand falls into its box, rests on the floor and doesn't pass 
     scene.step(120);
     const auto& sand = scene.grains("pit");
     CHECK(sand.size() == count);
-    // On the floor a meter below the pit's middle, grains a radius above it.
     CHECK(extent(sand, 1, false) == doctest::Approx(0.05F).epsilon(0.05));
     CHECK(closest_pair(sand) > 0.08F);
     for (const Vec3f& v : sand.velocity) {
@@ -344,9 +333,7 @@ TEST_CASE("grains: a glued body holds together as it lands; a blast tears weak g
     scene.step(120);
     const auto& block = scene.grains("block");
     CHECK(block.intact_links() == links);
-    // Still a block about 0.4 tall, on the floor.
     CHECK(extent(block, 1, true) - extent(block, 1, false) == doctest::Approx(0.3F).epsilon(0.15));
-    // A blast in the crumb's middle frees its grains and throws them apart.
     const auto& crumb = scene.grains("crumb");
     CHECK(crumb.intact_links() == crumb.links.size());
     const auto hit =
@@ -371,7 +358,6 @@ TEST_CASE("grains: plastic glue keeps the length it is stretched to") {
     pair.add({0.1F, 0.0F, 0.0F}, {}, world::GrainPhase::Free, 0.0F);
     pair.glue(0.11F, false);
     REQUIRE(pair.links.size() == 1);
-    // Pulled apart to 0.15: the glue gives, keeping most of the stretch past its yield.
     pair.position[1].x = 0.15F;
     world::GrainsStepInputs inputs;
     inputs.gravity = {};
@@ -389,15 +375,12 @@ TEST_CASE("grains: a dormant wall rides its entity until an activator, damage or
     const auto& bricks = scene.grains("wall");
     const std::size_t count = bricks.size();
     CHECK(bricks.count(world::GrainPhase::Dormant) == count);
-    // Held in the air, not fallen.
     CHECK(extent(bricks, 1, false) > 0.7F);
-    // Moved, it carries its grains.
     scene.world.ecs().patch<world::Transform3D>(wall,
                                                 [](world::Transform3D& t) { t.position.x = 2.0F; });
     scene.step(1);
     CHECK(extent(bricks, 0, false) > 1.4F);
 
-    // An activator at its bottom corner wakes the grains in its sphere, which fall.
     scene.create("hammer", R"({"Transform3D": {"position": [2.5, 0.7, 0]},
         "GrainsActivator3D": {"radius": 0.2}})");
     scene.step(1);
@@ -409,7 +392,6 @@ TEST_CASE("grains: a dormant wall rides its entity until an activator, damage or
     scene.step(30);
     CHECK(extent(bricks, 1, false) < 0.5F);
 
-    // Damage wakes the grains near where it hits.
     const auto hit =
         world::wake_grains_area(scene.world, slash::Vec3{1.5F, 1.0F, 0.0F}, 0.15F, false, 1.0F);
     REQUIRE(hit.size() == 1);
@@ -449,14 +431,12 @@ TEST_CASE("grains: attached grains follow their place on a spring until pulled t
     scene.step(10);
     const auto& meat = scene.grains("meat");
     CHECK(meat.count(world::GrainPhase::Attached) == meat.size());
-    // The bone moves a little: the meat follows.
     const entt::entity bone = scene.world.find("bone");
     scene.world.ecs().patch<world::Transform3D>(bone,
                                                 [](world::Transform3D& t) { t.position.x = 0.1F; });
     scene.step(30);
     CHECK(extent(meat, 0, false) > -0.1F);
     CHECK(meat.count(world::GrainPhase::Attached) == meat.size());
-    // The bone jumps far: the attachments break and the meat stays behind.
     scene.world.ecs().patch<world::Transform3D>(bone,
                                                 [](world::Transform3D& t) { t.position.x = 5.0F; });
     scene.step(2);
@@ -476,9 +456,7 @@ TEST_CASE("grains: 2D grains stay at z 0 and fall down the screen") {
     for (const Vec3f& p : sand.position) {
         CHECK(p.z == 0.0F);
     }
-    // Fallen to the pit's floor, 100 px below its middle (y down).
     CHECK(extent(sand, 1, true) == doctest::Approx(196.0F).epsilon(0.01));
-    // A 3D recipe on a Grains2D says so.
     scene.create("wrong", R"({"Transform2D": {}, "Grains2D": {"recipe": "sand.grains.json",
         "fill_size": [40, 40]}})");
     scene.step(1);
@@ -501,7 +479,7 @@ TEST_CASE("grains: steps come out the same on any number of threads") {
     const auto one = run(0);
     const auto many = run(4);
     REQUIRE(one.size() == many.size());
-    REQUIRE(one.size() > 256); // enough to split over the pool
+    REQUIRE(one.size() > 256);
     CHECK(std::memcmp(one.data(), many.data(), one.size() * sizeof(Vec3f)) == 0);
 }
 
@@ -520,19 +498,15 @@ TEST_CASE("grains: upres draws more, smaller points between glued grains; strand
     std::vector<world::GrainDrawPoint> points;
     world::grain_draw_points(recipe, grains, points);
     CHECK(points.size() == 256);
-    // Each point is smaller, so the four keep a grain's bulk: 2.3 radii across over cbrt(4).
     CHECK(points[0].size == doctest::Approx(0.115F / std::cbrt(4.0F)));
-    // The extra points lie between a grain and its glued neighbors, inside the body.
     for (const world::GrainDrawPoint& point : points) {
         const Vec3f d = point.position - grains.position[point.grain];
         CHECK(std::sqrt((d.x * d.x) + (d.y * d.y) + (d.z * d.z)) < 0.075F);
         CHECK(std::abs(point.position.x) < 0.2F);
     }
-    // At rest nothing is stretched: no strands.
     std::vector<world::GrainStrand> strands;
     world::grain_strands(recipe, grains, strands);
     CHECK(strands.empty());
-    // Pull the top layer up 5 cm: the glue to the layer below stretches into strands.
     const float top = extent(grains, 1, true);
     for (Vec3f& p : grains.position) {
         if (p.y > top - 0.01F) {
@@ -542,14 +516,12 @@ TEST_CASE("grains: upres draws more, smaller points between glued grains; strand
     world::grain_strands(recipe, grains, strands);
     CHECK(strands.size() >= 16);
     CHECK(strands[0].width == doctest::Approx(0.05F));
-    // Torn glue draws no strand and no points along it.
     for (world::GrainLink& link : grains.links) {
         link.broken = true;
     }
     world::grain_strands(recipe, grains, strands);
     CHECK(strands.empty());
 
-    // As quads facing the camera down -z: one per point and strand, every normal toward it.
     for (world::GrainLink& link : grains.links) {
         link.broken = false;
     }
@@ -562,14 +534,12 @@ TEST_CASE("grains: upres draws more, smaller points between glued grains; strand
     CHECK(indices.size() == (256 + strands.size()) * 6);
     CHECK(std::ranges::all_of(vertices,
                               [](const slash::render::Vertex3D& v) { return v.normal[2] > 0.5F; }));
-    // Sand's color, shaded a little each.
     CHECK(vertices[0].rgba[0] > 170);
     CHECK(vertices[0].rgba[2] < 130);
 }
 
 TEST_CASE("grains: a Grains3D draws as one mesh and a Grains2D in its colors") {
     const auto meshes = [](Project& project) {
-        // A count of none is left out.
         json::Value captured = project.ok("frame.capture", R"({"points": [[0, 0]]})");
         const json::Value* found = captured["drawn"].find("meshes");
         return found != nullptr ? found->as_int() : std::int64_t{0};
@@ -583,7 +553,6 @@ TEST_CASE("grains: a Grains3D draws as one mesh and a Grains2D in its colors") {
         "fill_size": [0.4, 0.4, 0.4], "bounds_size": [1, 1, 1]}}})");
     sandy.steps(1);
     CHECK(meshes(sandy) == alone + 1);
-    // Hidden, it draws nothing.
     sandy.ok("component.set", R"({"id": "pit", "components": {"Grains3D": {"visible": false}}})");
     CHECK(meshes(sandy) == alone);
 
@@ -595,7 +564,6 @@ TEST_CASE("grains: a Grains3D draws as one mesh and a Grains2D in its colors") {
     const json::Value& sand = captured["colors"].as_array()[0];
     CHECK(sand.as_array()[0].as_double() > 0.6);
     CHECK(sand.as_array()[2].as_double() < 0.55);
-    // Away from the pile, the clear color.
     CHECK(captured["colors"].as_array()[1].as_array()[0].as_double() < 0.4);
 }
 
@@ -605,12 +573,10 @@ TEST_CASE("grains: a model's volume fills with grains that keep its texture coor
     const world::GrainsRecipe& recipe = parsed.value();
     world::Grains block;
     world::fill_grains_volume(recipe, block, uv_box(), {}, 1);
-    // Ten a side in a meter box, none outside it.
     CHECK(block.size() == 1000);
     CHECK(extent(block, 0, true) < 0.5F);
     CHECK(extent(block, 2, false) > -0.5F);
     REQUIRE(block.uv.size() == block.size());
-    // A grain by the front face takes the coordinates of the point on it in front of it.
     for (std::size_t i = 0; i < block.size(); ++i) {
         const Vec3f p = block.position[i];
         if (p.z > 0.44F && std::abs(p.x) < 0.3F && std::abs(p.y) < 0.3F) {
@@ -618,7 +584,6 @@ TEST_CASE("grains: a model's volume fills with grains that keep its texture coor
             CHECK(block.uv[i].y == doctest::Approx(p.y + 0.5F).epsilon(0.001));
         }
     }
-    // A sphere's volume holds about as many grains as its volume over a grain's cube.
     scene3d::Model ball;
     const scene3d::MeshData sphere = scene3d::sphere_mesh(world::SphereGeometry{});
     scene3d::ModelSurface surface;
@@ -638,7 +603,6 @@ TEST_CASE("grains: a model's volume fills with grains that keep its texture coor
     const double expected = 4.0 / 3.0 * 3.14159265 * 0.125 / 0.001;
     CHECK(static_cast<double>(filled.size()) > expected * 0.85);
     CHECK(static_cast<double>(filled.size()) < expected * 1.1);
-    // In 2D, an outline: a right triangle holds about half its box.
     auto flat = world::parse_grains(parse(kSand2D));
     REQUIRE(flat.ok());
     world::Grains wedge;
@@ -669,7 +633,6 @@ TEST_CASE("grains: a surface wraps a glued body and its torn-off pieces apart") 
     REQUIRE_FALSE(vertices.empty());
     REQUIRE(indices.size() % 3 == 0);
     CHECK(std::ranges::all_of(indices, [&](std::uint32_t k) { return k < vertices.size(); }));
-    // Round the block, a little outside its grains, every normal pointing out.
     std::size_t outward = 0;
     for (const slash::render::Vertex3D& v : vertices) {
         const Vec3f p{v.position[0], v.position[1], v.position[2]};
@@ -679,8 +642,6 @@ TEST_CASE("grains: a surface wraps a glued body and its torn-off pieces apart") 
         outward += (p.x * v.normal[0]) + (p.y * v.normal[1]) + (p.z * v.normal[2]) > 0.0F ? 1U : 0U;
     }
     CHECK(outward == vertices.size());
-    // Faces wound clockwise seen from outside: each triangle's normal by its corners points
-    // against its corners' normals (the few with no area aside).
     std::size_t clockwise = 0;
     std::size_t flat = 0;
     for (std::size_t k = 0; k < indices.size(); k += 3) {
@@ -704,9 +665,7 @@ TEST_CASE("grains: a surface wraps a glued body and its torn-off pieces apart") 
     }
     CHECK(clockwise + flat == indices.size() / 3);
     CHECK(flat < indices.size() / 30);
-    // White grains, white surface.
     CHECK(vertices[0].rgba[0] == 255);
-    // A piece moved a meter off makes a surface of its own there.
     const std::size_t alone = vertices.size();
     grains.add({1.0F, 0.0F, 0.0F}, {}, world::GrainPhase::Free, 0.0F);
     scene3d::grain_surface(recipe, grains, {}, vertices, indices);
@@ -728,13 +687,11 @@ TEST_CASE("grains: a Grains3D fills its model and draws as one surface") {
     const world::Grains* crate =
         world::grains_of(project.session->world(), project.session->world().find("crate"));
     REQUIRE(crate != nullptr);
-    // 6 by 4 by 4 grains in the 0.6 by 0.4 by 0.4 box, a meter up.
     CHECK(crate->size() == 96);
     CHECK(crate->count(world::GrainPhase::Dormant) == 96);
     CHECK(extent(*crate, 1, false) > 0.8F);
     json::Value captured = project.ok("frame.capture", R"({"points": [[0, 0]]})");
     CHECK(captured["drawn"]["meshes"].as_int() == 1);
-    // A model that isn't there says so.
     project.ok("entity.create", R"({"id": "ghost", "components": {"Transform3D": {},
         "Grains3D": {"recipe": "clay.grains.json", "shape": "model", "model": "no.model.json"}}})");
     project.steps(1);
@@ -754,11 +711,9 @@ TEST_CASE("grains: the GPU particles' colliders hold falling grains up") {
     scene.create("drop", R"({"Transform3D": {"position": [3, 1.2, 0]},
         "Grains3D": {"recipe": "sand.grains.json", "fill_size": [0.1, 0.1, 0.1]}})");
     scene.step(90);
-    // On the table's top (0.1), a radius up, and not through it.
     const auto& pile = scene.grains("pile");
     CHECK(extent(pile, 1, false) == doctest::Approx(0.15F).epsilon(0.1));
     CHECK(pile.contacts > 0);
-    // Grains dropped on the ball stay outside it.
     for (const Vec3f& p : scene.grains("drop").position) {
         const Vec3f d = p - Vec3f{3.0F, 0.0F, 0.0F};
         CHECK(std::sqrt((d.x * d.x) + (d.y * d.y) + (d.z * d.z)) > 0.5F);
@@ -783,7 +738,6 @@ TEST_CASE("grains: a recipe's vfx hooks play where its glue tears") {
     REQUIRE((dust != entt::null));
     const auto& ecs = scene.world.ecs();
     CHECK(ecs.get<const world::VisualEffect3D>(dust).recipe == "fx/dust.vfx.json");
-    // At the torn glue's middle, near the blast, not at the entity's origin.
     CHECK(ecs.get<const world::Transform3D>(dust).position.x == doctest::Approx(3.0).epsilon(0.1));
 }
 
@@ -797,14 +751,12 @@ TEST_CASE("grains: place, state, check and preview through commands") {
     CHECK(placed["grains"].as_int() == 64);
     CHECK(placed["links"].as_int() > 64);
     CHECK(placed["mass"].as_double() > 0.0);
-    // The count it said is the count it fills.
     project.steps(1);
     json::Value state = project.ok("grains.state", R"({"ids": ["wall"], "points": 4})");
     CHECK(state["grains"]["wall"]["grains"].as_int() == 64);
     CHECK(state["grains"]["wall"]["dormant"].as_int() == 64);
     CHECK(state["grains"]["wall"]["torn"].as_int() == 0);
     CHECK(state["grains"]["wall"]["points"].as_array().size() == 4);
-    // A model fills too; 2D grains take a polygon, not a model.
     placed = project.ok("grains.place",
                         R"({"recipe": "clay.grains.json", "shape": "model",
                             "model": "crate.model.json", "at": [2, 1, 0]})");
@@ -819,7 +771,6 @@ TEST_CASE("grains: place, state, check and preview through commands") {
     CHECK(placed["space"].as_string() == "2d");
     CHECK(placed["grains"].as_int() == 10);
 
-    // A loose block of sand spreads; glued clay holds its shape and its glue.
     json::Value sand = project.ok("grains.check", R"({"recipe": "sand.grains.json"})");
     json::Value clay = project.ok("grains.check", R"({"recipe": "clay.grains.json"})");
     json::Value sand_stage = sand["recipes"]["sand.grains.json"]["stage"];
@@ -827,7 +778,6 @@ TEST_CASE("grains: place, state, check and preview through commands") {
     CHECK(sand["recipes"]["sand.grains.json"]["glued"].as_bool() == false);
     CHECK(clay_stage["held"].as_double() == doctest::Approx(1.0));
     CHECK(clay_stage["height"].as_double() > sand_stage["height"].as_double());
-    // The world's bodies are checked: an activator naming no body says what it meant.
     project.ok("entity.create", R"({"id": "hammer", "components": {"Transform3D": {},
         "GrainsActivator3D": {"grains": "wal"}}})");
     json::Value world_check = project.ok("grains.check", R"({"stage": false})");
@@ -837,7 +787,6 @@ TEST_CASE("grains: place, state, check and preview through commands") {
     CHECK(world_check["problems"].as_array()[0]["error"].as_string().find("\"wall\"") !=
           std::string::npos);
 
-    // A preview samples the stage and draws it.
     json::Value preview =
         project.ok("grains.preview", R"({"recipe": "sand.grains.json", "times": [0.25, 1],
                               "capture": {"at": 1, "size": [64, 48]}})");
@@ -846,13 +795,11 @@ TEST_CASE("grains: place, state, check and preview through commands") {
     CHECK(preview["capture"]["covered"].as_double() > 0.0);
     CHECK(std::filesystem::exists(project.root + "/previews/sand.png"));
 
-    // A capture is taken within the times a preview may sample.
     const command::Reply late = project.session->call(
         "grains.preview",
         parse(R"({"recipe": "sand.grains.json", "capture": {"at": 61, "size": [8, 8]}})"));
     REQUIRE_FALSE(late.ok);
     CHECK(late.message.find("/capture/at") != std::string::npos);
-    // A fluid's preview holds its capture to the same times.
     REQUIRE(slash::platform::write_file(project.root + "/water.fluid.json",
                                         R"({"format": 1, "kind": "liquid"})")
                 .ok());
@@ -882,7 +829,6 @@ TEST_CASE("grains: a solver elsewhere runs big bodies' passes as the CPU does") 
                     return true;
                 });
         }
-        // 16 by 8 by 16 grains: 2048, as many as use the solver.
         scene.create("block", R"({"Transform3D": {"position": [0, 1, 0]},
             "Grains3D": {"recipe": "big.grains.json", "fill_size": [1.6, 0.8, 1.6],
                          "bounds_size": [3, 3, 3]}})");
@@ -897,9 +843,7 @@ TEST_CASE("grains: a solver elsewhere runs big bodies' passes as the CPU does") 
     const std::vector<Vec3f> skipped = drop(true, "cpu", skipped_calls);
     REQUIRE(cpu.size() == world::kGrainsSolverFrom);
     REQUIRE(twin.size() == cpu.size());
-    // Every substep of every tick, two a tick.
     CHECK(twin_calls == 20 * 2);
-    // A recipe with solver "cpu" never hands it over, and steps the same bits.
     CHECK(skipped_calls == 0);
     CHECK(skipped == cpu);
     float worst = 0.0F;
@@ -911,7 +855,6 @@ TEST_CASE("grains: a solver elsewhere runs big bodies' passes as the CPU does") 
 }
 
 TEST_CASE("grains: GPU devices solve grains' passes as the CPU twin does") {
-    // A row of overlapping grains, some glued, one attached, one dormant, in a box.
     slash::render::GrainsSolveDesc desc;
     constexpr std::uint32_t kCount = 300;
     for (std::uint32_t i = 0; i < kCount; ++i) {
@@ -941,7 +884,7 @@ TEST_CASE("grains: GPU devices solve grains' passes as the CPU twin does") {
     for (std::uint32_t i = 0; i < kCount; ++i) {
         if (i + 1 < kCount && i % 4 == 0) {
             desc.link_other.push_back(i + 1);
-            desc.link_rest.push_back(i % 8 == 0 ? 0.1F : -1.0F); // every other one torn
+            desc.link_rest.push_back(i % 8 == 0 ? 0.1F : -1.0F);
         }
         desc.link_start.push_back(static_cast<std::uint32_t>(desc.link_other.size()));
     }
@@ -954,8 +897,6 @@ TEST_CASE("grains: GPU devices solve grains' passes as the CPU twin does") {
     desc.half = {1.0F, 1.0F, 1.0F};
     const std::vector<std::array<float, 4>> twin = slash::render::solve_grains(desc);
     REQUIRE(twin.size() == kCount);
-    // The overlapping grains moved apart and into the box (x up to 2 - a radius); the dormant one
-    // held still.
     CHECK(twin[11] == desc.places[11]);
     CHECK(std::ranges::all_of(twin, [](const std::array<float, 4>& p) { return p[0] <= 1.951F; }));
     CHECK(twin[0][0] != desc.places[0][0]);
@@ -972,9 +913,6 @@ TEST_CASE("grains: GPU devices solve grains' passes as the CPU twin does") {
             }
         }
         CAPTURE(slash::render::backend_name(device->backend()));
-        // Metal compiles compute shaders with fast math (approximate divides and square roots), so
-        // its places drift further over the passes (1.9e-3 on macOS CI): within a tenth of a
-        // radius there, float rounding elsewhere.
         const bool fast_math = device->backend() == slash::render::Backend::Metal;
         CHECK(worst < (fast_math ? 0.1F * desc.radius : 1e-4F));
     }

@@ -36,7 +36,6 @@ namespace plugin = slash::plugin;
 namespace input = slash::input;
 namespace fs = std::filesystem;
 
-// The plugins example's plugin, linked into the tests as an iOS or web export links a plugin.
 extern "C" int orbit_plugin_entry(SlashGetProc get_proc, SlashPlugin* plugin,
                                   SlashPluginInit* init);
 
@@ -48,7 +47,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// A scene file of entities written as {"id": {"Component": {...}}}.
 json::Value scene(std::string_view entities) {
     json::Value out = json::Object{};
     out["format"] = 1;
@@ -63,7 +61,6 @@ json::Value scene(std::string_view entities) {
     return out;
 }
 
-// Takes a world's plugin systems out when it goes, before the plugins do.
 struct Attached {
     plugin::Plugins& plugins;
     world::World& world;
@@ -91,7 +88,6 @@ SlashWorld* handle(world::World& w) {
     return reinterpret_cast<SlashWorld*>(&w);
 }
 
-// The engine's components and a plugin's, with a world that runs the plugin's systems.
 struct Game {
     world::ComponentRegistry components;
     plugin::Plugins plugins{components};
@@ -108,7 +104,6 @@ void load_orbit(plugin::Plugins& plugins) {
     REQUIRE_MESSAGE(loaded.ok(), (loaded.ok() ? std::string() : loaded.error().message));
 }
 
-// A plugin that registers what a test hands it.
 SlashComponentInfo g_component{};
 SlashSystemInfo g_system{};
 int g_refuse = 0;
@@ -145,7 +140,7 @@ std::string load_error(plugin::Plugins& plugins, std::string name) {
     return loaded.ok() ? std::string() : loaded.error().message;
 }
 
-} // namespace
+}
 
 TEST_CASE("a plugin's components load, save and validate as an engine component's do") {
     Game game;
@@ -164,11 +159,9 @@ TEST_CASE("a plugin's components load, save and validate as an engine component'
     const json::Value fields = orbit->get(w, w.find("moon"));
     CHECK(fields == parse(R"({"center": [100, 50], "radius": 10, "speed": 1, "angle": 0,
                               "laps": 0, "active": true, "label": "moon", "notify": "sun"})"));
-    // Only what differs from the defaults is saved.
     CHECK(world::save_scene(w)["entities"]["moon"]["components"]["Orbit"] ==
           parse(R"({"center": [100, 50], "radius": 10, "label": "moon", "notify": "sun"})"));
 
-    // The scene schema checks its fields: ranges, string capacity, entity references.
     const auto check = [&](std::string_view text) {
         world::World other(game.components);
         const auto result = world::load_scene(other, scene(text));
@@ -184,7 +177,6 @@ TEST_CASE("a plugin's components load, save and validate as an engine component'
                    "/entities/a/components/Orbit/center"));
     CHECK(contains(check(R"({"a": {"Orbit": {"notify": "nobody"}}})"), "nobody"));
 
-    // Its schema names its fields with their docs.
     world::SchemaBuilder builder;
     const json::Value schema = orbit->schema(builder);
     CHECK(schema == world::SchemaBuilder::reference("Orbit"));
@@ -208,7 +200,6 @@ TEST_CASE("a plugin's systems run in every world it is attached to") {
     const auto systems = w.system_names();
     CHECK(std::ranges::find(systems, std::string_view("orbit")) != systems.end());
 
-    // Half a second at pi radians a second: a quarter turn, from (10, 0) to about (0, 10).
     for (int i = 0; i < 30; ++i) {
         w.step(1.0 / 60.0);
     }
@@ -217,7 +208,6 @@ TEST_CASE("a plugin's systems run in every world it is attached to") {
     CHECK(position.as_array()[0].as_double() == doctest::Approx(0.0).epsilon(0.01));
     CHECK(position.as_array()[1].as_double() == doctest::Approx(10.0).epsilon(0.01));
 
-    // A full lap emits an event about the entity it names.
     std::vector<world::Event> laps;
     for (int i = 0; i < 100 && laps.empty(); ++i) {
         w.step(1.0 / 60.0);
@@ -231,7 +221,6 @@ TEST_CASE("a plugin's systems run in every world it is attached to") {
     CHECK(laps[0].id == "sun");
     CHECK(laps[0].data == parse(R"({"laps": 1, "label": "moon"})"));
 
-    // Input reaches it: ui_accept turns it round.
     auto press = input::parse_event(parse(R"({"type": "action", "action": "ui_accept",
                                                "pressed": true})"),
                                     input::Use::Event);
@@ -249,7 +238,6 @@ TEST_CASE("the same plugin loads again for another registry, keeping its compone
     const auto find = proc<SlashComponentFind>("slash_component_find");
     CHECK(find(nullptr, "Orbit") != 0);
     CHECK(second.components.find("Orbit") != nullptr);
-    // Twice in one registry is refused.
     const auto again = first.plugins.load_linked(&orbit_plugin_entry, "orbit");
     REQUIRE_FALSE(again.ok());
     CHECK(contains(again.error().message, "loaded already"));
@@ -269,14 +257,12 @@ TEST_CASE("a plugin that registers anything wrong adds nothing") {
     g_system = {
         .name = "test_probe", .doc = nullptr, .priority = 0, .run = &no_op, .userdata = nullptr};
 
-    // A component whose fields overlap.
     std::array<SlashField, 2> overlapping = kProbeFields;
     overlapping[1].offset = 2;
     g_component.fields = overlapping.data();
     CHECK(contains(load_error(game.plugins, "overlap"), "count"));
     g_component.fields = kProbeFields.data();
 
-    // An engine component's name, a bad field name, a struct too big.
     g_component.name = "Transform2D";
     CHECK(contains(load_error(game.plugins, "clash"), "Transform2D"));
     g_component.name = "TestProbe";
@@ -289,13 +275,11 @@ TEST_CASE("a plugin that registers anything wrong adds nothing") {
     CHECK(contains(load_error(game.plugins, "size"), "4096"));
     g_component.size = sizeof(Probe);
 
-    // A system with the name of a world's own, once a world is attached.
     world::World w(game.components);
     w.add_system("test_probe", [](world::World&, double) {});
     const Attached attached(game.plugins, w);
     CHECK(contains(load_error(game.plugins, "system"), "test_probe"));
 
-    // An entry function that refuses.
     g_refuse = 1;
     CHECK(contains(load_error(game.plugins, "refused"), "refused"));
     g_refuse = 0;
@@ -303,7 +287,6 @@ TEST_CASE("a plugin that registers anything wrong adds nothing") {
     CHECK(game.components.types().size() == before);
     CHECK(game.plugins.size() == 0);
 
-    // Then a good one loads, and its system runs.
     g_system.name = "test_probe_2";
     CHECK(load_error(game.plugins, "good").empty());
     CHECK(game.components.types().size() == before + 1);
@@ -339,7 +322,6 @@ TEST_CASE("plugins read and write any component through the C interface") {
     CHECK(id_of(world, a, small.data(), small.size()) == 1);
     CHECK(std::string_view(small.data()) == "a");
 
-    // Added at its defaults, written in place, read as JSON.
     void* orbit = add(world, a, component);
     REQUIRE(orbit != nullptr);
     CHECK(get(world, a, component) == orbit);
@@ -353,11 +335,9 @@ TEST_CASE("plugins read and write any component through the C interface") {
     const std::int64_t length = get_json(world, a, "Orbit", text.data(), text.size());
     REQUIRE(length > 0);
     CHECK(parse(text.data())["radius"].as_double() == 5.0);
-    // A length past the buffer says how much it needs.
     CHECK(get_json(world, a, "Orbit", small.data(), small.size()) == length);
     CHECK(get_json(world, b, "Orbit", text.data(), text.size()) == -1);
 
-    // Any component, the engine's too, by JSON; errors name the field.
     std::array<char, 128> error{};
     CHECK(set_json(world, b, "Transform2D", R"({"position": [3, 4]})", error.data(),
                    error.size()) == 1);
@@ -370,7 +350,6 @@ TEST_CASE("plugins read and write any component through the C interface") {
     CHECK(set_json(world, b, "Orbit", R"({"label": "b", "notify": "a"})", error.data(),
                    error.size()) == 1);
 
-    // Each entity with every component named, in the order the engine's own views walk them.
     std::vector<SlashEntity> seen;
     each(
         world, &component, 1,
@@ -381,7 +360,6 @@ TEST_CASE("plugins read and write any component through the C interface") {
         &seen);
     CHECK(seen == std::vector<SlashEntity>{b, a});
 
-    // An entity reference follows a rename, and saving names it by ID.
     CHECK(world::save_scene(w)["entities"][std::string(w.id_of(static_cast<entt::entity>(b)))]
                               ["components"]["Orbit"]["notify"] == "a");
     CHECK(remove(world, a, component) == 1);
@@ -442,7 +420,6 @@ TEST_CASE("a project's plugin files load for this platform") {
     CHECK(game.plugins.status().as_array().at(0)["name"].as_string() == "orbit");
     CHECK(game.components.find("Orbit") != nullptr);
 
-    // A session over a project that lists the plugin runs its systems and describes it.
     REQUIRE(slash::platform::write_file(
                 (root / "project.json").string(),
                 R"({"format": 1, "name": "Orbits", "main_scene": "main.scene.json",
@@ -472,19 +449,15 @@ TEST_CASE("a project's plugin files load for this platform") {
         (void)ok("step", R"({"ticks": 2})");
         const json::Value moon = ok("entity.get", R"({"id": "moon"})");
         CHECK(contains(json::write(moon), "Transform2D"));
-        // Undo puts the plugin's component back as it was before the step.
         (void)ok("undo", "{}");
         CHECK(session.world().components().find("Orbit")->get(
                   session.world(), session.world().find("moon"))["angle"] == 0.0);
     }
-    // project validate refuses a plugin entry that isn't a plugin file.
     CHECK_FALSE(slash::runtime::validate_project(
                     parse(
                         R"({"format": 1, "name": "Orbits", "main_scene": "main.scene.json",
                         "plugins": ["addons/orbit.json"]})"))
                     .empty());
-    // Windows keeps a loaded library's file open until the program exits, as plugins stay
-    // loaded, so what can't be removed now is removed by the next run.
     std::error_code ignored;
     fs::remove_all(root, ignored);
 }
@@ -500,7 +473,6 @@ TEST_CASE("games enter linked plugins and find libraries where exports install t
             .ok());
     const std::vector<std::string> files{"addons/orbit/orbit.plugin.json"};
 
-    // With only sources, the tools have nothing to load; a game that linked them enters them.
     Game tools;
     CHECK(
         contains(tools.plugins.load_project(root.string(), files).at(files[0]), "no library for"));
@@ -511,8 +483,6 @@ TEST_CASE("games enter linked plugins and find libraries where exports install t
     CHECK(game.components.find("Orbit") != nullptr);
 
 #if defined(SLASH_TEST_PLUGIN)
-    // A library that isn't where its file says is found by its name in the folders given, as a
-    // macOS game's Frameworks.
     const fs::path library(SLASH_TEST_PLUGIN);
     fs::create_directories(root / "Frameworks");
     fs::copy_file(library, root / "Frameworks" / library.filename());
@@ -531,8 +501,6 @@ TEST_CASE("games enter linked plugins and find libraries where exports install t
                             {.linked = {}, .library_folders = {(root / "Frameworks").string()}})
               .empty());
 #endif
-    // Windows keeps a loaded library's file open until the program exits, as plugins stay
-    // loaded, so what can't be removed now is removed by the next run.
     std::error_code ignored;
     fs::remove_all(root, ignored);
 }
@@ -565,14 +533,12 @@ TEST_CASE("exports compile plugins in from their sources, or ship their librarie
     auto linux = exporter::plan_plugins(root, project, "linux", "x86_64", problems);
     CHECK(problems.empty());
     REQUIRE(linux.size() == 2);
-    // Sources are compiled in on every platform, Objective-C only on Apple's.
     CHECK(linux[0].name == "orbit");
     CHECK(linux[0].linked());
     REQUIRE(linux[0].sources.size() == 1);
     CHECK(linux[0].sources[0].filename() == "orbit.c");
     CHECK(exporter::plan_plugins(root, project, "macos", "universal", problems)[0].sources.size() ==
           2);
-    // A library ships as it is, found by the build's CPU.
     CHECK_FALSE(linux[1].linked());
     CHECK(linux[1].library_path == "addons/vendor/lib/libvendor.so");
     CHECK(exporter::plugin_arch("android", "arm64-v8a") == "arm64");
@@ -586,8 +552,6 @@ TEST_CASE("exports compile plugins in from their sources, or ship their librarie
     CHECK(contains(cmake, "slash_game_plugin([[vendor]]\n    SHARED [["));
     CHECK(contains(cmake, "slash_game_plugins_register([[/build/plugins.cpp]])"));
 
-    // iOS links a static library and enters it; the web needs one too; Android needs lib*.so;
-    // a platform with no library and no sources is refused.
     problems.clear();
     auto ios = exporter::plan_plugins(root, project, "ios", "simulator", problems);
     CHECK(problems.empty());
@@ -612,9 +576,6 @@ TEST_CASE("exports compile plugins in from their sources, or ship their librarie
           "addons/vendor/lib/libvendor.so");
     CHECK(problems.empty());
 
-    // Exports check components with the libraries built on this machine: a plugin with sources
-    // and no library built here, or none named for it, goes unchecked, and one whose file can't
-    // be read is loaded all the same, so loading reports it.
     const std::string here =
         std::string(slash::platform::os_name()) + "." + std::string(plugin::cpu_name());
     json::Value built = parse(R"({"entry": "built_entry", "libraries": {}})");
@@ -672,7 +633,6 @@ TEST_CASE("an entity field of a plugin component with no defaults struct starts 
     REQUIRE(second != SLASH_NO_ENTITY);
     REQUIRE(component != 0);
 
-    // Added at its defaults, the field holds none rather than the first entity.
     const void* added = add(world, second, component);
     REQUIRE(added != nullptr);
     SlashEntity target = 0;
@@ -682,7 +642,6 @@ TEST_CASE("an entity field of a plugin component with no defaults struct starts 
     REQUIRE(type != nullptr);
     CHECK(type->get(w, w.find("second"))["target"].is_null());
 
-    // A scene that leaves the field out gets none too, and saves nothing for it.
     const auto loaded = world::load_scene(w, scene(R"({"third": {"TestLink": {"weight": 2}}})"));
     REQUIRE_MESSAGE(loaded.ok(), (loaded.ok() ? std::string() : loaded.error().message));
     CHECK(type->get(w, w.find("third"))["target"].is_null());

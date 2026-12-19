@@ -1,11 +1,4 @@
-// Ray tracing on Direct3D 12 (gpu_rays.hpp): the shaders' HLSL, made by slash-ray-msl --hlsl,
-// compiled to signed DXIL by the "DXIL shaders" workflow (cmake/compile_ray_dxil.cmake) and run
-// as inline ray queries (DXR 1.1) in SDL's command lists with Direct3D 12's own calls. Each
-// shader's root signature, in its DXIL, is a descriptor table of its views and one of its
-// samplers, in heaps of the rays' own that are bound around the dispatches; SDL's are bound again
-// after (SDL_SlashGPURestoreState).
 #if defined(_WIN32)
-// Before anything includes windows.h, whose min and max macros break std::max.
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -23,7 +16,6 @@
 
 #include "slash/core/log.hpp"
 
-// The DXIL comes from the "DXIL shaders" workflow; a build without it has no rays on Direct3D 12.
 #if __has_include("ray_shadows_dxil.hpp") &&                                                       \
                   __has_include("ray_light_dxil.hpp") && __has_include("lightmap_light_dxil.hpp")
 #include "lightmap_light_dxil.hpp"
@@ -44,7 +36,6 @@
 #include <utility>
 #include <vector>
 
-// What cmake/patches/sdl-ray-tracing.cmake adds to SDL3's GPU API: a buffer's ID3D12Resource.
 extern "C" {
 void* SDL_SlashGPUNativeBuffer(SDL_GPUDevice* device, SDL_GPUBuffer* buffer);
 }
@@ -53,14 +44,10 @@ namespace slash::render::detail {
 
 namespace {
 
-// Frames whose rays can be in flight at once, each with its own heaps, uniforms and top-level
-// structure; a frame waits for the GPU when all are busy.
 constexpr std::size_t kSlots = 4;
-// Acceleration structures and their scratch start on these.
 constexpr std::uint64_t kStructureAlignment =
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT;
 
-// A COM pointer.
 template <typename T>
 class Com {
 public:
@@ -114,8 +101,6 @@ Error d3d12_error(const std::string& what, HRESULT result) {
     return Error{ErrorCode::PlatformFailure, what + " failed (" + code.data() + ")"};
 }
 
-// The size of a shader's table of views, from the places slash-ray-msl gave its bindings
-// (k<Name>HlslSlots): one past the last place, an unbounded array's first.
 template <std::size_t N>
 std::uint32_t table_size(const int (&slots)[N][2]) {
     int last = -1;
@@ -125,20 +110,17 @@ std::uint32_t table_size(const int (&slots)[N][2]) {
     return static_cast<std::uint32_t>(last + 1);
 }
 
-// A buffer in memory the CPU writes and the GPU reads, mapped while it lives.
 struct Upload {
     Com<ID3D12Resource> buffer;
     void* mapped = nullptr;
     std::uint64_t bytes = 0;
 };
 
-// A buffer in the GPU's own memory.
 struct Local {
     Com<ID3D12Resource> buffer;
     std::uint64_t bytes = 0;
 };
 
-// A mesh's bottom-level structure, with the copies of its triangles it was built from.
 struct MeshStructure {
     std::uint64_t version = 0;
     Local built;
@@ -146,27 +128,25 @@ struct MeshStructure {
     Local indices;
     std::uint32_t vertex_count = 0;
     std::uint32_t triangles = 0;
-    std::uint64_t used = 0; // the frame that last used it
+    std::uint64_t used = 0;
 };
 
-// What one frame's rays use that the next may not change while they run.
 struct Slot {
-    std::uint64_t frame = 0; // the frame recorded with it, which its marker reaches when done
+    std::uint64_t frame = 0;
     bool recorded = false;
-    Com<ID3D12DescriptorHeap> views; // the shadows' table, then the light's
+    Com<ID3D12DescriptorHeap> views;
     std::uint32_t view_capacity = 0;
-    Com<ID3D12DescriptorHeap> samplers; // likewise
-    Upload uniforms;                    // a RayShadowsUniforms
-    Upload light_frame;                 // a RayLightFrame
-    Upload layers;                      // a uint a draw
-    Upload instances;                   // a D3D12_RAYTRACING_INSTANCE_DESC a draw
-    Upload draw_records;                // a RayDrawRecord a draw
-    Upload light_records;               // a RayLightRecord a light
+    Com<ID3D12DescriptorHeap> samplers;
+    Upload uniforms;
+    Upload light_frame;
+    Upload layers;
+    Upload instances;
+    Upload draw_records;
+    Upload light_records;
     Local top;
-    Local scratch; // the top level's build's
+    Local scratch;
 };
 
-// Made where the device has inline ray queries, shader model 6.5 and the DXIL (make_d3d12_rays).
 class D3D12RaysImpl final : public GpuRays {
 public:
     D3D12RaysImpl(SDL_GPUDevice* sdl, Com<ID3D12Device5> device)
@@ -177,7 +157,6 @@ public:
     D3D12RaysImpl(D3D12RaysImpl&&) = delete;
     D3D12RaysImpl& operator=(D3D12RaysImpl&&) = delete;
 
-    // The GPU is done with the rays' objects before they go.
     ~D3D12RaysImpl() override {
         SDL_WaitForGPUIdle(sdl_);
         if (markers_.buffer) {
@@ -220,7 +199,6 @@ public:
                 return Error{ErrorCode::PlatformFailure, "making the rays' buffers failed"};
             }
         }
-        // Where each slot's command list marks that it ran, read back on the CPU.
         if (auto made = make_buffer(sizeof(std::uint32_t) * kSlots, D3D12_HEAP_TYPE_READBACK,
                                     D3D12_RESOURCE_STATE_COPY_DEST, false, markers_.buffer);
             !made) {
@@ -253,7 +231,6 @@ public:
         Slot& slot = free_slot();
         release_unused();
         auto traced = record(list.get(), slot, draws, work, frame, targets);
-        // The slot is the GPU's until it has run everything before this, whatever was recorded.
         slot.frame = frame_;
         slot.recorded = true;
         D3D12_WRITEBUFFERIMMEDIATE_PARAMETER marker{
@@ -280,8 +257,6 @@ public:
         const std::size_t texel_bytes = lightmap_texel_bytes(trace);
         const std::size_t probe_bytes = lightmap_probe_bytes(trace);
 
-        // The inputs, in memory the GPU reads from the CPU's writes; the outputs, in its own,
-        // which starts out zero.
         LightmapInputs given;
         lightmap_inputs(trace, given);
         std::array<Upload, 10> in{};
@@ -294,7 +269,6 @@ public:
                 std::memcpy(in.at(i).mapped, input.data, input.bytes);
             }
         }
-        // light_source, accum, probe sums, and where they are read back.
         const std::array<std::size_t, 3> output_bytes{texel_bytes, texel_bytes, probe_bytes};
         std::array<Local, 3> out{};
         std::array<Upload, 3> back{};
@@ -314,10 +288,9 @@ public:
             return Error{ErrorCode::PlatformFailure, "making a bake's buffers failed"};
         }
 
-        // One bottom-level structure of every triangle, and a top-level one with it once.
         D3D12_RAYTRACING_GEOMETRY_DESC geometry{};
         geometry.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
-        geometry.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NONE; // so the shader tests each triangle
+        geometry.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NONE;
         geometry.Triangles.VertexBuffer.StartAddress = in[0].buffer->GetGPUVirtualAddress();
         geometry.Triangles.VertexBuffer.StrideInBytes = sizeof(BakeVertex);
         geometry.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
@@ -376,7 +349,6 @@ public:
                     bottom_structure.buffer->GetGPUVirtualAddress();
                 build.ScratchAccelerationStructureData = scratch.buffer->GetGPUVirtualAddress();
                 list->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
-                // The top level's build waits for the bottom's, and reuses its scratch.
                 const D3D12_RESOURCE_BARRIER built = uav_barrier(nullptr);
                 list->ResourceBarrier(1, &built);
                 build.Inputs = top;
@@ -388,7 +360,6 @@ public:
             return set_up.error();
         }
 
-        // The table: the structure, Params, the inputs and the outputs, by binding.
         Com<ID3D12DescriptorHeap> heap;
         const std::uint32_t views = table_size(shaders::kLightmapLightHlslSlots);
         if (auto made = make_heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, views, true, heap);
@@ -400,7 +371,6 @@ public:
             return view_at(heap.get(), static_cast<std::uint32_t>(slots[binding][0]));
         };
         structure_view(at(0), top_structure.buffer->GetGPUVirtualAddress());
-        // Bindings 1 to 14: Params, the inputs, light_source, accum, the probes, the probe sums.
         const std::array<std::pair<ID3D12Resource*, std::uint64_t>, 14> bound{
             {{params_buffer.buffer.get(), params_buffer.bytes},
              {in[0].buffer.get(), in[0].bytes},
@@ -444,7 +414,6 @@ public:
             !ran) {
             return ran.error();
         }
-        // The outputs, back where the CPU reads them.
         if (auto copied = run_commands([&](ID3D12GraphicsCommandList4* list) -> Result<void> {
                 for (std::size_t i = 0; i < out.size(); ++i) {
                     list->CopyBufferRegion(back.at(i).buffer.get(), 0, out.at(i).buffer.get(), 0,
@@ -487,11 +456,9 @@ private:
         std::uint64_t used = 0;
     };
 
-    // Records a frame's rays with slot.
     Result<void> record(ID3D12GraphicsCommandList4* list, Slot& slot,
                         std::span<const RayDraw> draws, const RayWork& work,
                         const RayShadowFrame& frame, const RayTargets& targets) {
-        // Whether rays from the camera's side are traced, which shade what they meet.
         const bool lit = (work.reflection || work.gi || work.paths) && work.lighting != nullptr;
 
         ID3D12Resource* depth = native_texture(targets.depth).first;
@@ -501,9 +468,6 @@ private:
                          "the prepass's textures have no Direct3D 12 resources"};
         }
 
-        // The meshes' structures: built again for meshes that are new or changed, from copies
-        // of their buffers. Without rays from the camera's side only the draws that cast shadows
-        // take part.
         std::vector<MeshStructure*> placed;
         placed.reserve(draws.size());
         std::vector<MeshStructure*> to_build;
@@ -531,7 +495,6 @@ private:
             placed.push_back(&found->second);
         }
         if (!to_build.empty()) {
-            // The copies, read by the builds and by the light's shader from now on.
             std::vector<D3D12_RESOURCE_BARRIER> moves;
             for (MeshStructure* mesh : to_build) {
                 for (ID3D12Resource* copied :
@@ -546,11 +509,10 @@ private:
             }
         }
 
-        // The frame's instances, a draw each, and its top-level structure.
         std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances;
         std::vector<std::uint32_t> layers;
-        std::vector<std::size_t> instanced; // each instance's draw
-        bool every_layer = true;            // every draw that casts shadows does for every light
+        std::vector<std::size_t> instanced;
+        bool every_layer = true;
         for (std::size_t i = 0; i < draws.size(); ++i) {
             if (placed[i] == nullptr) {
                 continue;
@@ -578,7 +540,6 @@ private:
             return built;
         }
 
-        // The views each table holds: the shadows', then the light's, its meshes' after.
         std::map<const MeshStructure*, std::uint32_t> mesh_places;
         if (lit) {
             for (const std::size_t i : instanced) {
@@ -632,7 +593,6 @@ private:
         return barrier;
     }
 
-    // Waits for the writes to resource (every resource's with null) before what follows.
     static D3D12_RESOURCE_BARRIER uav_barrier(ID3D12Resource* resource) {
         D3D12_RESOURCE_BARRIER barrier{};
         barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
@@ -654,8 +614,6 @@ private:
         return {};
     }
 
-    // A buffer of bytes in heap, made in state (which Direct3D 12 keeps only for acceleration
-    // structures and the CPU's heaps; others start in COMMON), writable by shaders with uav.
     Result<void> make_buffer(std::uint64_t bytes, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state,
                              bool uav, Com<ID3D12Resource>& buffer) {
         D3D12_HEAP_PROPERTIES properties{};
@@ -679,7 +637,6 @@ private:
         return {};
     }
 
-    // Grows an upload buffer to hold bytes, mapped.
     bool fit(Upload& upload, std::uint64_t bytes) {
         if (upload.buffer && upload.bytes >= bytes) {
             return true;
@@ -703,7 +660,6 @@ private:
         return true;
     }
 
-    // Grows a buffer in the GPU's memory to hold bytes.
     bool fit_local(Local& local, std::uint64_t bytes, bool uav) {
         if (local.buffer && local.bytes >= bytes) {
             return true;
@@ -747,7 +703,6 @@ private:
     }
 
 #ifdef SLASH_RAY_DXIL
-    // A shader's root signature, from its DXIL, and a pipeline of each of its passes. Made once.
     template <std::size_t N>
     Result<void> make_pipelines(const std::array<std::span<const unsigned char>, N>& passes,
                                 Com<ID3D12RootSignature>& signature,
@@ -775,7 +730,6 @@ private:
     }
 #endif
 
-    // The resource an SDL texture holds now, and its format.
     std::pair<ID3D12Resource*, DXGI_FORMAT> native_texture(SDL_GPUTexture* texture) {
         if (texture == nullptr) {
             return {nullptr, DXGI_FORMAT_UNKNOWN};
@@ -817,8 +771,6 @@ private:
         device_->CreateShaderResourceView(nullptr, &desc, at);
     }
 
-    // A texture's view as Texture2D (or TextureCube) of every level; a depth format's as the
-    // depth it holds.
     void texture_view(D3D12_CPU_DESCRIPTOR_HANDLE at, ID3D12Resource* resource, DXGI_FORMAT format,
                       bool cube) {
         switch (format) {
@@ -857,7 +809,6 @@ private:
         device_->CreateUnorderedAccessView(resource, nullptr, &desc, at);
     }
 
-    // A buffer's view as a ByteAddressBuffer, or RWByteAddressBuffer; none without a buffer.
     void raw_srv(D3D12_CPU_DESCRIPTOR_HANDLE at, ID3D12Resource* buffer, std::uint64_t bytes) {
         D3D12_SHADER_RESOURCE_VIEW_DESC desc{};
         desc.Format = DXGI_FORMAT_R32_TYPELESS;
@@ -883,8 +834,6 @@ private:
         device_->CreateConstantBufferView(&desc, at);
     }
 
-    // A sampler: nearest or linear, clamped or repeating, at the first level, as the software
-    // device's rays sample.
     void sampler(D3D12_CPU_DESCRIPTOR_HANDLE at, bool nearest, bool repeat) {
         D3D12_SAMPLER_DESC desc{};
         desc.Filter =
@@ -901,7 +850,6 @@ private:
         device_->CreateSampler(&desc, at);
     }
 
-    // A slot whose last frame the GPU has run.
     Slot& free_slot() {
         const auto* const markers = static_cast<const volatile std::uint32_t*>(markers_.mapped);
         const auto done = [&](std::size_t i) {
@@ -918,7 +866,6 @@ private:
             }
             SDL_WaitForGPUIdle(sdl_);
         }
-        // Recorded into a command buffer that was never submitted: nothing uses it.
         Slot& slot = slots_.at(next_slot_);
         next_slot_ = (next_slot_ + 1) % kSlots;
         slot.recorded = false;
@@ -936,8 +883,6 @@ private:
         return true;
     }
 
-    // Lets go of meshes' structures no frame in flight can use: those replaced or unused for as
-    // many frames as there are slots.
     void release_unused() {
         for (auto it = meshes_.begin(); it != meshes_.end();) {
             if (it->second.used + (2 * kSlots) < frame_) {
@@ -962,8 +907,6 @@ private:
         }
     }
 
-    // Copies a draw's triangles out of its mesh's SDL buffers, which rest as vertex and index
-    // buffers between SDL's passes.
     Result<MeshStructure> copy_mesh(ID3D12GraphicsCommandList4* list, const RayDraw& draw) {
         auto* const vertices =
             static_cast<ID3D12Resource*>(SDL_SlashGPUNativeBuffer(sdl_, draw.vertices));
@@ -1000,7 +943,6 @@ private:
         return out;
     }
 
-    // Builds the bottom-level structures of meshes copied this frame.
     Result<void> build_meshes(ID3D12GraphicsCommandList4* list,
                               std::span<MeshStructure* const> meshes) {
         std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geometries(meshes.size());
@@ -1010,7 +952,6 @@ private:
             MeshStructure& mesh = *meshes[i];
             D3D12_RAYTRACING_GEOMETRY_DESC& geometry = geometries[i];
             geometry.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
-            // Not opaque, so rays can ask which draw casts for which light.
             geometry.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NONE;
             geometry.Triangles.VertexBuffer.StartAddress =
                 mesh.vertices.buffer->GetGPUVirtualAddress();
@@ -1045,7 +986,6 @@ private:
                 mesh_scratch_.buffer->GetGPUVirtualAddress() + scratch_at[i];
             list->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
         }
-        // The top level's build reads them.
         const D3D12_RESOURCE_BARRIER built = uav_barrier(nullptr);
         list->ResourceBarrier(1, &built);
         std::swap(move.Transition.StateBefore, move.Transition.StateAfter);
@@ -1064,8 +1004,6 @@ private:
         return inputs;
     }
 
-    // Builds slot's top-level structure over instances, and fills its draws' layers. A frame
-    // without instances gets one with none, which no ray meets.
     Result<void> build_top(ID3D12GraphicsCommandList4* list, Slot& slot,
                            std::span<const D3D12_RAYTRACING_INSTANCE_DESC> instances,
                            std::span<const std::uint32_t> layers) {
@@ -1111,14 +1049,12 @@ private:
         build.DestAccelerationStructureData = slot.top.buffer->GetGPUVirtualAddress();
         build.ScratchAccelerationStructureData = slot.scratch.buffer->GetGPUVirtualAddress();
         list->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
-        // The traces read it.
         std::array<D3D12_RESOURCE_BARRIER, 2> after{uav_barrier(slot.top.buffer.get()), move};
         std::swap(after[1].Transition.StateBefore, after[1].Transition.StateAfter);
         list->ResourceBarrier(2, after.data());
         return {};
     }
 
-    // SDL's textures rest where shaders sample them between its passes; the rays write some.
     static void move_outputs(ID3D12GraphicsCommandList4* list,
                              std::span<ID3D12Resource* const> outputs, bool to_write) {
         std::vector<D3D12_RESOURCE_BARRIER> moves;
@@ -1131,8 +1067,6 @@ private:
         list->ResourceBarrier(static_cast<UINT>(moves.size()), moves.data());
     }
 
-    // The visibilities of the lights with ray slots and the ambient occlusion, into targets'
-    // first three outputs.
     Result<void> trace_shadows(ID3D12GraphicsCommandList4* list, Slot& slot, const RayWork& work,
                                const RayShadowFrame& frame, const RayTargets& targets,
                                ID3D12Resource* depth, ID3D12Resource* normals, bool every_layer) {
@@ -1146,8 +1080,6 @@ private:
                              "a texture rays use has no Direct3D 12 resource"};
             }
         }
-        // By binding: the structure, depth, normals, two visibilities, the uniforms, the draws'
-        // layers and the occlusion.
         const auto& slots = shaders::kRayShadowsHlslSlots;
         ID3D12DescriptorHeap* views = slot.views.get();
         ID3D12DescriptorHeap* samplers = slot.samplers.get();
@@ -1178,9 +1110,6 @@ private:
         return {};
     }
 
-    // The reflections and the ambient light, into targets' last three outputs: the draws each
-    // instance stands for as records the shader shades them by, their textures, the lights and
-    // the environment.
     Result<void> trace_light(ID3D12GraphicsCommandList4* list, Slot& slot,
                              std::span<const RayDraw> draws, std::span<MeshStructure* const> placed,
                              std::span<const std::size_t> instanced,
@@ -1189,7 +1118,6 @@ private:
                              const RayTargets& targets, ID3D12Resource* depth,
                              ID3D12Resource* normals) {
         const RayLighting& lighting = *work.lighting;
-        // Its meshes' views follow the table's own; a record names them by their places there.
         RayTextureTable textures;
         std::vector<RayDrawRecord> records;
         records.reserve(instanced.size());
@@ -1231,8 +1159,6 @@ private:
                          "a texture rays use has no Direct3D 12 resource"};
         }
 
-        // A path-traced target's sums, kept from frame to frame, started over at zero when
-        // asked; other frames have none.
         Local* sums = nullptr;
         bool clear_sums = false;
         if (work.paths) {
@@ -1240,7 +1166,6 @@ private:
             PathSums& kept = path_sums_[work.paths->target];
             clear_sums = work.paths->restart;
             if (kept.buffer.bytes != bytes) {
-                // New buffers start out zero.
                 if (kept.buffer.buffer) {
                     retired_buffers_.push_back(std::move(kept.buffer.buffer));
                 }
@@ -1256,9 +1181,6 @@ private:
             sums = &kept.buffer;
         }
 
-        // By binding: the structure, depth, normals, the reflections, the frame, the draws, the
-        // lights, the environment, the textures, the ambient light as traced and as smoothed,
-        // the paths' sums, the background, then the meshes' vertices and indices.
         const auto& slots = shaders::kRayLightHlslSlots;
         ID3D12DescriptorHeap* views = slot.views.get();
         ID3D12DescriptorHeap* samplers = slot.samplers.get();
@@ -1313,7 +1235,6 @@ private:
 
         move_outputs(list, outputs, true);
         if (clear_sums) {
-            // A clear takes the view in the bound heap and the same view in one the CPU reads.
             const std::uint32_t place = view_base + static_cast<std::uint32_t>(slots[11][0]);
             const D3D12_CPU_DESCRIPTOR_HANDLE cpu =
                 view_at(clears_.get(), static_cast<std::uint32_t>(&slot - slots_.data()));
@@ -1331,7 +1252,6 @@ private:
             list->SetPipelineState(light_pipelines_.at(pass).get());
             dispatch_frame(list, frame);
         };
-        // The smoothing reads what each pixel's neighbors traced, and the average the sums.
         const auto wait = [&] {
             const D3D12_RESOURCE_BARRIER written = uav_barrier(nullptr);
             list->ResourceBarrier(1, &written);
@@ -1358,7 +1278,6 @@ private:
                        (frame.height + kRayGroupSize - 1) / kRayGroupSize, 1);
     }
 
-    // Records into a command buffer of its own, submits it and waits for it.
     template <typename F>
     Result<void> run_commands(F&& record) {
         SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(sdl_);
@@ -1401,9 +1320,9 @@ private:
     Com<ID3D12Device5> device_;
     std::uint32_t view_step_ = 0;
     std::uint32_t sampler_step_ = 0;
-    std::uint32_t shadow_views_ = 0;    // the shadows' table's size, where the light's starts
-    std::uint32_t light_views_ = 0;     // the light's, before its meshes
-    std::uint32_t shadow_samplers_ = 0; // likewise for samplers
+    std::uint32_t shadow_views_ = 0;
+    std::uint32_t light_views_ = 0;
+    std::uint32_t shadow_samplers_ = 0;
     Com<ID3D12RootSignature> shadows_signature_;
     Com<ID3D12PipelineState> shadows_;
     Com<ID3D12RootSignature> light_signature_;
@@ -1411,8 +1330,8 @@ private:
     Com<ID3D12RootSignature> bake_signature_;
     std::array<Com<ID3D12PipelineState>, kBakePasses> bake_pipelines_{};
     std::array<Slot, kSlots> slots_{};
-    Upload markers_;                   // each slot's last frame the GPU ran, in readback memory
-    Com<ID3D12DescriptorHeap> clears_; // the CPU's copies of views cleared, a slot each
+    Upload markers_;
+    Com<ID3D12DescriptorHeap> clears_;
     std::size_t next_slot_ = 0;
     std::uint64_t frame_ = 0;
     std::map<MeshKey, MeshStructure> meshes_;
@@ -1423,7 +1342,7 @@ private:
     Local mesh_scratch_;
 };
 
-} // namespace
+}
 
 std::unique_ptr<GpuRays> make_d3d12_rays(SDL_GPUDevice* device) {
 #ifdef SLASH_RAY_DXIL
@@ -1440,7 +1359,6 @@ std::unique_ptr<GpuRays> make_d3d12_rays(SDL_GPUDevice* device) {
     if (FAILED(static_cast<ID3D12Device*>(logical)->QueryInterface(IID_PPV_ARGS(d3d12.put())))) {
         return nullptr;
     }
-    // Inline ray queries, shader model 6.5 and descriptor tables as large as the light's.
     D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5{};
     D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
     D3D12_FEATURE_DATA_SHADER_MODEL model{D3D_SHADER_MODEL_6_5};
@@ -1468,7 +1386,7 @@ std::unique_ptr<GpuRays> make_d3d12_rays(SDL_GPUDevice* device) {
 #endif
 }
 
-} // namespace slash::render::detail
+}
 
 #else
 
@@ -1478,6 +1396,6 @@ std::unique_ptr<GpuRays> make_d3d12_rays(SDL_GPUDevice* /*device*/) {
     return nullptr;
 }
 
-} // namespace slash::render::detail
+}
 
 #endif

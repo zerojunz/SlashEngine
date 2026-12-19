@@ -1,5 +1,3 @@
-// Slats with gaps between them, cut out where ALPHA is under the threshold. The wind leans the
-// top of the fence, and its shadow with it, as vertex() moves the corners.
 void vertex() {
     VERTEX.x += sin(TIME * 3.0) * wind * (VERTEX.y + 0.4);
 }

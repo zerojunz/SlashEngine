@@ -1,16 +1,12 @@
-// The entry point of every game executable. SDL's main callbacks drive the loop, so the same code
-// runs on desktops, on phones and on the web, where the browser owns the main loop.
 #define SDL_MAIN_USE_CALLBACKS 1
 
 #include "slash/core/json.hpp"
 #include "slash/core/log.hpp"
 #include "slash/runtime/game.hpp"
 #include "slash/world/game_module.hpp"
-// Games with a providers.json, and slash-game, ask language models.
 #ifdef SLASH_GAME_AI
 #include "slash/ai/world.hpp"
 #endif
-// Games that send analytics to a server of their own POST them with engine/ai's HTTP client.
 #include "slash/ai/transport.hpp"
 #include "slash/net/http.hpp"
 
@@ -28,24 +24,19 @@
 #include <android/log.h>
 #endif
 
-// An export links the game's own code in (export/CMakeLists.txt); slash-game loads it instead.
 #ifdef SLASH_GAMEPLAY_LINKED
 extern "C" void slash_game_module(slash::world::GameModule& game);
 #endif
-// An export whose SDK packages have glue code writes this, registering their backends.
 #ifdef SLASH_SDK_REGISTER
 void slash_sdk_register(slash::services::Backends& backends);
 #endif
 
-// An export whose plugins are compiled or linked in writes this, naming their entry functions.
 #ifdef SLASH_GAME_PLUGINS
 void slash_game_plugins(std::map<std::string, SlashPluginEntry, std::less<>>& plugins);
 #endif
 
 namespace {
 
-// Results such as the summary go to stdout, or to logcat on Android, where slash-cli export
-// --test reads them.
 void print_line(const std::string& text) {
 #ifdef __ANDROID__
     __android_log_write(ANDROID_LOG_INFO, "SlashEngine", text.c_str());
@@ -56,7 +47,7 @@ void print_line(const std::string& text) {
 #endif
 }
 
-} // namespace
+}
 
 SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
     std::vector<std::string> args;
@@ -75,7 +66,6 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
         return SDL_APP_FAILURE;
     }
 #ifdef SLASH_GAME_SERVER
-    // A dedicated server export always runs as one.
     options.value().server = true;
 #endif
 #ifdef SLASH_GAMEPLAY_LINKED
@@ -102,7 +92,6 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
             });
     };
 #endif
-    // Game code's HTTP requests go through engine/ai's client, one after another.
     options.value().http_sender = [](slash::net::HttpRequest request,
                                      std::function<void(slash::net::HttpReply)> done) {
         slash::ai::HttpRequest sent;
@@ -132,14 +121,11 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[]) {
         return SDL_APP_FAILURE;
     }
 #ifdef SLASH_GAME_AI
-    // Headless runs wait for each reply, so they repeat; a window never waits on a model.
     slash::ai::install(game.value()->world(),
                        {.open = {.project_root = game.value()->data_dir(), .write_replays = false},
                         .wait = game.value()->headless()});
 #endif
     if (!game.value()->headless() || game.value()->server()) {
-        // Without a renderer to pace frames with vsync, iterate at the tick rate instead of
-        // spinning, as a server does too. Browsers ignore this and use animation frames.
         const std::string rate = std::to_string(game.value()->project().tick_hz);
         SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, rate.c_str());
     }

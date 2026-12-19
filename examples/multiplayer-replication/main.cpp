@@ -1,7 +1,3 @@
-// Three worlds in one program share an arena over ENet, replicated: the server spawns a player for
-// each client, which the client then moves, bullets that fly on every peer and change color when
-// they hit, and a treasure only alice can see; bullets and a player that leaves are despawned
-// everywhere. IDs change every run, so the output names peers by role.
 #include "slash/net/enet.hpp"
 #include "slash/net/multiplayer.hpp"
 #include "slash/world/component_registry.hpp"
@@ -24,7 +20,6 @@ using namespace slash;
 
 namespace {
 
-// A bullet: its position is synced every tick, its color when it changes.
 constexpr std::string_view kBullet = R"({
   "components": {
     "Transform2D": {},
@@ -37,7 +32,6 @@ constexpr std::string_view kBullet = R"({
   "format": 1
 })";
 
-// The arena every peer loads: where things are spawned, and the spawner.
 constexpr std::string_view kArena = R"({
   "entities": {
     "arena": {"components": {"Transform2D": {}}},
@@ -48,7 +42,7 @@ constexpr std::string_view kArena = R"({
   "format": 1
 })";
 
-std::map<int, std::string> names; // peer ID to role
+std::map<int, std::string> names;
 
 std::string name_of(int peer) {
     const auto found = names.find(peer);
@@ -63,7 +57,6 @@ std::string position_of(const world::World& world, std::string_view id) {
     return text;
 }
 
-// A player, made the same way on every peer from the spawn's data, answering to its client.
 Result<entt::entity> make_player(world::World& w, std::string_view id, const json::Value& data) {
     json::Value components = json::Object{
         {"Transform2D", json::Object{{"position", *data.find("at")}}},
@@ -78,7 +71,6 @@ Result<entt::entity> make_player(world::World& w, std::string_view id, const jso
     return w.find(id);
 }
 
-// One machine: its world with the arena, and what happened in it.
 struct Machine {
     std::string name;
     world::ComponentRegistry components;
@@ -110,7 +102,6 @@ struct Machine {
 
     [[nodiscard]] net::Multiplayer& multiplayer() const { return net::multiplayer(*world); }
 
-    // Places an entity under the arena, as gameplay code does; the spawner sees it there.
     void place(std::string_view id, std::string_view prefab, Vec2 at) const {
         const json::Value scene = json::Object{
             {"entities",
@@ -133,7 +124,6 @@ struct Machine {
     }
 };
 
-// Steps every world, a tick each, until done says so (up to five seconds).
 void step_until(std::initializer_list<Machine*> machines, const std::function<bool()>& done) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (!done() && std::chrono::steady_clock::now() < deadline) {
@@ -149,7 +139,7 @@ void step_for(std::initializer_list<Machine*> machines, int milliseconds) {
     step_until(machines, [&] { return std::chrono::steady_clock::now() >= until; });
 }
 
-} // namespace
+}
 
 int main() {
     if (!net::enet_supported()) {

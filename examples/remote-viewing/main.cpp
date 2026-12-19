@@ -1,13 +1,3 @@
-// Remote viewing: a person away from the machine asks their own agent how another agent's work is
-// going, and that agent looks in and steers through the engine, whichever vendor each one is.
-//
-// The working agent's session journals its commands and serves itself to watchers, as slash-mcp's
-// do. A second agent's session (its own journal, as any slash-mcp or slash-cli rpc has) calls
-// work.view with "session" naming the first: the call goes through the first session's watch
-// server and comes back with its world drawn as it is now, its plan and its last lines. It pauses
-// the first agent, leaves it a note and lets it go on, then gets the way there in one picture
-// (work.timeline) and a page to hand on (work.report). Once the first session ends, work.view
-// shows it from its files. Both journals run on fixed clocks so the output repeats.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -40,10 +30,8 @@ namespace server = slash::server;
 namespace work = slash::command::work;
 
 constexpr std::string_view kWorker = "20261122-140000-y4rd";
-constexpr std::int64_t kStart = 1795356000000; // 2026-11-22T14:00:00Z
+constexpr std::int64_t kStart = 1795356000000;
 
-// A session as a host makes one: journaled, with a history recorder (checkpoints are kept in the
-// project history), on a clock that starts at `start` and moves a second each time it is read.
 struct Host {
     slash::world::ComponentRegistry components;
     command::Registry commands;
@@ -89,7 +77,6 @@ command::Reply work_call(command::Session& session, std::string_view name,
     return reply;
 }
 
-// The size of the PNG a reply carries, or "none".
 std::string picture(const json::Value& reply) {
     const json::Value* png = reply.find("png");
     if (png == nullptr) {
@@ -112,10 +99,9 @@ std::size_t count(std::string_view text, std::string_view what) {
     return found;
 }
 
-} // namespace
+}
 
 int main() {
-    // A host installs this at start, so work commands naming another live session reach it.
     server::install_work_forwarder();
 
     Host helper("20261122-141500-h3lp", kStart + 900000);
@@ -137,8 +123,6 @@ int main() {
             "Polygon2D": {"polygon": [[0, 0], [48, 0], [48, 48], [0, 48]]}}})");
         work_call(*worker.session, "work.checkpoint", R"({"label": "first crate"})");
 
-        // The helper's calls go through the worker's watch server, which answers between the
-        // worker's commands, as slash-mcp does.
         const auto ask = [&](std::string_view name, const std::string& params) {
             std::printf("helper: %.*s\n", static_cast<int>(name.size()), name.data());
             auto future = std::async(std::launch::async, [&] {
@@ -172,9 +156,8 @@ int main() {
                   R"({"id": "crate", "components": {"Transform2D": {"position": [500, 252]}}})");
         work_call(*worker.session, "scene.save", R"({"path": "yard.scene.json"})");
 
-        // Its own session is not another: steering it is a person's job, through a watcher.
         ask("work.pause", R"({"session": "20261122-141500-h3lp", "why": "no"})");
-    } // the worker's session ends
+    }
 
     const command::Reply timeline =
         helper.session->call("work.timeline", json::parse("{" + named + R"(, "width": 160,

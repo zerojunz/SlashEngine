@@ -1,11 +1,3 @@
-// ShaderVm: SPIR-V run on the CPU, for the software device and material.eval. Modules are
-// decoded once into instructions over registers; a run executes them for up to four lanes at a
-// time, each register holding one 32-bit word per lane. SPIR-V forbids recursion, so each id
-// has one register for the whole run and a call needs only a return address.
-//
-// Lanes run together while they agree on every branch, which is what derivatives need. When they
-// branch apart, each goes on alone to the end of the run, with derivatives of 0 from then on: a
-// GPU's derivatives are undefined there anyway.
 
 #include "mesh_shading.hpp"
 
@@ -23,8 +15,6 @@
 namespace slash::render {
 namespace {
 
-// SPIR-V's opcodes, storage classes and decorations used here, from the specification's binary
-// section.
 namespace spv {
 
 enum Op : std::uint16_t {
@@ -219,7 +209,6 @@ enum Decoration : std::uint8_t {
     Offset = 35,
 };
 
-// GLSL.std.450's instructions.
 enum Glsl : std::uint8_t {
     Round = 1,
     RoundEven = 2,
@@ -298,7 +287,6 @@ enum Glsl : std::uint8_t {
     NClamp = 81,
 };
 
-// Image operand bits.
 constexpr std::uint32_t kBias = 0x1;
 constexpr std::uint32_t kLod = 0x2;
 constexpr std::uint32_t kGrad = 0x4;
@@ -308,7 +296,7 @@ constexpr std::uint32_t kConstOffsets = 0x20;
 constexpr std::uint32_t kSample = 0x40;
 constexpr std::uint32_t kMinLod = 0x80;
 
-} // namespace spv
+}
 
 constexpr std::uint32_t kMagic = 0x07230203;
 constexpr std::uint8_t kAllLanes = 0xF;
@@ -333,11 +321,11 @@ enum class Kind : std::uint8_t {
 
 struct TypeInfo {
     Kind kind = Kind::None;
-    std::uint32_t element = 0; // vector, matrix and array elements; a pointer's pointee
-    std::uint32_t count = 0;   // components, columns or array length
-    std::uint32_t words = 0;   // 32-bit words in a value, every component flattened
+    std::uint32_t element = 0;
+    std::uint32_t count = 0;
+    std::uint32_t words = 0;
     std::vector<std::uint32_t> members;
-    std::vector<std::uint32_t> member_words; // where each member starts among the words
+    std::vector<std::uint32_t> member_words;
 };
 
 struct MemberLayout {
@@ -356,21 +344,21 @@ struct Decorations {
 
 struct VariableInfo {
     std::uint32_t storage = 0;
-    std::uint32_t type = 0; // the pointee
+    std::uint32_t type = 0;
     std::uint32_t words = 0;
-    std::uint32_t base = 0; // in memory, for private, function, input and output variables
+    std::uint32_t base = 0;
     std::uint32_t binding = 0;
     std::optional<std::uint32_t> location;
     std::uint32_t initializer = 0;
-    std::vector<std::uint32_t> byte_offsets; // uniform buffers: each word's byte offset
+    std::vector<std::uint32_t> byte_offsets;
 };
 
 struct Inst {
     std::uint16_t op = 0;
-    std::uint16_t count = 0;  // operands
-    std::uint32_t first = 0;  // in operands
-    std::uint32_t result = 0; // its result's id, or 0
-    std::uint32_t words = 0;  // its result's words
+    std::uint16_t count = 0;
+    std::uint32_t first = 0;
+    std::uint32_t result = 0;
+    std::uint32_t words = 0;
 };
 
 struct FunctionInfo {
@@ -378,7 +366,6 @@ struct FunctionInfo {
     std::vector<std::uint32_t> params;
 };
 
-// A pointer is a variable and a word in it, kept in one register word.
 constexpr std::uint32_t kPointerShift = 16;
 constexpr std::uint32_t kPointerMask = 0xFFFF;
 
@@ -418,7 +405,6 @@ std::uint32_t from_int(std::int32_t value) {
     return same_bits<std::uint32_t>(value);
 }
 
-// float to int as Direct3D converts: toward 0, saturating, NaN to 0.
 std::int32_t float_to_int(float value) {
     if (std::isnan(value)) {
         return 0;
@@ -442,7 +428,6 @@ std::uint32_t float_to_uint(float value) {
     return static_cast<std::uint32_t>(value);
 }
 
-// IEEE half precision, rounded to nearest even, as GPUs pack it.
 std::uint32_t to_half(float value) {
     const std::uint32_t bits = from_float(value);
     const std::uint32_t sign = (bits >> 16U) & 0x8000U;
@@ -504,7 +489,6 @@ float determinant2(float a, float b, float c, float d) {
     return (a * d) - (b * c);
 }
 
-// A column-major n x n matrix's determinant, by cofactors.
 float determinant(const std::vector<float>& m, std::uint32_t n) {
     const auto at = [&](std::uint32_t column, std::uint32_t row) {
         return m.at((column * n) + row);
@@ -529,28 +513,27 @@ float determinant(const std::vector<float>& m, std::uint32_t n) {
     return total;
 }
 
-} // namespace
+}
 
 struct ShaderVm::Module {
     std::vector<TypeInfo> types;
     std::vector<Decorations> decorations;
-    std::vector<std::uint32_t> type_of; // each id's result type
-    std::vector<std::uint32_t> base;    // each value's first register word
-    std::vector<std::uint32_t> var_of;  // each variable id's index in variables
+    std::vector<std::uint32_t> type_of;
+    std::vector<std::uint32_t> base;
+    std::vector<std::uint32_t> var_of;
     std::vector<std::uint32_t> label_pc;
-    std::vector<FunctionInfo> functions; // by function id
+    std::vector<FunctionInfo> functions;
     std::vector<VariableInfo> variables{1};
     std::vector<Inst> code;
     std::vector<std::uint32_t> operands;
-    std::vector<std::uint32_t> regs;   // word w of value v, lane l: (base[v] + w) * 4 + l
-    std::vector<std::uint32_t> memory; // variables, laid out likewise
+    std::vector<std::uint32_t> regs;
+    std::vector<std::uint32_t> memory;
     std::uint32_t register_words = 0;
     std::uint32_t memory_words = 0;
     std::uint32_t entry = 0;
     std::uint32_t glsl = 0;
     std::vector<std::uint32_t> ignored_sets;
 
-    // A run's state.
     struct Frame {
         std::uint32_t return_pc = 0;
         std::uint32_t block = 0;
@@ -569,14 +552,11 @@ struct ShaderVm::Module {
     std::vector<std::uint32_t> phi_ids;
     std::vector<std::uint32_t> phi_values;
 
-    // A value's word in a lane. Modules come from the shader tools, but an id or word out of
-    // range reads a spare word rather than past the registers.
     [[nodiscard]] std::uint32_t& reg(std::uint32_t id, std::uint32_t word, std::size_t lane) {
         const std::size_t index =
             ((std::size_t{id < base.size() ? base[id] : register_words} + word) * kLanes) + lane;
         return regs[index < regs.size() ? index : regs.size() - kLanes + lane];
     }
-    // A variable's word in a lane, for loads and copies.
     [[nodiscard]] std::uint32_t read(const VariableInfo& variable, std::uint32_t word,
                                      std::size_t lane) const {
         if (variable.words == 0) {
@@ -780,7 +760,6 @@ bool supported_instruction(std::uint16_t op) {
     }
 }
 
-// Whether an instruction in a function body has a result type and result id first.
 bool has_result(std::uint16_t op) {
     switch (op) {
     case spv::Store:
@@ -885,7 +864,7 @@ bool is_glsl_supported(std::uint32_t instruction) {
     }
 }
 
-} // namespace
+}
 
 Result<void> ShaderVm::Module::add_type(std::uint16_t op, std::span<const std::uint32_t> ops) {
     const std::uint32_t id = ops[0];
@@ -950,7 +929,6 @@ Result<void> ShaderVm::Module::add_type(std::uint16_t op, std::span<const std::u
         }
         std::uint32_t count = ops[2];
         if (op == spv::TypeArray) {
-            // The length is a constant's id.
             if (ops[2] >= base.size() || type_of[ops[2]] == 0) {
                 return bad("an array's length isn't a constant");
             }
@@ -999,7 +977,6 @@ Result<void> ShaderVm::Module::add_type(std::uint16_t op, std::span<const std::u
         if (auto ok = need(8); !ok) {
             return ok;
         }
-        // Dim 1 is 2D; arrayed, multisampled and storage images aren't sampled here.
         if (ops[2] != 1 || ops[4] != 0 || ops[5] != 0 || ops[6] == 2) {
             return bad("the shader uses a texture that isn't a plain Texture2D");
         }
@@ -1063,7 +1040,7 @@ Result<void> ShaderVm::Module::add_constant(std::uint16_t op, std::span<const st
             }
         }
         break;
-    default: // ConstantNull and Undef
+    default:
         break;
     }
     values.resize(words, 0);
@@ -1281,7 +1258,6 @@ Result<void> ShaderVm::Module::load(std::span<const std::uint32_t> words) {
             if (auto ok = need(2); !ok) {
                 return ok;
             }
-            // Vertex is 0 and Fragment 4.
             if (ops[0] != 0 && ops[0] != 4) {
                 return bad("the CPU runs vertex and fragment entry points only");
             }
@@ -1394,7 +1370,6 @@ Result<void> ShaderVm::Module::load(std::span<const std::uint32_t> words) {
                 }
                 continue;
             }
-            // A function's variable: made like a private one, set when the instruction runs.
             if (auto ok = need(3); !ok) {
                 return ok;
             }
@@ -1478,7 +1453,7 @@ Result<void> ShaderVm::Module::load(std::span<const std::uint32_t> words) {
                 }
                 if (std::find(ignored_sets.begin(), ignored_sets.end(), ops[2]) !=
                     ignored_sets.end()) {
-                    continue; // debug information
+                    continue;
                 }
                 if (ops[2] != glsl || !is_glsl_supported(ops[3])) {
                     return bad("the shader uses GLSL.std.450 instruction " +
@@ -1502,7 +1477,6 @@ Result<void> ShaderVm::Module::load(std::span<const std::uint32_t> words) {
     if (entry == 0 || entry >= functions.size() || functions[entry].first_label == 0) {
         return bad("the module has no entry point");
     }
-    // A few spare words past the last value, which ids and words out of range read instead.
     regs.resize((std::size_t{register_words} + kSpareWords) * kLanes, 0);
     memory.resize(std::size_t{memory_words} * kLanes, 0);
     for (const FunctionInfo& info : functions) {
@@ -1517,7 +1491,6 @@ void ShaderVm::Module::enter_block(Thread& thread, std::uint32_t label) {
     const std::uint32_t from = label < label_pc.size() ? thread.block : 0;
     thread.block = label;
     thread.pc = label < label_pc.size() ? label_pc[label] : static_cast<std::uint32_t>(code.size());
-    // Phis read their values all at once, then write them.
     phi_ids.clear();
     phi_values.clear();
     std::uint32_t pc = thread.pc;
@@ -1643,7 +1616,6 @@ void ShaderVm::Module::sample(const Inst& inst, const std::uint32_t* o, std::uin
     const std::uint32_t result = o[1];
     const std::uint32_t image = o[2];
     const std::uint32_t coordinate = o[3];
-    // Image operands: a mask, then its operands in bit order.
     std::uint32_t offset_id = 0;
     bool const_offset = false;
     if (inst.count > 4) {
@@ -1705,7 +1677,6 @@ void ShaderVm::Module::ext(const Inst& inst, const std::uint32_t* o, std::uint8_
             }
         }
     };
-    // Writes one word through the pointer in the second operand.
     const auto store_through_pointer = [&](std::size_t lane, std::uint32_t w, std::uint32_t bits) {
         const std::uint32_t target = reg(args[1], 0, lane);
         const std::uint32_t index = target >> kPointerShift;
@@ -1752,7 +1723,6 @@ void ShaderVm::Module::ext(const Inst& inst, const std::uint32_t* o, std::uint8_
             return from_float(op(to_float(x), to_float(y), to_float(z)));
         });
     };
-    // The length of a vector argument, in lane.
     const auto length = [&](std::uint32_t id, std::size_t lane) {
         float sum = 0.0F;
         for (std::uint32_t w = 0; w < words_of(id); ++w) {
@@ -1895,8 +1865,6 @@ void ShaderVm::Module::ext(const Inst& inst, const std::uint32_t* o, std::uint8_
                 m[w] = f(args[0], w, lane);
             }
             const float det = determinant(m, n);
-            // The adjugate over the determinant: the element in row i, column j is the cofactor
-            // of row j, column i.
             for (std::uint32_t j = 0; j < n; ++j) {
                 for (std::uint32_t i = 0; i < n; ++i) {
                     std::vector<float> minor;
@@ -1928,7 +1896,6 @@ void ShaderVm::Module::ext(const Inst& inst, const std::uint32_t* o, std::uint8_
                 if (instruction == spv::ModfStruct) {
                     reg(result, parts + w, lane) = from_float(whole);
                 } else {
-                    // The whole part goes through the pointer argument.
                     store_through_pointer(lane, w, from_float(whole));
                 }
             }
@@ -2175,7 +2142,6 @@ bool ShaderVm::Module::step(Thread& thread, std::vector<Thread>& pending) {
             }
         }
     };
-    // Component-wise ops over the result's words.
     const auto unary = [&](auto&& op) {
         each_lane([&](std::size_t lane) {
             for (std::uint32_t w = 0; w < words; ++w) {
@@ -2214,7 +2180,6 @@ bool ShaderVm::Module::step(Thread& thread, std::vector<Thread>& pending) {
         });
         break;
     case spv::Variable: {
-        // A function variable: points at its storage, and starts with its initializer.
         const std::uint32_t index = var_of[result];
         const VariableInfo& variable = variables[index];
         each_lane([&](std::size_t lane) {
@@ -2237,7 +2202,6 @@ bool ShaderVm::Module::step(Thread& thread, std::vector<Thread>& pending) {
     case spv::CopyMemory: {
         const std::uint32_t pointee = types[type_of[o[0]]].element;
         const std::uint32_t count = types[pointee].words;
-        // Through a scratch register: the source's value, then the store.
         std::vector<std::uint32_t> scratch(std::size_t{count} * kLanes);
         each_lane([&](std::size_t lane) {
             const std::uint32_t source = reg(o[1], 0, lane);
@@ -2347,7 +2311,6 @@ bool ShaderVm::Module::step(Thread& thread, std::vector<Thread>& pending) {
             enter_block(thread, shared.value_or(o[1]));
             break;
         }
-        // The lanes branch apart: each goes on alone.
         each_lane([&](std::size_t lane) {
             Thread alone = thread;
             alone.mask = static_cast<std::uint8_t>(1U << lane);
@@ -2888,7 +2851,6 @@ void ShaderVm::Module::run(Lanes& run_lanes,
             }
         }
     }
-    // Global variables' registers hold pointers to them.
     for (std::uint32_t id = 0; id < var_of.size(); ++id) {
         if (var_of[id] != 0 && variables[var_of[id]].storage != spv::FunctionStorage) {
             for (std::size_t lane = 0; lane < kLanes; ++lane) {
@@ -2950,4 +2912,4 @@ void ShaderVm::run(Lanes& lanes, std::span<const std::span<const std::byte>> uni
     }
 }
 
-} // namespace slash::render
+}

@@ -1,6 +1,3 @@
-// A stand-in for "slash-cli edit", for the editor.open and Scenes tab tests: appends its
-// arguments, one line, to the file FAKE_EDITOR_LOG names, then waits as an editor window would,
-// until that file is deleted (or 60 seconds pass).
 
 #include <chrono>
 #include <cstddef>
@@ -14,7 +11,6 @@ namespace {
 
 std::string environment(const char* name) {
 #if defined(_MSC_VER)
-    // MSVC deprecates getenv.
     char* value = nullptr;
     std::size_t size = 0;
     if (_dupenv_s(&value, &size, name) != 0 || value == nullptr) {
@@ -29,7 +25,7 @@ std::string environment(const char* name) {
 #endif
 }
 
-} // namespace
+}
 
 int main(int argc, char** argv) {
     const std::string log = environment("FAKE_EDITOR_LOG");
