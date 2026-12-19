@@ -1413,7 +1413,7 @@ vary by and which words of a brief move it. The engine ships 16 (`slash::scene3d
 and nature (`rock`, `stump`). Each stands on y = 0 with its origin at the middle of its footprint, has
 the points `top` and `ground`, a `checks.max_triangles` budget and a top-level part whose name ends in
 `-convcolonly`, its collision (load_model turns it into the model's collision and leaves it undrawn).
-A word whose parts the base collision no longer fits swaps it for one that does: it
+A word whose parts the built-in kinds' base collision no longer fits swaps it for one that does: it
 `remove`s `collision-convcolonly` and `add`s an extra named `collision_<what>-convcolonly` (an open
 chest's is as tall as its body, a hanging sign's are its post and its board), or only adds one where the
 base collision stays right (a lamp post's `double`). The points belong to the kind's whole shape, and a
@@ -1457,18 +1457,21 @@ understood nor ignored.
 | Table | Words |
 | --- | --- |
 | Sizes, a lean on the parameters of that name the kind has (a word with none is ignored) | `tall` height 1, `short` height 0, `squat` height 0 and width 1, `wide` width 1, `narrow` width 0, `long` depth 1 (length 1 when the kind has a length and no depth), `small` and `large` every one of height, width, depth, radius and length at 0 or 1, `round` radius 1 |
-| Materials, for the slot named right after the word ("iron trim"), else the `primary` one | `wood`, `oak`, `pine`, `iron`, `brass`, `stone`, `marble`, `cloth`, `wicker`, `painted` |
+| Materials, for the slot named right after the word ("iron trim"), else the `primary` one. A material word targets a slot named by one word (letters and digits), so a project kind's slot named with `_` can't be targeted by a brief | `wood`, `oak`, `pine`, `iron`, `brass`, `stone`, `marble`, `cloth`, `wicker`, `painted` |
 | Colors, as a material word, the slot's word becoming the color itself (painted in it) | `red`, `orange`, `yellow`, `green`, `blue`, `purple`, `white`, `black`, `grey`, `gray`, `brown` |
 | Age, the wish's age | `new` 0, `worn` 0.4, `weathered` 0.6, `old` 0.7, `ancient` 0.9 |
 | Weather, kept in order | `rusty`, `mossy`, `dusty` |
 
 A count phrase takes the number word (`one` to `twelve`) or digits (1 to 99) right before it,
-rounded and held in the parameter's range. `make_prop_recipe(kind, wish, seed)` then draws every ranged
-parameter in name order with splitmix64 seeded from the hash of the kind's name xor the seed, so a lean
-moves no other draw, puts leaned and counted parameters where the wish says, rounds to 0.001 (a
-parameter is drawn as a whole number, a count of shelves, only when its value and both ends of its
-range are whole numbers, and is then drawn in [low, high]; otherwise it is a real in its range), adds and removes parts, and writes the recipe with a
-`prop` block of just `kind` and `seed` (`prop.generate` adds the `brief`, a string: the brief the recipe was read from, which its material files are made from again; a recipe made from parts has `brief` and `seed` and no `kind`): the same kind, brief and seed always make the same file.
+rounded and held in the parameter's range. `make_prop_recipe(kind, wish, seed)` then draws every
+ranged parameter in name order with splitmix64 seeded from the hash of the kind's name xor the seed,
+so a lean moves no other draw, puts leaned and counted parameters where the wish says, and rounds to
+0.001 (a parameter is drawn as a whole number, such as a count of shelves, only when its value and
+both ends of its range are whole numbers, and is then drawn in `[low, high]`; otherwise it is a real
+in its range). It adds and removes parts and writes the recipe with a `prop` block of just `kind`
+and `seed` (`prop.generate` adds the `brief`, a string: the brief the recipe was read from, which
+missing material files are made from again; a recipe made from parts has `brief` and `seed` and no
+`kind`): the same kind, brief and seed always make the same file.
 
 `prop_material(word, palette, seed)` (`slash/scene3d/prop.hpp`) writes the `.standard_material.json`
 document for a material word of those tables; a word in no table is plain `painted`, since a project
@@ -1486,7 +1489,16 @@ kind's slot may hold any word. Albedo is sRGB in [0, 1], as `albedo_color` is, a
 | `cloth` | 0.7 0.62 0.5 | 0.95 | 0 |
 | `wicker` | 0.62 0.47 0.26 | 0.85 | 0 |
 | `painted` | 0.85 0.8 0.7 (cream) | 0.55 | 0 |
-| `red`, `orange`, `yellow`, `green`, `blue`, `purple`, `white`, `black`, `grey` (`gray`), `brown` | `painted` in that color | 0.55 | 0 |
+| `red` | 0.7 0.1 0.08 | 0.55 | 0 |
+| `orange` | 0.85 0.4 0.06 | 0.55 | 0 |
+| `yellow` | 0.9 0.75 0.1 | 0.55 | 0 |
+| `green` | 0.15 0.5 0.15 | 0.55 | 0 |
+| `blue` | 0.12 0.25 0.7 | 0.55 | 0 |
+| `purple` | 0.4 0.15 0.55 | 0.55 | 0 |
+| `white` | 0.9 0.9 0.9 | 0.55 | 0 |
+| `black` | 0.05 0.05 0.05 | 0.55 | 0 |
+| `grey` (`gray`) | 0.5 0.5 0.5 | 0.55 | 0 |
+| `brown` | 0.35 0.2 0.1 | 0.55 | 0 |
 
 The seed scales the albedo by up to 4% either way (splitmix64 seeded with the hash of the word xor
 `seed * 0x9e3779b97f4a7c15`), so two props differ a little; everything is rounded to 0.001, and
@@ -1497,7 +1509,7 @@ nearest such color replaces it.
 `prop_paint(wish, model_path, slot_materials)` makes the `.paint.json` stack that ages a prop, or
 nothing when the brief had no condition word. It is a 512-pixel stack of a base layer for each
 slot (each filled with that slot's material's albedo, roughness and metallic and masked to the model
-material of the slot's name, the first with no mask so no texel is left unpainted) under a `weather`
+material of the slot's name, the first by name with no mask so no texel is left unpainted; slots sort by name) under a `weather`
 layer. The layer sets `age` only for an age word, and `rust`, `moss` or `dust` to 1 for `rusty`,
 `mossy` or `dusty`; what it leaves out takes the weather layer's defaults. A recipe builds one
 material for slots whose materials are equal, named for the first, so slots that share a word need

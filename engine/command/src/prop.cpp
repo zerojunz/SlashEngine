@@ -226,7 +226,7 @@ Result<scene3d::PropKind> find_kind(Session& session, const std::string& name) {
             }
             auto kind = scene3d::parse_prop_kind(name, doc.value());
             if (!kind) {
-                return make_error(ErrorCode::InvalidArgument, path + kind.error().message);
+                return make_error(ErrorCode::InvalidArgument, path + ": " + kind.error().message);
             }
             return kind;
         }
@@ -600,11 +600,14 @@ std::optional<Made> make_from_recipe(Session& session, const Plan& plan, const j
     scene3d::PropKind kind = stand_in_kind(plan.stem, slots);
     bool known = false;
     if (!kind_name.empty()) {
-        if (auto found = find_kind(session, kind_name); found) {
-            kind = std::move(found).value();
-            made.kind = kind;
-            known = true;
+        auto found = find_kind(session, kind_name);
+        if (!found) {
+            failed = param_error(found.error(), "/recipe");
+            return std::nullopt;
         }
+        kind = std::move(found).value();
+        made.kind = kind;
+        known = true;
     }
     made.wish = scene3d::read_prop_brief(plan.brief, kind);
     const json::Value* kind_slots = known ? slots_of(kind) : nullptr;
@@ -1447,9 +1450,46 @@ Reply prop_generate(Session& session, const json::Value& params) {
             most = limit->as_int();
         }
     }
-    if (most && static_cast<std::int64_t>(summary.triangles) > *most) {
-        return pointer("", "builds " + std::to_string(summary.triangles) + " triangles, over the " +
-                               std::to_string(*most) + " that " + budget_by + " allows");
+    if (most) {
+        if (static_cast<std::int64_t>(summary.triangles) > *most) {
+            return pointer("", "builds " + std::to_string(summary.triangles) +
+                                   " triangles, over the " + std::to_string(*most) + " that " +
+                                   budget_by + " allows");
+        }
+        const std::vector<std::string> forms = scene3d::recipe_forms(made->doc, "variants");
+        if (!forms.empty()) {
+            const std::string doc_text = json::write(made->doc);
+            const json::Array* variant_briefs =
+                plan.source != Source::Recipe && params.find("variants") != nullptr
+                    ? &params.find("variants")->as_array()
+                    : nullptr;
+            for (const std::string& form : forms) {
+                auto variant_model =
+                    scene3d::load_model(doc_text, plan.recipe_path + "::" + form, read);
+                if (!variant_model) {
+                    return pointer("/variants/" + form, variant_model.error().message);
+                }
+                const std::size_t variant_triangles =
+                    scene3d::summarize(variant_model.value()).triangles;
+                if (static_cast<std::int64_t>(variant_triangles) > *most) {
+                    std::string label = form;
+                    if (variant_briefs != nullptr) {
+                        const auto found = std::ranges::find(pointer.variants, form);
+                        if (found != pointer.variants.end()) {
+                            const auto index = static_cast<std::size_t>(
+                                std::distance(pointer.variants.begin(), found));
+                            if (index < variant_briefs->size()) {
+                                label = (*variant_briefs)[index].as_string();
+                            }
+                        }
+                    }
+                    return pointer("/variants/" + form,
+                                   "variant " + quoted(label) + " builds " +
+                                       std::to_string(variant_triangles) + " triangles, over the " +
+                                       std::to_string(*most) + " that " + budget_by + " allows");
+                }
+            }
+        }
     }
 
     // Every file's bytes, before any is staged.
@@ -1672,16 +1712,9 @@ void register_prop_commands(Registry& registry) {
     registry.add({
         .name = "prop.generate",
         .description =
-            "Makes a prop: a .model.json recipe and a .standard_material.json file for each of "
-            "its materials. Give one of kind (a built-in one such as crate or lamp_post, or a "
-            "saved props/kinds/<kind>.model.json), parts (recipe parts you write, with a "
-            "collision box fit to them) or recipe (a prop made before, to make its material "
-            "files again). A brief (\"a tall weathered oak crate with iron bands\") moves a "
-            "kind's parameters and materials; the same kind, brief and seed make the same "
-            "bytes. Also writes the prop's .glb (painted with baked textures when the brief "
-            "says it is weathered, rusty, old and so on) and a 3D prefab, and variants "
-            "(briefs such as \"broken\") as forms of the recipe. Returns the files, what the "
-            "brief understood and ignored, size, triangles, painted and the variants.",
+            "Makes a prop recipe (.model.json) and its materials from a kind, parts, or an "
+            "existing recipe, with optional variants, painted .glb and 3D prefab. See "
+            "docs/reference/commands.md#propgenerate.",
         .capabilities = {Read, Edit, Filesystem},
         .effect = Effect::Edit,
         .params = params_schema(

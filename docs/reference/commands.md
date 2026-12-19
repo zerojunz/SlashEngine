@@ -1423,10 +1423,13 @@ giving `old_lantern`; a name with none fails at `/name`). Give exactly one of:
   `parameters`, `materials` and `points` as its. A `collision-convcolonly` box fit to the built
   parts' bounds is added unless a part's name already ends in `-col`, `-colonly`, `-convcol` or
   `-convcolonly`.
-- `recipe`: a prop recipe made before. It stays as it is, and the material files it names under
-  its own name are made again from the `prop` block it was written with (`kind`, `seed` and
-  `brief`), so a `brief` or `seed` given with it fails at `/brief` or `/seed`. `name` and `out` may be left out, and stand for the file's name and folder; if given
-  they must match, or fail at `/name` or `/out`.
+- `recipe`: a prop recipe made before. The recipe, its material files and its `.paint.json` are
+  source: recipe mode keeps the ones that exist and makes only what is missing from the `prop`
+  block it was written with (`kind`, `seed` and `brief`), so a `brief` or `seed` given with it
+  fails at `/brief` or `/seed`. To retint from the brief, delete the material file or call with
+  `kind` again. A missing or unparseable `prop.kind` fails at `/recipe`. `name` and `out` may be
+  left out, and stand for the file's name and folder; if given they must match, or fail at `/name`
+  or `/out`.
 
 A `brief` (`"a tall weathered oak crate with iron bands"`) moves the kind's parameters, parts and
 material words, as the [prop kinds](scene-format.md#prop-kinds) page says; with `parts` it reads
@@ -1444,10 +1447,12 @@ same bytes. The recipe's `prop` block holds `{kind, seed, brief}` (`brief` only 
 given); a recipe made of parts has `{seed, brief}` when it had a brief and none otherwise.
 
 `save_kind` (`^[a-z0-9_]+$`) also writes `props/kinds/<save_kind>.model.json`: the recipe with its
-materials inline (without its `variants`) and a `prop` block with `group: "project"`, the kind's (else the first
-material's) `primary`, each material's word as `slots` (`null` when the slot had no word, so using
-the kind later keeps its inline material unless a brief names one), `ranges` of every numeric parameter a
-quarter either way of its value, the source kind's `words` the brief used (with their `extras`)
+materials inline (without its `variants`) and a `prop` block with `group: "project"`, the kind's
+(else the first material's) `primary`, each material's word as `slots` (`null` when the slot had no
+word, so using the kind later keeps its inline material unless a brief names one), `ranges` of
+every numeric parameter a quarter either way of its value (whole-number parameters keep whole ends,
+never below 1 for values of at least 1; intersected with the source kind's range when it has one),
+the source kind's `words` the brief used (including count words by their key, with their `extras`)
 and `checks.max_triangles` (the source kind's, else the storyboard's budget, else twice the
 triangles, at least 1000). A kind that doesn't parse fails at `/save_kind`.
 
@@ -1480,7 +1485,10 @@ without it fails at `/export`), `glb` and `prefab`; the default is all three.
 the difference its words make over the base: parameters, materials and parts it removes (a form
 can't add parts). A variant whose words lean no parameter and set no count is the base's unleaned
 parameters drawn again with `seed + 1 + its index`, so plain names give seeded forms. The words
-of a variant that add a part or name a condition are `ignored` (variants share the base's condition);
+of a variant that add a part (including one with a collision extra, such as `chest`'s and `pot`'s
+`no lid`) or name a condition are `ignored` (variants share the base's condition; make an added or
+collision-swapped variation a prop of its own); every variant is held to the base's triangle budget,
+failing at `/variants/<index>` naming the variant's brief;
 a prop made of `parts` has no kind to read a brief for, so every word of its variants is ignored
 and its forms are empty. Two variants with the same slug fail at `/variants/<index>`. A painted
 prop also writes a `.glb` for each variant, `<out>/<name>.<variant>.glb`, its textures
@@ -1492,9 +1500,11 @@ base alone (when that file is the agent's and the recipe's brief reads no condit
 variant has nothing to age it by, and its `.glb` is not painted). The recipe's variants are edited
 in the recipe: for a painted prop, `recipe` makes the `.glb` of each form it has.
 
-With `recipe`, a `<name>.paint.json` that exists is baked as it is (an agent may have tuned it)
-and never rewritten; without one, the stack is made from the recipe's recorded brief when it
-reads a condition word, and the prop is not painted otherwise. A bake that fails is reported at
+With `recipe`, existing material files and a `<name>.paint.json` that exists are kept as they are
+(an agent may have tuned them) and never rewritten; missing material files are made from the
+recipe's `prop` block (`kind`, `seed` and `brief`), and without a paint file the stack is made from
+the recipe's recorded brief when it reads a condition word (otherwise the prop is not painted). A
+bake that fails is reported at
 `/brief` with the bake's message (at `/recipe` with `recipe`, naming the `.paint.json` when it is
 the agent's); a problem in a variant's form is at `/variants/<index>`, or `/recipe` with `recipe`,
 where the forms are the recipe's own to edit. A dry run builds every file, the bakes included, and stages none.
@@ -2162,7 +2172,7 @@ steps run in this order:
 | `pivot` | array | | Where its origin goes in its box, 0 to 1 on each axis, as `model.inspect`'s brief `pivot`: `[0.5, 0, 0.5]` stands it on the ground, centered |
 | `triangles` | integer | the storyboard's | The most triangles it may have, 0 for no limit; left out, the tightest [budget](storyboard-format.md#checks) covering `out` that sets `triangles` |
 | `uvs` | boolean | `true` | Unwrap surfaces without texture coordinates |
-| `replace_uvs` | boolean | `false` | Give every surface new texture coordinates in one atlas shared by the whole model, replacing any it has, so painted textures cover each part once; implies `uvs` |
+| `replace_uvs` | boolean | `false` | Give every surface new texture coordinates in one atlas shared by the whole model, replacing any it has, with its tangents made again, so painted textures cover each part once; implies `uvs` |
 | `collision` | string | | Collision to make: `"trimesh"`, `"convex"` or `"decompose"` |
 | `max_hulls` | integer | `16` | The most hulls `"decompose"` makes, 1 to 256; only with it |
 | `delight` | number | `0` | How much of the light baked into its albedo textures to take out, 0 to 1: 1 for scans and generated models lit in their textures |

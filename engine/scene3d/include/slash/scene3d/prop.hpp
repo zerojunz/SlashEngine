@@ -29,8 +29,9 @@
 //            copies parts from extras, "remove" drops top-level parts, "count" sets a parameter
 //            from the number written before the word ("three shelves", "3 shelves").
 // A kind has at least one top-level part named "...-convcolonly", which is its collision
-// (apply_import_hints in model.hpp), and checks.max_triangles. A word whose parts the base
-// collision no longer fits swaps it for one that does. The points belong to the kind's whole shape:
+// (apply_import_hints in model.hpp), and checks.max_triangles. A word whose parts the built-in
+// kinds' base collision no longer fits swaps it for one that does. The points belong to the kind's
+// whole shape:
 // a word that removes parts doesn't move them, so "top" of a chest with no lid is where the lid's
 // top would be.
 namespace slash::scene3d {
@@ -118,7 +119,8 @@ struct PropWish {
 // A paint stack ("type": "paint", size 512) for a model, or nothing when the wish has no condition
 // word. It has a base layer for each of slot_materials' entries (each a prop_material document),
 // in the map's order, filled with that material's albedo, roughness and metallic and masked to the
-// model material of the slot's name (the first covers everything, so no texel is left unpainted),
+// model material of the slot's name (the first by name covers everything, so no texel is left
+// unpainted; slots sort by name),
 // then a "weather" layer: its age when the wish has an age word, and rust, moss or dust at 1 for
 // the weather words read; fields left out take the weather layer's defaults.
 [[nodiscard]] std::optional<json::Value>

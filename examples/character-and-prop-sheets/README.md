@@ -13,7 +13,7 @@ folder, so `storyboard.check` does not check the baked textures beside it)
 ([style.json](storyboard/style.json)),
 and a `character_rules/cast` entry covering the `characters` folder
 ([design.json](storyboard/design.json)), so a generated character stays in those colors and
-heights between 1.5 and 1.9 meters, and nearby prop materials snap to `palette/props`.
+heights between 1.5 and 1.9 meters, and the crate's materials snap to `palette/props`.
 
 [calls.jsonl](calls.jsonl) works the way an agent does over MCP or JSON-RPC, and
 [results.jsonl](results.jsonl) holds the replies:
@@ -55,8 +55,9 @@ heights between 1.5 and 1.9 meters, and nearby prop materials snap to `palette/p
    `seed: 1` and `"variants": ["broken", "small"]` shows a kind plus brief plus variants, palette
    and paint. It understands `tall`, `weathered`, `oak` and `iron bands`, and `palette/props` snaps
    its `oak` and `iron` materials to `#603c20` and `#505056`. Because `weathered` is a condition
-   word, the reply has `painted: true`: it writes `props/crate.paint.json` (`age: 0.6`), bakes
-   512-pixel `_albedo`, `_orm` and `_normal` textures and `crate.standard_material.json`, embeds
+   word, the reply has `painted: true`: it writes `props/crate.paint.json` (see that file for the
+   512-pixel size and `age: 0.6`), bakes `_albedo`, `_orm` and `_normal` textures and
+   `crate.standard_material.json`, embeds
    them in `props/crate.glb`, and writes a painted `.glb` and textures for each variant
    (`crate.broken.glb`, `crate.small.glb`) from a fresh stack using the base's condition and each
    variant's own materials (only `crate.paint.json` is written). `"broken"` is not a crate word, so
@@ -72,7 +73,9 @@ heights between 1.5 and 1.9 meters, and nearby prop materials snap to `palette/p
    (`group: "project"`, `length` range `[0.825, 1.375]`), alongside `wheelbarrow.glb` and
    `wheelbarrow.prefab.json`.
 8. `prop.generate` with `"name": "Barrow"`, `"kind": "wheelbarrow"` and `seed: 2` finds the saved
-   kind and varies its `length` within the saved range.
+   kind and varies its `length` within the saved range. The reply's `size` matches the
+   wheelbarrow's (`[1.5, 0.625, 0.7]`) because the handles and wheel span the x extent; the length
+   change shows in `props/barrow.model.json` and the `.glb` hash.
 9. `model.export` turns the generated `props/old_lantern.model.json` into `props/old_lantern.glb`
    (29,364 bytes, 12 nodes, 244 triangles, no animations or skins, and an empty `left_out`, where a
    character's `.glb` names what it can't hold, such as its hair). The `.glb` holds its own

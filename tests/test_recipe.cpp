@@ -688,7 +688,7 @@ TEST_CASE("replace_uvs makes tangents that run along each triangle's increasing 
     scene3d::Model shared = made;
     auto report = scene3d::cleanup_model(shared, {.replace_uvs = true});
     REQUIRE_MESSAGE(report.ok(), (report.ok() ? "" : report.error().message));
-    // The vertices keep their normals, and every one has a tangent of unit length.
+    // Every vertex has a tangent of unit length and unit sign.
     for (const auto& mesh : shared.meshes) {
         for (const auto& surface : mesh.surfaces) {
             for (const auto& vertex : surface.vertices) {

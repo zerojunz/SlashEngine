@@ -437,7 +437,7 @@ double margin_for(double drawn_size) {
     return std::max(0.02, 0.05 * drawn_size);
 }
 
-// Checks that the collision of the model a recipe loads as holds what it draws, and reaches no
+// Checks that the collision of the model a recipe loads as spans what it draws, and reaches no
 // further than that by more than the margin.
 void check_collision_fits(const json::Value& recipe) {
     const scene3d::Model model = load(recipe);
@@ -483,7 +483,7 @@ std::vector<std::string> words_of_kind(const scene3d::PropKind& kind) {
 
 } // namespace
 
-TEST_CASE("every kind's collision holds what it draws, whatever words and seed made it") {
+TEST_CASE("every kind's collision spans what it draws, whatever words and seed made it") {
     for (const scene3d::PropKind& kind : scene3d::builtin_prop_kinds()) {
         CAPTURE(kind.name);
         check_collision_fits(kind.recipe);
@@ -2214,4 +2214,63 @@ TEST_CASE("prop.generate: recipe mode keeps existing material files and remakes 
                R"({"recipe": "props/crate.model.json", "export": ["recipe", "glb"]})");
     CHECK(*project.text("props/crate_body.standard_material.json") == edited_body);
     CHECK(*project.text("props/crate_trim.standard_material.json") == original_trim);
+}
+
+TEST_CASE("prop.generate: variants are held to the base triangle budget") {
+    Project project("prop_generate_variant_budget");
+    json::Value base =
+        project.ok("prop.generate", R"({"name": "Base", "kind": "shelf", "brief": "1 shelves",
+            "seed": 1, "export": ["recipe"]})");
+    const std::int64_t base_tris = base["triangles"].as_int();
+    const std::string budget = R"({"format": 1, "entries": {"budget/props": {"name": "Props",
+        "triangles": )" + std::to_string(base_tris) +
+                               R"(, "links": ["props"]}}})";
+    std::filesystem::create_directories(project.root + "/storyboard");
+    REQUIRE(slash::platform::write_file(project.root + "/storyboard/style.json", budget).ok());
+    command::Reply failed = project.call(
+        "prop.generate", R"({"name": "Shelf", "kind": "shelf", "brief": "1 shelves", "seed": 1,
+            "variants": ["six shelves"], "export": ["recipe"]})");
+    REQUIRE_FALSE(failed.ok);
+    CHECK(failed.data["path"].as_string() == "/variants/0");
+    CHECK(failed.message.find("six shelves") != std::string::npos);
+    CHECK(failed.message.find("budget/props") != std::string::npos);
+    CHECK(project.text("props/shelf.model.json") == std::nullopt);
+}
+
+TEST_CASE("prop.generate: recipe mode fails at /recipe for a missing or broken prop.kind") {
+    Project project("prop_generate_recipe_bad_kind");
+    project.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1,
+        "export": ["recipe"]})");
+    json::Value recipe = project.file("props/crate.model.json");
+    recipe["prop"]["kind"] = "no_such_kind";
+    REQUIRE(
+        slash::platform::write_file(project.root + "/props/crate.model.json", json::write(recipe))
+            .ok());
+    command::Reply missing = project.call(
+        "prop.generate", R"({"recipe": "props/crate.model.json", "export": ["recipe"]})");
+    REQUIRE_FALSE(missing.ok);
+    CHECK(missing.data["path"].as_string() == "/recipe");
+    CHECK(missing.message.find("no_such_kind") != std::string::npos);
+
+    recipe["prop"]["kind"] = "crate";
+    REQUIRE(
+        slash::platform::write_file(project.root + "/props/crate.model.json", json::write(recipe))
+            .ok());
+    std::filesystem::create_directories(project.root + "/props/kinds");
+    REQUIRE(slash::platform::write_file(project.root + "/props/kinds/crate.model.json", "{not json")
+                .ok());
+    command::Reply bad_json = project.call(
+        "prop.generate", R"({"recipe": "props/crate.model.json", "export": ["recipe"]})");
+    REQUIRE_FALSE(bad_json.ok);
+    CHECK(bad_json.data["path"].as_string() == "/recipe");
+    CHECK(bad_json.message.find("props/kinds/crate.model.json: ") != std::string::npos);
+
+    REQUIRE(slash::platform::write_file(project.root + "/props/kinds/crate.model.json",
+                                        R"({"format": 1, "parts": []})")
+                .ok());
+    command::Reply bad_kind = project.call(
+        "prop.generate", R"({"recipe": "props/crate.model.json", "export": ["recipe"]})");
+    REQUIRE_FALSE(bad_kind.ok);
+    CHECK(bad_kind.data["path"].as_string() == "/recipe");
+    CHECK(bad_kind.message.find("props/kinds/crate.model.json: ") != std::string::npos);
 }
