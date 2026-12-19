@@ -840,6 +840,8 @@ TEST_CASE("model.cleanup unwraps every surface into one atlas with replace_uvs")
     const json::Value done = engine.ok("model.cleanup", R"({"path": "source/boxes.model.json",
         "out": "models/boxes.glb", "replace_uvs": true, "uvs": false, "triangles": 0})");
     CHECK(done.find("unwrapped")->as_int() == 2);
-    CHECK_FALSE(engine.call("model.cleanup", R"({"path": "source/boxes.model.json",
-        "replace_uvs": "yes"})").ok);
+    CHECK_FALSE(engine
+                    .call("model.cleanup", R"({"path": "source/boxes.model.json",
+        "replace_uvs": "yes"})")
+                    .ok);
 }

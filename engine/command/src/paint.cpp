@@ -394,7 +394,7 @@ Reply stack_error(const std::string& file, std::string_view at, const Error& err
 struct BakeFiles {
     std::vector<PaintBakeFile> files;
     json::Value textures; // each output's file by name
-    std::string material;                  // its path; empty for a sprite
+    std::string material; // its path; empty for a sprite
 };
 
 Result<BakeFiles> build_bake_files(Session& session, const Prepared& p, const Baked& baked,
@@ -1328,7 +1328,6 @@ void register_paint_commands(Registry& registry) {
         .handler = paint_preview,
     });
 }
-
 
 Result<std::vector<PaintBakeFile>> bake_paint(Session& session, const scene3d::Model& model,
                                               const json::Value& stack, std::string_view stem) {

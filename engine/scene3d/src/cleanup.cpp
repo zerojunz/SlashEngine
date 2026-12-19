@@ -201,8 +201,8 @@ void place_vertex(render::Vertex3D& vertex, const world::Affine3D& to_model,
         return (row.x * n.x) + (row.y * n.y) + (row.z * n.z);
     };
     Vec3 normal{dot(inverse.x), dot(inverse.y), dot(inverse.z)};
-    const real_t length = std::sqrt((normal.x * normal.x) + (normal.y * normal.y) +
-                                    (normal.z * normal.z));
+    const real_t length =
+        std::sqrt((normal.x * normal.x) + (normal.y * normal.y) + (normal.z * normal.z));
     if (length > 0.0F) {
         normal = normal * (real_t{1} / length);
     }
