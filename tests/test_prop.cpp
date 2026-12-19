@@ -2114,3 +2114,77 @@ TEST_CASE("prop.generate: a painted prop's prefab makes a static body from the .
     REQUIRE(hit.find("hit") != nullptr);
     CHECK(hit["hit"]["id"].as_string() == "box");
 }
+
+TEST_CASE("prop.generate: saved kinds from counted kinds have whole ranges and keep count words") {
+    Project project("prop_generate_saved_counted_kinds");
+    project.ok("prop.generate",
+               R"({"name": "Shelf", "kind": "shelf", "brief": "three shelves", "seed": 1,
+                   "save_kind": "my_shelf", "export": ["recipe"]})");
+    json::Value shelf = project.file("props/kinds/my_shelf.model.json");
+    REQUIRE_MESSAGE(scene3d::parse_prop_kind("my_shelf", shelf).ok(),
+                    "my_shelf should parse as a kind");
+    json::Value& shelves = shelf["prop"]["ranges"]["shelves"];
+    REQUIRE(shelves.is_array());
+    REQUIRE(shelves.as_array().size() == 2);
+    REQUIRE(shelves.as_array()[0].is_int());
+    REQUIRE(shelves.as_array()[1].is_int());
+    CHECK(shelves.as_array()[0].as_int() == 2);
+    CHECK(shelves.as_array()[1].as_int() == 4);
+    REQUIRE(shelf["prop"].find("words") != nullptr);
+    CHECK(shelf["prop"]["words"].find("shelves") != nullptr);
+    for (const int seed : {1, 2, 3}) {
+        const command::Reply built =
+            project.call("prop.generate", R"({"name": "Shelf Out", "kind": "my_shelf", "seed": )" +
+                                              std::to_string(seed) + R"(, "export": ["recipe"]})");
+        CHECK_MESSAGE(built.ok, built.message);
+    }
+    command::Reply counted_shelf =
+        project.call("prop.generate", R"({"name": "Shelf Five", "kind": "my_shelf", "seed": 1,
+            "brief": "five shelves", "export": ["recipe"]})");
+    REQUIRE_MESSAGE(counted_shelf.ok, counted_shelf.message);
+    CHECK(counted_shelf.value["understood"].as_array().size() == 1);
+    CHECK(counted_shelf.value["understood"].as_array()[0].as_string() == "five shelves");
+
+    project.ok("prop.generate", R"({"name": "One Shelf", "kind": "shelf", "brief": "1 shelves",
+        "seed": 1, "save_kind": "one_shelf", "export": ["recipe"]})");
+    json::Value one_shelf = project.file("props/kinds/one_shelf.model.json");
+    CHECK(one_shelf["prop"]["ranges"]["shelves"].as_array()[0].as_int() == 1);
+    CHECK(one_shelf["prop"]["ranges"]["shelves"].as_array()[1].as_int() == 1);
+
+    project.ok("prop.generate",
+               R"({"name": "Fence", "kind": "fence_segment", "brief": "13 pickets", "seed": 1,
+                   "save_kind": "my_fence", "export": ["recipe"]})");
+    json::Value fence = project.file("props/kinds/my_fence.model.json");
+    json::Value& pickets = fence["prop"]["ranges"]["pickets"];
+    REQUIRE(pickets.is_array());
+    REQUIRE(pickets.as_array().size() == 2);
+    REQUIRE(pickets.as_array()[0].is_int());
+    REQUIRE(pickets.as_array()[1].is_int());
+    CHECK(pickets.as_array()[0].as_int() == 10);
+    CHECK(pickets.as_array()[1].as_int() == 16);
+    REQUIRE(fence["prop"].find("words") != nullptr);
+    CHECK(fence["prop"]["words"].find("pickets") != nullptr);
+    for (const int seed : {1, 2, 3}) {
+        const command::Reply built =
+            project.call("prop.generate", R"({"name": "Fence Out", "kind": "my_fence", "seed": )" +
+                                              std::to_string(seed) + R"(, "export": ["recipe"]})");
+        CHECK_MESSAGE(built.ok, built.message);
+    }
+    command::Reply counted_fence =
+        project.call("prop.generate", R"({"name": "Fence Twelve", "kind": "my_fence", "seed": 1,
+            "brief": "twelve pickets", "export": ["recipe"]})");
+    REQUIRE_MESSAGE(counted_fence.ok, counted_fence.message);
+    CHECK(counted_fence.value["understood"].as_array()[0].as_string() == "twelve pickets");
+
+    // Ranges intersect with the source kind's own range (fence_segment pickets max is 16).
+    project.ok("prop.generate",
+               R"({"name": "Wide Fence", "kind": "fence_segment", "brief": "15 pickets", "seed": 1,
+                   "save_kind": "wide_fence", "export": ["recipe"]})");
+    json::Value wide_fence = project.file("props/kinds/wide_fence.model.json");
+    CHECK(wide_fence["prop"]["ranges"]["pickets"].as_array()[0].as_int() == 11);
+    CHECK(wide_fence["prop"]["ranges"]["pickets"].as_array()[1].as_int() == 16);
+    // Fractional parameters keep fractional ends.
+    json::Value& width = shelf["prop"]["ranges"]["width"];
+    CHECK_FALSE(width.as_array()[0].is_int());
+    CHECK_FALSE(width.as_array()[1].is_int());
+}

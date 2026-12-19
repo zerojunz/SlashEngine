@@ -637,8 +637,10 @@ std::optional<Made> make_from_recipe(Session& session, const Plan& plan, const j
     return made;
 }
 
-// The saved kind's ranges: each numeric parameter a quarter either way.
-json::Value ranges_around(const json::Value* parameters) {
+// The saved kind's ranges: each numeric parameter a quarter either way. Whole-number values keep
+// whole ends (never below 1 for a value of at least 1); when the source kind ranges the parameter,
+// the range is intersected with the source kind's own.
+json::Value ranges_around(const json::Value* parameters, const json::Value* source_ranges) {
     json::Value ranges = json::Object{};
     if (parameters != nullptr && parameters->is_object()) {
         for (const auto& [name, value] : parameters->as_object()) {
@@ -646,12 +648,67 @@ json::Value ranges_around(const json::Value* parameters) {
                 continue;
             }
             const double v = value.as_double();
-            const double low = std::min(v * (1.0 - kRangeShare), v * (1.0 + kRangeShare));
-            const double high = std::max(v * (1.0 - kRangeShare), v * (1.0 + kRangeShare));
-            ranges[name] = json::Array{number_value(low), number_value(high)};
+            double low = std::min(v * (1.0 - kRangeShare), v * (1.0 + kRangeShare));
+            double high = std::max(v * (1.0 - kRangeShare), v * (1.0 + kRangeShare));
+            const bool whole = value.is_int();
+            if (whole) {
+                low = std::round(low);
+                high = std::round(high);
+                if (v >= 1.0) {
+                    low = std::max(low, 1.0);
+                    high = std::max(high, low);
+                }
+            }
+            if (source_ranges != nullptr && source_ranges->is_object()) {
+                if (const json::Value* given = source_ranges->find(name);
+                    given != nullptr && given->is_array() && given->as_array().size() == 2 &&
+                    given->as_array()[0].is_number() && given->as_array()[1].is_number()) {
+                    const double s_low = given->as_array()[0].as_double();
+                    const double s_high = given->as_array()[1].as_double();
+                    low = std::max(low, whole ? std::ceil(s_low) : s_low);
+                    high = std::min(high, whole ? std::floor(s_high) : s_high);
+                }
+            }
+            if (whole) {
+                ranges[name] = json::Array{static_cast<std::int64_t>(std::llround(low)),
+                                           static_cast<std::int64_t>(std::llround(high))};
+            } else {
+                ranges[name] = json::Array{number_value(low), number_value(high)};
+            }
         }
     }
     return ranges;
+}
+
+bool is_number_token(std::string_view token) {
+    constexpr std::array<std::string_view, 12> kWords{"one",  "two", "three",  "four",
+                                                      "five", "six", "seven",  "eight",
+                                                      "nine", "ten", "eleven", "twelve"};
+    for (const std::string_view word : kWords) {
+        if (word == token) {
+            return true;
+        }
+    }
+    return !token.empty() && token.size() <= 2 &&
+           std::ranges::all_of(token, [](char c) { return c >= '0' && c <= '9'; });
+}
+
+// The source kind's word key for a phrase the brief understood: the phrase itself, or the part
+// after a leading number word for a count phrase ("three shelves" -> "shelves").
+std::optional<std::string> kind_word_key(const json::Value& words, const std::string& phrase) {
+    if (words.find(phrase) != nullptr) {
+        return phrase;
+    }
+    const std::size_t space = phrase.find(' ');
+    if (space == std::string::npos || !is_number_token(std::string_view(phrase).substr(0, space))) {
+        return std::nullopt;
+    }
+    std::string rest = phrase.substr(space + 1);
+    const json::Value* entry = words.find(rest);
+    if (entry != nullptr && entry->is_object() && entry->find("count") != nullptr) {
+        return rest;
+    }
+    return std::nullopt;
 }
 
 // The words of the source kind that the brief used, as a saved kind keeps them: parts a word
@@ -681,7 +738,12 @@ void keep_words(const Made& made, json::Value& prop) {
     json::Value kept = json::Object{};
     json::Value extras = json::Object{};
     for (const std::string& phrase : made.wish.understood) {
-        const json::Value* word = words->find(phrase);
+        const std::optional<std::string> found_key = kind_word_key(*words, phrase);
+        if (!found_key) {
+            continue;
+        }
+        const std::string& key = *found_key;
+        const json::Value* word = words->find(key);
         if (word == nullptr) {
             continue;
         }
@@ -704,7 +766,7 @@ void keep_words(const Made& made, json::Value& prop) {
             }
         }
         if (!fields.empty()) {
-            kept[phrase] = std::move(copy);
+            kept[key] = std::move(copy);
         }
     }
     if (!kept.as_object().empty()) {
@@ -766,7 +828,13 @@ Result<json::Value> saved_kind(const std::string& name, const Made& made, const 
     if (!primary.empty()) {
         prop["primary"] = primary;
     }
-    prop["ranges"] = ranges_around(out.find("parameters"));
+    const json::Value* source_ranges = nullptr;
+    if (made.kind) {
+        if (const json::Value* source = made.kind->recipe.find("prop"); source != nullptr) {
+            source_ranges = source->find("ranges");
+        }
+    }
+    prop["ranges"] = ranges_around(out.find("parameters"), source_ranges);
     keep_words(made, prop);
     out["prop"] = std::move(prop);
     const json::Value* checks = out.find("checks");
