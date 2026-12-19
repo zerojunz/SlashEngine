@@ -1,6 +1,7 @@
 #pragma once
 
 #include "slash/core/json.hpp"
+#include "slash/core/math.hpp"
 #include "slash/core/result.hpp"
 
 #include <cstdint>
@@ -99,5 +100,25 @@ struct PropWish {
 // parts.
 [[nodiscard]] Result<json::Value> make_prop_recipe(const PropKind& kind, const PropWish& wish,
                                                    std::uint64_t seed);
+
+// A .standard_material.json document for a material word of the shared tables (wood, oak, pine,
+// iron, brass, stone, marble, cloth, wicker, painted, or a color word, which is painted in that
+// color; a word in no table is plain painted): a base albedo, roughness and metallic, the albedo
+// scaled by up to 4% either way from splitmix64 seeded with the hash of the word xor seed *
+// 0x9e3779b97f4a7c15, rounded to 0.001. When the palette has a color within an Oklab difference of
+// 0.12 (world::color_difference, which counts that times 100) of the albedo, the nearest such color
+// replaces it. Fields equal to their defaults (metallic 0, roughness 1) are left out.
+[[nodiscard]] json::Value prop_material(std::string_view material_word,
+                                        std::span<const Vec4> palette, std::uint64_t seed);
+
+// A paint stack ("type": "paint", size 512) for a model, or nothing when the wish has no condition
+// word. It has a base layer for each of slot_materials' entries (each a prop_material document),
+// in the map's order, filled with that material's albedo, roughness and metallic and masked to the
+// model material of the slot's name (the first covers everything, so no texel is left unpainted),
+// then a "weather" layer: its age when the wish has an age word, and rust, moss or dust at 1 for
+// the weather words read; fields left out take the weather layer's defaults.
+[[nodiscard]] std::optional<json::Value>
+prop_paint(const PropWish& wish, std::string_view model_path,
+           const std::map<std::string, json::Value>& slot_materials);
 
 } // namespace slash::scene3d

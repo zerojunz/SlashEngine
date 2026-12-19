@@ -1,6 +1,9 @@
 #include "../engine/scene3d/src/prop_kinds.hpp"
 
 #include "slash/core/json.hpp"
+#include "slash/procedural/paint.hpp"
+#include "slash/scene3d/material.hpp"
+#include "slash/scene3d/mesh_maps.hpp"
 #include "slash/scene3d/model.hpp"
 #include "slash/scene3d/prop.hpp"
 #include "slash/scene3d/recipe.hpp"
@@ -12,6 +15,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <set>
 #include <string>
 #include <string_view>
@@ -714,4 +718,177 @@ TEST_CASE("a kind with no name or no parts is refused with a plain message") {
     const auto made = scene3d::make_prop_recipe(bare, scene3d::PropWish{}, 1);
     REQUIRE_FALSE(made.ok());
     CHECK(made.error().message.starts_with("/parts: the kind's recipe has no parts"));
+}
+
+namespace {
+
+using Color = slash::Vec4;
+
+double number_at(const json::Value& doc, std::string_view field) {
+    const json::Value* value = doc.find(field);
+    REQUIRE(value != nullptr);
+    return value->as_double();
+}
+
+double channel(const json::Value& doc, std::size_t i) {
+    const json::Value* albedo = doc.find("albedo_color");
+    REQUIRE(albedo != nullptr);
+    return albedo->as_array().at(i).as_double();
+}
+
+// A material's metallic, which is left out when it is 0.
+double metallic_of(const json::Value& doc) {
+    const json::Value* value = doc.find("metallic");
+    return value == nullptr ? 0.0 : value->as_double();
+}
+
+Color albedo_of(const json::Value& doc) {
+    return {static_cast<float>(channel(doc, 0)), static_cast<float>(channel(doc, 1)),
+            static_cast<float>(channel(doc, 2)), 1.0F};
+}
+
+} // namespace
+
+TEST_CASE("prop_material makes a valid material file, metal for iron and brass") {
+    const json::Value iron = scene3d::prop_material("iron", {}, 0);
+    CHECK_MESSAGE(scene3d::validate_standard_material(iron).empty(),
+                  errors_text(scene3d::validate_standard_material(iron)));
+    CHECK(number_at(iron, "format") == 1.0);
+    CHECK(metallic_of(iron) >= 0.8);
+    CHECK(metallic_of(scene3d::prop_material("brass", {}, 0)) >= 0.8);
+    CHECK(metallic_of(scene3d::prop_material("oak", {}, 0)) == 0.0);
+    for (const std::string_view word :
+         {"wood",   "oak",     "pine", "iron",   "brass",  "stone",        "marble", "cloth",
+          "wicker", "painted", "red",  "orange", "yellow", "green",        "blue",   "purple",
+          "white",  "black",   "grey", "gray",   "brown",  "no such thing"}) {
+        const json::Value material = scene3d::prop_material(word, {}, 7);
+        CHECK_MESSAGE(scene3d::validate_standard_material(material).empty(), word);
+        CHECK(scene3d::parse_standard_material(material).ok());
+    }
+}
+
+TEST_CASE("prop_material is the same for a word and seed, and moves a little with another seed") {
+    const json::Value a = scene3d::prop_material("oak", {}, 3);
+    CHECK(json::write(a) == json::write(scene3d::prop_material("oak", {}, 3)));
+    const json::Value b = scene3d::prop_material("oak", {}, 4);
+    CHECK(json::write(a) != json::write(b));
+    for (std::size_t i = 0; i < 3; ++i) {
+        CHECK(std::abs(channel(a, i) - channel(b, i)) < 0.1);
+    }
+    // A thousandth is the finest it writes.
+    for (std::size_t i = 0; i < 3; ++i) {
+        CHECK(std::round(channel(a, i) * 1000.0) == doctest::Approx(channel(a, i) * 1000.0));
+    }
+}
+
+TEST_CASE("a color word is painted in that color, and a word in no table is plain painted") {
+    const json::Value red = scene3d::prop_material("red", {}, 0);
+    CHECK(channel(red, 0) > 0.5);
+    CHECK(channel(red, 1) < 0.3);
+    CHECK(channel(red, 2) < 0.3);
+    CHECK(metallic_of(red) == 0.0);
+    const json::Value blue = scene3d::prop_material("blue", {}, 0);
+    CHECK(channel(blue, 2) > channel(blue, 0));
+    CHECK(json::write(scene3d::prop_material("grey", {}, 0)) ==
+          json::write(scene3d::prop_material("gray", {}, 0)));
+    CHECK(json::write(scene3d::prop_material("glass", {}, 2)) ==
+          json::write(scene3d::prop_material("painted", {}, 2)));
+}
+
+TEST_CASE("a palette color near the material's own replaces it, a far one does not") {
+    const json::Value plain = scene3d::prop_material("wood", {}, 5);
+    const Color wood = albedo_of(plain);
+    const Color near_brown{wood.x * 0.96F, wood.y * 0.96F, wood.z * 0.96F, 1.0F};
+    const std::vector<Color> palette{{0.1F, 0.2F, 0.9F, 1.0F}, near_brown};
+    const json::Value tinted = scene3d::prop_material("wood", palette, 5);
+    CHECK(channel(tinted, 0) == doctest::Approx(near_brown.x).epsilon(0.002));
+    CHECK(channel(tinted, 1) == doctest::Approx(near_brown.y).epsilon(0.002));
+    CHECK(channel(tinted, 2) == doctest::Approx(near_brown.z).epsilon(0.002));
+    CHECK(scene3d::validate_standard_material(tinted).empty());
+
+    const std::vector<Color> far{{0.1F, 0.2F, 0.9F, 1.0F}, {0.9F, 0.9F, 0.1F, 1.0F}};
+    CHECK(json::write(scene3d::prop_material("wood", far, 5)) == json::write(plain));
+}
+
+TEST_CASE("prop_paint is a valid stack with a weather layer over a base layer per slot") {
+    const scene3d::PropKind& crate = kind_named("crate");
+    const std::map<std::string, json::Value> slots{{"body", scene3d::prop_material("oak", {}, 1)},
+                                                   {"trim", scene3d::prop_material("iron", {}, 1)}};
+
+    CHECK_FALSE(scene3d::prop_paint(scene3d::read_prop_brief("a tall crate", crate),
+                                    "props/crate.glb", slots)
+                    .has_value());
+
+    const auto weathered = scene3d::prop_paint(
+        scene3d::read_prop_brief("a weathered mossy crate", crate), "props/crate.glb", slots);
+    REQUIRE(weathered.has_value());
+    CHECK_MESSAGE(slash::procedural::validate_paint(*weathered).empty(),
+                  errors_text(slash::procedural::validate_paint(*weathered)));
+    CHECK(weathered->find("model")->as_string() == "props/crate.glb");
+    const json::Array& layers = weathered->find("layers")->as_array();
+    REQUIRE(layers.size() == 3);
+    // A base layer for each slot, in the map's order, the first covering everything.
+    CHECK(layers[0].find("name")->as_string() == "body");
+    CHECK(layers[0].find("mask") == nullptr);
+    CHECK(layers[1].find("name")->as_string() == "trim");
+    CHECK(layers[1].find("mask")->find("material")->as_string() == "trim");
+    CHECK(number_at(*layers[1].find("fill"), "metallic") == 1.0);
+    CHECK(layers[1].find("fill")->find("albedo")->as_array().size() == 3);
+    const json::Value& weather = *layers[2].find("weather");
+    CHECK(number_at(weather, "age") == doctest::Approx(0.6));
+    CHECK(number_at(weather, "moss") == 1.0);
+    CHECK(weather.find("rust") == nullptr);
+    CHECK(weather.find("dust") == nullptr);
+}
+
+TEST_CASE("a weather word alone sets no age, and an age word alone sets no weather") {
+    const scene3d::PropKind& crate = kind_named("crate");
+    const std::map<std::string, json::Value> slots{{"body", scene3d::prop_material("oak", {}, 1)}};
+    const auto rusty = scene3d::prop_paint(scene3d::read_prop_brief("a rusty crate", crate),
+                                           "props/crate.glb", slots);
+    REQUIRE(rusty.has_value());
+    CHECK(slash::procedural::validate_paint(*rusty).empty());
+    const json::Value& rust_layer = *rusty->find("layers")->as_array().back().find("weather");
+    CHECK(rust_layer.find("age") == nullptr);
+    CHECK(number_at(rust_layer, "rust") == 1.0);
+
+    const auto old = scene3d::prop_paint(scene3d::read_prop_brief("an ancient dusty crate", crate),
+                                         "props/crate.glb", slots);
+    REQUIRE(old.has_value());
+    const json::Value& old_layer = *old->find("layers")->as_array().back().find("weather");
+    CHECK(number_at(old_layer, "age") == doctest::Approx(0.9));
+    CHECK(number_at(old_layer, "dust") == 1.0);
+
+    const auto aged = scene3d::prop_paint(scene3d::read_prop_brief("an old crate", crate),
+                                          "props/crate.glb", slots);
+    REQUIRE(aged.has_value());
+    const json::Value& aged_layer = *aged->find("layers")->as_array().back().find("weather");
+    CHECK(number_at(aged_layer, "age") == doctest::Approx(0.7));
+    CHECK(aged_layer.find("rust") == nullptr);
+    CHECK(aged_layer.find("moss") == nullptr);
+    CHECK(aged_layer.find("dust") == nullptr);
+}
+
+TEST_CASE("a model's material names are the recipe's slots, which prop_paint's masks name") {
+    for (const scene3d::PropKind& kind : scene3d::builtin_prop_kinds()) {
+        const auto recipe = scene3d::make_prop_recipe(kind, scene3d::PropWish{}, 1);
+        REQUIRE(recipe.ok());
+        const scene3d::MeshMapMesh mesh = scene3d::mesh_map_mesh(load(recipe.value()));
+        const json::Value& prop = *kind.recipe.find("prop");
+        // The builder keeps one material for slots of equal values (a table's legs and top), under
+        // the first one's name, so a model may name fewer slots than its kind has, never others.
+        CHECK_MESSAGE(!mesh.material_names.empty(), kind.name);
+        for (const std::string& name : mesh.material_names) {
+            CHECK_MESSAGE((name == "default" || prop.find("slots")->find(name) != nullptr),
+                          kind.name << " names the material " << name << ", which is no slot");
+        }
+    }
+    // A word that adds a part of the other slot brings that slot's name too.
+    const scene3d::PropKind& crate = kind_named("crate");
+    const auto banded = scene3d::make_prop_recipe(
+        crate, scene3d::read_prop_brief("a crate with iron bands", crate), 1);
+    REQUIRE(banded.ok());
+    const scene3d::MeshMapMesh mesh = scene3d::mesh_map_mesh(load(banded.value()));
+    CHECK(contains(mesh.material_names, "body"));
+    CHECK(contains(mesh.material_names, "trim"));
 }

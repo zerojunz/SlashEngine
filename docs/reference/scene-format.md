@@ -1469,6 +1469,39 @@ parameter is drawn as a whole number, a count of shelves, only when its value an
 range are whole numbers, and is then drawn in [low, high]; otherwise it is a real in its range), adds and removes parts, and writes the recipe with a
 `prop` block of just `kind` and `seed`: the same kind, brief and seed always make the same file.
 
+`prop_material(word, palette, seed)` (`slash/scene3d/prop.hpp`) writes the `.standard_material.json`
+document for a material word of those tables; a word in no table is plain `painted`, since a project
+kind's slot may hold any word. Albedo is linear RGB:
+
+| Word | Albedo | Roughness | Metallic |
+| --- | --- | --- | --- |
+| `wood` | 0.42 0.27 0.15 | 0.7 | 0 |
+| `oak` | 0.36 0.23 0.12 | 0.65 | 0 |
+| `pine` | 0.55 0.4 0.22 | 0.7 | 0 |
+| `iron` | 0.35 0.35 0.37 | 0.45 | 1 |
+| `brass` | 0.78 0.58 0.22 | 0.35 | 1 |
+| `stone` | 0.46 0.45 0.42 | 0.85 | 0 |
+| `marble` | 0.85 0.84 0.82 | 0.3 | 0 |
+| `cloth` | 0.7 0.62 0.5 | 0.95 | 0 |
+| `wicker` | 0.62 0.47 0.26 | 0.85 | 0 |
+| `painted` | 0.85 0.8 0.7 (cream) | 0.55 | 0 |
+| `red`, `orange`, `yellow`, `green`, `blue`, `purple`, `white`, `black`, `grey` (`gray`), `brown` | `painted` in that color | 0.55 | 0 |
+
+The seed scales the albedo by up to 4% either way (splitmix64 seeded with the hash of the word xor
+`seed * 0x9e3779b97f4a7c15`), so two props differ a little; everything is rounded to 0.001, and
+`metallic` 0 and `roughness` 1, the defaults, are left out. When the palette has a color within an
+Oklab difference of 0.12 (`world::color_difference`, which counts that times 100) of the albedo, the
+nearest such color replaces it.
+
+`prop_paint(wish, model_path, slot_materials)` makes the `.paint.json` stack that ages a prop, or
+nothing when the brief had no condition word. It is a 512-pixel stack of a base layer for each
+slot (each filled with that slot's material's albedo, roughness and metallic and masked to the model
+material of the slot's name, the first with no mask so no texel is left unpainted) under a `weather`
+layer. The layer sets `age` only for an age word, and `rust`, `moss` or `dust` to 1 for `rusty`,
+`mossy` or `dusty`; what it leaves out takes the weather layer's defaults. A recipe builds one
+material for slots whose materials are equal, named for the first, so slots that share a word need
+materials that differ if each is to have its own mask.
+
 #### Skeletons and model animations
 
 A glTF or FBX model's nodes are its bones: its

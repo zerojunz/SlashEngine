@@ -7,6 +7,7 @@
 #include "slash/core/log.hpp"
 #include "slash/core/text.hpp"
 #include "slash/scene3d/recipe.hpp"
+#include "slash/world/character.hpp"
 
 #include <algorithm>
 #include <array>
@@ -847,6 +848,157 @@ Result<json::Value> make_prop_recipe(const PropKind& kind, const PropWish& wish,
     }
     out["prop"] = json::Object{{"kind", kind.name}, {"seed", seed}};
     return out;
+}
+
+// ---- Materials and weathering ----
+
+namespace {
+
+// What a material word looks like: linear albedo, roughness and metallic.
+struct Look {
+    std::array<double, 3> albedo;
+    double roughness;
+    double metallic;
+};
+
+// The material words and the ten colors, which are painted in that color. Plain "painted" is a
+// cream, and a word in no table is painted too, since a project kind's slot may hold any word.
+const std::map<std::string, Look, std::less<>>& look_table() {
+    static const std::map<std::string, Look, std::less<>> table{
+        {"wood", {{0.42, 0.27, 0.15}, 0.7, 0.0}},    {"oak", {{0.36, 0.23, 0.12}, 0.65, 0.0}},
+        {"pine", {{0.55, 0.4, 0.22}, 0.7, 0.0}},     {"iron", {{0.35, 0.35, 0.37}, 0.45, 1.0}},
+        {"brass", {{0.78, 0.58, 0.22}, 0.35, 1.0}},  {"stone", {{0.46, 0.45, 0.42}, 0.85, 0.0}},
+        {"marble", {{0.85, 0.84, 0.82}, 0.3, 0.0}},  {"cloth", {{0.7, 0.62, 0.5}, 0.95, 0.0}},
+        {"wicker", {{0.62, 0.47, 0.26}, 0.85, 0.0}}, {"painted", {{0.85, 0.8, 0.7}, 0.55, 0.0}},
+        {"red", {{0.7, 0.1, 0.08}, 0.55, 0.0}},      {"orange", {{0.85, 0.4, 0.06}, 0.55, 0.0}},
+        {"yellow", {{0.9, 0.75, 0.1}, 0.55, 0.0}},   {"green", {{0.15, 0.5, 0.15}, 0.55, 0.0}},
+        {"blue", {{0.12, 0.25, 0.7}, 0.55, 0.0}},    {"purple", {{0.4, 0.15, 0.55}, 0.55, 0.0}},
+        {"white", {{0.9, 0.9, 0.9}, 0.55, 0.0}},     {"black", {{0.05, 0.05, 0.05}, 0.55, 0.0}},
+        {"grey", {{0.5, 0.5, 0.5}, 0.55, 0.0}},      {"gray", {{0.5, 0.5, 0.5}, 0.55, 0.0}},
+        {"brown", {{0.35, 0.2, 0.1}, 0.55, 0.0}},
+    };
+    return table;
+}
+
+// How near a palette color must be to replace a material's own: an Oklab difference of 0.12, which
+// world::color_difference counts times 100.
+constexpr float kPaletteReach = 12.0F;
+
+json::Value numbers(const std::array<double, 3>& values) {
+    return json::Array{rounded(values[0]), rounded(values[1]), rounded(values[2])};
+}
+
+} // namespace
+
+json::Value prop_material(std::string_view material_word, std::span<const Vec4> palette,
+                          std::uint64_t seed) {
+    const auto& table = look_table();
+    // "gray" is "grey", and a word in no table is plain painted, seeded as it is.
+    auto found =
+        table.find(material_word == "gray" ? std::string("grey") : std::string(material_word));
+    if (found == table.end()) {
+        found = table.find("painted");
+    }
+    const Look& look = found->second;
+
+    Random random{hash_text(found->first) ^ (seed * 0x9e3779b97f4a7c15ULL)};
+    const double scale = 1.0 + ((random.unit() - 0.5) * 0.08);
+    std::array<double, 3> albedo{};
+    for (std::size_t i = 0; i < 3; ++i) {
+        albedo[i] = std::clamp(look.albedo[i] * scale, 0.0, 1.0);
+    }
+
+    const Vec4 own{static_cast<float>(albedo[0]), static_cast<float>(albedo[1]),
+                   static_cast<float>(albedo[2]), 1.0F};
+    float nearest = kPaletteReach;
+    for (const Vec4& color : palette) {
+        const float difference = world::color_difference(own, {color.x, color.y, color.z, 1.0F});
+        if (difference <= nearest) {
+            nearest = difference;
+            albedo = {color.x, color.y, color.z};
+        }
+    }
+
+    json::Value material;
+    material["format"] = 1;
+    json::Array color = numbers(albedo).as_array();
+    color.emplace_back(1.0);
+    material["albedo_color"] = std::move(color);
+    if (look.metallic != 0.0) {
+        material["metallic"] = look.metallic;
+    }
+    if (look.roughness != 1.0) {
+        material["roughness"] = look.roughness;
+    }
+    return material;
+}
+
+namespace {
+
+// A number of a material document, or the field's default.
+double material_number(const json::Value& material, std::string_view field, double fallback) {
+    const json::Value* value = material.find(field);
+    return value != nullptr && value->is_number() ? value->as_double() : fallback;
+}
+
+// A base layer's fill, from a slot's material document.
+json::Value fill_of(const json::Value& material) {
+    std::array<double, 3> albedo{1.0, 1.0, 1.0};
+    const json::Value* color = material.find("albedo_color");
+    if (color != nullptr && color->is_array() && color->as_array().size() >= 3) {
+        for (std::size_t i = 0; i < 3; ++i) {
+            if (color->as_array()[i].is_number()) {
+                albedo[i] = color->as_array()[i].as_double();
+            }
+        }
+    }
+    json::Value fill;
+    fill["albedo"] = numbers(albedo);
+    fill["roughness"] = material_number(material, "roughness", 1.0);
+    fill["metallic"] = material_number(material, "metallic", 0.0);
+    return fill;
+}
+
+} // namespace
+
+std::optional<json::Value> prop_paint(const PropWish& wish, std::string_view model_path,
+                                      const std::map<std::string, json::Value>& slot_materials) {
+    if (!wish.condition) {
+        return std::nullopt;
+    }
+    json::Value stack;
+    stack["format"] = 1;
+    stack["type"] = "paint";
+    stack["model"] = std::string(model_path);
+    stack["size"] = 512;
+    json::Array layers;
+    for (const auto& [slot, material] : slot_materials) {
+        json::Value layer;
+        layer["name"] = slot;
+        layer["fill"] = fill_of(material);
+        if (!layers.empty()) {
+            layer["mask"]["material"] = slot;
+        }
+        layers.push_back(std::move(layer));
+    }
+    json::Value weather;
+    weather["name"] = "weather";
+    json::Value& settings = weather["weather"];
+    settings = json::Object{};
+    if (wish.age) {
+        settings["age"] = rounded(static_cast<double>(*wish.age));
+    }
+    for (const auto& [word, setting] :
+         {std::pair<std::string_view, std::string_view>{"rusty", "rust"},
+          {"mossy", "moss"},
+          {"dusty", "dust"}}) {
+        if (std::ranges::find(wish.weather, word) != wish.weather.end()) {
+            settings[setting] = 1;
+        }
+    }
+    layers.push_back(std::move(weather));
+    stack["layers"] = std::move(layers);
+    return stack;
 }
 
 } // namespace slash::scene3d
