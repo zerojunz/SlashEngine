@@ -1436,7 +1436,9 @@ as `prop_material` makes it; any other of `parts` is written as given (a materia
 is kept as that path, and one that `extends` another stays inline in the recipe and gets no file). A brief with none of `kind`, `parts` and `recipe` fails: "a brief alone
 needs a kind, parts, or ai.recipe or ai.model". The palette of the storyboard's `palette/` entries
 whose links cover the recipe's path moves the colors, and the tightest triangle `budget` entry
-covering it, else the recipe's `checks.max_triangles`, is the most it may build. `seed` (default 0,
+covering it, else the recipe's `checks.max_triangles`, is the most it may build. A palette whose
+`links` name the prop's folder also checks the baked albedo, normal and ORM maps written beside it,
+which rarely keep to a palette, so link the recipe file. `seed` (default 0,
 whole numbers from 0) draws what the brief leaves open; the same kind, brief and seed make the
 same bytes. The recipe's `prop` block holds `{kind, seed, brief}` (`brief` only when one was
 given); a recipe made of parts has `{seed, brief}` when it had a brief and none otherwise.

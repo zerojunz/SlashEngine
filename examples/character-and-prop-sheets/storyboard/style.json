@@ -20,7 +20,7 @@
         "oak": "#603c20",
         "wood": "#704828"
       },
-      "links": ["props"],
+      "links": ["props/crate.model.json"],
       "name": "Props",
       "tolerance": 2
     }

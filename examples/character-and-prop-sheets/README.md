@@ -8,7 +8,9 @@ materials, paint stacks, `.glb` files and prefabs, and `model.export` writes a g
 a `.glb`.
 
 The storyboard is [character-design](../character-design/)'s: a `palette/cast` of eight colors
-and a `palette/props` of wood and iron covering `props` ([style.json](storyboard/style.json)),
+and a `palette/props` of wood and iron covering `props/crate.model.json` (the recipe file, not the
+folder, so `storyboard.check` does not check the baked textures beside it)
+([style.json](storyboard/style.json)),
 and a `character_rules/cast` entry covering the `characters` folder
 ([design.json](storyboard/design.json)), so a generated character stays in those colors and
 heights between 1.5 and 1.9 meters, and nearby prop materials snap to `palette/props`.
