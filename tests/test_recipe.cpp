@@ -7,6 +7,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <map>
@@ -612,4 +613,104 @@ TEST_CASE("replace_uvs unwraps a mesh drawn by several parts once and says so") 
     REQUIRE_MESSAGE(report.ok(), (report.ok() ? "" : report.error().message));
     CHECK(report.value().shared == 1);
     CHECK(report.value().unwrapped == 2);
+}
+
+namespace {
+
+// Each triangle's direction of increasing u in its plane, from its positions and coordinates, and
+// whether every vertex's tangent points along it. Counts vertices that don't.
+std::size_t tangents_against_u(const scene3d::Model& model) {
+    const auto sub = [](const std::array<float, 3>& a, const std::array<float, 3>& b) {
+        return std::array<float, 3>{a[0] - b[0], a[1] - b[1], a[2] - b[2]};
+    };
+    const auto dot = [](const std::array<float, 3>& a, const std::array<float, 3>& b) {
+        return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]);
+    };
+    std::size_t wrong = 0;
+    for (const scene3d::ModelMesh& mesh : model.meshes) {
+        for (const scene3d::ModelSurface& surface : mesh.surfaces) {
+            for (std::size_t i = 0; i + 2 < surface.indices.size(); i += 3) {
+                const auto& v0 = surface.vertices[surface.indices[i]];
+                const auto& v1 = surface.vertices[surface.indices[i + 1]];
+                const auto& v2 = surface.vertices[surface.indices[i + 2]];
+                const auto e1 = sub(v1.position, v0.position);
+                const auto e2 = sub(v2.position, v0.position);
+                const float du1 = v1.uv[0] - v0.uv[0];
+                const float du2 = v2.uv[0] - v0.uv[0];
+                const float a = dot(e1, e1);
+                const float b = dot(e1, e2);
+                const float c = dot(e2, e2);
+                const float det = (a * c) - (b * b);
+                if (det <= 0.0F) {
+                    continue;
+                }
+                // The gradient of u over the triangle: g . e1 = du1 and g . e2 = du2, in the plane.
+                const float k1 = ((du1 * c) - (du2 * b)) / det;
+                const float k2 = ((du2 * a) - (du1 * b)) / det;
+                const std::array<float, 3> g{(k1 * e1[0]) + (k2 * e2[0]),
+                                             (k1 * e1[1]) + (k2 * e2[1]),
+                                             (k1 * e1[2]) + (k2 * e2[2])};
+                for (const auto* v : {&v0, &v1, &v2}) {
+                    const std::array<float, 3> t{v->tangent[0], v->tangent[1], v->tangent[2]};
+                    if (dot(t, g) <= 0.0F) {
+                        ++wrong;
+                    }
+                }
+            }
+        }
+    }
+    return wrong;
+}
+
+// The coordinates' triangles' area in the unit square, summed over every surface.
+float uv_area(const scene3d::Model& model) {
+    float area = 0.0F;
+    for (const scene3d::ModelMesh& mesh : model.meshes) {
+        for (const scene3d::ModelSurface& surface : mesh.surfaces) {
+            for (std::size_t i = 0; i + 2 < surface.indices.size(); i += 3) {
+                const auto& a = surface.vertices[surface.indices[i]].uv;
+                const auto& b = surface.vertices[surface.indices[i + 1]].uv;
+                const auto& c = surface.vertices[surface.indices[i + 2]].uv;
+                area += 0.5F *
+                        std::abs(((b[0] - a[0]) * (c[1] - a[1])) - ((c[0] - a[0]) * (b[1] - a[1])));
+            }
+        }
+    }
+    return area;
+}
+
+} // namespace
+
+TEST_CASE("replace_uvs makes tangents that run along each triangle's increasing u") {
+    const scene3d::Model made = build(kTwoBoxes);
+    // As built, the coordinates are the boxes' own and the tangents agree with them.
+    CHECK(tangents_against_u(made) == 0);
+    scene3d::Model shared = made;
+    auto report = scene3d::cleanup_model(shared, {.replace_uvs = true});
+    REQUIRE_MESSAGE(report.ok(), (report.ok() ? "" : report.error().message));
+    // The vertices keep their normals, and every one has a tangent of unit length.
+    for (const auto& mesh : shared.meshes) {
+        for (const auto& surface : mesh.surfaces) {
+            for (const auto& vertex : surface.vertices) {
+                const float length = std::sqrt((vertex.tangent[0] * vertex.tangent[0]) +
+                                               (vertex.tangent[1] * vertex.tangent[1]) +
+                                               (vertex.tangent[2] * vertex.tangent[2]));
+                CHECK(near(length, 1.0F));
+                CHECK(std::abs(vertex.tangent[3]) == 1.0F);
+            }
+        }
+    }
+    CHECK(tangents_against_u(shared) == 0);
+}
+
+TEST_CASE("replace_uvs scales the atlas to fill about a paint texture") {
+    scene3d::Model shared = build(kTwoBoxes);
+    auto report = scene3d::cleanup_model(shared, {.replace_uvs = true});
+    REQUIRE_MESSAGE(report.ok(), (report.ok() ? "" : report.error().message));
+    // The charts cover at least 0.6 of the unit square (the packing allowance). At the lightmap's
+    // 0.2 m texel they were a few texels across, padding and block alignment left much of the
+    // atlas empty, and they covered 0.45.
+    const float area = uv_area(shared);
+    INFO("uv area " << area);
+    CHECK(area >= 0.6F);
 }

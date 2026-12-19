@@ -775,7 +775,7 @@ TEST_CASE("bake_paint bakes a stack onto a model in memory and writes nothing") 
     Engine engine(root);
     const slash::scene3d::Model model = two_unwrapped_boxes();
     const json::Value stack = parse(R"({"format": 1, "type": "paint", "model": "props/box.glb",
-        "size": 64, "maps": {"rays": 2},
+        "size": 64, "maps": {"rays": 2}, "outputs": ["normal", "albedo", "roughness"],
         "layers": [
           {"name": "base", "fill": {"albedo": [0.6, 0.5, 0.4], "roughness": 0.5}},
           {"name": "weather", "weather": {"age": 0.8, "dust": 1, "rain": 1}}]})");
@@ -790,7 +790,9 @@ TEST_CASE("bake_paint bakes a stack onto a model in memory and writes nothing") 
     }
     CHECK(std::ranges::find(paths, "props/crate_albedo.png") != paths.end());
     // The textures come first, in the stack's output order, then the material.
-    CHECK(files.value().back().path == "props/crate.standard_material.json");
+    CHECK(paths == std::vector<std::string>{"props/crate_normal.png", "props/crate_albedo.png",
+                                            "props/crate_roughness.png",
+                                            "props/crate.standard_material.json"});
     const json::Value material = parse(files.value().back().bytes);
     CHECK(material.find("albedo_texture")->as_string() == "props/crate_albedo.png");
     for (const auto& file : files.value()) {
@@ -817,11 +819,22 @@ TEST_CASE("bake_paint bakes a stack onto a model in memory and writes nothing") 
     REQUIRE(again.ok());
     CHECK(parse(again.value().back().bytes).find("cull_mode")->as_string() == "disabled");
 
-    // A stack that paints a sprite isn't baked onto a model.
+    // A stack that paints a sprite isn't baked onto a model. The sprite exists, so it is
+    // bake_paint's own message that says so.
+    render::Image dot;
+    dot.width = 2;
+    dot.height = 2;
+    dot.pixels.assign(16, 255);
+    auto dot_png = render::encode_png(dot);
+    REQUIRE(dot_png.ok());
+    REQUIRE(slash::platform::write_file(root + "/a.png", dot_png.value()).ok());
     auto sprite = command::bake_paint(
         *engine.session, model,
         parse(R"({"format": 1, "type": "paint", "sprite": "a.png", "layers": []})"), "x");
     REQUIRE_FALSE(sprite.ok());
+    CHECK(sprite.error().message.find("sprite") != std::string::npos);
+    CHECK(sprite.error().message.find("model") != std::string::npos);
+    CHECK(sprite.error().message.find("has no file") == std::string::npos);
 }
 
 TEST_CASE("model.cleanup unwraps every surface into one atlas with replace_uvs") {

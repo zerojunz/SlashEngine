@@ -82,6 +82,17 @@ void reindex(Triangles& triangles);
 
 Vec3 position_of(const render::Vertex3D& v);
 
+// Where a part puts a vertex of its mesh: the position moved by to_model, and the normal through
+// the inverse's transpose (inverse is to_model.inverse()), so scaling keeps it square, then made
+// unit length (a zero normal stays zero). mesh_map_mesh and the shared unwrap place vertices so,
+// and must keep to one way of doing it.
+struct PlacedPoint {
+    Vec3 position;
+    Vec3 normal;
+};
+PlacedPoint place_point(const render::Vertex3D& vertex, const world::Affine3D& to_model,
+                        const world::Affine3D& inverse);
+
 // Flat normals, as the glTF specification asks of a mesh without them: each triangle's corners
 // take its face's normal.
 void flat_normals(Triangles& triangles);

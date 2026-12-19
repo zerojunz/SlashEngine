@@ -5,7 +5,6 @@
 #include "slash/procedural/noise.hpp"
 #include "slash/procedural/texture_graph.hpp"
 #include "slash/render/image.hpp"
-#include "slash/scene3d/model.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -14,6 +13,10 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace slash::scene3d {
+struct Model;
+} // namespace slash::scene3d
 
 namespace slash::command {
 

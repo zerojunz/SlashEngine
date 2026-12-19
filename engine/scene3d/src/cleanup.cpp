@@ -4,6 +4,8 @@
 
 #include "slash/scene3d/cleanup.hpp"
 
+#include "model_internal.hpp"
+
 #include "slash/scene3d/collision.hpp"
 #include "slash/scene3d/lightmap.hpp"
 #include "slash/scene3d/skeleton.hpp"
@@ -29,6 +31,16 @@ constexpr float kHalfTurn = 0.70710678F;
 // How many times the simplifier is asked again, aiming lower, when the surfaces' shares don't
 // add up to the budget.
 constexpr int kSimplifyTries = 4;
+// The paint stacks' texture size (R56): replace_uvs scales its atlas to about this many texels
+// square, so a painted texture of that size gets about one texel for each texel the atlas has.
+constexpr float kPaintTexels = 512.0F;
+// The share of an atlas its charts fill once xatlas has packed them with padding and block
+// alignment; the texel size is worked out so the atlas comes out near kPaintTexels square.
+constexpr float kPackingShare = 0.6F;
+// The texel sizes replace_uvs asks xatlas for, in meters: the lightmap's 0.2 m at the coarsest
+// (a very large model), and 0.5 mm at the finest (a tiny one).
+constexpr float kLargestTexel = 0.2F;
+constexpr float kSmallestTexel = 0.0005F;
 
 // The turn that takes an axis to +y.
 Result<Quat> up_turn(std::string_view up) {
@@ -191,27 +203,6 @@ bool has_uvs(const ModelSurface& surface) {
     });
 }
 
-// A vertex's position and normal where a part puts its mesh: the normal through the inverse's
-// transpose, so scaling keeps it square.
-void place_vertex(render::Vertex3D& vertex, const world::Affine3D& to_model,
-                  const world::Affine3D& inverse) {
-    const Vec3 at = to_model.apply({vertex.position[0], vertex.position[1], vertex.position[2]});
-    const Vec3 n{vertex.normal[0], vertex.normal[1], vertex.normal[2]};
-    const auto dot = [&n](const Vec3& row) {
-        return (row.x * n.x) + (row.y * n.y) + (row.z * n.z);
-    };
-    Vec3 normal{dot(inverse.x), dot(inverse.y), dot(inverse.z)};
-    const real_t length =
-        std::sqrt((normal.x * normal.x) + (normal.y * normal.y) + (normal.z * normal.z));
-    if (length > 0.0F) {
-        normal = normal * (real_t{1} / length);
-    }
-    vertex.position = {static_cast<float>(at.x), static_cast<float>(at.y),
-                       static_cast<float>(at.z)};
-    vertex.normal = {static_cast<float>(normal.x), static_cast<float>(normal.y),
-                     static_cast<float>(normal.z)};
-}
-
 // Gives every surface of every mesh new texture coordinates from one unwrap of the whole model,
 // so all of them share one atlas at one texel scale. Positions are read where the model's parts
 // put them (as mesh_map_mesh merges them), while the vertices stay in their mesh's space. A mesh
@@ -231,9 +222,13 @@ void unwrap_shared(Model& model, CleanupReport& report) {
         const ModelPart* first_part = nullptr;
         std::size_t parts = 0;
         for (const ModelPart& part : model.parts) {
-            if (part.mesh == m && parts++ == 0) {
+            if (part.mesh != m) {
+                continue;
+            }
+            if (parts == 0) {
                 first_part = &part;
             }
+            ++parts;
         }
         if (parts > 1) {
             ++report.shared;
@@ -248,7 +243,13 @@ void unwrap_shared(Model& model, CleanupReport& report) {
             const auto first = static_cast<std::uint32_t>(vertices.size());
             for (render::Vertex3D vertex : surface.vertices) {
                 if (first_part != nullptr) {
-                    place_vertex(vertex, first_part->transform, inverse);
+                    const auto [position, normal] =
+                        place_point(vertex, first_part->transform, inverse);
+                    vertex.position = {static_cast<float>(position.x),
+                                       static_cast<float>(position.y),
+                                       static_cast<float>(position.z)};
+                    vertex.normal = {static_cast<float>(normal.x), static_cast<float>(normal.y),
+                                     static_cast<float>(normal.z)};
                 }
                 vertices.push_back(vertex);
                 owner.push_back(static_cast<std::uint32_t>(placed.size()));
@@ -262,7 +263,26 @@ void unwrap_shared(Model& model, CleanupReport& report) {
     if (placed.empty()) {
         return;
     }
-    auto unwrap = unwrap_lightmap(vertices, indices);
+    // The texel size that makes the atlas about kPaintTexels square: the model's whole placed
+    // surface, over the texels a paint texture has to give it.
+    double area = 0.0;
+    for (std::size_t i = 0; i + 2 < indices.size(); i += 3) {
+        const auto& a = vertices[indices[i]].position;
+        const auto& b = vertices[indices[i + 1]].position;
+        const auto& c = vertices[indices[i + 2]].position;
+        const double e1[3] = {static_cast<double>(b[0]) - a[0], static_cast<double>(b[1]) - a[1],
+                              static_cast<double>(b[2]) - a[2]};
+        const double e2[3] = {static_cast<double>(c[0]) - a[0], static_cast<double>(c[1]) - a[1],
+                              static_cast<double>(c[2]) - a[2]};
+        const double x = (e1[1] * e2[2]) - (e1[2] * e2[1]);
+        const double y = (e1[2] * e2[0]) - (e1[0] * e2[2]);
+        const double z = (e1[0] * e2[1]) - (e1[1] * e2[0]);
+        area += 0.5 * std::sqrt((x * x) + (y * y) + (z * z));
+    }
+    const auto texel = static_cast<float>(
+        std::sqrt(area / (static_cast<double>(kPaintTexels) * kPaintTexels * kPackingShare)));
+    auto unwrap =
+        unwrap_lightmap(vertices, indices, std::clamp(texel, kSmallestTexel, kLargestTexel));
     if (!unwrap) {
         return; // nothing of any area to map
     }
@@ -300,9 +320,32 @@ void unwrap_shared(Model& model, CleanupReport& report) {
             continue; // every triangle without area: left as it was
         }
         ModelSurface& surface = model.meshes[placed[i].mesh].surfaces[placed[i].surface];
-        surface.vertices = std::move(rebuilt[i].vertices);
-        follow_vertices(surface, rebuilt[i].sources);
-        surface.indices = std::move(rebuilt[i].indices);
+        // The tangents the vertices had were made for the old coordinates, which xatlas has
+        // turned and joined, so MikkTSpace makes them again from the new ones. It takes
+        // counter-clockwise triangles where the model's are clockwise, and may split vertices;
+        // origins says which of the rebuilt vertices each came from.
+        Triangles triangles;
+        triangles.vertices = std::move(rebuilt[i].vertices);
+        triangles.indices = std::move(rebuilt[i].indices);
+        triangles.origins.resize(triangles.vertices.size());
+        for (std::size_t v = 0; v < triangles.origins.size(); ++v) {
+            triangles.origins[v] = static_cast<std::uint32_t>(v);
+        }
+        for (std::size_t k = 0; k + 2 < triangles.indices.size(); k += 3) {
+            std::swap(triangles.indices[k + 1], triangles.indices[k + 2]);
+        }
+        generate_tangents(triangles);
+        for (std::size_t k = 0; k + 2 < triangles.indices.size(); k += 3) {
+            std::swap(triangles.indices[k + 1], triangles.indices[k + 2]);
+        }
+        std::vector<std::uint32_t> sources;
+        sources.reserve(triangles.origins.size());
+        for (const std::uint32_t origin : triangles.origins) {
+            sources.push_back(rebuilt[i].sources[origin]);
+        }
+        surface.vertices = std::move(triangles.vertices);
+        follow_vertices(surface, sources);
+        surface.indices = std::move(triangles.indices);
         generate_lods(surface);
         ++report.unwrapped;
     }
