@@ -56,6 +56,18 @@ bool step(const std::string& name, const std::vector<std::string>& args,
 bool sign_nested(const std::filesystem::path& frameworks, const std::vector<std::string>& args,
                  const platform::ProcessOptions& process, Failure& failure);
 
+// The distinct install names in `otool -D` output, in order, skipping header lines ending in ':'.
+[[nodiscard]] std::vector<std::string> parse_install_names(std::string_view otool_output);
+
+// The Mach-O binary inside a .dylib file or .framework bundle in Frameworks, if one exists.
+[[nodiscard]] std::optional<std::filesystem::path>
+framework_binary(const std::filesystem::path& entry);
+
+// Whether an XCFramework Info.plist library entry satisfies the architecture required for platform
+// and arch. Returns true when SupportedArchitectures is absent so minimal plists still match.
+[[nodiscard]] bool xcframework_matches_arch(const json::Value& library, std::string_view platform,
+                                            std::string_view arch);
+
 // The finished game's summary line in the output of `<game> --headless --ticks n`.
 [[nodiscard]] std::optional<json::Value> find_summary(const std::string& output);
 

@@ -702,6 +702,44 @@ std::optional<Sdk> read_sdk(const fs::path& folder, const std::string& location,
     return sdk;
 }
 
+// The architectures an XCFramework slice must carry for platform and arch.
+std::vector<std::string_view> required_xcframework_arches(std::string_view platform,
+                                                          std::string_view arch) {
+    if (platform == "macos" && arch == "universal") {
+        return {"arm64", "x86_64"};
+    }
+    if (platform == "ios" && arch == kIosSimulator) {
+        return {"arm64", "x86_64"};
+    }
+    if (platform == "ios" && arch == kIosDevice) {
+        return {"arm64"};
+    }
+    return {arch};
+}
+
+// The first required architecture missing from library["SupportedArchitectures"], or "" when
+// SupportedArchitectures is absent or contains every required architecture.
+std::string missing_xcframework_arch(const json::Value& library, std::string_view platform,
+                                     std::string_view arch) {
+    const json::Value* arches = library.find("SupportedArchitectures");
+    if (arches == nullptr) {
+        return {};
+    }
+    const std::vector<std::string_view> required = required_xcframework_arches(platform, arch);
+    if (!arches->is_array()) {
+        return required.empty() ? std::string() : std::string(required.front());
+    }
+    for (const std::string_view want : required) {
+        const bool found = std::ranges::any_of(arches->as_array(), [want](const json::Value& item) {
+            return item.is_string() && item.as_string() == want;
+        });
+        if (!found) {
+            return std::string(want);
+        }
+    }
+    return {};
+}
+
 // The slice of an .xcframework for platform and arch, read from its Info.plist with plutil.
 struct Slice {
     fs::path path;    // a .framework, or a library
@@ -712,6 +750,7 @@ std::optional<Slice> xcframework_slice(const fs::path& xcframework, std::string_
                                        std::string_view arch, std::string& why) {
     platform::ProcessOptions process;
     process.tail_lines = 100000;
+    process.max_line_length = 0;
     auto converted = platform::run_process(
         {"plutil", "-convert", "json", "-o", "-", (xcframework / "Info.plist").string()}, process);
     if (!converted || converted.value().exit_code != 0) {
@@ -726,6 +765,7 @@ std::optional<Slice> xcframework_slice(const fs::path& xcframework, std::string_
     }
     const std::string want_platform = platform == "macos" ? "macos" : "ios";
     const std::string want_variant = platform == "ios" && arch == kIosSimulator ? "simulator" : "";
+    std::string missing_arch;
     for (const json::Value& library : libraries->as_array()) {
         const json::Value* supported = library.find("SupportedPlatform");
         const json::Value* variant = library.find("SupportedPlatformVariant");
@@ -741,6 +781,12 @@ std::optional<Slice> xcframework_slice(const fs::path& xcframework, std::string_
         if (found_variant != want_variant) {
             continue;
         }
+        if (!detail::xcframework_matches_arch(library, platform, arch)) {
+            if (missing_arch.empty()) {
+                missing_arch = missing_xcframework_arch(library, platform, arch);
+            }
+            continue;
+        }
         Slice slice;
         const fs::path folder = xcframework / identifier->as_string();
         slice.path = folder / path->as_string();
@@ -750,8 +796,10 @@ std::optional<Slice> xcframework_slice(const fs::path& xcframework, std::string_
         }
         return slice;
     }
-    why = "it has no library for " +
-          (want_variant.empty() ? want_platform : want_platform + " " + want_variant);
+    const std::string target =
+        want_variant.empty() ? want_platform : want_platform + " " + want_variant;
+    why = missing_arch.empty() ? "it has no library for " + target
+                               : "it has no library for " + target + " with " + missing_arch;
     return std::nullopt;
 }
 
@@ -2187,5 +2235,14 @@ bool is_shared_library(const fs::path& path) {
     return name.ends_with(".so") || name.find(".so.") != std::string::npos ||
            name.ends_with(".dylib") || name.ends_with(".dll");
 }
+
+namespace detail {
+
+bool xcframework_matches_arch(const json::Value& library, std::string_view platform,
+                              std::string_view arch) {
+    return missing_xcframework_arch(library, platform, arch).empty();
+}
+
+} // namespace detail
 
 } // namespace slash::exporter
