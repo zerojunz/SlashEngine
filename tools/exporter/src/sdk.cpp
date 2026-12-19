@@ -1703,6 +1703,7 @@ std::string plist_entries(const json::Value& entries) {
 Result<json::Value> read_plist(const fs::path& path) {
     platform::ProcessOptions process;
     process.tail_lines = 100000;
+    process.max_line_length = 0;
     auto converted =
         platform::run_process({"plutil", "-convert", "json", "-o", "-", path.string()}, process);
     if (!converted || converted.value().exit_code != 0) {

@@ -1112,3 +1112,32 @@ TEST_CASE("xcframework_slice matches SupportedArchitectures for macOS and iOS") 
     fs::remove_all(folder);
 #endif
 }
+
+#ifdef __APPLE__
+TEST_CASE("read_plist returns every key from a plist whose JSON exceeds 300 bytes") {
+    const fs::path folder = fs::absolute("sdk_read_plist_test");
+    fs::remove_all(folder);
+    fs::create_directories(folder);
+    const fs::path plist = folder / "Info.plist";
+
+    json::Object entries;
+    for (int i = 0; i < 12; ++i) {
+        entries["Key" + std::to_string(i)] = json::Value("value-padding-for-long-json-line-" +
+                                                         std::to_string(i) + "-0123456789abcdef");
+    }
+    const json::Value expected(entries);
+    REQUIRE(json::write(expected, json::Style::Compact).size() > 300);
+    write(plist, exporter::plist_document(expected));
+
+    auto parsed = exporter::read_plist(plist);
+    fs::remove_all(folder);
+    REQUIRE_MESSAGE(parsed.ok(), (parsed.ok() ? std::string() : parsed.error().message));
+    REQUIRE(parsed.value().is_object());
+    CHECK(parsed.value().as_object().size() == entries.size());
+    for (const auto& [key, value] : entries) {
+        const json::Value* got = parsed.value().find(key);
+        REQUIRE_MESSAGE(got != nullptr, "missing key " << key);
+        CHECK(*got == value);
+    }
+}
+#endif
