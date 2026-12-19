@@ -1,3 +1,4 @@
+#include "bake_rays.hpp"
 #include "model_internal.hpp"
 
 #include "slash/core/text.hpp"
@@ -157,6 +158,15 @@ void reindex(Triangles& triangles) {
 
 Vec3 position_of(const render::Vertex3D& v) {
     return {v.position[0], v.position[1], v.position[2]};
+}
+
+PlacedPoint place_point(const render::Vertex3D& vertex, const world::Affine3D& to_model,
+                        const world::Affine3D& inverse) {
+    const Vec3 n{vertex.normal[0], vertex.normal[1], vertex.normal[2]};
+    return {.position =
+                to_model.apply({vertex.position[0], vertex.position[1], vertex.position[2]}),
+            .normal = bake::normalize(
+                Vec3{bake::dot(inverse.x, n), bake::dot(inverse.y, n), bake::dot(inverse.z, n)})};
 }
 
 void flat_normals(Triangles& triangles) {

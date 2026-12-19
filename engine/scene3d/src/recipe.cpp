@@ -299,6 +299,80 @@ void transform_properties(json::Value& properties, bool loose) {
     properties["scale"] = vector_schema(3, "As [x, y, z].", loose);
 }
 
+// The "prop" block of a prop kind or of a recipe a kind made (prop.hpp). Building ignores it.
+json::Value prop_schema() {
+    const auto text = [](std::string_view doc) {
+        json::Value out;
+        out["type"] = "string";
+        out["minLength"] = 1;
+        out["description"] = std::string(doc);
+        return out;
+    };
+    const auto names = [&text](std::string_view doc) {
+        json::Value out;
+        out["type"] = "array";
+        out["items"] = text("A part's name.");
+        out["description"] = std::string(doc);
+        return out;
+    };
+    json::Value prop;
+    prop["type"] = "object";
+    prop["additionalProperties"] = false;
+    prop["description"] =
+        "A prop kind's words and ranges, or in a recipe prop.generate made, the kind, seed and "
+        "brief it came from. Building the model ignores it.";
+    json::Value& properties = prop["properties"];
+    properties["kind"] = text("A recipe a kind made: the kind's name.");
+    properties["seed"]["type"] = "integer";
+    properties["seed"]["minimum"] = 0;
+    properties["seed"]["description"] =
+        "A recipe prop.generate made: the seed its parameters and materials came from.";
+    properties["brief"] = text("A recipe a kind or parts made: the brief it was read from.");
+    properties["group"] = text("A kind: its group, such as containers or furniture.");
+    properties["primary"] =
+        text("A kind: the slot a material or color word with no slot after it applies to.");
+    json::Value range;
+    range["type"] = "array";
+    range["items"]["type"] = "number";
+    range["minItems"] = 2;
+    range["maxItems"] = 2;
+    range["description"] = "[low, high], in the parameter's own units.";
+    properties["ranges"]["type"] = "object";
+    properties["ranges"]["additionalProperties"] = std::move(range);
+    properties["ranges"]["description"] =
+        "A kind: the parameters a brief's words and the seed move, each between low and high.";
+    properties["slots"]["type"] = "object";
+    properties["slots"]["additionalProperties"] = json::Object{
+        {"type", json::Array{"string", "null"}},
+        {"description",
+         "The material word the slot starts as, or null to keep the recipe's own material."}};
+    properties["slots"]["description"] =
+        "A kind: its materials, by name in the recipe's materials, with the word each is made of "
+        "(or null to keep the recipe's own material).";
+    properties["extras"]["type"] = "object";
+    properties["extras"]["additionalProperties"]["$ref"] = "#/$defs/Part";
+    properties["extras"]["description"] =
+        "A kind: top-level parts a word's add puts in, as written under parts.";
+    json::Value word;
+    word["type"] = "object";
+    word["additionalProperties"] = false;
+    word["description"] = "What a word in a brief does to the recipe.";
+    word["properties"]["lean"]["type"] = "object";
+    word["properties"]["lean"]["additionalProperties"] =
+        json::Object{{"type", "number"}, {"minimum", 0}, {"maximum", 1}};
+    word["properties"]["lean"]["description"] =
+        "Parameters to put at this fraction of their range, 0 low to 1 high.";
+    word["properties"]["add"] = names("Parts of extras to add.");
+    word["properties"]["remove"] = names("Top-level parts to take out.");
+    word["properties"]["count"] =
+        text("A parameter to set to the number written before the word (\"three\" or 3), whole.");
+    properties["words"]["type"] = "object";
+    properties["words"]["additionalProperties"] = std::move(word);
+    properties["words"]["description"] = "A kind: words and phrases a brief may use, such as "
+                                         "\"iron bands\", by their lowercase text.";
+    return prop;
+}
+
 json::Value make_schema(bool loose) {
     json::Value part;
     part["type"] = "object";
@@ -446,6 +520,7 @@ json::Value make_schema(bool loose) {
     schema["properties"]["points"]["description"] =
         "Named places on the model where other things attach: a seat, a muzzle, a door's handle.";
     schema["properties"]["checks"] = model_checks_schema();
+    schema["properties"]["prop"] = prop_schema();
     form["description"] = "The recipe's parameters, materials and parts as this form changes them.";
     schema["properties"][std::string(kVariants)]["type"] = "object";
     schema["properties"][std::string(kVariants)]["description"] =
@@ -1265,6 +1340,8 @@ Read read_recipe(const json::Value& written, std::vector<json::ValidationError>&
         errors = std::move(loose);
         return out;
     }
+    // A prop kind's block is read by prop.hpp, not by the build.
+    out.doc.as_object().erase("prop");
     // Forms are checked as the recipes they make (validate_model_recipe).
     out.doc.as_object().erase(std::string(kVariants));
     out.doc.as_object().erase(std::string(kQuality));

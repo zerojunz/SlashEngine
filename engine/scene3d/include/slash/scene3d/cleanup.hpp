@@ -30,6 +30,13 @@ struct CleanupOptions {
     // Gives each surface whose vertices all have one texture coordinate (none, in effect) its
     // own, unwrapped with xatlas as lightmap UVs are, so textures and painted detail can map.
     bool uvs = false;
+    // Gives every surface of every mesh new texture coordinates, replacing any it has, all in
+    // one atlas shared by the whole model and at one texel scale, unwrapped from the positions
+    // the parts put them at, so a texture baked or painted over the model covers each part once
+    // (paint.bake merges every surface into one set of textures). Implies uvs. A mesh drawn by
+    // several parts is unwrapped once, by the first, and its copies share its texels
+    // (CleanupReport::shared).
+    bool replace_uvs = false;
     // What it collides as, made last from its drawn triangles as generate_collision makes it:
     // "trimesh", "convex" or "decompose" (into at most max_hulls convex hulls, 0 for
     // DecomposeOptions' default); "" keeps the collision it has.
@@ -47,6 +54,7 @@ struct CleanupReport {
     std::size_t triangles = 0;
     Bounds bounds_before;
     std::size_t unwrapped = 0; // surfaces given texture coordinates
+    std::size_t shared = 0;    // meshes drawn by several parts, which share one unwrap
     std::size_t collision = 0; // collision shapes made
     std::size_t delit = 0;     // albedo textures the light was taken out of
     // Where the light baked into the largest of them came from, in the model's space after the

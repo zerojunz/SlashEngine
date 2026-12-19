@@ -41,6 +41,7 @@
 #include "slash/command/perf.hpp"
 #include "slash/command/physics_debug.hpp"
 #include "slash/command/place.hpp"
+#include "slash/command/prop.hpp"
 #include "slash/command/ragdoll.hpp"
 #include "slash/command/replay.hpp"
 #include "slash/command/save.hpp"
@@ -9137,6 +9138,7 @@ void register_builtin_commands(Registry& registry) {
     register_ragdoll_commands(registry);
     detail::register_skeleton2d_commands(registry);
     register_character_commands(registry);
+    register_prop_commands(registry);
     register_face_commands(registry);
     register_creature_commands(registry);
     register_vehicle_commands(registry);

@@ -1,3 +1,5 @@
+#include "../engine/command/src/paint_bake.hpp"
+
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
 #include "slash/command/session.hpp"
@@ -6,6 +8,8 @@
 #include "slash/procedural/paint.hpp"
 #include "slash/procedural/texture_graph.hpp"
 #include "slash/render/image.hpp"
+#include "slash/scene3d/cleanup.hpp"
+#include "slash/scene3d/recipe.hpp"
 #include "slash/world/components.hpp"
 
 #include <doctest/doctest.h>
@@ -741,4 +745,116 @@ TEST_CASE("paint.preview draws a sprite's albedo wherever its outputs list it") 
     CHECK_FALSE(none.ok);
     CHECK(none.message.find("albedo") != std::string::npos);
     std::filesystem::remove_all(root);
+}
+
+namespace {
+
+// Two boxes with different materials, unwrapped into one atlas.
+slash::scene3d::Model two_unwrapped_boxes() {
+    auto built = slash::scene3d::build_model_recipe(parse(R"({
+      "format": 1,
+      "materials": {"wood": {"albedo_color": [0.6, 0.4, 0.2, 1]}, "steel": {"metallic": 1}},
+      "parts": [
+        {"name": "left", "shape": "box", "material": "wood", "size": [1, 1, 1],
+         "position": [-0.7, 0.5, 0]},
+        {"name": "right", "shape": "box", "material": "steel", "size": [0.8, 0.6, 0.8],
+         "position": [0.7, 0.3, 0]}]})"));
+    REQUIRE_MESSAGE(built.ok(), (built.ok() ? "" : built.error().message));
+    slash::scene3d::Model model = std::move(built).value();
+    auto cleaned = slash::scene3d::cleanup_model(model, {.replace_uvs = true});
+    REQUIRE_MESSAGE(cleaned.ok(), (cleaned.ok() ? "" : cleaned.error().message));
+    return model;
+}
+
+} // namespace
+
+TEST_CASE("bake_paint bakes a stack onto a model in memory and writes nothing") {
+    const std::string root = "command_paint_memory_project";
+    std::filesystem::remove_all(root);
+    REQUIRE(slash::platform::create_directories(root).ok());
+    Engine engine(root);
+    const slash::scene3d::Model model = two_unwrapped_boxes();
+    const json::Value stack = parse(R"({"format": 1, "type": "paint", "model": "props/box.glb",
+        "size": 64, "maps": {"rays": 2}, "outputs": ["normal", "albedo", "roughness"],
+        "layers": [
+          {"name": "base", "fill": {"albedo": [0.6, 0.5, 0.4], "roughness": 0.5}},
+          {"name": "weather", "weather": {"age": 0.8, "dust": 1, "rain": 1}}]})");
+
+    auto files = command::bake_paint(*engine.session, model, stack, "props/crate");
+    REQUIRE_MESSAGE(files.ok(), (files.ok() ? "" : files.error().message));
+    REQUIRE(files.value().size() >= 2);
+    std::vector<std::string> paths;
+    for (const auto& file : files.value()) {
+        paths.push_back(file.path);
+        CHECK_FALSE(file.bytes.empty());
+    }
+    CHECK(std::ranges::find(paths, "props/crate_albedo.png") != paths.end());
+    // The textures come first, in the stack's output order, then the material.
+    CHECK(paths == std::vector<std::string>{"props/crate_normal.png", "props/crate_albedo.png",
+                                            "props/crate_roughness.png",
+                                            "props/crate.standard_material.json"});
+    const json::Value material = parse(files.value().back().bytes);
+    CHECK(material.find("albedo_texture")->as_string() == "props/crate_albedo.png");
+    for (const auto& file : files.value()) {
+        if (file.path.ends_with(".png")) {
+            auto image = render::decode_image(file.bytes);
+            REQUIRE(image.ok());
+            CHECK(image.value().width == 64);
+        }
+    }
+    // Nothing was written, staged or recorded.
+    for (const std::string& path : paths) {
+        auto held = engine.session->read_project_file(path);
+        REQUIRE(held.ok());
+        CHECK_FALSE(held.value().has_value());
+        CHECK_FALSE(std::filesystem::exists(root + "/" + path));
+    }
+
+    // The material in the project is kept, with its other fields.
+    REQUIRE(slash::platform::create_directories(root + "/props").ok());
+    REQUIRE(slash::platform::write_file(root + "/props/crate.standard_material.json",
+                                        R"({"format": 1, "cull_mode": "disabled"})")
+                .ok());
+    auto again = command::bake_paint(*engine.session, model, stack, "props/crate");
+    REQUIRE(again.ok());
+    CHECK(parse(again.value().back().bytes).find("cull_mode")->as_string() == "disabled");
+
+    // A stack that paints a sprite isn't baked onto a model. The sprite exists, so it is
+    // bake_paint's own message that says so.
+    render::Image dot;
+    dot.width = 2;
+    dot.height = 2;
+    dot.pixels.assign(16, 255);
+    auto dot_png = render::encode_png(dot);
+    REQUIRE(dot_png.ok());
+    REQUIRE(slash::platform::write_file(root + "/a.png", dot_png.value()).ok());
+    auto sprite = command::bake_paint(
+        *engine.session, model,
+        parse(R"({"format": 1, "type": "paint", "sprite": "a.png", "layers": []})"), "x");
+    REQUIRE_FALSE(sprite.ok());
+    CHECK(sprite.error().message.find("sprite") != std::string::npos);
+    CHECK(sprite.error().message.find("model") != std::string::npos);
+    CHECK(sprite.error().message.find("has no file") == std::string::npos);
+}
+
+TEST_CASE("model.cleanup unwraps every surface into one atlas with replace_uvs") {
+    const std::string root = "command_cleanup_replace_project";
+    std::filesystem::remove_all(root);
+    REQUIRE(slash::platform::create_directories(root + "/source").ok());
+    REQUIRE(slash::platform::write_file(
+                root + "/source/boxes.model.json",
+                R"({"format": 1, "materials": {"wood": {}, "steel": {"metallic": 1}}, "parts": [
+                    {"name": "left", "shape": "box", "material": "wood", "size": [1, 1, 1],
+                     "position": [-0.7, 0.5, 0]},
+                    {"name": "right", "shape": "box", "material": "steel", "size": [0.8, 0.6, 0.8],
+                     "position": [0.7, 0.3, 0]}]})")
+                .ok());
+    Engine engine(root);
+    const json::Value done = engine.ok("model.cleanup", R"({"path": "source/boxes.model.json",
+        "out": "models/boxes.glb", "replace_uvs": true, "uvs": false, "triangles": 0})");
+    CHECK(done.find("unwrapped")->as_int() == 2);
+    CHECK_FALSE(engine
+                    .call("model.cleanup", R"({"path": "source/boxes.model.json",
+        "replace_uvs": "yes"})")
+                    .ok);
 }

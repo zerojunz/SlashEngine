@@ -1,10 +1,13 @@
 #include "slash/core/json.hpp"
+#include "slash/scene3d/cleanup.hpp"
+#include "slash/scene3d/mesh_maps.hpp"
 #include "slash/scene3d/model.hpp"
 #include "slash/scene3d/recipe.hpp"
 
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <map>
@@ -524,4 +527,190 @@ TEST_CASE("checks name a model's bones and animations, telling a bone from a pla
     CHECK(errors[2].path == "/animations/1");
     CHECK(errors[2].message ==
           "the model has no animation \"walkloop\" (did you mean \"walk-loop\"?)");
+}
+
+namespace {
+
+// Two boxes side by side as two parts of their own, with different materials: two meshes, one
+// surface each.
+constexpr std::string_view kTwoBoxes = R"({
+  "format": 1,
+  "materials": {"wood": {"albedo_color": [0.6, 0.4, 0.2, 1]}, "steel": {"metallic": 1}},
+  "parts": [
+    {"name": "left", "shape": "box", "material": "wood", "size": [1, 1, 1],
+     "position": [-0.7, 0.5, 0]},
+    {"name": "right", "shape": "box", "material": "steel", "size": [0.8, 0.6, 0.8],
+     "position": [0.7, 0.3, 0]}
+  ]
+})";
+
+// How much of the covered texels two triangles share, baking the model's first coordinates.
+float overlap_of(const scene3d::Model& model) {
+    scene3d::MeshMapSettings settings;
+    settings.width = 128;
+    settings.height = 128;
+    settings.maps = {scene3d::MeshMap::Position};
+    auto baked = scene3d::bake_mesh_maps(scene3d::mesh_map_mesh(model), nullptr, settings);
+    REQUIRE_MESSAGE(baked.ok(), (baked.ok() ? "" : baked.error().message));
+    return baked.value().overlap;
+}
+
+} // namespace
+
+TEST_CASE("replace_uvs unwraps every surface of every mesh into one shared atlas") {
+    const scene3d::Model made = build(kTwoBoxes);
+    REQUIRE(made.meshes.size() == 2);
+    REQUIRE(made.parts.size() == 2);
+
+    // As built, and with uvs alone (which leaves surfaces that have coordinates), each box has
+    // the whole texture to itself, so they lie over each other.
+    CHECK(overlap_of(made) > 0.0F);
+    scene3d::Model only_uvs = made;
+    auto skipped = scene3d::cleanup_model(only_uvs, {.uvs = true});
+    REQUIRE(skipped.ok());
+    CHECK(skipped.value().unwrapped == 0);
+    CHECK(overlap_of(only_uvs) > 0.0F);
+
+    scene3d::Model shared = made;
+    auto report = scene3d::cleanup_model(shared, {.replace_uvs = true});
+    REQUIRE_MESSAGE(report.ok(), (report.ok() ? "" : report.error().message));
+    CHECK(report.value().unwrapped == 2);
+    CHECK(report.value().shared == 0);
+    CHECK(overlap_of(shared) == 0.0F);
+    CHECK(triangles(shared) == triangles(made));
+    // Each surface keeps its material and its vertices in its mesh's space.
+    for (std::size_t m = 0; m < made.meshes.size(); ++m) {
+        REQUIRE(shared.meshes[m].surfaces.size() == made.meshes[m].surfaces.size());
+        for (std::size_t s = 0; s < made.meshes[m].surfaces.size(); ++s) {
+            const auto& before = made.meshes[m].surfaces[s];
+            const auto& after = shared.meshes[m].surfaces[s];
+            CHECK(after.material == before.material);
+            float low = 1e9F;
+            float high = -1e9F;
+            for (const auto& vertex : after.vertices) {
+                low = std::min(low, vertex.position[1]);
+                high = std::max(high, vertex.position[1]);
+                CHECK(vertex.uv == vertex.uv2);
+            }
+            float before_low = 1e9F;
+            float before_high = -1e9F;
+            for (const auto& vertex : before.vertices) {
+                before_low = std::min(before_low, vertex.position[1]);
+                before_high = std::max(before_high, vertex.position[1]);
+            }
+            CHECK(near(low, before_low));
+            CHECK(near(high, before_high));
+        }
+    }
+}
+
+TEST_CASE("replace_uvs unwraps a mesh drawn by several parts once and says so") {
+    scene3d::Model model = build(kTwoBoxes);
+    // The second part draws the first mesh again, further along.
+    model.parts[1].mesh = 0;
+    model.parts[1].transform.origin.x += 3.0F;
+    auto report = scene3d::cleanup_model(model, {.replace_uvs = true});
+    REQUIRE_MESSAGE(report.ok(), (report.ok() ? "" : report.error().message));
+    CHECK(report.value().shared == 1);
+    CHECK(report.value().unwrapped == 2);
+}
+
+namespace {
+
+// Each triangle's direction of increasing u in its plane, from its positions and coordinates, and
+// whether every vertex's tangent points along it. Counts vertices that don't.
+std::size_t tangents_against_u(const scene3d::Model& model) {
+    const auto sub = [](const std::array<float, 3>& a, const std::array<float, 3>& b) {
+        return std::array<float, 3>{a[0] - b[0], a[1] - b[1], a[2] - b[2]};
+    };
+    const auto dot = [](const std::array<float, 3>& a, const std::array<float, 3>& b) {
+        return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]);
+    };
+    std::size_t wrong = 0;
+    for (const scene3d::ModelMesh& mesh : model.meshes) {
+        for (const scene3d::ModelSurface& surface : mesh.surfaces) {
+            for (std::size_t i = 0; i + 2 < surface.indices.size(); i += 3) {
+                const auto& v0 = surface.vertices[surface.indices[i]];
+                const auto& v1 = surface.vertices[surface.indices[i + 1]];
+                const auto& v2 = surface.vertices[surface.indices[i + 2]];
+                const auto e1 = sub(v1.position, v0.position);
+                const auto e2 = sub(v2.position, v0.position);
+                const float du1 = v1.uv[0] - v0.uv[0];
+                const float du2 = v2.uv[0] - v0.uv[0];
+                const float a = dot(e1, e1);
+                const float b = dot(e1, e2);
+                const float c = dot(e2, e2);
+                const float det = (a * c) - (b * b);
+                if (det <= 0.0F) {
+                    continue;
+                }
+                // The gradient of u over the triangle: g . e1 = du1 and g . e2 = du2, in the plane.
+                const float k1 = ((du1 * c) - (du2 * b)) / det;
+                const float k2 = ((du2 * a) - (du1 * b)) / det;
+                const std::array<float, 3> g{(k1 * e1[0]) + (k2 * e2[0]),
+                                             (k1 * e1[1]) + (k2 * e2[1]),
+                                             (k1 * e1[2]) + (k2 * e2[2])};
+                for (const auto* v : {&v0, &v1, &v2}) {
+                    const std::array<float, 3> t{v->tangent[0], v->tangent[1], v->tangent[2]};
+                    if (dot(t, g) <= 0.0F) {
+                        ++wrong;
+                    }
+                }
+            }
+        }
+    }
+    return wrong;
+}
+
+// The coordinates' triangles' area in the unit square, summed over every surface.
+float uv_area(const scene3d::Model& model) {
+    float area = 0.0F;
+    for (const scene3d::ModelMesh& mesh : model.meshes) {
+        for (const scene3d::ModelSurface& surface : mesh.surfaces) {
+            for (std::size_t i = 0; i + 2 < surface.indices.size(); i += 3) {
+                const auto& a = surface.vertices[surface.indices[i]].uv;
+                const auto& b = surface.vertices[surface.indices[i + 1]].uv;
+                const auto& c = surface.vertices[surface.indices[i + 2]].uv;
+                area += 0.5F *
+                        std::abs(((b[0] - a[0]) * (c[1] - a[1])) - ((c[0] - a[0]) * (b[1] - a[1])));
+            }
+        }
+    }
+    return area;
+}
+
+} // namespace
+
+TEST_CASE("replace_uvs makes tangents that run along each triangle's increasing u") {
+    const scene3d::Model made = build(kTwoBoxes);
+    // As built, the coordinates are the boxes' own and the tangents agree with them.
+    CHECK(tangents_against_u(made) == 0);
+    scene3d::Model shared = made;
+    auto report = scene3d::cleanup_model(shared, {.replace_uvs = true});
+    REQUIRE_MESSAGE(report.ok(), (report.ok() ? "" : report.error().message));
+    // Every vertex has a tangent of unit length and unit sign.
+    for (const auto& mesh : shared.meshes) {
+        for (const auto& surface : mesh.surfaces) {
+            for (const auto& vertex : surface.vertices) {
+                const float length = std::sqrt((vertex.tangent[0] * vertex.tangent[0]) +
+                                               (vertex.tangent[1] * vertex.tangent[1]) +
+                                               (vertex.tangent[2] * vertex.tangent[2]));
+                CHECK(near(length, 1.0F));
+                CHECK(std::abs(vertex.tangent[3]) == 1.0F);
+            }
+        }
+    }
+    CHECK(tangents_against_u(shared) == 0);
+}
+
+TEST_CASE("replace_uvs scales the atlas to fill about a paint texture") {
+    scene3d::Model shared = build(kTwoBoxes);
+    auto report = scene3d::cleanup_model(shared, {.replace_uvs = true});
+    REQUIRE_MESSAGE(report.ok(), (report.ok() ? "" : report.error().message));
+    // The charts cover at least 0.6 of the unit square (the packing allowance). At the lightmap's
+    // 0.2 m texel they were a few texels across, padding and block alignment left much of the
+    // atlas empty, and they covered 0.45.
+    const float area = uv_area(shared);
+    INFO("uv area " << area);
+    CHECK(area >= 0.6F);
 }

@@ -16,6 +16,7 @@
 #include "slash/scene3d/character.hpp"
 #include "slash/scene3d/model.hpp"
 #include "slash/world/character.hpp"
+#include "slash/world/world.hpp"
 
 #include <array>
 #include <cstdint>
@@ -164,6 +165,12 @@ struct SpriteRequest {
 // "extends". Placed on a stage of its own that reads the host's staged text, as character_glb's.
 [[nodiscard]] Result<std::string> character_scene(Session& host, const std::string& recipe_path,
                                                   const std::string& id);
+
+// The text of a prefab file of `entity`, one entity of `scratch`, as save_prefab writes it, checked
+// as it would load. A prefab that wouldn't load is the command's own error, so it names `file`,
+// where the prefab is written.
+[[nodiscard]] Result<std::string> prefab_text(const Session& session, const world::World& scratch,
+                                              entt::entity entity, const std::string& file);
 
 // The text of a prefab file of the recipe's 2D cut-out: a Transform2D and a Character2D at
 // `pixels_per_meter`. `file` is where it is written, which an error names.

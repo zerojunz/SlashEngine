@@ -296,6 +296,10 @@ json::Object cleanup_properties() {
     triangles["minimum"] = 0;
     json::Value uvs = property("boolean", "Unwrap surfaces without texture coordinates. Default "
                                           "true.");
+    json::Value replace_uvs = property(
+        "boolean", "Gives every surface new texture coordinates in one atlas shared by the whole "
+                   "model, unwrapped with xatlas, replacing any it has, so painted textures "
+                   "cover each part once. Implies uvs.");
     json::Value collision = property(
         "string", "Give it collision from its triangles, replacing any it has: \"trimesh\", "
                   "\"convex\" (one hull) or \"decompose\" (convex hulls). Default: keep its own.");
@@ -314,6 +318,7 @@ json::Object cleanup_properties() {
             {"pivot", std::move(pivot)},
             {"triangles", std::move(triangles)},
             {"uvs", std::move(uvs)},
+            {"replace_uvs", std::move(replace_uvs)},
             {"delight", std::move(delight)},
             {"collision", std::move(collision)},
             {"max_hulls", std::move(max_hulls)}};
@@ -359,6 +364,11 @@ Reply read_cleanup(Session& session, const json::Value& params, const std::strin
     }
     const json::Value* uvs = params.find("uvs");
     options.uvs = uvs == nullptr || uvs->as_bool();
+    const json::Value* replace_uvs = params.find("replace_uvs");
+    options.replace_uvs = replace_uvs != nullptr && replace_uvs->as_bool();
+    if (options.replace_uvs) {
+        options.uvs = true;
+    }
     if (const json::Value* collision = params.find("collision"); collision != nullptr) {
         options.collision = collision->as_string();
     }
@@ -419,6 +429,9 @@ json::Value cleanup_result(const CleanupRequest& request, const scene3d::Cleanup
     result["pivot"] = numbers(summary.pivot);
     if (report.unwrapped > 0) {
         result["unwrapped"] = static_cast<std::int64_t>(report.unwrapped);
+    }
+    if (report.shared > 0) {
+        result["shared"] = static_cast<std::int64_t>(report.shared);
     }
     if (report.delit > 0) {
         result["delit"] = static_cast<std::int64_t>(report.delit);

@@ -14,6 +14,10 @@
 #include <string_view>
 #include <vector>
 
+namespace slash::scene3d {
+struct Model;
+} // namespace slash::scene3d
+
 namespace slash::command {
 
 // Adds texture.generate, over slash/procedural/texture.hpp.
@@ -28,9 +32,11 @@ void register_mesh_map_commands(Registry& registry);
 
 // model.bake_maps with its params: the bake its folder holds when it matches, else a new one,
 // written (with an undo step) when write is true. images, when given, gets each map's image by
-// name. Never marks the command unchanged; the caller decides.
+// name. With model, the low model is that one in memory in place of the file params' path names
+// (which it still has to name). Never marks the command unchanged; the caller decides.
 [[nodiscard]] Reply bake_model_maps(Session& session, const json::Value& params, bool write,
-                                    std::map<std::string, render::Image, std::less<>>* images);
+                                    std::map<std::string, render::Image, std::less<>>* images,
+                                    const scene3d::Model* model = nullptr);
 
 // Adds paint.edit, paint.bake and paint.preview, over slash/procedural/paint.hpp (paint.cpp).
 void register_paint_commands(Registry& registry);

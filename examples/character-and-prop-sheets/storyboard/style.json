@@ -13,6 +13,16 @@
       },
       "name": "Cast",
       "tolerance": 2
+    },
+    "palette/props": {
+      "colors": {
+        "iron": "#505056",
+        "oak": "#603c20",
+        "wood": "#704828"
+      },
+      "links": ["props/crate.model.json"],
+      "name": "Props",
+      "tolerance": 2
     }
   },
   "format": 1
