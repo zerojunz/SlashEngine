@@ -1403,6 +1403,75 @@ stepped yet (it steps the tick after it is placed), is `-32602` at `/id`. Needs:
 {"id": "hero", "muscles": ["biceps", "core"]}
 ```
 
+## Props
+
+Making [prop recipes](scene-format.md#prop-kinds): a model and the material files it names.
+
+### prop.generate
+
+Makes a prop's `.model.json` recipe and a `.standard_material.json` file for each of its
+materials, `<out>/<slug(name)>.model.json` and `<out>/<slug(name)>_<material>.standard_material.json`
+(`out` defaults to `props`; the slug is the name in lowercase letters and digits, `Old Lantern`
+giving `old_lantern`; a name with none fails at `/name`). Give exactly one of:
+
+- `kind`: a built-in [kind](scene-format.md#prop-kinds) (`crate`, `barrel`, `chest`, `sack`,
+  `pot`, `table`, `chair`, `stool`, `shelf`, `bed`, `lamp_post`, `lantern`, `sign`,
+  `fence_segment`, `rock`, `stump`) or one in the project, `props/kinds/<kind>.model.json`,
+  which wins over a built-in one of its name and is found even when a command earlier in the
+  same batch saved it. A misspelt kind fails at `/kind` naming the closest.
+- `parts`: recipe parts, as the [model recipe](scene-format.md#model-recipes)'s, with
+  `parameters`, `materials` and `points` as its. A `collision-convcolonly` box fit to the built
+  parts' bounds is added unless a part's name already ends in `-col`, `-colonly`, `-convcol` or
+  `-convcolonly`.
+- `recipe`: a prop recipe made before. It stays as it is, and the material files it names under
+  its own name are made again from the `prop` block it was written with (`kind`, `seed` and
+  `brief`). `name` and `out` may be left out, and stand for the file's name and folder; if given
+  they must match, or fail at `/name` or `/out`.
+
+A `brief` (`"a tall weathered oak crate with iron bands"`) moves the kind's parameters, parts and
+material words, as the [prop kinds](scene-format.md#prop-kinds) page says; with `parts` it reads
+the material, color and condition words (a size word is `ignored`), and a color or material word
+with no slot after it applies to the first material by name. A material the brief names is written
+as `prop_material` makes it; any other of `parts` is written as given (a material given as a path
+is kept as that path). A brief with none of `kind`, `parts` and `recipe` fails: "a brief alone
+needs a kind, parts, or ai.recipe or ai.model". The palette of the storyboard's `palette/` entries
+whose links cover the recipe's path moves the colors, and the first triangle `budget` entry
+covering it, else the recipe's `checks.max_triangles`, is the most it may build. `seed` (default 0,
+whole numbers from 0) draws what the brief leaves open; the same kind, brief and seed make the
+same bytes. The recipe's `prop` block holds `{kind, seed, brief}` (`brief` only when one was
+given); a recipe made of parts has `{seed, brief}` when it had a brief and none otherwise.
+
+`save_kind` (`^[a-z0-9_]+$`) also writes `props/kinds/<save_kind>.model.json`: the recipe with its
+materials inline and a `prop` block with `group: "project"`, the kind's (else the first
+material's) `primary`, each material's word as `slots`, `ranges` of every numeric parameter a
+quarter either way of its value, the source kind's `words` the brief used (with their `extras`)
+and `checks.max_triangles` (the source kind's, else the storyboard's budget, else twice the
+triangles, at least 1000). A kind that doesn't parse fails at `/save_kind`. `export` lists what to
+write (`recipe`, the default: the recipe and its material files).
+
+Returns `recipe`, `kind` (when it has one), `understood` and `ignored` (the brief's words), `size`
+(the model's bounds, `[x, y, z]`), `triangles` and `files`, each `{path, bytes, hash}`. Errors
+point into the params: a `parts` error at the recipe's pointer (`/parts/0/sizee`, with the closest
+field named; `/parameters/...`, `/materials/...`, `/points/...`), more than 4096 shapes, a recipe
+that builds to nothing and one over its triangle budget at `/parts` (at the part that subtracts too
+much, when it can be named), the same for a `kind` at `/kind` and a `recipe` at `/recipe`, each
+message starting with the recipe's own pointer. A failure writes nothing; every file is staged
+with its undo, so one `undo` puts each back or removes it, and `dry_run` lists them. Needs:
+`read`, `edit`, `filesystem`.
+
+```json
+{"name": "Crate", "kind": "crate", "brief": "a tall weathered oak crate with iron bands", "seed": 1}
+```
+
+```json
+{"name": "Wheelbarrow", "save_kind": "wheelbarrow",
+ "parts": [{"name": "tray", "shape": "box", "size": [1.1, 0.25, 0.7], "position": [0, 0.5, 0]}]}
+```
+
+```json
+{"recipe": "props/crate.model.json"}
+```
+
 ## Faces
 
 Checking, drafting and drawing [faces](scene-format.md#characters): `.face.json` files and the

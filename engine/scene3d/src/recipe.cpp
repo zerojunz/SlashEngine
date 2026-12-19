@@ -326,6 +326,7 @@ json::Value prop_schema() {
     properties["seed"]["type"] = "integer";
     properties["seed"]["minimum"] = 0;
     properties["seed"]["description"] = "A recipe a kind made: the seed its parameters came from.";
+    properties["brief"] = text("A recipe a kind or parts made: the brief it was read from.");
     properties["group"] = text("A kind: its group, such as containers or furniture.");
     properties["primary"] =
         text("A kind: the slot a material or color word with no slot after it applies to.");

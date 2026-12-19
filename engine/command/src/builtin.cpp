@@ -25,6 +25,7 @@
 #include "slash/canvas/tilemap.hpp"
 #include "slash/command/aseprite.hpp"
 #include "slash/command/character.hpp"
+#include "slash/command/prop.hpp"
 #include "slash/command/code.hpp"
 #include "slash/command/crash.hpp"
 #include "slash/command/creature.hpp"
@@ -9137,6 +9138,7 @@ void register_builtin_commands(Registry& registry) {
     register_ragdoll_commands(registry);
     detail::register_skeleton2d_commands(registry);
     register_character_commands(registry);
+    register_prop_commands(registry);
     register_face_commands(registry);
     register_creature_commands(registry);
     register_vehicle_commands(registry);

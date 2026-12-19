@@ -1,12 +1,18 @@
 #include "../engine/scene3d/src/prop_kinds.hpp"
 
+#include "slash/command/builtin.hpp"
+#include "slash/command/command.hpp"
+#include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
+#include "slash/platform/file.hpp"
 #include "slash/procedural/paint.hpp"
 #include "slash/scene3d/material.hpp"
 #include "slash/scene3d/mesh_maps.hpp"
 #include "slash/scene3d/model.hpp"
 #include "slash/scene3d/prop.hpp"
 #include "slash/scene3d/recipe.hpp"
+#include "slash/world/component_registry.hpp"
+#include "slash/world/components.hpp"
 
 #include <doctest/doctest.h>
 
@@ -15,7 +21,10 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <map>
+#include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -891,4 +900,528 @@ TEST_CASE("a model's material names are the recipe's slots, which prop_paint's m
     const scene3d::MeshMapMesh mesh = scene3d::mesh_map_mesh(load(banded.value()));
     CHECK(contains(mesh.material_names, "body"));
     CHECK(contains(mesh.material_names, "trim"));
+}
+
+// ---- prop.generate ----
+
+namespace {
+
+namespace command = slash::command;
+namespace world = slash::world;
+
+// A project folder with a session over it, as the commands see one.
+struct Project {
+    std::string root;
+    world::ComponentRegistry components;
+    command::Registry commands;
+    std::unique_ptr<command::Session> session;
+
+    explicit Project(std::string name, const std::map<std::string, std::string_view>& files = {})
+        : root(std::move(name)) {
+        std::filesystem::remove_all(root);
+        REQUIRE(slash::platform::create_directories(root).ok());
+        for (const auto& [file, text] : files) {
+            const std::string path = root + "/" + file;
+            REQUIRE(slash::platform::create_directories(
+                        std::filesystem::path(path).parent_path().string())
+                        .ok());
+            REQUIRE(slash::platform::write_file(path, text).ok());
+        }
+        REQUIRE(slash::platform::write_file(root + "/main.scene.json",
+                                            R"({"format": 1, "entities": {}})")
+                    .ok());
+        world::register_builtin_components(components);
+        command::register_builtin_commands(commands);
+        command::SessionOptions options;
+        options.project_root = root;
+        options.capture_logs = false;
+        session = std::make_unique<command::Session>(components, commands, std::move(options));
+        ok("scene.open", R"({"path": "main.scene.json"})");
+    }
+    Project(const Project&) = delete;
+    Project& operator=(const Project&) = delete;
+    Project(Project&&) = delete;
+    Project& operator=(Project&&) = delete;
+    ~Project() {
+        session.reset();
+        std::filesystem::remove_all(root);
+    }
+
+    json::Value ok(std::string_view name, std::string_view params = "{}") {
+        command::Reply reply = session->call(name, parse(params));
+        REQUIRE_MESSAGE(reply.ok, reply.message);
+        return std::move(reply.value);
+    }
+
+    command::Reply call(std::string_view name, std::string_view params) {
+        return session->call(name, parse(params));
+    }
+
+    // A file's text, or nothing when there is none.
+    std::optional<std::string> text(std::string_view path) {
+        auto read = session->read_project_file(path);
+        REQUIRE(read.ok());
+        return read.value();
+    }
+
+    json::Value file(std::string_view path) {
+        const std::optional<std::string> read = text(path);
+        REQUIRE_MESSAGE(read.has_value(), path);
+        return parse(*read);
+    }
+};
+
+// The paths a reply lists, in order.
+std::vector<std::string> paths_of(json::Value& reply) {
+    std::vector<std::string> out;
+    for (json::Value& file : reply["files"].as_array()) {
+        out.push_back(file["path"].as_string());
+    }
+    return out;
+}
+
+// Each listed file's hash.
+std::map<std::string, std::string> hashes_of(json::Value& reply) {
+    std::map<std::string, std::string> out;
+    for (json::Value& file : reply["files"].as_array()) {
+        out[file["path"].as_string()] = file["hash"].as_string();
+    }
+    return out;
+}
+
+constexpr std::string_view kCrate = R"({"name": "Crate", "kind": "crate", "seed": 1,
+    "brief": "a tall weathered oak crate with iron bands", "export": ["recipe"]})";
+
+constexpr std::string_view kBarrow = R"json({"name": "Barrow",
+    "parameters": {"length": 1.1},
+    "materials": {"tray": {"albedo_color": [0.2, 0.3, 0.6, 1]},
+                  "frame": {"albedo_color": [0.4, 0.3, 0.2, 1]}},
+    "parts": [
+        {"name": "tray", "shape": "box", "size": ["=length", 0.25, 0.7], "position": [0, 0.5, 0],
+         "material": "tray"},
+        {"name": "handle", "shape": "cylinder", "radius": 0.02, "height": 0.8, "sides": 6,
+         "position": [0.35, 0.45, 0.3], "rotation": [0, 0, 1.5708], "material": "frame",
+         "array": {"count": 2, "position": [0, 0, -0.6]}},
+        {"name": "wheel", "shape": "torus", "outer_radius": 0.2, "inner_radius": 0.14,
+         "position": [-0.55, 0.2, 0], "rotation": [0, 0, 1.5708], "sides": 12, "ring_sides": 6,
+         "material": "frame"}],
+    "points": [{"name": "grip", "position": [0.75, 0.45, 0]}]})json";
+
+} // namespace
+
+TEST_CASE("prop.generate makes a crate's recipe and materials, the same bytes twice, and undoes") {
+    Project project("prop_generate_crate");
+    json::Value made = project.ok("prop.generate", kCrate);
+    CHECK(made["recipe"].as_string() == "props/crate.model.json");
+    CHECK(made["kind"].as_string() == "crate");
+    const std::vector<std::string> paths = paths_of(made);
+    REQUIRE(paths.size() == 3);
+    CHECK(paths[0] == "props/crate.model.json");
+    CHECK(paths[1] == "props/crate_body.standard_material.json");
+    CHECK(paths[2] == "props/crate_trim.standard_material.json");
+    CHECK(made["triangles"].as_int() > 0);
+    CHECK(made["size"].as_array().size() == 3);
+    const auto words = [&](const char* list) {
+        std::vector<std::string> out;
+        for (json::Value& word : made[list].as_array()) {
+            out.push_back(word.as_string());
+        }
+        return out;
+    };
+    CHECK(contains(words("understood"), "tall"));
+    CHECK(contains(words("understood"), "weathered"));
+    CHECK(contains(words("understood"), "iron bands"));
+    CHECK(words("ignored").empty());
+
+    const std::string recipe_bytes = *project.text("props/crate.model.json");
+    // The recipe names its material files and the brief it was read from.
+    json::Value recipe = project.file("props/crate.model.json");
+    CHECK(recipe["materials"]["body"].as_string() == "props/crate_body.standard_material.json");
+    CHECK(recipe["prop"]["kind"].as_string() == "crate");
+    CHECK(recipe["prop"]["seed"].as_int() == 1);
+    CHECK(recipe["prop"]["brief"].as_string() == "a tall weathered oak crate with iron bands");
+    // The oak the brief asks for, in the primary slot.
+    json::Value body = project.file("props/crate_body.standard_material.json");
+    CHECK(body["albedo_color"].as_array().size() == 4);
+    // It loads as a model, its materials read from the files.
+    auto loaded = scene3d::load_model(
+        *project.text("props/crate.model.json"), "props/crate.model.json",
+        [&](std::string_view path) -> slash::Result<std::string> {
+            const auto text = project.text(path);
+            if (!text) {
+                return slash::make_error(slash::ErrorCode::NotFound, "no file");
+            }
+            return *text;
+        });
+    REQUIRE_MESSAGE(loaded.ok(), (loaded.ok() ? "" : loaded.error().message));
+    CHECK_FALSE(loaded.value().collision.empty());
+
+    // One undo removes every file; the same call again makes the same bytes.
+    project.ok("undo");
+    for (const std::string& path : paths) {
+        CHECK_MESSAGE(project.text(path) == std::nullopt, path);
+    }
+    json::Value again = project.ok("prop.generate", kCrate);
+    CHECK(hashes_of(again) == hashes_of(made));
+    CHECK(*project.text("props/crate.model.json") == recipe_bytes);
+}
+
+TEST_CASE("prop.generate with dry_run writes nothing and lists the files") {
+    Project project("prop_generate_dry");
+    json::Value dry = project.ok(
+        "prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1, "dry_run": true,
+            "export": ["recipe"]})");
+    CHECK(dry["dry_run"].as_bool());
+    json::Value listed = dry["result"];
+    CHECK(paths_of(listed).size() == 3);
+    CHECK(project.text("props/crate.model.json") == std::nullopt);
+    CHECK(project.text("props/crate_body.standard_material.json") == std::nullopt);
+}
+
+TEST_CASE("prop.generate writes a name as its slug") {
+    Project project("prop_generate_slug");
+    json::Value made = project.ok(
+        "prop.generate", R"({"name": "Old Lantern", "kind": "lantern", "export": ["recipe"]})");
+    CHECK(made["recipe"].as_string() == "props/old_lantern.model.json");
+    CHECK(project.text("props/old_lantern.model.json").has_value());
+    command::Reply none = project.call("prop.generate", R"({"name": "###", "kind": "crate"})");
+    CHECK_FALSE(none.ok);
+    CHECK(none.data["path"].as_string() == "/name");
+    CHECK(none.message.find("a letter or a digit") != std::string::npos);
+}
+
+TEST_CASE("prop.generate: another seed overwrites the files and undo puts the first back") {
+    Project project("prop_generate_overwrite");
+    json::Value first = project.ok(
+        "prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1, "export": ["recipe"]})");
+    const std::string first_bytes = *project.text("props/crate.model.json");
+    const std::string first_body = *project.text("props/crate_body.standard_material.json");
+    json::Value second = project.ok(
+        "prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 2, "export": ["recipe"]})");
+    CHECK(hashes_of(first) != hashes_of(second));
+    CHECK(*project.text("props/crate.model.json") != first_bytes);
+    project.ok("undo");
+    CHECK(*project.text("props/crate.model.json") == first_bytes);
+    CHECK(*project.text("props/crate_body.standard_material.json") == first_body);
+}
+
+TEST_CASE("prop.generate names the closest kind for a misspelt one") {
+    Project project("prop_generate_kind_typo");
+    command::Reply reply =
+        project.call("prop.generate", R"({"name": "Crate", "kind": "crat"})");
+    REQUIRE_FALSE(reply.ok);
+    CHECK(reply.data["path"].as_string() == "/kind");
+    CHECK(reply.message.find("\"crate\"") != std::string::npos);
+    CHECK(project.text("props/crat.model.json") == std::nullopt);
+}
+
+TEST_CASE("prop.generate needs exactly one of kind, parts and recipe") {
+    Project project("prop_generate_sources");
+    command::Reply reply = project.call("prop.generate", R"({"name": "A", "brief": "a crate"})");
+    REQUIRE_FALSE(reply.ok);
+    CHECK(reply.message.find("a brief alone needs a kind, parts, or ai.recipe or ai.model") !=
+          std::string::npos);
+    reply = project.call("prop.generate", R"({"name": "A"})");
+    REQUIRE_FALSE(reply.ok);
+    CHECK(reply.message.find("give one of kind, parts or recipe") != std::string::npos);
+    reply = project.call("prop.generate", R"({"name": "A", "kind": "crate",
+        "parts": [{"shape": "box"}]})");
+    CHECK_FALSE(reply.ok);
+    reply = project.call("prop.generate", R"({"kind": "crate"})");
+    REQUIRE_FALSE(reply.ok);
+    CHECK(reply.data["path"].as_string() == "/name");
+}
+
+TEST_CASE("prop.generate builds a wheelbarrow from parts, with collision, and saves it as a kind") {
+    Project project("prop_generate_parts");
+    json::Value request = parse(kBarrow);
+    request["save_kind"] = "wheelbarrow";
+    request["export"] = json::Array{"recipe"};
+    command::Reply reply = project.session->call("prop.generate", request);
+    REQUIRE_MESSAGE(reply.ok, reply.message);
+    const std::vector<std::string> paths = paths_of(reply.value);
+    CHECK(std::ranges::find(paths, "props/barrow.model.json") != paths.end());
+    CHECK(std::ranges::find(paths, "props/barrow_tray.standard_material.json") != paths.end());
+    CHECK(std::ranges::find(paths, "props/barrow_frame.standard_material.json") != paths.end());
+    CHECK(std::ranges::find(paths, "props/kinds/wheelbarrow.model.json") != paths.end());
+    CHECK_FALSE(reply.value.find("kind") != nullptr);
+
+    // A collision box fits the built parts, and the model collides.
+    json::Value recipe = project.file("props/barrow.model.json");
+    json::Value& parts = recipe["parts"];
+    REQUIRE(parts.as_array().size() == 4);
+    json::Value& collision = parts.as_array().back();
+    CHECK(collision["name"].as_string() == "collision-convcolonly");
+    CHECK(collision["shape"].as_string() == "box");
+    json::Array& size = reply.value["size"].as_array();
+    CHECK(collision["size"].as_array()[0].as_double() == doctest::Approx(size[0].as_double()));
+    CHECK(collision["size"].as_array()[1].as_double() == doctest::Approx(size[1].as_double()));
+    // The material files are the given materials, read as files.
+    json::Value tray = project.file("props/barrow_tray.standard_material.json");
+    CHECK(tray["format"].as_int() == 1);
+    CHECK(tray["albedo_color"].as_array()[2].as_double() == doctest::Approx(0.6));
+    CHECK(recipe["materials"]["tray"].as_string() == "props/barrow_tray.standard_material.json");
+    CHECK(recipe.find("prop") == nullptr);
+
+    // The saved kind parses, and a later call finds it.
+    json::Value saved = project.file("props/kinds/wheelbarrow.model.json");
+    CHECK(saved["prop"]["group"].as_string() == "project");
+    CHECK(saved["prop"]["ranges"]["length"].as_array()[0].as_double() ==
+          doctest::Approx(1.1 * 0.75));
+    CHECK(saved["materials"]["tray"]["albedo_color"].as_array()[2].as_double() ==
+          doctest::Approx(0.6));
+    CHECK(saved["prop"]["slots"]["tray"].as_string() == "painted");
+    auto kind = scene3d::parse_prop_kind("wheelbarrow", saved);
+    REQUIRE_MESSAGE(kind.ok(), (kind.ok() ? "" : kind.error().message));
+    json::Value again = project.ok(
+        "prop.generate",
+        R"({"name": "Barrow Two", "kind": "wheelbarrow", "seed": 2, "export": ["recipe"]})");
+    CHECK(again["kind"].as_string() == "wheelbarrow");
+    CHECK(again["recipe"].as_string() == "props/barrow_two.model.json");
+    json::Value second = project.file("props/barrow_two.model.json");
+    CHECK(second["prop"]["kind"].as_string() == "wheelbarrow");
+    const double length = second["parameters"]["length"].as_double();
+    CHECK(length >= 1.1 * 0.75 - 0.001);
+    CHECK(length <= 1.1 * 1.25 + 0.001);
+}
+
+TEST_CASE("prop.generate: a kind saved earlier in the same batch is found") {
+    Project project("prop_generate_batch_kind");
+    command::Reply reply = project.call(
+        "batch", R"({"commands": [
+        {"command": "prop.generate", "params": {"name": "Plank", "save_kind": "plank_kind",
+            "parts": [{"name": "plank", "shape": "box", "size": [1, 0.1, 0.2],
+                       "position": [0, 0.05, 0]}], "export": ["recipe"]}},
+        {"command": "prop.generate", "params": {"name": "Plank Two", "kind": "plank_kind",
+            "export": ["recipe"]}}]})");
+    REQUIRE_MESSAGE(reply.ok, reply.message);
+    CHECK(project.text("props/plank_two.model.json").has_value());
+}
+
+TEST_CASE("prop.generate: a subtraction that empties the model fails in /parts and writes nothing") {
+    Project project("prop_generate_empty");
+    command::Reply reply = project.call(
+        "prop.generate", R"({"name": "Void", "export": ["recipe"],
+        "parts": [{"name": "keep", "shape": "box", "size": [1, 1, 1],
+                   "children": [{"shape": "box", "operation": "subtraction",
+                                 "size": [2, 2, 2]}]}]})");
+    REQUIRE_FALSE(reply.ok);
+    CHECK(reply.data["path"].as_string().starts_with("/parts"));
+    CHECK(project.text("props/void.model.json") == std::nullopt);
+}
+
+TEST_CASE("prop.generate: more than 4096 shapes fail at /parts and write nothing") {
+    Project project("prop_generate_too_many");
+    json::Array parts;
+    for (int i = 0; i < 4097; ++i) {
+        parts.push_back(parse(R"({"shape": "box", "size": [0.1, 0.1, 0.1]})"));
+    }
+    json::Value request = json::Object{};
+    request["name"] = "Many";
+    request["parts"] = std::move(parts);
+    command::Reply reply = project.session->call("prop.generate", request);
+    REQUIRE_FALSE(reply.ok);
+    CHECK(reply.data["path"].as_string() == "/parts");
+    CHECK(project.text("props/many.model.json") == std::nullopt);
+}
+
+TEST_CASE("prop.generate: a misspelt part field is named at its pointer with the field it means") {
+    Project project("prop_generate_misspelt");
+    command::Reply reply = project.call(
+        "prop.generate",
+        R"({"name": "Bad", "parts": [{"shape": "box", "sizee": [1, 1, 1]}]})");
+    REQUIRE_FALSE(reply.ok);
+    CHECK(reply.data["path"].as_string() == "/parts/0/sizee");
+    CHECK(reply.message.find("size") != std::string::npos);
+    CHECK(project.text("props/bad.model.json") == std::nullopt);
+    CHECK(project.text("props/bad_x.standard_material.json") == std::nullopt);
+}
+
+TEST_CASE("prop.generate: an error in a parameter or a material keeps its own pointer") {
+    Project project("prop_generate_pointers");
+    command::Reply reply = project.call(
+        "prop.generate", R"({"name": "Bad", "parameters": {"w": 1},
+        "parts": [{"shape": "box", "size": ["=width", 1, 1]}]})");
+    REQUIRE_FALSE(reply.ok);
+    CHECK(reply.data["path"].as_string().starts_with("/parts/0/size"));
+    reply = project.call("prop.generate", R"({"name": "Bad", "materials": {"a": {}},
+        "parts": [{"shape": "box", "material": "b"}]})");
+    REQUIRE_FALSE(reply.ok);
+    CHECK(reply.data["path"].as_string() == "/parts/0/material");
+}
+
+TEST_CASE("prop.generate: recipe makes the other files again, byte for byte") {
+    Project project("prop_generate_recipe");
+    json::Value made = project.ok("prop.generate", kCrate);
+    const std::string recipe_bytes = *project.text("props/crate.model.json");
+    const std::string body = *project.text("props/crate_body.standard_material.json");
+    // The material files are gone; the recipe stays and makes them again.
+    REQUIRE(std::filesystem::remove(project.root + "/props/crate_body.standard_material.json"));
+    REQUIRE(std::filesystem::remove(project.root + "/props/crate_trim.standard_material.json"));
+    json::Value again = project.ok(
+        "prop.generate", R"({"recipe": "props/crate.model.json", "export": ["recipe"]})");
+    CHECK(paths_of(again) == paths_of(made));
+    CHECK(hashes_of(again) == hashes_of(made));
+    CHECK(*project.text("props/crate.model.json") == recipe_bytes);
+    CHECK(*project.text("props/crate_body.standard_material.json") == body);
+    CHECK(again["kind"].as_string() == "crate");
+    CHECK(again["understood"].as_array().size() == made["understood"].as_array().size());
+}
+
+TEST_CASE("prop.generate: recipe of parts keeps the materials as written") {
+    Project project("prop_generate_recipe_parts");
+    json::Value request = parse(kBarrow);
+    request["export"] = json::Array{"recipe"};
+    json::Value made = project.session->call("prop.generate", request).value;
+    const std::string tray = *project.text("props/barrow_tray.standard_material.json");
+    json::Value again = project.ok(
+        "prop.generate", R"({"recipe": "props/barrow.model.json", "export": ["recipe"]})");
+    CHECK(hashes_of(again) == hashes_of(made));
+    CHECK(*project.text("props/barrow_tray.standard_material.json") == tray);
+}
+
+TEST_CASE("prop.generate: recipe's name and out must match the file") {
+    Project project("prop_generate_recipe_names");
+    project.ok("prop.generate", kCrate);
+    command::Reply reply = project.call(
+        "prop.generate", R"({"recipe": "props/crate.model.json", "name": "Barrel"})");
+    REQUIRE_FALSE(reply.ok);
+    CHECK(reply.data["path"].as_string() == "/name");
+    reply = project.call("prop.generate",
+                         R"({"recipe": "props/crate.model.json", "name": "Crate", "out": "other"})");
+    REQUIRE_FALSE(reply.ok);
+    CHECK(reply.data["path"].as_string() == "/out");
+    reply = project.call("prop.generate", R"({"recipe": "props/nothing.model.json"})");
+    REQUIRE_FALSE(reply.ok);
+    CHECK(reply.data["path"].as_string() == "/recipe");
+    reply = project.call("prop.generate", R"({"recipe": "props/crate.json"})");
+    REQUIRE_FALSE(reply.ok);
+    CHECK(reply.data["path"].as_string() == "/recipe");
+    // The matching name and folder are fine.
+    CHECK(project
+              .call("prop.generate", R"({"recipe": "props/crate.model.json", "name": "Crate",
+                  "out": "props/", "export": ["recipe"]})")
+              .ok);
+}
+
+TEST_CASE("prop.generate: a brief with parts reads colors and conditions, and sizes are ignored") {
+    Project project("prop_generate_parts_brief");
+    json::Value request = parse(kBarrow);
+    request["brief"] = "a red barrow, tall";
+    request["export"] = json::Array{"recipe"};
+    json::Value made = project.session->call("prop.generate", request).value;
+    // The first slot by name (frame) is the primary one: red, painted in it.
+    json::Value frame = project.file("props/barrow_frame.standard_material.json");
+    json::Value red = scene3d::prop_material("red", {}, 0);
+    CHECK(frame["albedo_color"].as_array()[0].as_double() ==
+          doctest::Approx(red["albedo_color"].as_array()[0].as_double()));
+    // The other slot is as given.
+    json::Value tray = project.file("props/barrow_tray.standard_material.json");
+    CHECK(tray["albedo_color"].as_array()[2].as_double() == doctest::Approx(0.6));
+    json::Value recipe = project.file("props/barrow.model.json");
+    CHECK(recipe["prop"]["brief"].as_string() == "a red barrow, tall");
+    bool tall_ignored = false;
+    for (json::Value& word : made["ignored"].as_array()) {
+        tall_ignored = tall_ignored || word.as_string() == "tall";
+    }
+    CHECK(tall_ignored);
+    // Read back, the files are the same.
+    json::Value again = project.ok(
+        "prop.generate", R"({"recipe": "props/barrow.model.json", "export": ["recipe"]})");
+    CHECK(hashes_of(again) == hashes_of(made));
+}
+
+TEST_CASE("prop.generate: a palette covering the recipe's folder moves the colors, one that doesn't "
+          "leaves them") {
+    const std::string covering = R"({"format": 1, "entries": {"palette/props": {"name": "Props",
+        "colors": {"brown": "#734d2b"}, "links": ["props"]}}})";
+    const std::string elsewhere = R"({"format": 1, "entries": {"palette/other": {"name": "Other",
+        "colors": {"brown": "#734d2b"}, "links": ["other"]}}})";
+    Project plain("prop_generate_palette_none");
+    Project near_by("prop_generate_palette_props", {{"storyboard/style.json", covering}});
+    Project far_off("prop_generate_palette_other", {{"storyboard/style.json", elsewhere}});
+    const std::string_view request =
+        R"({"name": "Crate", "kind": "crate", "seed": 1, "export": ["recipe"]})";
+    plain.ok("prop.generate", request);
+    near_by.ok("prop.generate", request);
+    far_off.ok("prop.generate", request);
+    const std::string body = "props/crate_body.standard_material.json";
+    const auto red = [&](Project& project) {
+        return project.file(body)["albedo_color"].as_array()[0].as_double();
+    };
+    CHECK(red(near_by) == doctest::Approx(115.0 / 255.0).epsilon(0.002));
+    CHECK(red(plain) != doctest::Approx(115.0 / 255.0).epsilon(0.002));
+    CHECK(*far_off.text(body) == *plain.text(body));
+}
+
+TEST_CASE("prop.generate: a triangle budget over the recipe fails it and writes nothing") {
+    const std::string budget = R"({"format": 1, "entries": {"budget/props": {"name": "Props",
+        "triangles": 10, "links": ["props"]}}})";
+    Project project("prop_generate_budget", {{"storyboard/style.json", budget}});
+    command::Reply reply = project.call(
+        "prop.generate", R"({"name": "Crate", "kind": "crate", "export": ["recipe"]})");
+    REQUIRE_FALSE(reply.ok);
+    CHECK(reply.data["path"].as_string() == "/kind");
+    CHECK(reply.message.find("over the 10") != std::string::npos);
+    CHECK(project.text("props/crate.model.json") == std::nullopt);
+    CHECK(project.text("props/crate_body.standard_material.json") == std::nullopt);
+    reply = project.call("prop.generate", R"({"name": "Slab", "export": ["recipe"],
+        "parts": [{"name": "slab", "shape": "sphere", "radius": 0.5, "radial_segments": 24,
+                   "rings": 12}]})");
+    REQUIRE_FALSE(reply.ok);
+    CHECK(reply.data["path"].as_string() == "/parts");
+    CHECK(project.text("props/slab.model.json") == std::nullopt);
+}
+
+TEST_CASE("prop.generate: save_kind writes a kind parse_prop_kind accepts, and a bad name fails") {
+    Project project("prop_generate_save_kind");
+    json::Value made = project.ok(
+        "prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1, "save_kind": "my_crate",
+            "brief": "a tall oak crate with iron bands", "export": ["recipe"]})");
+    CHECK(paths_of(made).back() == "props/kinds/my_crate.model.json");
+    json::Value saved = project.file("props/kinds/my_crate.model.json");
+    auto kind = scene3d::parse_prop_kind("my_crate", saved);
+    REQUIRE_MESSAGE(kind.ok(), (kind.ok() ? "" : kind.error().message));
+    CHECK(saved["prop"]["slots"]["body"].as_string() == "oak");
+    CHECK(saved["prop"]["slots"]["trim"].as_string() == "iron");
+    CHECK(saved["prop"]["primary"].as_string() == "body");
+    CHECK(saved["materials"]["body"].is_object());
+    CHECK(saved["checks"]["max_triangles"].as_int() == 700);
+    // A word the brief used comes along.
+    CHECK(saved["prop"]["words"].find("iron bands") != nullptr);
+    CHECK(saved["prop"]["extras"].find("bands") != nullptr);
+    // The saved kind makes crates in the narrowed ranges.
+    json::Value other = project.ok(
+        "prop.generate", R"({"name": "Mine", "kind": "my_crate", "export": ["recipe"]})");
+    CHECK(other["kind"].as_string() == "my_crate");
+
+    command::Reply bad = project.call(
+        "prop.generate", R"({"name": "Other", "kind": "crate", "save_kind": "Bad Name"})");
+    REQUIRE_FALSE(bad.ok);
+    CHECK(bad.code == command::code::kInvalidParams);
+    CHECK(bad.data["path"].as_string() == "/save_kind");
+    CHECK_FALSE(project.text("props/other.model.json").has_value());
+}
+
+TEST_CASE("prop.generate: save_kind of a recipe saves its material files inline") {
+    Project project("prop_generate_save_recipe_kind");
+    project.ok("prop.generate", kCrate);
+    json::Value made = project.ok(
+        "prop.generate", R"({"recipe": "props/crate.model.json", "save_kind": "kept",
+            "export": ["recipe"]})");
+    CHECK(paths_of(made).back() == "props/kinds/kept.model.json");
+    json::Value saved = project.file("props/kinds/kept.model.json");
+    CHECK(saved["materials"]["body"].is_object());
+    CHECK(saved["materials"]["body"].find("format") == nullptr);
+    CHECK(saved["materials"]["body"].find("albedo_color") != nullptr);
+}
+
+TEST_CASE("prop.generate: a project kind wins over a built-in one of the same name") {
+    Project project("prop_generate_project_kind");
+    project.ok("prop.generate", R"({"name": "Mine", "save_kind": "crate", "export": ["recipe"],
+        "parts": [{"name": "plank", "shape": "box", "size": [1, 0.1, 0.2],
+                   "position": [0, 0.05, 0]}]})");
+    json::Value made = project.ok(
+        "prop.generate", R"({"name": "Made", "kind": "crate", "export": ["recipe"]})");
+    CHECK(made["triangles"].as_int() == 12);
 }

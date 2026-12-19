@@ -1217,7 +1217,7 @@ a recipe and `slash-cli scene format` writes it in canonical form.
 | `points` | array | `[]` | Attachment points, as below |
 | `variants`, `quality` | object | `{}` | Named forms of the recipe, as [below](#variants-and-quality-tiers) |
 | `checks` | object | `{}` | What the model must be: size, pivot, triangles and names, as [below](#model-checks) |
-| `prop` | object | none | A prop kind's words and ranges, or the kind and seed a recipe was made from, as [below](#prop-kinds); building the model ignores it |
+| `prop` | object | none | A prop kind's words and ranges, or the kind, seed and brief a recipe was made from, as [below](#prop-kinds); building the model ignores it |
 
 Every number in a part, and every parameter, can be a string starting with `=`: an expression
 over the parameters (`"=width / 2"`, `"=sin(angle) * r"`). A name
@@ -1442,6 +1442,7 @@ word that removes parts doesn't move them: `top` of a chest with no lid is where
 | `ranges` | Parameters a brief and the seed move, each `[low, high]` with low not above high; the parameter's value must lie in it |
 | `slots` | Materials of the recipe a brief may change, each with the material word it starts as |
 | `extras` | Top-level parts a word's `add` puts in; `parse_prop_kind` checks each as a part of the recipe (an unknown parameter or material is refused at `/prop/extras/<name>/...`) |
+| `brief` | A recipe a kind or parts made: the brief it was read from (not a kind's field) |
 | `words` | Phrases a brief may use, in lowercase words with one space between them: `lean` puts parameters at a fraction (0 to 1) of their range, `add` copies parts from `extras`, `remove` drops top-level parts (and the points that sit on them), `count` sets a parameter from the number written before the phrase ("three shelves", "3 shelves") |
 | `kind`, `seed` | In a recipe a kind made: the kind's name and the seed it was drawn with. The only fields such a recipe keeps |
 
@@ -1467,7 +1468,7 @@ parameter in name order with splitmix64 seeded from the hash of the kind's name 
 moves no other draw, puts leaned and counted parameters where the wish says, rounds to 0.001 (a
 parameter is drawn as a whole number, a count of shelves, only when its value and both ends of its
 range are whole numbers, and is then drawn in [low, high]; otherwise it is a real in its range), adds and removes parts, and writes the recipe with a
-`prop` block of just `kind` and `seed`: the same kind, brief and seed always make the same file.
+`prop` block of just `kind` and `seed` (`prop.generate` adds the `brief`, a string: the brief the recipe was read from, which its material files are made from again; a recipe made from parts has `brief` and `seed` and no `kind`): the same kind, brief and seed always make the same file.
 
 `prop_material(word, palette, seed)` (`slash/scene3d/prop.hpp`) writes the `.standard_material.json`
 document for a material word of those tables; a word in no table is plain `painted`, since a project
